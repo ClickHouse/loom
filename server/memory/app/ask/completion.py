@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain import probation
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_sql import hard_tag_where
 from server.memory.domain.search_types import row_identity, row_label, row_namespace
@@ -42,7 +42,7 @@ _BRIDGE_GENERIC = frozenset(
 def key_slug(name: str) -> str:
     """The form a subject takes inside a memory key: lower-case, every
     non-alphanumeric run one underscore, a leading article dropped
-    ("Carlos Gómez" -> "carlos_g_mez", the way the extractor keys it). Pure."""
+    ("Inés Ruíz" -> "in_s_ru_z", the way the extractor keys it). Pure."""
     slug = re.sub(r"[^a-z0-9]+", "_", (name or "").lower()).strip("_")
     for art in ("the_", "a_", "an_"):
         if slug.startswith(art) and len(slug) > len(art) + 2:
@@ -52,7 +52,7 @@ def key_slug(name: str) -> str:
 
 async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) -> list[Any]:
     """The second hop's rows are the bridge entity's
-    own attributes, and the store keys them by subject (`bernard_arnault_
+    own attributes, and the store keys them by subject (`pell_okafor_
     citizen_of`). One FINAL read of the active rows whose key carries the
     bridge's slug beats a second embedding of the same question, which
     returns the first hop's rows again (125 of 165 follows added nothing).
@@ -164,7 +164,7 @@ def bridge_entities(hits: list[Any], question: str, *, limit: int = 2, top: int 
     seen: set[str] = set()
     # Fact rows first: they carry the settled first-hop
     # value, while a chunk or digest in the window may still name the value
-    # the store retired ("Jack Dorsey" beside the recorded "Bernard Arnault").
+    # the store retired ("Odile Varga" beside the recorded "Pell Okafor").
     window = list(hits)[:top]
     ordered = [h for h in window if str(getattr(h, "source", "fact") or "fact") == "fact"]
     ordered += [h for h in window if str(getattr(h, "source", "fact") or "fact") != "fact"]
@@ -455,13 +455,13 @@ def _identity_kwargs(search_input: Any) -> dict[str, Any]:
 
 
 async def _bridge_complete_memories(
-    search_input: Any, prefixes: list[str], ranked: list[Any], *, limit: int, held_out: bool
+    search_input: Any, prefixes: list[str], ranked: list[Any], *, limit: int
 ) -> list[Any]:
     """New hits for every in-scope memory whose key starts with one of
     `prefixes` + "_" (the entity\'s other attributes) and is not already in
-    `ranked`. When `held_out` (memory.ask's probation is on), a row probation holds
-    satisfies no prefix, so the text fallback still looks for that entity. Fail-open
-    to []."""
+    `ranked`. While memory.ask's pool holds probationary rows out (`probation.held_out`),
+    a row probation holds satisfies no prefix, so the text fallback still looks for that
+    entity. Fail-open to []."""
     import server.memory.store as memory_repo
     from server.settings import settings as _bs
 
@@ -477,23 +477,17 @@ async def _bridge_complete_memories(
     )
     if rows is None:
         return []
+    # Counts only: a row hop's prefixes are names its rows' text gives.
     logger.info(
-        "memory.ask: bridge completion %s → %d row(s) (%d already ranked)",
-        prefixes,
+        "memory.ask: bridge completion of %d prefix(es) → %d row(s) (%d already ranked)",
+        len(prefixes),
         len(rows),
         len(ranked),
     )
-    kept = [r for r in rows if not (held_out and _probationary_row(r))]
+    held_out = probation.held_out()
+    kept = [r for r in rows if not (held_out and probation.read_row_is_probationary(r))]
     rows += await _bridge_content_fallback(search_input, prefixes, kept, ident)
     return _completion_hits(rows, ranked, "bridge completion")
-
-
-def _probationary_row(row: Mapping[str, Any]) -> bool:
-    """`probation.is_probationary` for a fact row a completion read returns, read from the
-    class and attestation (`verified`) its hit names (`_completion_hits`)."""
-    return fenced_class(str(row.get("source_class") or "")) == "external" and not bool(
-        int(row.get("verified") or 0)
-    )
 
 
 async def _bridge_content_fallback(
@@ -524,7 +518,9 @@ async def _bridge_content_fallback(
         leg="bridge content fallback",
     )
     if more:
-        logger.info("memory.ask: bridge content fallback %s → %d row(s)", missed, len(more))
+        logger.info(
+            "memory.ask: bridge content fallback of %d term(s) → %d row(s)", len(missed), len(more)
+        )
     return more or []
 
 
@@ -543,9 +539,10 @@ async def _facet_complete_memories(
     )
     if rows is None:
         return []
+    # The facets' count, not their names: each is a suffix of memory keys.
     logger.info(
-        "memory.ask: facet completion %s → %d row(s) (%d already ranked)",
-        facets,
+        "memory.ask: facet completion of %d facet(s) → %d row(s) (%d already ranked)",
+        len(facets),
         len(rows),
         len(ranked),
     )

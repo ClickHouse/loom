@@ -51,9 +51,11 @@
 // (lib/switch-actions.mjs), alone on a blocked prompt and otherwise
 // beside the scripts the host waits for, whose waits end inside the host's
 // timeout for the hook. A prompt that reaches the model also carries what the
-// session's earlier saves kept (lib/save-report.mjs), once each, and the
-// brief of a workstream the session just continued, after the switch line,
-// with the scripts' contexts cut to keep the whole within what the host shows.
+// session's earlier saves kept (lib/save-report.mjs), once each, the notice of
+// a write the session's namespace refused for want of a run, once on this
+// machine (derivationNotice, lib/run-citation.mjs), and the brief of a workstream
+// the session just continued, after the switch line, with the scripts'
+// contexts cut to keep the whole within what the host shows.
 // While the session is off the record, and at an `off-record` prompt that
 // runs, the hook starts only the scripts the host waits for that send nothing
 // (`local`), before a compaction loom-file-context and loom-code-note, which
@@ -113,6 +115,7 @@ import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { hostText } from "../lib/host-text.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
+import { derivationNotice } from "../lib/run-citation.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
@@ -397,6 +400,15 @@ export function mergedAnswer(event, answers, switched = {}, { maxBytes = Infinit
   return systemMessage ? { systemMessage, ...answer } : answer;
 }
 
+/** A prompt's `lines` ({person, agent, briefs}) with the notice of a write this
+ *  session's namespace refused for want of a run (derivationNotice) after each
+ *  line: the person reads it as the systemMessage, and the agent reads it too. */
+function withRefusalNotice(sessionId, lines) {
+  const notice = derivationNotice(sessionId, { systemMessage: true })?.systemMessage;
+  const join = (line) => [line, notice].filter(Boolean).join(" ");
+  return notice ? { ...lines, person: join(lines.person), agent: join(lines.agent) } : lines;
+}
+
 /** The run's begin goes to the session's run state before the copy that asks
  *  it is started (loom-run has the rules): a SessionEnd that comes before
  *  that copy has run finds the begin, asks it and closes the run, and the
@@ -427,6 +439,13 @@ async function hook(script, event, client) {
       ? applyPromptSwitch(payload, { client: hookClient(), context: () => switchContext(payload) })
       : { view: offView(payload) };
   const { off } = switched.view;
+  if (
+    process.env.LOOM_PROMPT_FOCUS === "on" ||
+    process.env.LOOM_PROMPT_OVERLAP === "on" ||
+    process.env.LOOM_PROMPT_REUSE === "on"
+  ) {
+    (await import("../lib/prompt-focus.mjs")).noteFocus(event, payload, switched.view);
+  }
   const base = switched.stripped ?? payload;
   // The topic gate reads a no-recall prompt, whose switch line is gone by then.
   const unasked =
@@ -537,10 +556,15 @@ async function hook(script, event, client) {
     (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
   // The prompt reaches the model: what earlier saves kept is due after its
-  // own lines. The systemMessage is the person's alone, so the agent reads the
-  // person's line where a part has no line of its own.
+  // own lines, then the notice of a write the session's namespace refused for
+  // want of a run, once on this machine. The systemMessage is the person's
+  // alone, so the agent reads the person's line where a part has no line of
+  // its own.
   const lines = prompt
-    ? withDueNotices(payload.session_id, acted ? await acted : switched, { agentKeys: !off, personToAgent: true })
+    ? withRefusalNotice(
+        payload.session_id,
+        withDueNotices(payload.session_id, acted ? await acted : switched, { agentKeys: !off, personToAgent: true }),
+      )
     : switched;
   // A workstream brief must reach the agent inline: the context stays within
   // what the host shows whole.

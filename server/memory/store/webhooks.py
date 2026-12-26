@@ -37,6 +37,8 @@ WEBHOOK_COLS: tuple[str, ...] = (
     "url",
     "secret_ref",
     "events",
+    "required_tag",
+    "tagged_events",
     "created_at",
     "is_deleted",
     "version",
@@ -306,6 +308,24 @@ async def mark_dead(
             params=params,
             settings=committed_insert_settings(),
         )
+
+
+async def ended_events(
+    event_ids: Sequence[str], *, since: datetime, ch: _CHClient | None = None
+) -> dict[str, tuple[str, str]]:
+    """{event id: (status, last_error)} of the events among `event_ids` whose newest
+    attempt since `since` is `delivered` or `dead`; an event still open, or with no
+    attempt, is absent."""
+    if not event_ids:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT event_id, status, last_error FROM ("
+        + _latest_attempts("SELECT arrayJoin({ids:Array(String)})")
+        + ") WHERE status IN ('delivered', 'dead')",
+        params={"since": since, "ids": list(event_ids)},
+    )
+    return {str(r["event_id"]): (str(r["status"]), str(r["last_error"])) for r in rows}
 
 
 async def keys_with_history(

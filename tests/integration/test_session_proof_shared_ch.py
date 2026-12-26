@@ -1,12 +1,14 @@
 """Requests that wait together share a session-protection proof, on a real ClickHouse
 with Keeper.
 
-The load cases call the server under test over HTTP and read its proofs from
-`system.query_log`. The latch and fault cases run in a child with a control-plane
-database of its own, as `test_mirror_session_latch_native.py` does: setting the latch on
-the server under test would refuse every later test's undeclared call. The child's client
-reaches ClickHouse through a local relay that can drop every byte (a black-holed
-connection) or hold back the statements that touch a KeeperMap table (a slow Keeper).
+The load cases call the server under test over HTTP, declaring nothing (the file's
+`undeclared` mark), and read its proofs from `system.query_log`: they need a server whose
+latch is absent, so CI runs this file before any mirror is made. The latch and fault cases
+run in a child with a control-plane database of its own, as
+`test_mirror_session_latch_native.py` does: setting the latch on the server under test
+would refuse every later test's undeclared call. The child's client reaches ClickHouse
+through a local relay that can drop every byte (a black-holed connection) or hold back the
+statements that touch a KeeperMap table (a slow Keeper).
 """
 
 from __future__ import annotations
@@ -36,8 +38,9 @@ from tests.integration._redact import redact
 from tests.integration._resources import ch_target, unique_org
 
 # Every case reaches ClickHouse itself, by the driver, by a child or over HTTP: none runs
-# without a named store.
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+# without a named store. The load cases' clients declare no session protection, so the
+# file runs before any mirror is made (`_session_protection`).
+pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.undeclared]
 
 # The proof's deadline and a request's: both are fixed at five seconds.
 DEADLINE = 5.0

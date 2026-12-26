@@ -79,6 +79,7 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
+    "entity_types",  # only with `with_entity_types`
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
@@ -103,7 +104,8 @@ _NOT_ON_A_PLAIN_READ = {
 # memory has none; the scope fields while it applies everywhere; the code state while it is
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind; `protected` on a memory the namespace's protection does not cover;
-# `expired` on a memory not past its expiry, and the private note's fields on any other row.
+# `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
+# refuse or that was not checked, and the private note's fields on any other row.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
@@ -113,6 +115,7 @@ _NOT_ON_TODAYS_LIST = {
     "kind_state",
     "protected",
     "expired",
+    "restore_refused",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,

@@ -9,20 +9,33 @@ that lead to one; `ops_grants.py` declares each op and the role it needs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from server.core.field_classes import CLASS_PATTERN, MAX_GRANT_CLASSES
+from server.identity.domain.grants import kept_expiry, kept_reason
 from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
+
+if TYPE_CHECKING:
+    from server.core.label_scope import Withheld
 
 GrantStatusStr = Literal["active", "pending"]
 FieldClassName = Annotated[str, Field(pattern=CLASS_PATTERN, max_length=64)]
 
 # not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
 RESOLVE_MAX_SUBJECTS: Final = 500
+# not a setting: the longest reason a grant keeps, stated in grants.create's input schema
+GRANT_REASON_MAX: Final = 500
+# A grant's expiry and reason as a request sends them: what both stores keep.
+GrantExpiry = Annotated[datetime | None, AfterValidator(kept_expiry)]
+GrantReason = Annotated[str, Field(max_length=GRANT_REASON_MAX), AfterValidator(kept_reason)]
+
+# The feeding sources a public grant's dry run lists, at most.
+# not a setting: a reply page bound
+FEEDING_SOURCES_MAX: Final = 200
 
 
 class GrantsCreateInput(BaseModel):
@@ -37,11 +50,10 @@ class GrantsCreateInput(BaseModel):
     # Ignored under auth: the server stamps the authenticated caller. Honoured
     # only with auth off (dev), where no caller exists.
     granted_by: str = "admin"
-    # The table replaces on (org, namespace, subject), so a
-    # create below the subject's current active role would lower it silently.
-    # Default refuses that with 409 GRANT_WOULD_DOWNGRADE; `replace=true` is
-    # the explicit "yes, lower it". Same-role re-creates and upgrades never
-    # need it.
+    # The table replaces on (org, namespace, subject), so a create below the subject's
+    # current active role would lower it silently. Default refuses that with 409
+    # GRANT_WOULD_DOWNGRADE; `replace=true` is the explicit "yes, lower it", and writes
+    # the expiry and reason as sent. Same-role re-creates and upgrades never need it.
     replace: bool = False
     # The field classes this grant lets its subject read unmasked: contact, customer_id,
     # security_posture or a class the deployment defines. Unset keeps the grant's
@@ -49,20 +61,144 @@ class GrantsCreateInput(BaseModel):
     field_classes: list[FieldClassName] | None = Field(
         default=None, max_length=MAX_GRANT_CLASSES, fail_fast=True
     )
+    # When the grant ends (UTC, kept to the second), in the future and before 2100; unset,
+    # it never ends, or over a live grant keeps that grant's (not with `replace`).
+    expires_at: GrantExpiry = None
+    # Why the grant is given, shown in grants.list: at most 500 characters, no NUL; empty
+    # over a live grant, it keeps that grant's (not with `replace`).
+    reason: GrantReason = ""
+    # For the subject `public`: answer what the grant would open (`preview`) and grant
+    # nothing. A grant to `public` sent without `preview_sha256` answers the same. Any
+    # other subject refuses it, 422 `nothing_to_preview`.
+    dry_run: bool = False
+    # For the subject `public`: the `preview.preview_sha256` of the caller's own dry run
+    # within the last 24 hours, which grants once the collection's grants, label settings
+    # and lapsing removals are still what that dry run saw. Any other subject refuses it,
+    # 422 `nothing_to_preview`. The audit rows hold it only keyed (`public_previews.keyed`),
+    # so the call's ledger row keeps nothing of it, nor of an argument the input does not
+    # declare, where it could be sent under another name.
+    preview_sha256: Annotated[str, LEDGER_HIDDEN] = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+
+
+class WithheldTarget(BaseModel):
+    # A place holding rows written from a namespace whose removal the change lapses (a
+    # revoke, a grant to `public`, or a change of `public` in a repository's audience
+    # grants).
+    namespace: str = Field(max_length=256)
+    # The rows there that only readers of such a namespace would still be served, as the
+    # removal summary estimates them as of each entry's last count: head rows, each with
+    # its chunks, embeddings and fields, over the place and its derived shadow, which can
+    # count shadow rows the caller cannot read.
+    rows: int = Field(ge=0)
+    # False while one of the place's entries has not been counted yet: `rows` is then a
+    # lower bound.
+    counted: bool = True
+    # `rows` by the rule each removal rested on (`everyone`, `public`, `org_readable`,
+    # `default_label`).
+    by_rule: dict[str, int] = Field(default_factory=dict)
+
+    @classmethod
+    def of(cls, place: Withheld) -> WithheldTarget:
+        """The wire form of a place a lapse preview lists (`namespace_labels.lapse_preview`)."""
+        return cls(
+            namespace=place.target,
+            rows=place.rows,
+            counted=place.counted,
+            by_rule=dict(place.by_rule),
+        )
+
+
+class FeedingSource(BaseModel):
+    """A document source that writes into the collection."""
+
+    name: str = Field(max_length=256)
+    # The source's kind, as `knowledge.source.list` names it.
+    kind: str = Field(max_length=64)
+    # How its last sync pass ended, as `knowledge.source.list` shows it to every reader of
+    # the collection; '' when it never ran or its state is its owner's alone.
+    sync_status: str = Field(max_length=64)
+    # When that pass finished (UTC); None when none did.
+    last_synced_at: datetime | None = None
+
+
+class PublicGrantOpened(BaseModel):
+    """What a grant of a collection to `public` opens, as any reader of it may be told.
+
+    The collection's own documents that no reader's removal entries narrow, and the
+    sources that write into it: what the dry run's record and the op's audit row keep,
+    which every reader of the collection reads, on any build. None names a place outside
+    the collection, and no count here rests on the caller's read scope or removal entries,
+    so a reader learns nothing it does not read."""
+
+    # The collection's own current documents that carry no removal entry, whoever wrote
+    # them: every reader of the collection reads each, and so does the public once
+    # granted.
+    items_without_removals: int = Field(ge=0)
+    # The sources that write into it, by name, at most 200.
+    feeding_sources: list[FeedingSource] = Field(
+        default_factory=list, max_length=FEEDING_SOURCES_MAX
+    )
+    # True when `feeding_sources` was cut at 200.
+    feeding_sources_truncated: bool = False
+
+
+class PublicGrantCounts(PublicGrantOpened):
+    """What a grant of a collection to `public` opens, and what stays withheld from it.
+
+    Each count is taken over what the caller reads. The documents it opens are counted
+    under the caller's removal entries and the rows inside its read scope, and what stays
+    withheld names places, and counts sets, that the caller's reach decides, so these are
+    answered to the caller alone and never stored."""
+
+    # The collection's own current documents the caller reads, whoever wrote them: a
+    # document's end user records who wrote it and narrows no read, while a removal entry
+    # the caller does not hold does.
+    items_readable: int = Field(ge=0)
+    # Its own live memory rows inside the caller's read scope, and its active records. A
+    # row of its derived shadow is not counted here: `shadow_rows_withheld` counts those
+    # that stay withheld.
+    rows_readable: int = Field(ge=0)
+    # Each place the caller reads whose rows the grant's lapsing removals withhold from
+    # readers outside the collection, with their estimated count by removal rule.
+    lapsed_withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `lapsed_withheld` was cut at its first 200 places.
+    lapsed_withheld_truncated: bool = False
+    # Rows of the collection's derived shadow the caller reads that stay withheld from
+    # `public`: each was written from a namespace the public does not reach, or derived
+    # from mirrored documents, which a read for an audience never admits. A lower bound for
+    # a shadow of more than 50,000 label sets, past which the rest are not counted.
+    shadow_rows_withheld: int = Field(ge=0)
+
+
+class PublicGrantPreview(PublicGrantCounts):
+    # Send it back as `preview_sha256` to grant.
+    preview_sha256: str
 
 
 class GrantsCreateOutput(BaseModel):
     org: str
     namespace: str
     # The subject as the request spelled it (the row is stored under the login handle
-    # of the account whose verified email it is, else as spelled).
+    # of the account whose verified email it is, else as spelled); `public` for a grant
+    # to the public, however spelled.
     subject: str
-    # The role now active for the subject.
+    # The role now active for the subject, or on a dry run the role it would get.
     role: GrantRoleStr
-    # When the grant row was written (UTC).
-    granted_at: datetime
+    # False for a dry run's answer: nothing was granted.
+    granted: bool = True
+    # When the grant row was written (UTC); None on a dry run.
+    granted_at: datetime | None = None
     # The field classes the grant now lists.
     field_classes: list[str] = Field(default_factory=list)
+    # When the grant ends (UTC), as written; None when it never ends.
+    expires_at: datetime | None = None
+    # A dry run of a grant to `public`: what it would open, and its hash.
+    preview: PublicGrantPreview | None = None
+    # A confirmed grant to `public`: what the dry run it confirmed counted as opened, as
+    # its record keeps it.
+    previewed: PublicGrantOpened | None = None
+    # A confirmed grant to `public`: the counts taken again as it was granted.
+    applied: PublicGrantCounts | None = None
 
 
 class GrantsListInput(ReplyResume):
@@ -90,6 +226,10 @@ class _GrantEntry(ProjectedRow):
     pending_since: datetime | None = None
     granted_at: datetime
     granted_by: str
+    # When the grant ends (UTC); None when it never ends.
+    expires_at: datetime | None = None
+    # Why the grant was given; "" when the granter gave none.
+    reason: str = ""
     # The person's other spellings whose rows folded onto
     # this one (a login handle's verified email, or the reverse).
     also: list[str] = Field(default_factory=list)
@@ -98,8 +238,8 @@ class _GrantEntry(ProjectedRow):
 
 
 class GrantsListOutput(BaseModel):
-    # Live grants on the namespace, active and pending (revoked ones excluded), newest
-    # first; one row per person, their other spellings in `also`.
+    # Live grants on the namespace, active and pending (revoked and expired ones excluded),
+    # newest first; one row per person, their other spellings in `also`.
     rows: list[_GrantEntry]
     # Pass as `cursor` for the next page; None when this page is the last.
     next_cursor: str | None = None
@@ -185,6 +325,9 @@ class GrantsRevokeInput(BaseModel):
     # An address no verified account holds that never held a row here takes the rows of
     # the unverified accounts naming it.
     subject: str
+    # List the places the revoke would hide rows in, with their estimated rows, and change
+    # nothing; default false.
+    dry_run: bool = False
 
 
 class GrantsRevokeOutput(BaseModel):
@@ -192,6 +335,13 @@ class GrantsRevokeOutput(BaseModel):
     revoked: bool
     # When the revoke was written (UTC); None when nothing was revoked.
     revoked_at: datetime | None = None
+    # True for a dry run's answer: nothing was revoked.
+    dry_run: bool = False
+    # A dry run of a revoke of `everyone` or `public`: each place the caller reads whose
+    # rows would be withheld, with their estimated count; empty for another subject.
+    withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `withheld` was cut at its first 200 places.
+    withheld_truncated: bool = False
 
 
 class GrantsApproveInput(BaseModel):
@@ -278,6 +428,11 @@ class GrantsInviteInput(BaseModel):
     to: str = Field(min_length=1, max_length=320)
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
     role: GrantRoleStr
+    # When a grant made at once ends (UTC, kept to the second), as grants.create takes it;
+    # an invitation link carries none, so an email that would get one is refused (422).
+    expires_at: GrantExpiry = None
+    # Why a grant made at once is given, as grants.create takes it; refused with a link.
+    reason: GrantReason = ""
 
 
 class GrantsInviteOutput(BaseModel):
@@ -297,7 +452,8 @@ class GrantsInviteOutput(BaseModel):
     link_path: str = Field(default="", repr=False)
     # On "invited": `link_path` on the server's public_base_url; "" when that is unset.
     url: str = Field(default="", repr=False)
-    # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
+    # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was
+    # made; on "granted", when the grant ends, None when it never ends.
     expires_at: datetime | None = None
     # True when the mail server took an email to `to`: the link, on "invited", or a notice
     # of the grant, on "granted" by a verified email. False when no one in the org holds the

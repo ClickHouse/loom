@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import { memoryKeyError } from "./memoryKeyError";
+import { useSharedWriteRule } from "./useSharedWriteRule";
 import { moveToTeam, type KeyTakenDetail } from "../api";
 import { toast } from "../components/Toast";
 import { Alert, fieldError } from "../components/ui";
@@ -28,16 +30,14 @@ export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpe
   const [taken, setTaken] = useState<KeyTakenDetail | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const rule = useSharedWriteRule(org, team);
   const key = newKey.trim();
-  const keyError =
-    key === "" || /^[a-z][a-z0-9_]{0,79}$/.test(key)
-      ? null
-      : "Must be lower_snake_case, start with a letter, ≤80 chars";
+  const keyError = memoryKeyError(key);
 
   const sameText = !!taken && formatValue(taken.private.value) === formatValue(taken.team.value);
 
   const onSubmit = async () => {
-    if (busy || (taken && (!key || keyError))) return;
+    if (busy || rule === "checking" || rule === "review" || (taken && (!key || keyError))) return;
     setBusy(true);
     setError(null);
     try {
@@ -65,9 +65,16 @@ export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpe
         }}
       >
         <div className="space-y-4">
-          <p className="text-sm text-text-muted">
-            Everyone who can read {team} will see this note, with your name and its date. It stops being private.
-          </p>
+          {rule === "review" ? (
+            <Alert
+              state="info"
+              text={`${team} requires admin review. Your note stays private. To share selected text, open Add memory in ${team} and submit a proposal.`}
+            />
+          ) : (
+            <p className="text-sm text-text-muted">
+              Everyone who can read {team} will see this note, with your name and its date. It stops being private.
+            </p>
+          )}
           {taken && (
             <>
               <Alert
@@ -89,7 +96,7 @@ export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpe
               />
               <TextField
                 id="move-new-key"
-                label="New key for your note (lower_snake_case)"
+                label="New key for your note"
                 value={newKey}
                 onChange={setNewKey}
                 placeholder={`${memoryKey}_2`}
@@ -108,7 +115,12 @@ export function MoveToTeamDialog({ org, team, memoryKey, onClose, onMoved, onOpe
               Open the team's memory
             </Button>
           )}
-          <Button type="primary" htmlType="submit" disabled={busy || (!!taken && (!key || !!keyError))} loading={busy}>
+          <Button
+            type="primary"
+            htmlType="submit"
+            disabled={busy || rule === "checking" || rule === "review" || (!!taken && (!key || !!keyError))}
+            loading={busy}
+          >
             {taken ? "Rename" : "Move"}
           </Button>
         </ModalFooter>

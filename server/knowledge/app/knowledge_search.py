@@ -340,6 +340,7 @@ class _SearchRenderer:
             ],
             dedupe_collapsed=hit_copies.folds(top),
         )
+        output._vector = self.vector.vector_legs()
         output._lexical = self.lexical.lexical_path()
         output._tier = self.vector.tier()
         output._literal = self._literal_outcome()
@@ -685,10 +686,11 @@ def _covered(
     expanded: LegCoverage | None,
 ) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`) and the leg of its hits' linked items
-    when it has one (`links_expand`), the facet counts' leg when they left readable items
-    out or could not be read, the sources of the namespaces it read, the copies its reads
-    left out for their state and the chunks they left out for the audience
+    read ended: its documents leg (`knowledge_leg`) with how its vector leg ranked each
+    namespace (`vector_index_read.Report.vector_legs`) and the leg of its hits' linked
+    items when it has one (`links_expand`), the facet counts' leg when they left readable
+    items out or could not be read, the sources of the namespaces it read, the copies its
+    reads left out for their state and the chunks they left out for the audience
     (`coverage_tally`), the namespaces the request withheld for their default label,
     counted apart from any copy (`reach.withheld_counts`), and the notes its producers
     added to the output, naming only the hits it serves. The documents leg reads partly
@@ -707,6 +709,7 @@ def _covered(
         output._literal, output.results[0].matched_by if output.results else ()
     )
     leg.rerank = output._rerank
+    leg.vector = output._vector or None
     live = output.live.results if output.live is not None else []
     counts: tuple[tuple[TrimmedReason, int], ...] = (
         ("archived", output._archived_trimmed),
@@ -1497,11 +1500,12 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     embedder = get_embedder()
+    docset = request.docset()
     # The counts read the filters alone, so they run while the query is embedded and
     # ranked, in this context's private scope and scan slots.
-    counting = _counting(request, plan)
+    counting = _counting(request, plan, embedder.model_name, docset)
     try:
-        checked_search = await _ranked_search(request, plan, embedder, request.docset())
+        checked_search = await _ranked_search(request, plan, embedder, docset)
     except BaseException:
         await facet_reads.stop_counts(counting)  # a failed search leaves no count running
         raise
@@ -1514,13 +1518,14 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
 
 
 def _counting(
-    request: SearchRequest, plan: ReadPlan
+    request: SearchRequest, plan: ReadPlan, model: str, docset: DocSetFilter
 ) -> asyncio.Task[facet_reads.CountsRead] | None:
-    """`request`'s facet counts as a task over its filters alone, the source filter's
-    included (`count_query`); None when nothing is counted."""
+    """`request`'s facet counts as a task over its filters alone, its document-set filter
+    `docset` and the source filter's included (`count_query`); None when nothing is
+    counted."""
     if not request.facets.count_fields:
         return None
-    query = count_query(request, get_embedder().model_name, request.docset())
+    query = count_query(request, model, docset)
     return asyncio.create_task(
         facet_reads.counts(query, request.facets, plan), name="knowledge.search.facet_counts"
     )
@@ -1530,7 +1535,8 @@ async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.C
     """`request`'s facet counts read with no search, under its source access `plan`:
     those a page of a listing answers when it reads no document past its cursor."""
     with _reading(request, plan):
-        return await facet_reads.joined(_counting(request, plan), plan)
+        counting = _counting(request, plan, get_embedder().model_name, request.docset())
+        return await facet_reads.joined(counting, plan)
 
 
 def _set_counts(
@@ -1888,18 +1894,25 @@ def _rerank_pool(endpoint: str) -> int:
     return top
 
 
-@functools.cache
 def index_head_max() -> int:
     """The largest reranker head whose search keeps its vector leg on the index path: the
     candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
-    search with no other field asks for, `page_rows`) stay within the index's ceiling.
-    Constants alone decide it, so it is counted once."""
+    search with no other field asks for, `page_rows`, at `vector_hnsw_rescore_multiplier`
+    per row) stay within `vector_index_candidate_ceiling`. Both settings are live, so it
+    is counted once for each pair of their values."""
+    return _index_head_max(
+        settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
+    )
+
+
+@functools.cache
+def _index_head_max(per_row: float, ceiling: int) -> int:
     from server.knowledge.app.search_legs import fused_rows
 
     asked = KnowledgeSearchInput(org="-", namespace="-", query="")
     head = 0
     # The candidates grow with the head, so the first head past the ceiling ends the count.
-    while vi.candidate_count(fused_rows(page_rows(asked, head + 1))) <= vi.CANDIDATE_CEILING:
+    while vi.candidate_count(fused_rows(page_rows(asked, head + 1)), per_row) <= ceiling:
         head += 1
     return head
 

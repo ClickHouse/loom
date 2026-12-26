@@ -133,7 +133,15 @@ class LoomComponent(Component):
             query = _query_text(getattr(self, "query", ""))
             top_k = int(getattr(self, "top_k", 5) or 5)
             if action == SAVE:
-                written = agent.memory.set(memory_key, query, user_id=user_id)
+                # A flow branches on the verdict. Sent through `call`, since `memory.set` of
+                # the oldest SDK the extension admits does not take the argument.
+                written = agent.call(
+                    "memory.set",
+                    user_id=user_id,
+                    memory_key=memory_key,
+                    value=query,
+                    wait_for_verdict=True,
+                )
                 return _save_payload(written)
             if action == SEARCH_MEMORY:
                 found = agent.memory.search(query, user_id=user_id, top_k=top_k)

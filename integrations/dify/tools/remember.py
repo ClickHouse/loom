@@ -17,6 +17,8 @@ class RememberTool(Tool):
                 {
                     "memory_key": text(tool_parameters, "memory_key"),
                     "value": text(tool_parameters, "value"),
+                    # A model acts on the receipt and reads no row again.
+                    "wait_for_verdict": True,
                 },
                 user_id=user_id,
             )

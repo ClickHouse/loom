@@ -20,7 +20,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import source_sync_slack
+from server.knowledge.app import source_sync_slack, source_unread
 from server.knowledge.app import sources as app
 from server.knowledge.app.slack_sources import ADD_THE_APP, READ_AT_NEXT_SYNC, WAITS_FOR_A_PLACE
 from server.knowledge.domain import slack as slack_domain
@@ -347,6 +347,24 @@ def test_a_failed_public_listing_offers_and_drops_nothing(
     world.advance(slack_follow.PROPOSE_LIST_EVERY.total_seconds())
     _turn(world, _stored(world), monkeypatch)
     assert _detail(world)["propose_read"] == "ok"
+
+
+def test_a_source_of_the_propose_item_alone_notes_no_follow_exclusion(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source with no follow item notes a channel its offers leave out as one
+    the follow item's patterns refuse, or names `excluded` uncounted when its listing of
+    the app's channels fails: no follow item's patterns judged a channel."""
+    src = _proposing(world)
+    with source_unread.collecting(src) as col:
+        _turn(world, src, monkeypatch)
+    noted = [e for entries in col.shared.per_reason.values() for e in entries]
+    assert not any(e.rule_id == "follow_exclude" for e in noted) and not col.uncounted
+    world.advance(900)
+    world.slack.queue("users.conversations", refused("internal_error"))
+    with source_unread.collecting(src) as col:
+        _turn(world, _stored(world), monkeypatch)
+    assert not col.uncounted
 
 
 def test_a_failed_listing_of_the_app_s_channels_fails_only_a_due_public_listing(

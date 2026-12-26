@@ -32,14 +32,19 @@ class EmbeddingSurface:
 # Two vectors in one row (memory text and key) are deliberately separate entries.
 EMBEDDING_SURFACES = (
     EmbeddingSurface("categories", "embedding", "reembed"),
-    # The narrow coded copy of `chunks` vectors. Its twin is created at the new width and
-    # published empty: it holds only the rows of chunks written after publication until
-    # the `ivf` build of a namespace fills the namespace's copy from the new vectors.
+    # The narrow coded copy of `chunks` vectors, where every document chunk's vector but
+    # an access mirror's and a derived shadow's is read. Its twin carries no live row: each
+    # page of the `chunks` rebuild writes the copy rows of its new vectors into it
+    # (`COPY_TWINS`), and publication refuses until it holds one for each.
     EmbeddingSurface("chunk_ivf", "embedding", "derive_copy"),
     # The index table for document vectors: copies of `chunks` vectors under a vector
     # index of one width. It gets no twin and no re-embedding: publication empties it
     # and declares its index for the new width.
     EmbeddingSurface("chunk_vectors", "embedding", "derive_index"),
+    # The staging table a build of that index fills before it moves the parts in: the
+    # index table's structure, emptied and declared for the new width with it. A build
+    # in flight begins again under the new model.
+    EmbeddingSurface("chunk_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("chunks", "embedding", "reembed"),
     EmbeddingSurface("code_answers", "question_embedding", "reembed"),
     EmbeddingSurface("code_chunks", "embedding", "reembed"),
@@ -60,6 +65,7 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),
     # The index table for memory search vectors, as `chunk_vectors` is for chunks.
     EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
+    EmbeddingSurface("memory_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("qa_item_embeddings", "embedding", "reembed"),
     EmbeddingSurface("query_nodes", "embedding", "reembed"),
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),
@@ -73,9 +79,18 @@ NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset(
     {"preserve_history", "derive_index", "refresh_catalog"}
 )
 
-# Actions whose twin is published empty: no live row is carried over, so the snapshot
-# copies none either.
+# Actions whose twin carries no live row, so the snapshot copies none either: a cache's
+# twin is published empty, and a copy's is filled from the rebuilt rows of the table it
+# copies.
 EMPTY_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"invalidate_cache", "derive_copy"})
+
+# Each copy's twin and the table whose rebuilt rows fill it. The copy's own rebuild step,
+# which comes first in `REBUILD_TABLES`, empties it.
+COPY_TWINS: dict[str, str] = {"chunk_ivf": "chunks"}
+
+# The tables whose rows may store no vector beside a positive `embedding_dim`: the vector
+# is in the copy, and the rebuild embeds the row's text all the same.
+VECTOR_IN_COPY: frozenset[str] = frozenset(COPY_TWINS.values())
 
 EMPTY_TWIN_TABLES = tuple(
     dict.fromkeys(

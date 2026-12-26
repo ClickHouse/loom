@@ -10,8 +10,9 @@ edge), and release blockers from a facet; a moved item keeps its id. What each c
 reads is its own reach: a namespace it does not view, or that a narrowed audience does not
 read, gives no item and no edge, a restricted read namespace's items reach only a
 restricted tracker namespace whose audience names their repository, a derived shadow's
-item only a reader whose label scope holds its set, and another org's caller reads the
-binding as a namespace nobody configured.
+item only a reader whose label scope holds its set, a reader a field class is hidden from
+in a read namespace it views is served no item, and another org's caller reads the binding
+as a namespace nobody configured.
 """
 
 from __future__ import annotations
@@ -48,6 +49,23 @@ RELEASE = {
             "updated_at": "item:updated_at",
         },
     }
+}
+
+
+# A source profile whose one facet rule gives the field `customer` the class `customer_id`.
+CLASSED = {
+    "facets": [
+        {
+            "id": "customer",
+            "field": "customer",
+            "type": "keyword",
+            "field_class": "customer_id",
+            "rule": {
+                "kind": "label_map",
+                "entries": [{"match": ["cust-acme"], "value": "ACME-7"}],
+            },
+        }
+    ]
 }
 
 
@@ -114,8 +132,15 @@ async def bound(store_loom_corpus: Corpus, monkeypatch: pytest.MonkeyPatch) -> A
 
 
 @contextmanager
-def _as(corpus: Corpus, *namespaces: str, holds_shadow: bool = False) -> Iterator[None]:
-    """Run as a viewer of `namespaces`, whose label scope reads the shadow's label set when
+def _as(
+    corpus: Corpus,
+    *namespaces: str,
+    holds_shadow: bool = False,
+    subject: str | None = None,
+    admin: bool = False,
+) -> Iterator[None]:
+    """Run as `subject` (a reader of its own when None), a viewer of `namespaces` or with
+    `admin` their admin, whose label scope reads the shadow's label set when
     `holds_shadow`; no shadow otherwise."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -132,10 +157,10 @@ def _as(corpus: Corpus, *namespaces: str, holds_shadow: bool = False) -> Iterato
     label_scope.install(load)
     set_current_auth(
         AuthInfo(
-            subject=f"reader-{secrets.token_hex(3)}@example.com",
+            subject=subject or f"reader-{secrets.token_hex(3)}@example.com",
             org=corpus.org,
             namespaces=tuple(namespaces),
-            roles=(Role.VIEWER,),
+            roles=(Role.ADMIN if admin else Role.VIEWER,),
             is_service_account=False,
         )
     )
@@ -338,6 +363,61 @@ async def test_a_restricted_read_namespace_serves_only_its_audience(
     private = await _items(corpus.org, bound.private, [1, 2])
     assert sorted(i["number"] for i in private.items) == [1, 2]
     assert (tsc.ref(1), "fixes", tsc.ref(41), "in") in await _edges(corpus.org, bound.private, 1)
+
+
+async def test_a_reader_a_field_class_is_hidden_from_is_served_no_item(
+    bound: Bound, ch_client: Any
+) -> None:
+    """A source of `a` classes a facet field. A viewer of `a` whose grant there leaves the
+    class out is served no item of the binding, whichever read namespace holds it, and no
+    title; once a grant on `a` lists the class the same reader reads the items; a reader
+    who views `b` alone reads its items throughout.
+
+    A defect this fails on: a read that serves a row of the binding to a request the class
+    is hidden from, a refusal that reaches a reader who does not view the declaring
+    namespace, and a grant's class the read does not honour."""
+    from server.identity.api.models_grants import GrantsCreateInput
+    from server.identity.app import grants
+    from server.knowledge.app import field_masking, source_profile
+    from server.knowledge.domain.source_profile import SourceProfile
+    from server.knowledge.store import sources as sources_store
+    from tests.integration._sources import seed_source
+
+    corpus = bound.corpus
+    org, ns = corpus.org, bound.public
+    reader = f"reader-{secrets.token_hex(3)}@example.com"
+    seed_source(ch_client, org, corpus.a, "tickets")
+    src = await sources_store.get_source(org, corpus.a, "tickets")
+    assert src is not None
+    with _as(corpus, corpus.a, subject="owner@example.com", admin=True):
+        await source_profile.apply(src, SourceProfile.model_validate(CLASSED))
+    with _as(corpus, ns, corpus.a, subject=reader):
+        masking = await field_masking.masking_for(org, [corpus.a])
+        assert masking.hidden == {corpus.a: {"customer": "customer_id"}}
+        out = await _items(org, ns, [2])
+    assert out.tracker_unavailable and out.items == []
+    assert tsc.title(2) not in out.model_dump_json()
+    assert corpus.canary not in out.model_dump_json()
+    with _as(corpus, ns, corpus.b):
+        out = await _items(org, ns, [1])
+        assert [i["number"] for i in out.items] == [1] and not out.tracker_unavailable
+    with _as(corpus, corpus.a, subject="owner@example.com", admin=True):
+        await grants.handle_grants_create(
+            GrantsCreateInput(
+                org=org,
+                namespace=corpus.a,
+                subject=reader,
+                role="viewer",
+                field_classes=["customer_id"],
+            )
+        )
+    with _as(corpus, ns, corpus.a, subject=reader):
+        out = await _items(org, ns, [2])
+    assert not out.tracker_unavailable
+    assert [(i["number"], i["title"]) for i in out.items] == [(2, tsc.title(2))]
+    with _as(corpus, ns, corpus.b):
+        out = await _items(org, ns, [1])
+        assert [i["number"] for i in out.items] == [1]
 
 
 async def test_another_orgs_caller_reads_the_binding_as_one_nobody_configured(

@@ -164,6 +164,8 @@ def facet(
         "actor": f"human:{user}",
         "source_class": "derived",
         "version": version,
+        "label_set_id": 0,
+        "reach_removed": [],
     }
     assert tuple(row) == document_facets.COLUMNS
     return row

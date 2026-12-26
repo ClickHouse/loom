@@ -440,6 +440,8 @@ def _recall_map_memory_row(
         "source_resource_id": (
             f"{_RECALL_SOURCE}:{table}:{source_id if source_id not in (None, '') else '-'}"
         ),
+        # Judged against the rows imported before it as it is stored, not after its answer.
+        "wait_for_verdict": True,
     }
 
 
@@ -899,6 +901,11 @@ async def _make_writer(
     return _inproc_writer, close
 
 
+# not a setting: how long a write waits, over HTTP for its answer and in process for an
+# append's vector after it; a vector still owed after it is the repair walk's
+_WRITE_WAIT_S = 30.0
+
+
 def _recall_inproc_ops() -> _OpHandlers:
     from server.knowledge.api.models_conversations import (
         ConversationAppendInput,
@@ -909,18 +916,26 @@ def _recall_inproc_ops() -> _OpHandlers:
         handle_conversation_create,
     )
     from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
     from server.memory.app.write import handle_memory_set
+
+    async def append(p: dict[str, Any]) -> Any:
+        out = await handle_conversation_append(ConversationAppendInput(**p))
+        # The turn's vector follows the answer: wait for it before the next write, so a long
+        # transcript leaves no backlog for the command's exit to cut off.
+        await after_write.drain(timeout_s=_WRITE_WAIT_S)
+        return out
 
     return {
         "memory.set": lambda p: handle_memory_set(MemorySetInput(**p)),
         "conversation.create": lambda p: handle_conversation_create(ConversationCreateInput(**p)),
-        "conversation.append": lambda p: handle_conversation_append(ConversationAppendInput(**p)),
+        "conversation.append": append,
     }
 
 
 async def _recall_make_writer(args: argparse.Namespace) -> tuple[Any, Any]:
     """import-recall's writer: memory.set + conversation.create/append."""
-    return await _make_writer(args, _recall_inproc_ops, timeout_s=30.0)
+    return await _make_writer(args, _recall_inproc_ops, timeout_s=_WRITE_WAIT_S)
 
 
 def _add_recall_import_parser(sub: Any) -> None:

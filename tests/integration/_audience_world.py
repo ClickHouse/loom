@@ -1,14 +1,18 @@
-"""One org whose collections an audience reads apart, for the audience read and leakage
-cases (`test_audience_reads.py`, `test_audience_leakage.py`), against a live server
-that requires a bearer.
+"""One org whose collections an audience reads apart, for the audience cases, against a
+live server that requires a bearer.
 
 The person `ana` (a session, pinned to no user) made the collections K, S, P and J. She
-granted K to the group `g`, P to everyone and J to the group `h`, whose one member, the
-person `bob`, is `g`'s too, and S to no one. Each holds a document and a shared memory
-with a word of its own, and K holds a memory of one user too. Beside them ana writes to
-the memory namespaces M and N by grant: bob reads M by a grant of his own, and N no one
-but ana. M holds three memories and N one, written last. The same org without S is made
-apart (`with_s`).
+granted K to the group `g`, P to everyone and J to the group `h`, and S to no one. The
+one member of both groups is `user:bob`, so each is a group with a member, which an
+audience can name (`sharing.groups_with_members`). A group member is `user:` and an id,
+the subject an end user's token carries. The gate matches a member against the exact
+token subject (`sharing._held_by`), and a person's own token never carries a `user:`
+subject, so the person `bob` reads K and J by grants of his own. As an audience,
+`user:bob` names that person instead. Each collection holds a document and a shared
+memory with a word of its own, and K holds a memory of one user too. Beside them ana
+writes to the memory namespaces M and N by grant: bob reads M by a grant of his own, and
+N no one but ana. M holds three memories and N one, written last. The same org without S
+is made apart (`with_s`).
 """
 
 from __future__ import annotations
@@ -26,7 +30,8 @@ from tests.integration._resources import past_rate_limit_sync, seed_namespaces, 
 READER = "ana"
 # The user of K's memory of one user.
 USER_ID = f"{READER}-user"
-# A member of both groups, who reads M by a grant and S and N not at all.
+# The person who reads K, J and M by grants of his own, and S and N not at all.
+# `user:bob`, an end user with the same id, is the one member of both groups.
 OTHER = "bob"
 # The words every document and memory holds beside its own.
 PHRASE = "quarterly renewal plan"
@@ -130,7 +135,8 @@ def audience_world(
     if (base, with_s) in _WORLDS:
         return _WORLDS[base, with_s]
     org, tag = unique_org("audience"), uuid.uuid4().hex[:6]
-    # The accounts of ana and bob, so `user:ana` and `user:bob` name persons of the org.
+    # The accounts of ana and bob, so the audiences `user:ana` and `user:bob` name persons
+    # of the org.
     seed_namespaces(
         ch_client,
         [
@@ -167,6 +173,8 @@ def audience_world(
         (world.k, f"group:{world.group}"),
         (world.p, "everyone"),
         (world.j, f"group:{world.other_group}"),
+        (world.k, OTHER),
+        (world.j, OTHER),
     ):
         world.ok("grants.create", {"namespace": namespace, "subject": subject, "role": "viewer"})
     for namespace in world.collections():
@@ -217,7 +225,7 @@ def _memory_namespaces(world: World) -> None:
         (world.n, (world.n_key, PHRASE)),
     ]:
         body = {"namespace": namespace, "agent": "a", "memory_key": key, "value": value}
-        world.ok("memory.set", body)
+        world.ok("memory.set", body | {"wait_for_verdict": True})
 
 
 def without_request_id(answer: httpx.Response) -> Any:

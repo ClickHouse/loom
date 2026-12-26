@@ -95,14 +95,23 @@ class _CH:
         self.rows.setdefault(table, []).extend(dict(r) for r in rows)
 
     def writes(self) -> list[str]:
-        """The table each write statement targets, in order."""
+        """The table each write statement targets, in order, but the copy rows each chunk
+        write inserts first (`test_chunk_copy_writes`)."""
         out = []
         for kind, text, _, _ in self.calls:
-            if kind == "insert":
+            if kind == "insert" and text != "loom.chunk_ivf":
                 out.append(text)
-            elif kind == "execute":
+            elif kind == "execute" and not text.startswith("INSERT INTO loom.chunk_ivf "):
                 out.append(text.split()[2] if text.startswith("INSERT INTO") else text.split()[0])
         return out
+
+    def executed(self) -> list[tuple[str, str, Any, Any]]:
+        """The statements sent by `execute`, but the copy rows' (`writes`)."""
+        return [
+            c
+            for c in self.calls
+            if c[0] == "execute" and not c[1].startswith("INSERT INTO loom.chunk_ivf ")
+        ]
 
 
 def _method(namespace: str, value: str = vi.HNSW) -> dict[str, Any]:
@@ -125,6 +134,7 @@ def _chunk(namespace: str = "docs", idx: int = 0, **over: Any) -> dict[str, Any]
         "session_id": "s1",
         "actor": "user:alice",
         "source_class": "user",
+        "created_at": datetime(2026, 1, 2, 3, 4, 5),
     }
     return {**row, **over}
 
@@ -141,6 +151,7 @@ def install(monkeypatch: pytest.MonkeyPatch):
     index_state.reset_cache()
 
 
+@pytest.mark.copy_rows
 async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
     """A namespace whose method is `hnsw` gets the index row first, in an insert that
     leaves the graph to a merge; the row is the chunk's key, identity and vector."""
@@ -150,6 +161,8 @@ async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
     assert await chunk_writes.insert_chunks(rows) == 2  # type: ignore[arg-type]
 
     assert ch.writes() == ["loom.chunk_vectors", "loom.chunks"]
+    inserted = [table for kind, table, _, _ in ch.calls if kind == "insert"]
+    assert inserted == ["loom.chunk_ivf", "loom.chunk_vectors", "loom.chunks"]
     index_insert = next(c for c in ch.calls if c[1] == "loom.chunk_vectors")
     assert index_insert[3]["materialize_skip_indexes_on_insert"] == 0
     assert index_insert[3]["async_insert"] == 0
@@ -242,7 +255,9 @@ async def test_an_index_declared_for_another_width_gets_no_row(install: Any) -> 
     dims = [c[2]["dim"] for c in ch.calls if "INSERT INTO loom.chunk_vectors" in c[1]]
     assert dims == [WIDTH * 2, WIDTH * 2]
     for statement in (vector_index_repo.COPY_REVISION, vector_index_repo.FILL_VERSIONS):
-        assert "embedding_dim = {dim:UInt16} AND length(embedding) = {dim:UInt16}" in statement
+        # the vector is the copy row's, of the declared width
+        assert "embedding_dim = {dim:UInt16}" in statement
+        assert "length(c.embedding) = k.embedding_dim" in statement
 
     ch = install(_CH([_method("docs")], width=0))
     await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
@@ -273,11 +288,11 @@ async def test_a_move_copies_the_index_rows_first(install: Any) -> None:
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **move)
 
     assert ch.writes() == ["loom.chunk_vectors", "loom.chunks"]
-    kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
+    kind, sql, params, settings = ch.executed()[0]
     assert sql == vector_index_repo.COPY_REVISION
-    assert sql.startswith("INSERT INTO loom.chunk_vectors ") and " FROM loom.chunks " in sql
+    assert sql.startswith("INSERT INTO loom.chunk_vectors ") and " FROM loom.chunk_ivf " in sql
     # one row a chunk, the newest ingestion's: the choice is the statement's
-    assert sql.endswith(" ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx")
+    assert " ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx) AS k " in sql
     assert settings["materialize_skip_indexes_on_insert"] == 0
     assert params == {
         "org": "o",
@@ -317,7 +332,7 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
     assert await chunk_writes.copy_revision("o", "docs", "doc://a", **copy, flags=flags)
 
     assert ch.writes() == ["loom.chunk_vectors", "loom.chunks"]
-    index, chunks = (c for c in ch.calls if c[0] == "execute")
+    index, chunks = ch.executed()
     assert index[1] == vector_index_repo.COPY_REVISION_SHOWN
     assert "has({shown:Array(UInt32)}, chunk_idx)" in index[1] and "hidden = 0" not in index[1]
     assert index[2]["shown"] == [0, 2]
@@ -338,7 +353,7 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
     # a move carries no flags: the copied rows' own flag decides the index rows
     ch = install(_CH([_method("docs")]))
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **copy)
-    index, chunks = (c for c in ch.calls if c[0] == "execute")
+    index, chunks = ch.executed()
     assert index[1] == vector_index_repo.COPY_REVISION and "shown" not in index[2]
     assert "f_idx" not in chunks[2] and "indexOf" not in chunks[1]
 

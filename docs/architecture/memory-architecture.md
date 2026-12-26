@@ -143,8 +143,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
-   permit, then the namespace's review rule
-   ([the review rule](security.md#the-review-rule)), then the
+   permit, then the namespace's [memory protection](security.md#memory-protection), then
+   its review rule ([the review rule](security.md#the-review-rule)), then the
    [required regression suite](regression-suites.md#every-write-of-a-memory-row). A row
    that two of them refuse answers the earlier one's refusal.
 7. **Build the version row** (`_set_build_memory_row`). Over a live row,
@@ -249,6 +249,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     fact from every writer, and a proposal must not retire anyone's fact. The refusal
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
+
+    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
+    does) runs this phase after its answer, once its search document is stored, against the
+    rows stored before it and pinned rows, and lands the verdict on its stored row
+    (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
+    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
@@ -358,15 +364,18 @@ helper checks batch cardinality, width and finite values before a write consumes
 An embedding provider implements both methods in the `Embedder` protocol; writes never
 substitute a query vector when a document batch is malformed or unavailable.
 
-**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
-call and writes nothing; `memory.copy_to` and `memory.cross_promote` embed the copy the same
-way, from the texts `memory.set` embeds, and store it with its search document, so a search
-finds a copy once the call answers. A `high` copy and an `episodic` or `profile` one get no
-search document, as from `memory.set`. Writers that store a memory without its vector
-(`memory.promote` on an embed failure, `namespace.rollback`, a copy rule's run,
-`namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore batch its request did not publish is
-queued by the delivery worker when it publishes the batch. The orphan scan of
-`embedding_worker` queues a memory whose key holds no live embedding row, such as a write
+**Embedding stubs.** A `memory.set` that waits for its verdict embeds before it inserts, so
+an embed failure fails the call and writes nothing; `memory.copy_to` and
+`memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
+store it with its search document, so a search finds a copy once the call answers. A `high`
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
+that store a memory without its vector (`memory.promote` on an embed failure,
+`namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
+`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
+answer fails or is cancelled before its search document is stored queues the row the same way
+(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
+did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
+of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
 that stopped before its stub, once the memory is older than
 `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
 insert and its embedding insert, and a stub over that writer's vector would be filled
@@ -1721,6 +1730,14 @@ id, so the worker and the op never replay one failure at once.
 | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `set_from_messages(defer=true)`, or an agent in `LOOM_EXTRACTION_DEFER_AGENTS` | A `loom.memory_extraction_queue` row; returns `queue_id`                | `extraction_queue` claims the oldest `pending` rows and runs the inline handler: `pending → running → done`, or back to `pending` with `attempts + 1` and a backoff until `failed`; an unreachable provider spends no attempt (on a `local` provider a read timeout and a replay cut short by the pass deadline or a shutdown spend one), and a held model call makes the row `held` until the hold ends. A `running` row past `lease_until` is reclaimable. |
 | `observe.record` / `observe.crystallize`                                       | Tool-trace observations as episodic rows, marked ready by `crystallize` | `observe_extract` (off by default, needs an LLM) replays each ready session through `set_from_messages`.                                                                                                                                                                                                                                                                                                                                                     |
+
+An `observe.record` that requests `demote_after_capture` schedules one confidence
+change after `capture_demote_days` from receipt. The observation can arrive after
+`run.complete`. The [expiry sweep](../features/memory/retention-and-erasure.md#writer-set-expiry)
+uses this separate interval because a table retention rule would treat `expires_at`
+as a deletion deadline. The rule can change after the observation arrives. An edit
+of the text, a pin, verification or a change to expiry clears the interval. Marking
+an observation ready for extraction keeps it.
 
 Until a queued request is done, `memory.search` and `memory.ask` report
 `pending_extraction` for the scope. `memory.extraction_status` reads the namespace's
@@ -3107,27 +3124,26 @@ The step also resets the index it empties
 user it first waits out every fill statement of the org's index builds, so a namespace
 whose build was copying the user's chunks holds their rows when the step reads which
 namespaces to drop. It then writes a `reset` row to the index's state for each namespace
-before the drop, waits 31 s, drops the partitions and writes a second `reset`. The 31 s
-are for the searches: one that read the state before the first `reset` may still read
-the index, and none returns a chunk of the user, which `chunks.supersede` retired. The step
-does not wait for a fill again: a fill
-statement that is still running began after the erasure reached the user's chunks and
-copies none of them. The first row says the drop is
-pending, so a saga that stopped between the two finds the namespace again on its resume,
-when no row of the user is left in the table to name it; no other writer's `reset`
-replaces a pending one. For a namespace it waits what is left of 120 s since the
+before the drop, waits 35.25 s, drops the partitions and writes a second `reset`. The
+35.25 s are for the searches: one that read the state before the first `reset` may still
+read the index, and none returns a chunk of the user, which `chunks.supersede` retired.
+The step does not wait for a fill again: a fill statement that is still running began
+after the erasure reached the user's chunks and copies none of them. The first row says
+the drop is pending, so a saga that stopped between the two finds the namespace again on
+its resume, when no row of the user is left in the table to name it; no other writer's
+`reset` replaces a pending one. For a namespace it waits what is left of 120 s since the
 namespace's last fill statement started, drops the partitions, then deletes the
-namespace's state rows, which the census lists
-under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
-move or a restore, withdraws its chunks and reads the state again, since index rows the
-write inserted first may remain: it writes a `reset` for the namespace when the
-namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
-when it has none, as after the erasure of the namespace itself. After such a drop it
-reads the state once more, and writes the `reset` when the namespace has an index by
-then. A namespace whose method was turned off and whose index the build has still to
-drop keeps its partitions for that drop, which waits until no search reads the index.
-The write drops nothing there and writes a `reset`, so an index whose method is turned
-on again before that drop is built again from an empty partition.
+namespace's state rows, which the census lists under `STEP_ONLY_TABLES`. A write that
+finds its document erased, whether an add, a move or a restore, withdraws its chunks and
+reads the state again, since index rows the write inserted first may remain: it writes a
+`reset` for the namespace when the namespace has an index, and drops the namespace's
+partitions of `loom.chunk_vectors` when it has none, as after the erasure of the
+namespace itself. After such a drop it reads the state once more, and writes the `reset`
+when the namespace has an index by then. A namespace whose method was turned off and
+whose index the build has still to drop keeps its partitions for that drop, which waits
+until no search reads the index. The write drops nothing there and writes a `reset`, so
+an index whose method is turned on again before that drop is built again from an empty
+partition.
 
 The user saga's `documents.tombstone` step also writes before it deletes: before the
 user's rows of `loom.knowledge_ingest_cancels` go, a cancel the user asked for on another
@@ -3504,14 +3520,16 @@ through `guidance_heads`, which reads Postgres heads there.
   the file's markers name, in one read by identity key (Postgres heads under that
   authority). Removals and rewrites rest only on facts about the memory, never on who asks;
   a memory filed under another user, or outside the read scope, is never located and its
-  line is left alone. The text match that marks a stated rule is one way and admits only a
-  few filler words around the rule's words; an embedding match lists the pair as close and
-  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A
-  block `loom instructions sync` generated is read and never edited: its lines state rules
-  and its markers count, and the learned section ends at its header or is added above it,
-  so a plan leaves the copy current and below the lesson lines. The pure line logic
-  (parse, restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file
-  text is never logged or stored.
+  line is left alone. The read by key holds no label condition, so the plan judges each head
+  by the request's label scope (`label_scope.admits`): a memory whose head the scope leaves
+  out is not found by name, becomes no rule, and its line is left alone too. The text match
+  that marks a stated rule is one way and admits only a few filler words around the rule's
+  words; an embedding match lists the pair as close and never adds or marks, since a cosine
+  cannot tell a paraphrase from a contradiction. A block `loom instructions sync` generated
+  is read and never edited: its lines state rules and its markers count, and the learned
+  section ends at its header or is added above it, so a plan leaves the copy current and
+  below the lesson lines. The pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
@@ -3968,9 +3986,12 @@ pass's own share.
 ## Audit rows
 
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
-(`server/observability/audit.py`): no value, only identity, actor, key, id, content
-hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict. The
-row hash and the checkpoint chain are described in
+(`server/observability/audit.py`): no value, only identity, actor, key, id, content hash
+(none for a `high` row, `sensitivity.receipt_hash`), source class and verdict (`pending` for
+a write judged after its answer; a later verdict that marks a row leaves a row of its own,
+listed in [a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+The row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete

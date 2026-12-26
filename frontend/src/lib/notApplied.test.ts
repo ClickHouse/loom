@@ -8,6 +8,7 @@ import {
   notSupportedLine,
   refusedField,
   requireApplied,
+  unknownToServer,
 } from "./notApplied";
 
 // FR-81: a field a server a release behind ignored or refused is reported, never served.
@@ -33,6 +34,20 @@ describe("refusedField", () => {
     expect(refusedField(e, ["stale"])).toBeNull();
     expect(refusedField(new ApiError({ status: 403 }), ["order"])).toBeNull();
     expect(refusedField(new Error("x"), ["order"])).toBeNull();
+  });
+});
+
+describe("unknownToServer", () => {
+  it("reads a 422 UNKNOWN_ARGUMENT naming any of the keys as a server a release behind", () => {
+    const e = new ApiError({
+      status: 422,
+      code: "UNKNOWN_ARGUMENT",
+      detail: { code: "UNKNOWN_ARGUMENT", ignored_args: ["preview_sha256"] },
+    });
+    expect(unknownToServer(e, "dry_run", "preview_sha256")).toBe(true);
+    expect(unknownToServer(e, "dry_run")).toBe(false);
+    expect(unknownToServer(new ApiError({ status: 422, code: "VALIDATION_FAILED" }), "dry_run")).toBe(false);
+    expect(unknownToServer(new Error("x"), "dry_run")).toBe(false);
   });
 });
 

@@ -1,10 +1,11 @@
 # Source read mapping
 
 A read mapping is a JSON document that tells the source worker's mapped reader which
-tools of a protocol server list a source's documents, fetch one and show that one was
-removed. This page states the format, the three rules that set it apart from the live
-read's tool mapping, what the reader answers in each case, the turn in which the sync
-engine runs a reader, and how a server's results are recorded as test fixtures.
+tools of a protocol server, or which HTTP requests to an upstream's API, list a source's
+documents, fetch one and show that one was removed. This page states the format, the
+three rules that set it apart from the live read's tool mapping, what the reader answers
+in each case, the turn in which the sync engine runs a reader, and how a server's results
+are recorded as test fixtures.
 
 The reader and the engine are libraries of the worker package. No route of the
 [source worker](mcp-source-worker.md) calls them: a live read uses the tool mapping of
@@ -30,14 +31,27 @@ mapping and no tool channel.
   [version 2](#version-2).
 - `source_worker/loom_source_worker/mapping_read.py`: how the reader reads a result
   through a mapping: its paths, its dates (`date_of`), the revision that carries a link
-  (`effective_revision`) and what of a mapping this build runs (`unsupported`).
+  (`effective_revision`), the one transport of a mapping's calls (`transport`) and the
+  error state an answer matches (`error_state`). The request an HTTP call sends
+  (`request_target`, `request_headers`), a tool result's bound (`sized`) and an answer's
+  value (`result_value`) are shared with the live operations of the source worker.
 - `source_worker/loom_source_worker/link_pattern.py` (`check`, `link_id`): the
   `link_pattern` template ([ids, links and moves](#ids-links-and-moves)).
-- `source_worker/loom_source_worker/readers/mcp_mapped.py` (`MappedReader`): lists,
-  fetches and checks removals through a `ToolCaller`.
+- `source_worker/loom_source_worker/readers/mapped.py` (`MappedReader`, `Binder`):
+  lists, fetches and checks removals through a mapping, over the binder that sends each
+  call ([transports and deadlines](#transports-and-deadlines)).
+- `source_worker/loom_source_worker/readers/mcp_mapped.py` (`McpBinder`, `McpSite`):
+  each call a tool call, through a `ToolCaller`; and
+  `source_worker/loom_source_worker/readers/http_mapped.py` (`HttpBinder`, `HttpSite`):
+  each call an HTTP request to the profile's origin.
+- `source_worker/loom_source_worker/upstream_http.py` (`PinnedOrigin`, `classify`,
+  `Spacing`): the one HTTP call to an upstream origin and when each request starts and
+  ends, and `upstream_mcp.py` (`McpSession`): the minimal protocol session a service
+  opens over it.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
   `SitemapReader`): lists a site's sitemap and fetches its pages, and
-  `readers/html_text.py` (`to_markdown`): a page's title and text.
+  `readers/html_text.py` (`to_markdown`, `DROPPED_KINDS`): a page's title, its text
+  and the elements the text left out ([HTML conversion](#html-conversion)).
 - `source_worker/loom_source_worker/readers/table.py` (`TableSource`, `TableReader`):
   lists and fetches the rows of a table over ClickHouse's HTTP interface.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
@@ -49,8 +63,8 @@ mapping and no tool channel.
 - `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the six turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
 - `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
-  (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
-  an account host
+  (`run_once`, `HostLimits`, `HostState`, `RunSummary`): the backend and the run of a
+  worker beside an account host
   ([the host backend](mcp-source-worker-boundary.md#the-host-backend)).
 - `source_worker/qualification/record_mapped.py`: the recorder, and `Replay`, which
   answers a reader from a recording.
@@ -71,11 +85,15 @@ mapping and no tool channel.
 - A result the mapping cannot read refuses with `protocol`. No value is guessed.
 - Only values the mapping names reach a call: the document id, the cursor, the time and
   the scope, each at its placeholder.
-- The reader reports no absence. A page's `gone` list is empty, and `complete` is true
-  only on the last page of an unfiltered listing that the mapping declares complete and
-  that one call read from its start.
-- `removed` answers `gone` only for the mapped not-found answer, and only when the scope
-  answered the same reader before that answer and answers it again after.
+- The reader reports no absence. A page's `gone` list names only items its listing's
+  `tombstone` marks removed, and `complete` is true only on the last page of an
+  unfiltered listing that the mapping declares complete and that one call read from its
+  start.
+- `removed` answers `gone` only for a `tombstone` the mapping declares, or for the
+  mapped not-found answer when the scope answered the same reader before that answer
+  and answers it again after.
+- The engine retires nothing on a version 2 mapping's removals until the claim names
+  the word that proves them.
 - The engine is the only caller of a reader and of the Loom client, and a reader imports
   neither. The engine acts only on the source its claim answered.
 - The engine sends one op at a time, holds one document in memory and at most one batch
@@ -162,9 +180,11 @@ The description is left out: it changes without changing the call.
 `{"$value": "document_id"}`, `"cursor"`, `"since"` or `"scope"` is replaced by that
 value, at any depth. A placeholder with no value drops its key. A fetch names
 `document_id` and may name `scope`; a listing may name `cursor`, `since` and `scope`.
-Version 2 adds `parent`, the item a listing level lists the items of, and `offset`,
-`page` and `page_size` for its pagination styles; a live operation names its parameters
-as `{"$param": name}`, and a follow-up may name a value of the fetch or the listing as
+Version 2 adds `parent`, the item a listing level lists the items of, `offset`, `page`
+and `page_size` for its pagination styles, and `mailbox`, the address the `mailboxes`
+call reads the evidence of: that call names `mailbox` and may name `scope`, and no other
+call names `mailbox`. A live operation names its parameters as `{"$param": name}`, and a
+follow-up may name a value of the fetch or the listing as
 `{"$from": {"call": "fetch", "path": "$.id"}}`. Nothing else in a call comes from the
 upstream or from the registration.
 
@@ -179,24 +199,51 @@ earlier worker refuses the file, and a host that holds it stops its run. Every v
 mapping keeps its digest, and loads unless it is over 65,536 bytes or writes a key
 twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these keys:
 
-| Key                                                                                                       | Value                                                                                                                                                                                                        |
-| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fetch.http`, `list.http`                                                                                 | An HTTP request to the upstream's origin in place of a tool: `method` (`GET`, `HEAD` or `POST`), `path` parts, `query`, `headers`, `body`, `read_post`, `graphql` and `result`. No header names a credential |
-| `fetch.modified_path`, `fetch.created_path`, `fetch.author_path`, `list.created_path`, `list.author_path` | The document's dates and author ([dates and authors](#dates-and-authors))                                                                                                                                    |
-| `fetch.date_format`, `list.date_format`                                                                   | `iso8601` (the default), `epoch_s` or `epoch_ms`                                                                                                                                                             |
-| `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                   |
-| `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                    |
-| `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                           |
-| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                                                      |
-| `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                |
-| `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                        |
-| `list.lag_s`                                                                                              | How many seconds before the newest time the next listing by time starts: 0 to 3,600, 60 by default ([listing](#listing))                                                                                     |
-| `error_states`                                                                                            | Up to 16 answers that end a turn as `needs_reconnect`, `rate_limited` or `upstream_disabled`; only `upstream_disabled` names an `action`, of at most 200 characters                                          |
-| `link_pattern`                                                                                            | A link with one `{id}` that names the document a link points at ([ids, links and moves](#ids-links-and-moves))                                                                                               |
-| `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                               |
-| `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
-| `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
-| `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                               |
+| Key                                                                                                       | Value                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fetch.http`, `list.http`                                                                                 | An HTTP request to the upstream's origin in place of a tool: `method` (`GET`, `HEAD` or `POST`), `path` parts, `query`, `headers`, `body`, `read_post`, `graphql` and `result`. No header names a credential                                                                                                                                                                                                                  |
+| `fetch.modified_path`, `fetch.created_path`, `fetch.author_path`, `list.created_path`, `list.author_path` | The document's dates and author ([dates and authors](#dates-and-authors))                                                                                                                                                                                                                                                                                                                                                     |
+| `fetch.date_format`, `list.date_format`                                                                   | `iso8601` (the default), `epoch_s` or `epoch_ms`                                                                                                                                                                                                                                                                                                                                                                              |
+| `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                                                                                                                                                                                                                                    |
+| `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                                                                                                                                                                                                                                     |
+| `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                                                                                                                                                                                                                                            |
+| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, and for an HTTP listing `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                                                                                                                                                                                                                                               |
+| `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                                                                                                                                                                                                                                 |
+| `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                                                                                                                                                                                                                                         |
+| `list.lag_s`                                                                                              | How many seconds before the newest time the next listing by time starts: 0 to 3,600, 60 by default ([listing](#listing))                                                                                                                                                                                                                                                                                                      |
+| `error_states`                                                                                            | Up to 16 answers that end a turn as `needs_reconnect`, `rate_limited` or `upstream_disabled`; only `upstream_disabled` names an `action`, of at most 200 characters                                                                                                                                                                                                                                                           |
+| `link_pattern`                                                                                            | A link with one `{id}` that names the document a link points at ([ids, links and moves](#ids-links-and-moves))                                                                                                                                                                                                                                                                                                                |
+| `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                                                                                                                                                                                                                                                |
+| `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                                                                                                                                                                                                                                              |
+| `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                                                                                                                                                                                                                                              |
+| `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                                                                                                                                                                                                                                                |
+| `api_version`                                                                                             | The upstream API version the mapping was reviewed against (`value`) and where the upstream reports the one it serves ([the API version](#the-api-version))                                                                                                                                                                                                                                                                    |
+| `mailboxes`                                                                                               | A mail source's mailboxes, 1 to 500 lower-cased addresses, and the one tool call a mailbox (its `mailbox` placeholder the address) whose result names its type, whether it was converted from a user mailbox and what the credential reaches, through `type_path` and `types`, `converted_path` and `converted_from_user`, and `scope_path` and `scopes` ([mail sources](../guides/mail-sources.md#evidence-from-the-worker)) |
+
+### The API version
+
+`api_version` names the upstream API version the mapping was reviewed against, in the
+mapping and so in the profile's digest, and where the upstream reports the version it
+serves. `value` is letters, digits and `.`, `_`, `:`, `-`, at most 64, the alphabet a
+qualification report writes a version in, so the report names the mapping's own. One
+place reports it:
+
+- `header`: an answer header, read on every HTTP answer that carries it;
+- `path` with `binding` (`list` or `fetch`): a JSON path, read in the first successful
+  answer of that call in a turn whose body is JSON, where a missing value reads as none;
+  a mapping with no listing reads it in the fetch, and a call whose `result` is `text`
+  reports none, so its mapping is refused;
+- `server_info`: the version a protocol server names in `serverInfo` when its session
+  opens, checked before its tools are listed. A host's channel and a recording report
+  none, so a mapping read through them is held to its tool pins alone.
+
+`request_header`, of an HTTP mapping only, sends `value` in that header with every
+request; it names no credential header. A binder that reads any other version raises
+`api_version_changed`, whose detail is the reported version cut to 64 visible ASCII
+characters, `unprintable` for one with any other character, or empty for none: never
+more of the upstream's text. The turn ends there, and the engine sends the error with
+`observed_api_version` only to a server that lists `api_version_hold`; any other server
+is sent `mapping_changed` ([the upstream's API version](../guides/document-worker-as-a-service.md#the-upstreams-api-version)).
 
 A path is a list of object keys, as in version 1, or a JSON path: `$` followed by at
 most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (`..`),
@@ -208,16 +255,12 @@ the paths that read a list of strings, `tags_path`, `access_emails_path`,
 `access_groups_path` and `access_domains_path`, may hold it; the budget refuses `[*]` in
 every other path, since each reads one value.
 
-The mapped reader of this release runs the dates and authors, `date_format`, `lag_s`,
-the `text/plain` and `text/markdown` media types, JSON paths, the revision a moved link
-makes and live operations that call a tool. `mapping_read.unsupported` names each other
-feature a mapping uses: `http` (an HTTP call of the fetch, the listing or a live
-operation), `follow_ups`, `levels`, `pagination`, `tombstone`, `error_states`,
-`expired_cursor`, `pacing` and `text/html`. A host leaves such a mapping out with a
-warning that names its file and those features, so no claim names its digest and its
-source waits as one with no worker does; the mapped reader refuses it as well, so no
-document is read in part. A file the budget or the format refuses stops the host's
-run, and the error names the file.
+The mapped reader runs every key of the format. A host's channel calls tools only, so a
+host leaves out a mapping with an HTTP request, with the warning
+`mapping <file> is left out: this worker calls tools only`: no claim names its digest,
+and its source waits for a service worker that holds it in an `http_mapped` profile, as
+one with no worker does. A file the budget or the format refuses stops the host's run,
+and the error names the file.
 
 A mapping with `fields` reads each fetched record through its field profile before any
 path of the fetch reads it, and a record the profile cannot be applied to refuses with
@@ -262,7 +305,8 @@ qualify it exits 2 and prints why:
   the format (a key written twice is `$.<key path>: a key written twice (invalid)`),
   and a host's run stops on each of these; `credential_inline` for a credential written
   in the file;
-- `this worker does not run <features>`: a host leaves the file out.
+- `a mapping with an HTTP request is qualified through its profile`: a host leaves the
+  file out, and `--profile` qualifies the `http_mapped` profile that holds it.
 
 `--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden
 run of a live operation fills its parameters into the call's `{"$param": name}`
@@ -271,7 +315,10 @@ the definition the operation pins: otherwise the `live_ops` word fails
 `reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
 operation names one (a `text` result names none), under the mapping's `limits` and
 `denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
-the turn's share, as each call of a live reader is.
+the turn's share, as each call of a live reader is. A service runs a mapped profile's
+live operations through the profile's own reader class, over its HTTP requests or its
+server's tools: on a recorded epoch with no wait, and against the upstream at the pace
+of the profile's readers.
 
 ## The complexity budget
 
@@ -419,6 +466,32 @@ or milliseconds as a JSON number. The checkpoint keeps it in ISO 8601. A listing
 filtered by time is never `complete`. A call with `full` true lists without the filter
 and restarts a filtered listing that was pending.
 
+### Page size
+
+A listing or a level whose call names `page_size` asks a failing page again smaller, as
+the claim's `page_size_floor` and `page_retries` say (the `knowledge_page_size_floor`
+and `knowledge_page_retries` settings). A page that answers `timeout`,
+`upstream_unavailable` or `too_large` is asked again after a pause of 1 second, doubling
+up to 16, at half the size before and never below the floor, and the level's later pages
+of the turn are asked at the size that answered. A page still failing after the retries,
+or whose next try would start at or past the step's deadline, ends the listing with its
+last error. Any other code ends it at once, a refusal of the turn's share
+(`rate_limited`) included, and so does a retry the pace would start only past the step's
+deadline: it is not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call
+after a page's first waits for the turn's share, and the page counts once against
+`max_pages_per_turn`. A claim without the two fields asks no failing page again.
+
+A position holds at any size: an offset or a cursor is sent as it was, with the smaller
+size. A page number names a page of the size asked, so a page number listing reads a
+page asked smaller whole, in parts: each part is the page at the smaller size that holds
+the next item, less the items before it and past the page's end. The parts count as the
+one page and share its retries and pauses, and the checkpoint after it names the next
+page at the declared size, so each page read moves the listing on. A `Link` header or a
+`next_url` names its own size: the first page is asked again smaller, and a later one
+again at its link. The step is the worker's copy of the server's own
+(`server/clients/page_step.py`), and `tests/unit/test_page_step_copies.py` holds the two
+to the same sizes and pauses.
+
 ## Fetch
 
 In a JSON result the id is read at `id_path` and must equal the requested id. In a
@@ -471,12 +544,74 @@ past the server's bound. A `text` result names no access path.
 
 What the engine does with the list is in [access lists](#access-lists).
 
+With `fetch.media_type: text/html` the fetched text is HTML: the document's text is its
+[conversion](#html-conversion) and its media type `text/markdown`, and a title the fetch
+did not give is the page's `<title>`.
+
+## HTML conversion
+
+`to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages, a
+mapping's `text/html` fetch and a table's `html` rows. It reads the page in one pass with
+the standard library's parser, and the bounds below keep the text within a small
+multiple of the page's size.
+
+- **Region.** The text is that of the page's `<main>` elements, of its `<article>`
+  elements when it has no `<main>`, and of its body otherwise. A region may open inside
+  a table, as on a page laid out in table cells (see the layout tables below). As in a
+  browser, the end tag of a region that opened outside a table closes nothing inside
+  that table, a layout table included, and the end of the layout table cell a region
+  opened in closes the region: its `</td>` or `</th>`, the next cell or row of that
+  table, or the table's end.
+- **Left out.** Scripts, styles, navigation, page headers and footers, asides, forms,
+  images, `<svg>` and `<canvas>` drawings, and `<iframe>`, `<video>`, `<audio>`,
+  `<object>` and `<embed>` elements leave no text, nor does an address a link points to.
+- **Headings and lists.** A heading keeps its level. A list inside a list is indented
+  two spaces a level, eight levels at most, and an ordered list's items keep their
+  numbers.
+- **Code blocks.** A `<pre>` is a fenced block as written, inside a fence longer than any
+  run of backticks in it. A `language-<name>` class of the `<pre>` or of its `<code>`,
+  whose name matches `[A-Za-z0-9_+-]{1,32}`, is the fence's info string.
+- **Tables.** A table is a GFM table: its first row is the header, then a `| --- |`
+  row. The header is as wide as the widest row; a shorter row is not filled, as GFM
+  reads its missing cells as empty. A row whose cells are all empty is left out, and a
+  `|` in a cell is written `\|`. A GFM cell is one line, so inside it a paragraph, a
+  line break, a list and a heading read as a space, and a table inside a cell reads as
+  its text. What a table holds in no row, as after a table the page never closes, is
+  read as outside a table and comes before the table's rows, where a browser shows it.
+- **Layout tables.** A `<pre>` inside a table row, and a `<main>` or `<article>`
+  anywhere inside a table, make the table the page's layout rather than its data: a
+  highlighter's line-numbered code and a page laid out in table cells are such tables.
+  Each row read before that element is a line of its cells' texts, and from there on
+  the table is read as outside a table: each `<pre>` is a fenced block with its
+  language, and each cell's text is apart from the one before it. A `<pre>` that opens
+  in a row and holds two or more lines of one number each, each one more than the line
+  before, is the line numbers a highlighter writes beside its code when the next `<pre>`
+  follows it in that row with nothing read between: it then leaves no text and is not
+  counted. One number alone, or such a column with no code block after it in its row,
+  stays a code block.
+
+`Converted.dropped` counts what the text left out, by kind: each element the second item
+above names, by its tag (`img`, `script`, `svg` and the rest), and each table inside a
+table cell that reads as the cell's text as `table_in_cell`. An element inside one
+already left out is not counted, nor is one in the page's head or outside the region the
+text is taken from, so a site's navigation around a page's `<main>` counts nothing. The reader gives the counts to the
+engine as `SyncDocument.dropped`, and each commit carries the turn's total
+([the engine's turn](#the-engines-turn)).
+
+The kinds are `DROPPED_KINDS`, a set the commit op holds too, and the server refuses a
+commit that names a kind outside its set. A new kind therefore joins the server's set a
+release before the converter counts it, and leaves it a release after the converter
+stops counting it, so no server of a rolling upgrade refuses a worker's commits.
+
 ## Removal
 
-`removed` answers `gone`, `present` or `unknown` and raises nothing. With
-`fetch_not_found` it fetches the id: the `not_found` answer is `gone`, a readable
-document is `present`. A denial, a timeout, any other error and an unreadable result are
-`unknown`, and so is every id under the modes `listing` and `none`, which make no call.
+`removed` answers `gone`, `present` or `unknown`, and raises `rate_limited` and nothing
+else: the upstream's rate limit ends the turn as at any call. It fetches the id under
+`fetch_not_found`, and under any mode once the fetch declares a `tombstone`: the
+`not_found` answer is `gone`, a readable document is `present`, and a denial, a timeout,
+any other error and an unreadable result are `unknown`. Under the modes `listing` and
+`none` with no fetch `tombstone` it makes no call and answers `unknown`. An id this
+reader already read with a tombstone is `gone`, with no call (below).
 
 `gone` also needs evidence that the scope still reads, taken after the not-found answer.
 A server may answer for what a connection can no longer see as for what is not there,
@@ -490,20 +625,206 @@ the scope already gave it:
   asked about, the answer is `unknown`: the reader tries no earlier document.
 
 A reader that has neither listed an item nor read a document answers `unknown`, and so
-does one whose evidence no longer reads. A `gone` answer takes at least one call after
-the fetch.
+does one whose evidence no longer reads. A `gone` answer to the not-found answer takes
+at least one call after the fetch.
+
+A version 2 mapping may also declare a `tombstone`. A listed item its listing's
+`tombstone` marks removed is not fetched, and the page reports its id `gone`. A fetch
+whose result its fetch's `tombstone` marks is `not_found`. `removed` answers `gone` for
+an id this reader read either way, with no call, and for an id whose own fetch reads
+the tombstone, with no evidence call: the record itself says it was removed.
+
+A version 2 mapping's removals are evidence only once the
+[conformance harness](source-contract.md) proved them for its spec, so the reader says
+`removal_needs_proof` (`sync_types.RemovalNeedsProof`). The turn acts on its `gone`
+answers, a page's and `removed`'s, only when the claim's `proven` names
+`removal_evidence`, and retires a copy a complete listing leaves unnamed only when it
+names `complete_enumeration` ([the engine's turn](#the-engines-turn)). Until then a
+tombstoned item is skipped and a tombstoned fetch costs its document, and neither
+retires anything.
+
+Until `complete_enumeration` is proven its absence check runs as for a reader that sets
+`absence_retires` false: the last commit of a listing read whole says `absence_checked`
+only when the listing named every copy, so a changed field profile's mark stays while a
+copy is left unnamed, and carries `absence_retires: false`, which clears a retirement
+the share guard held for the source.
+
+## Transports and deadlines
+
+`MappedReader` walks the mapping, and a `Binder` sends each call. Every call of one
+mapping goes by one transport (`mapping_read.transport`). No reader runs a mapping that
+mixes them: `spec-check` and `qualify` refuse one at `$`, a mapped profile that holds
+one is refused, and a host leaves one out.
+
+- **Tools.** `McpBinder` calls each tool through a `ToolCaller`: an account host's
+  channel ([the host backend](mcp-source-worker-boundary.md#the-host-backend)), or, in
+  a service worker, a minimal protocol session with the server at the `path` of the
+  profile's origin (`McpSite`, the reader `mcp_mapped`). Before its first call of a turn
+  the reader lists the tools once, and a tool that any call of the mapping names (each
+  listing level, the fetch, each follow-up, each live operation) and that is missing,
+  not advertised read-only or advertised under another definition refuses the turn with
+  `mapping_changed`. A refusal of the listing for a code that would cost one document is
+  `upstream_unavailable`: the listing reads no document. The session opens with
+  `initialize`, reads a JSON answer or an event stream, and imports no protocol SDK. A
+  message of the stream that names a `method` is the server's own request or notice and
+  answers no request, whatever its id. An answer of the endpoint that is no success
+  ends the turn: a `401` is `reconnect_required`, a rate limit `rate_limited`, and any
+  other status, a redirect included, `upstream_unavailable`.
+- **HTTP.** `HttpBinder` sends the request each call pins to the profile's origin
+  (`HttpSite`, the reader `http_mapped`): its method, its path parts each encoded as one
+  segment, its query (a key whose value is absent is left out), its fixed headers and
+  its body, with only the mapping's placeholders filled. A `POST` goes only where the
+  call is `read_post`. A next page the upstream names, in a `Link` header or at
+  `next_url_path`, is resolved against the page that named it and asked only on the
+  same origin; another is `protocol`. The request carries the profile's credential as a
+  bearer token, follows no redirect, reads no proxy setting and goes to the one public
+  address the origin's name resolved to. The worker sets `host`, `user-agent`,
+  `accept-encoding`, the bearer token and a body's `content-type` itself, over a header
+  of the mapping with the same name in any case.
+
+A mapped profile is `{"reader": "http_mapped" | "mcp_mapped", "origin": ..., "mapping":
+{...}}`, with `credential_file` when the upstream needs one and, for `mcp_mapped`, the
+server's `path`. The origin is `https`, and the mapping is held in the profile, so its
+digest covers the mapping. The profile claims its words in its own `conformance` key
+beside `mapping`, which is the block a service qualifies: a `conformance` block inside
+the mapping is refused. The profile takes no other key.
+
+**Deadlines.** Every call ends by its own deadline, never past the step's: in a service
+worker `call_timeout_seconds` (30 by default) after it starts, and beside a host
+`HostLimits.call_timeout_s` (30 seconds by default). Beside a host the tool listing runs
+inside the turn's first call, under that call's deadline, or ahead of a listing page
+that sends its page size, under a deadline of its own. A service's protocol session
+gives each of its requests that deadline instead, the requests that open it and list its
+tools included, and none of them past the step's. Over HTTP the deadline covers the
+connection, the answer's headers and every piece of its body. A call cut by it raises
+`timeout`.
+
+**Classes.** Every answer is checked against `error_states` first, in order: the first
+whose matcher the answer meets ends the turn in its state (`needs_reconnect` as
+`reconnect_required`, `rate_limited`, `upstream_disabled`), ahead of any class the
+transport gives it. Over HTTP the error flag is a status of 400 or more and the one text
+is the body: a success that a `text` call reads, decoded in the character set its
+`Content-Type` declares (UTF-8, US-ASCII, ISO-8859-1 or Windows-1252, any other being
+`protocol`), and any other answer decoded as UTF-8, bytes that do not decode replaced.
+Then a listing's `expired_cursor`, which starts the listing over once (a
+second expiry in one call is `protocol`); then `denied`; then the transport's own class:
+an error tool result is `protocol`, and an HTTP answer reads as the table says.
+
+| Status                         | Code                   | Costs                    |
+| ------------------------------ | ---------------------- | ------------------------ |
+| 401                            | `reconnect_required`   | the turn                 |
+| 403                            | `denied`               | the document             |
+| 404, 410                       | `not_found`            | the document; no removal |
+| 429, or 503 with `Retry-After` | `rate_limited`         | the turn                 |
+| 500 and above                  | `upstream_unavailable` | the document at a fetch  |
+| any other, a redirect included | `protocol`             | the document             |
+
+On a page of the listing, which reads no single document, a code that costs the
+document ends the turn `protocol`. An `upstream_unavailable` or `timeout` fetch costs its
+document, and three in a row end the turn ([what is counted](#the-engines-turn)); at a
+listing either ends the turn.
+
+A rate limit carries the answer's status and rate-limit headers alone to the server.
+
+**Budget and pacing.** A step of the turn (a listing page, a fetch) may make more than
+one call: the pages of the levels above the documents', a restart after an expired
+cursor, a listing page asked again smaller or read in parts ([page size](#page-size)),
+and the follow-ups of a fetch. A removal check is no step of the turn.
+
+- **The share.** The turn's share of the upstream budget allows the step's first call.
+  The reader awaits the share before each call after it, and before every call of a
+  removal check, its first included (`sync_types.CallsPerStep`), so every call is one
+  step of the share and a check that calls nothing spends none.
+- **The pace.** The mapping's `pacing` spaces the calls at the upstream's own rate as
+  well, with at most its `concurrency` in flight at once. A call's own deadline starts
+  once its wait is over.
+- **A call the pace cuts.** A call whose wait would reach the step's deadline is not
+  sent. The step ends at once, and the turn reads it as its time spent, as when its
+  share has no step left (`sync_types.StepSpent`). The next turn lists the page that
+  was cut again from its start. The conformance harness reads `StepSpent` as its
+  deadline, so a live check or live operation it stops fails `deadline`, in a turn and
+  in `qualify --live` alike.
+- **Moving on.** A turn moved its source on once it committed a page, or once the server
+  stored one of its puts or answered `unchanged` for a copy the source held: the next
+  turn finds that copy current and does not fetch it again. An `unchanged` answer for a
+  document with no copy stored nothing, as for a document the server keeps out. An
+  upload a batch carries counts once the batch is answered: a turn the pace cut sends
+  the batch of the page that was cut first, and is judged after it.
+- **Resting a profile.** A turn the pace cut leaves its profile out of the claims
+  (`sync.Resting`) in two cases. When it moved nothing on, the next turn sends the same
+  calls before the one that was not sent, so a turn claimed before the pace lets that
+  call start would spend the wait out of time it needs. When the wait would leave a
+  turn claimed then less than the call's timeout, that turn would cut the call short.
+- **`paced_until`.** In both cases the report names the profile with the time the pace
+  lets the call start (`TurnReport.paced_until`). The service loop and a host's run
+  leave the profile out of their claims until then and claim the worker's other
+  profiles meanwhile. A claim names profiles, not connections, so beside a host a
+  mapping left out is left out on each of its connections. A host's run ends once every
+  profile is left out. After any other cut the profile stays in the claims, and its
+  next turn waits for the pace and reads on.
+- **Ending `timeout`.** A turn that moved nothing on ends `timeout` when the pace alone
+  would have cut it: one interval for each of its own calls since the listing's first
+  (`sync_types.Paced`) starts the call it cut at or past the turn's length, so no turn
+  reads further at that pace. The source backs off with that error rather than listing
+  the same page at every interval. What else held its calls back (a qualification, the
+  share, a slow answer, the calls of another turn of the profile) does not count, as a
+  turn it does not hold reads on.
+- **The session's own requests.** Beside a host the tool listing shares the slot of the
+  turn's first call, unless that call is a listing page that sends its page size: the
+  listing then runs before the page's slot, under a call's timeout. A service's protocol
+  session sends requests of its own beside the calls, so it spaces each of its requests
+  by the pacing in the reader's place. The requests that open the session and list its
+  tools keep that rate too: each waits for its start before its deadline starts, and one
+  whose wait would reach the step's deadline is not sent.
+- **Where the pace is kept.** The pace holds per profile in a service, and per
+  connection and mapping beside a host, not per reader. A service's reader class, and
+  beside a host each connection under each mapping, holds one spacing for every reader
+  it builds. The readers of a turn, its live checks and live operations included, the
+  turns a service runs at once (`turn_concurrency`) and the next turn of one worker
+  keep it: each call reserves its start before it waits, so two turns never start
+  calls closer than the pace allows. Each reader counts its own turn's calls alone
+  (`Spacing.share`). Beside a host the next run keeps the pace too, through the
+  `HostState` the job keeps and gives each run, which drops the pace of a connection
+  the host no longer allows or a mapping it no longer holds. Two profiles or two
+  mappings of one upstream, and two workers, each keep their own pace.
+- **A replay.** A replay of a recording waits for no pace: its reader class is built
+  with `paced` false. A replayed mapped reader reads its clock at the recording's time,
+  in a service as beside a host. A tool recording holds the tool calls rather than a
+  session's HTTP exchanges, so a service replays an `mcp_mapped` profile's recording
+  through its mapping over the recorded tools, as a host's qualification does, with no
+  session and no reader class.
+
+**Listing.** A listing with `levels` lists the scope's items, then each item's items
+under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds,
+for each level, the page, the index of the item listed now and a short digest of that
+item's id, then the documents' next page, so a walk cut by the calls one turn may make
+goes on at the next turn, which reads the levels above again without counting them. An
+item is found where its page lists it now, so an item added or removed before it moves
+the walk with it. When the page no longer lists the item, the walk goes on with the item
+at its index, from that item's first page. A level pages as its `pagination` says: by
+cursor, by `offset` from 0 or `page` from 1 (an empty page ends the level, and so does a
+short one when the call names `page_size`), or by the next page a `Link` header or
+`next_url_path` names, which only an HTTP listing has: `load` refuses a listing or a
+level that calls a tool and pages by either.
 
 ## Failure codes
 
 `ReaderError` carries one code and no upstream text.
 
-| Code              | Raised by the reader when                                                      |
-| ----------------- | ------------------------------------------------------------------------------ |
-| `mapping_changed` | A mapped tool is missing, not read-only or differs from its pinned digest      |
-| `too_large`       | A result or text is over its bound, or holds the truncation marker             |
-| `denied`          | A result matches `denied`                                                      |
-| `protocol`        | Any other error result, a not-found answer to `fetch`, or an unreadable result |
-| `timeout`         | A call did not answer by its deadline                                          |
+| Code                  | Raised by the reader when                                                      |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `mapping_changed`     | A mapped tool is missing, not read-only or differs from its pinned digest      |
+| `too_large`           | A result or text is over its bound, or holds the truncation marker             |
+| `denied`              | A result matches `denied`, or an HTTP answer is 403                            |
+| `not_found`           | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result        |
+| `upstream_disabled`   | An answer matches an `upstream_disabled` error state                           |
+| `api_version_changed` | The upstream reports another API version than `api_version.value`              |
+| `protocol`            | Any other error result, a not-found answer to `fetch`, or an unreadable result |
+| `timeout`             | A call did not answer by its deadline                                          |
+
+A code raised by a follow-up call of a fetch is marked `follow_up`: it says nothing of
+the document itself, so the turn counts the document `follow_up_failed` and takes it as
+no denial and no removal.
 
 A `ToolCaller` raises the same error for its own failures, with one of the remaining
 codes: `reconnect_required`, `access_revoked`, `tool_not_allowed`, `server_off`,
@@ -567,14 +888,13 @@ to another origin, to a path not admitted, or to a second redirect refuses with
 `protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
-body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
-the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of a
-Markdown source, after blank lines and one level-one heading, whose first line starts
-with the prefix is removed with the blank lines after it, before the revision is taken.
-The conversion writes no `>` for a quote, so the rule never reads a page's HTML, and
-`_Config` refuses the prefix without `markdown_alternate`. A list
-item is indented by the lists around it, eight levels at most, so the text stays within
-a small multiple of the page's size. The revision is the listed `<lastmod>`, and the
+body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title, the
+text and the elements it left out ([HTML conversion](#html-conversion)). With
+`drop_leading_blockquote_prefix`, a quoted block at the top of a Markdown source, after
+blank lines and one level-one heading, whose first line starts with the prefix is
+removed with the blank lines after it, before the revision is taken. The conversion
+writes no `>` for a quote, so the rule never reads a page's HTML, and `_Config` refuses
+the prefix without `markdown_alternate`. The revision is the listed `<lastmod>`, and the
 SHA-256 of the text when the listing gave none. The document's media type is
 `text/markdown`. Its tags are `path:<segment>` for each of the first `path_tag_segments`
 segments of its path, in lower case, without a segment whose tag would be over 64
@@ -603,16 +923,16 @@ page, so a page that fails on every turn does not hold the pages after it. A sit
 with a document type declaration or an entity declaration, and a `robots.txt` that
 redirects or is over its bound, raise `protocol`.
 
-**Construction.** `SitemapSite(profile)` is what the worker calls, and it is called
-with nothing else: requests go through a transport that reads no proxy setting, the
-name is resolved by `resolve_public_address`, which answers only when every address of
-the name is public, and the delay is the event loop's sleep. The keyword arguments
-`transport`, `resolve`, `sleep` and `files_per_call` replace those for a test. No
-profile key, setting or environment variable reaches them, and the reader checks the
-resolved address itself, so a resolver that answers a private address is refused too.
-The class builds its transport on the first turn, and `SitemapSite.aclose`, which the
-service backend awaits when it closes, closes that transport; one passed in stays
-open.
+**Construction.** `SitemapSite(profile)` is what the worker calls, and it is called with
+nothing else: requests go through a transport that reads no proxy setting, the name is
+resolved by `resolve_public_address`, which answers only when every address of the name
+is public, and the delay is the event loop's sleep. The keyword arguments `transport`,
+`resolve`, `sleep` and `files_per_call` replace those for a test, and a replay passes
+`paced` false, which waits for no delay. No profile key, setting or environment variable
+reaches them, and the reader checks the resolved address itself, so a resolver that
+answers a private address is refused too. The class builds its transport on the first
+turn, and `SitemapSite.aclose`, which the service backend awaits when it closes, closes
+that transport; one passed in stays open.
 
 ## The table reader
 
@@ -669,14 +989,30 @@ before that statement and sent in the `X-ClickHouse-Key` header.
 
 **Listing.** With a `fresh_until` column, `list_since` first asks whether the newest
 value among the item's rows has passed by the server's clock, and raises
-`upstream_unavailable` when it has. It then yields a `Page` for each statement:
+`upstream_unavailable` when it has. It then lists in two legs and yields a `Page` for
+each statement. The walk names every row newest first; the listing by change names,
+oldest first, the rows written since the walk began:
 
 ```sql
 SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>, <acl_checked_at>]
 FROM <database>.<table> [FINAL]
-WHERE (<updated_at>, <id>) > ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
-ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
+WHERE (<updated_at>, <id>) < ({at:DateTime64(3)}, {id:String})
+  AND <updated_at> >= toDateTime64(0, 3) [AND <container> = {item:String}]
+ORDER BY <updated_at> DESC, <id> DESC LIMIT {page_rows:UInt32}
 ```
+
+The listing by change is the same statement with `>`, `ORDER BY <updated_at>, <id>` and
+no lower bound, as its cursor never goes below 1970. A time before 1970 has no
+milliseconds since 1970 for a cursor to hold, so neither leg lists such a row. Both keep
+only rows whose id is 1 to 2,048 bytes. A cursor is the pair, so rows that share one
+time are each listed once. Its time is sent as seconds since 1970 with a fraction, which
+reads the same in every time zone; a walk's first statement sends the last millisecond a
+`DateTime64(3)` holds. A row marked deleted, or marked private under a profile without
+`allow_private`, is in the page's `gone` list and not among its items, so the engine
+never fetches it and retires the copy it holds. A private mark that is `NULL` reads as
+private. An item's revision is the `revision` column, and the row's time when the
+profile maps none. A revision that is not UTF-8 is listed as none, so the engine fetches
+the row and the fetch refuses it.
 
 A `per_document` profile's listing reads `acl_checked_at`, and an item's revision folds
 it in as `@acl:<milliseconds>` (`@acl:-` for `NULL`), so a row whose list alone was read
@@ -685,40 +1021,76 @@ so each listing reads every row's check time. The reader's `revision_carries_acc
 true, so the engine does not fetch a row whose copy holds its revision to read its list
 again: that copy has the newest list the table holds.
 
-The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
-pair, so rows that share one time are each listed once. Its time is sent as seconds
-since 1970 with a fraction, which reads the same in every time zone. A row marked
-deleted, or marked private under a profile without `allow_private`, is in the page's
-`gone` list and not among its items, so the engine never fetches it and retires the
-copy it holds. A private mark that is `NULL` reads as private. An item's revision is
-the `revision` column, and the row's time when the profile maps none. A revision that
-is not UTF-8 is listed as none, so the engine fetches the row and the fetch refuses it.
+A call starts a walk when its checkpoint holds none the reader wrote, or when it is
+`full` and neither a walk nor the listing by change after one is open. The walk's first
+row is the table's newest, and the listing by change starts after it: a row edited after
+the walk passed its old place has moved above the walk's start, where the listing by
+change names it at its new revision. Once that listing reaches its end, the next one
+starts 60 seconds before the newest row it named, so a row written slightly out of order
+is still named. Any other call lists by change first and then goes on with an open walk,
+leaving out the rows that listing named below the walk's cursor, so a backfill that
+takes many turns lists the newest rows first and keeps up with edits while it runs. A
+call that ended the walk it started lists by change to the end after it, and only that
+call's last page is `complete`. So a call names a row twice only when the row moved
+during the call. Every page's checkpoint holds where the call stopped, so a call that
+goes on from it lists what the rest of that call would have, on a table nobody wrote in
+between, as the harness's checkpoint replay asks
+([cursor steps](source-contract.md#qualification)). The complete call named every row
+the table held while it ran but one that an edit moved, while the walk ran, above the
+walk's cursor to a time no later than its first row; a row written while the walk ran at
+such a time is named by a later listing by change within 60 seconds of it, or by the
+next walk. So the engine asks the table about each copy a complete call did not name
+(`still_held`), and reports absent only those whose id no row of the item that the
+source may read holds. A walk that took more than one call is never complete, so its
+turns retire nothing by absence. One call lists 1,000 pages at most and leaves `more`
+true on its last page when rows are left. When that bound cuts the listing by change
+after a walk, the next call, full or not, goes on with that listing instead of walking
+again, and ends the full listing without `complete`.
 
-The checkpoint is a time, an id and two flags: whether the listing has pages left, and
-whether it began at the table's start. The id is held in base64, so the checkpoint of
-an id of 2,048 bytes fits a commit whatever characters the id holds. A listed row
-without a time or an id raises `upstream_unavailable`, because no cursor can pass it. A
-`full` call starts at the table's start,
-unless its checkpoint is an unfinished listing that began there, which it goes on
-with. Any other call goes on with an unfinished listing, or starts 60 seconds before
-the time of a finished one. The last page is `complete` only when one call read the
-listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
-pages at most and leaves `more` true on its last page when rows are left. A row that
-sorts before the cursor, as a time column finer than a millisecond causes, raises
-`protocol`: the cursor holds milliseconds, so no later page would name that row. A
-full page that does not move the cursor raises `protocol` too.
+The checkpoint is version 2: the listing by change's position and the walk's, each a
+time and an id held in base64, with no walk position when none is open, and whether the
+listing by change after a walk is open. The listing by change's position is the walk's
+first row until that listing starts. A position with an empty id is a finished listing
+by change, which the next call starts 60 seconds before. Under `body_format: object`
+each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
+going on below a row of the walk and the listing by change above a row of that listing.
+A turn that gives up a row's file commits the checkpoint of the row listed before it and
+ends once it fetched another row of the file's page or passed a file of the same leg,
+which each page names (`Page.leg`), so the next turn lists from right before the file.
+Otherwise it commits the row's own and goes on, so a turn passes one file of each leg at
+most. A resumed walk is why: before each walk page its listing by change fetches the
+rows written since the last turn and names the newest row again, so ending at a file
+heading a walk page would end every turn there, and so would a pass of the newest row's
+file, which every turn makes again, if it counted for the walk. A file the turn has no
+time left for is passed so too, counted `too_large` although a turn with nothing to read
+first could carry it. One id of 2,048 bytes fits a commit whatever characters it
+holds; when both positions hold ids too long for the commit together, the listing by
+change keeps only its time, so the next call lists some of its rows again and skips
+none. A checkpoint the reader did not write, one of an earlier worker release included,
+starts a walk, in which the rows whose copies have their revision upload nothing. A
+listed row without a time or an id raises `upstream_unavailable`, because no cursor can
+pass it. A row out of its leg's order raises `protocol`: the cursor holds milliseconds,
+so no later page would name that row. The `columns` check refuses a time column finer
+than a millisecond, which would cause it, before the first read. A full page that does
+not move its leg's cursor raises `protocol` too.
 
-A `snapshot` profile's listing from the table's start reads the item's row count, as
-the listing bounds its rows, with its first page, as a scalar subquery of that page's
-statement, and once more after its last page. Its last page is `complete` only when both
-counts and the rows the listing named are equal. A row written or removed during the
-listing, before the cursor passed it, changes one of them, and the reader logs
-`table snapshot changed during its listing` with the three numbers. A row added and
-another removed both past the cursor change none, and the listing then named the table
-as it ended. Two rows of one key and one time are named once and counted twice, so such
-a listing is never complete: it fails closed, and retires nothing by absence. A `column`
-profile reads no count. The reader's `absence_retires` is true for `snapshot` and false
-for `column`, and the engine reports no copy absent for a reader whose absence retires
+A `snapshot` profile's call that starts a walk reads the item's row count, as the
+listing bounds its rows, from 1970 on, with the walk's first page, as a scalar subquery
+of that page's statement, and once more after the call's last page. That page is
+`complete` only when both counts and the rows the call named are equal. A row written or
+removed during the call changes one of them, and the reader logs
+`table snapshot changed during its listing` with the three numbers. A count that fails
+with `timeout` or `upstream_unavailable`, or answers with no number, says nothing either
+way: the page is not `complete`, the reader logs `table row count unread` with the code,
+and a first page that named no count is followed by no end count. A row added above
+the walk's first row and another removed below its cursor change none, and the call then
+named the table as it ended. A row named twice because an edit moved it after the walk
+passed it, and two rows of one key and one time, named once and counted twice, leave the
+numbers unequal, so such a call is never complete: it fails closed, and retires nothing
+by absence. A row an edit moved past the walk's cursor is named by neither leg; when
+another row named twice balances it, `still_held` keeps its copy. A `column` profile
+reads no count. The reader's `absence_retires` is true for `snapshot` and false for
+`column`, and the engine reports no copy absent for a reader whose absence retires
 nothing ([the engine's turn](#the-engines-turn)).
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
@@ -731,11 +1103,12 @@ for a row over 4,000,000 bytes, and `fetch` raises `too_large`. The document's d
 the `date` column, and the row's time when the profile maps none. Its format is the
 row's `body_format` column, or the profile's `body_format` when the row names none: a
 `text` row is sent as `text/plain`, a `markdown` row as `text/markdown`, and an `html`
-row converted to Markdown, `too_large` when that is over the bound. Any other format
-raises `protocol`, logged once a turn with its length. Its tags are the row's, without a
-tag over 64 characters, a tag that starts with a prefix the put sets itself, and any
-tag after the 32nd. The `created_at` column is read as a time and the `author` column as
-a content column, so a field profile reads the author only when it keeps it; the engine
+row converted to Markdown, `too_large` when that is over the bound, with the elements
+its conversion left out ([HTML conversion](#html-conversion)). Any other format raises
+`protocol`, logged once a turn with its length. Its tags are the row's, without a tag
+over 64 characters, a tag that starts with a prefix the put sets itself, and any tag
+after the 32nd. The `created_at` column is read as a time and the `author` column as a
+content column, so a field profile reads the author only when it keeps it; the engine
 sends both only to a server that lists `put_dates`.
 
 A `per_document` row is read with its access columns. A row whose `acl_checked_at` is
@@ -760,7 +1133,24 @@ cannot be applied to raises `profile_refused`, which costs the one document.
 when this reader's listing read a page before it. A row that is absent by its id
 answers `unknown`: only a complete listing shows absence. Every failure but a rate
 limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
-any step.
+any step. `still_held` reads the newest row of the item of each id of a batch, with its
+marks, in one statement, each id a parameter, and answers the ids whose row is not
+marked deleted, nor private under a profile without `allow_private`: the copy of a row
+an edit marked while it moved past the walk is reported absent. `held_batches` cuts the
+batches: 500 ids at most, under the 1,000 URL fields a ClickHouse server reads by
+default, whose parameters take 32 KiB of the request's URL at most as they are sent,
+escaped and percent-encoded. Short ids go hundreds a statement and ids of the longest
+size and the most escapes go two, and with the longest item the URL stays within the
+65,536 characters of query the HTTP client sends:
+
+```sql
+SELECT <id> AS id[, <deleted> != 0 AS deleted][, <private> != 0 AS private]
+FROM <database>.<table> [FINAL]
+WHERE <id> IN ({id_0:String}, ...) [AND <container> = {item:String}]
+ORDER BY <updated_at> DESC LIMIT 1 BY <id>
+```
+
+A failure raises its code, which ends the turn before any copy is reported absent.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. A connection
 that fails, any other status that is not 200, a redirect, a compressed answer, an
@@ -822,17 +1212,25 @@ A turn, in order:
    `put_batch` when the claim answer lists `put_batch`, and with `put` otherwise or once
    the server answered `put_batch` 404. A document the reader fetched under another id,
    a page that redirected, is compared with the copy at that id and never with the
-   listed id's; once the source holds it at its revision, the listed id's copy is
-   reported `gone`, and the full listing's absence check counts the new id as listed. A
-   new id on the exclusion list is not uploaded, and the listed id's copy is reported
-   `gone` at once. A text over 64 KiB is sent as one gzip member. An upload declares the
+   listed id's; its upload names the listed id as `moved_from` while the source holds a
+   copy there, so a first-run window keeps out only a document the source holds nowhere
+   ([assigned sources](source-governance.md#assigned-sources)). Once the source holds it
+   at its revision, the listed id's copy is reported `gone`, and the full listing's
+   absence check counts the new id as listed. A new id on the exclusion list is not
+   uploaded, and the listed id's copy is reported `gone` at once. A text over 64 KiB is
+   sent as one gzip member. An upload declares the
    document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
    carries the document's `tags`. An upload the server refuses for the one document, as
    for a tag it does not store, is counted `failed`. Before each upload the engine asks
    `backend.still_bound`; `false` ends the turn with `reconnect_required`. After each
    page, the uploads still waiting for a batch are sent, then one `commit` carries the
    next `seq`, the page's checkpoint and the counts so far, so no checkpoint passes a
-   document whose upload was not answered. A batch holds `SyncLimits.batch_entries`
+   document whose upload was not answered. Once a fetched document's conversion left an
+   element out, each commit also carries `dropped_elements`, the turn's total by kind so
+   far, with no feature word: a server that does not read it names it in
+   `ignored_args`, and the next commit to one that does carries the whole total. The
+   server refuses a kind outside `DROPPED_KINDS` with 422 and shows the last commit's
+   total as the source's `sync.dropped_elements`. A batch holds `SyncLimits.batch_entries`
    uploads (500) and 16 MiB at most, and goes under the `Idempotency-Key`
    `<claim digest>:<n>`, the first 32 hex digits of the claim's SHA-256 and the batch's
    number in the turn, so neither the key nor the replay cache names the claim. A batch
@@ -877,17 +1275,18 @@ A turn, in order:
    its end and, when the turn failed, its `error`. From a bound reader that is a
    `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
    `absence_cut` when the turn's time cut the absence check, `absence_checked` when
-   that check ran to its end, and `absence_retires: false` from a reader whose absence
-   retires nothing; a server that does not read them names them in `ignored_args` and
-   records the rest.
+   that check ran to its end, `absence_retires: false` when the turn retires no copy by
+   absence, and `held` when the turn kept its cursor
+   ([a held cursor](#the-engines-turn)); a server that does not read them names them in
+   `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                     |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
-| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, and the reader's `absence_retires` is true                                  |
+| Observation | Evidence                                                                                                                                                                                                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` or `not_found` and `removed` answered so, or its fetch answered the document under another id that the source now holds                                                                                                                   |
+| `denied`    | Its fetch, not a follow-up call of it, failed with `denied`                                                                                                                                                                                                                                                   |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, the claim's `proven` names `complete_enumeration` for a reader that says `removal_needs_proof`, and a `ConfirmsAbsence` reader's `still_held` did not name it either |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -898,6 +1297,14 @@ leaves a copy unnamed, the engine asks the reader's `locate` about those documen
 at a time in listing order, and counts each id it names as listed, until no unnamed
 copy is left. A document that `over_cap` kept out and that lives at such an id also
 counts `over_cap_moved`: the copy there stays as it was made.
+
+A reader that is a `ConfirmsAbsence`, and whose absence retires a copy, may leave out of
+a complete listing a document that moved while the listing ran, as the table reader's
+walk does. The engine then asks its `still_held` about the copies still unnamed, in id
+order, one of the batches its `held_batches` cuts to fit one request a call, each call a
+step of the turn's share, and reports absent only those the upstream no longer holds. A
+failure ends the turn with its code, and the turn's time cuts these questions as it cuts
+the mover's.
 
 The absence check, the read of every copy and those questions, follows what the source
 holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn
@@ -914,13 +1321,15 @@ commit that is not `done`, on a listing that runs no absence check (one an `abse
 observation is refused on), and on a turn that reported a copy `absent`.
 
 A reader whose upstream marks each document it deletes, a `column` table, sets
-`absence_retires` false: the engine sends no `absent` observation for it, and a copy its
-listing no longer names stays. Its check still reads every copy after a listing read
-whole, and the last commit carries `absence_checked` only when the listing named each
-one, so a changed field profile's mark stays while the copy of a dropped row is left.
-That commit also carries `absence_retires: false`, which clears a retirement the share
-guard held for the source, as one held while the profile was `snapshot`: no listing of
-the reader reports those copies absent again. Every other reader sets it true.
+`absence_retires` false, and the turn reads a version 2 mapping's reader the same way
+until the claim names `complete_enumeration` proven (`removal_needs_proof`): the engine
+sends no `absent` observation for it, and a copy its listing no longer names stays. Its
+check still reads every copy after a listing read whole, and the last commit carries
+`absence_checked` only when the listing named each one, so a changed field profile's
+mark stays while the copy of a dropped row is left. That commit also carries
+`absence_retires: false`, which clears a retirement the share guard held for the source,
+as one held while the profile was `snapshot`: no listing of the reader reports those
+copies absent again. Every other reader sets it true.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -936,42 +1345,78 @@ over, so each such turn can read it whole.
 A `listed` source whose full listing does not fit one turn therefore reports no
 `absent`: a document that left its listing keeps its copy until a full turn reads the
 listing in one call.
+A reader that sets `absence_retires` false, a `column` table's, reports no `absent`
+either, whatever its listing named. A reader that says `removal_needs_proof`, a version 2
+mapping's, reports `gone` only when the claim's `proven` names `removal_evidence`, and
+`absent` only when it names `complete_enumeration`: the words the conformance harness
+proved for the spec. A server that names no `proven` proves nothing, and the turn
+retires nothing on such a reader's word.
 
 What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
 entry answered the same way, or answered `failed` with that refusal's code:
 
-| Event                                                                                                          | Result                                                                                                                                                                                                    |
-| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                                                                                                                         |
-| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                                  |
-| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                                           |
-| `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                                    |
-| `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                                                                                                                           |
-| A fetch fails with `access_missing` or `acl_stale`                                                             | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
-| A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
-| `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`       | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
-| A `put_batch` entry is answered `failed` with `retry_after_s`                                                  | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
-| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
-| `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                                                                                                                             |
-| An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                                                                                                                             |
-| An op is answered `RATE_LIMITED`, or a `put` or `put_batch` is answered `MODEL_CALL_DEFERRED`                  | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn                                                                                                          |
-| The channel fails under a `put_batch`, or it is answered `IDEMPOTENT_IN_PROGRESS`                              | The client sends it again once under its key after 1 second, or asks again at waits that double from 1 second for 180 seconds in all; past that the turn ends with `internal`, or as for a wait           |
-| An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                                                                                                                                     |
-| An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included, and the claim ends by its age; except `put_batch`, which sends the batch and the rest of the turn by `put`, none past the deadline                |
+| Event                                                                                                                       | Result                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A fetch fails with `protocol`, `denied` or `not_found`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                                                                                                                         |
+| A fetch fails with `upstream_unavailable`, or with `timeout` before the turn's deadline                                     | `failed` counts the document and the turn goes on; the third such fetch in a row ends the turn with its code, the page it was on not committed                                                            |
+| A follow-up call of a fetch fails                                                                                           | `failed` counts it under `follow_up_failed`, with no `denied` or `gone`; `upstream_unavailable` or `timeout` holds the cursor and counts toward three in a row, as at a fetch                             |
+| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`                  | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                                  |
+| `put` answers `over_cap`                                                                                                    | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                                           |
+| `put` answers `over_budget`                                                                                                 | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                                    |
+| `put` answers `access_missing`                                                                                              | `access_missing` counts it and the turn goes on                                                                                                                                                           |
+| A fetch fails with `access_missing` or `acl_stale`                                                                          | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
+| A fetched document carries an access list and the claim answer does not list `access_lists`                                 | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
+| `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`                    | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
+| A `put_batch` entry is answered `failed` with `retry_after_s`                                                               | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
+| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                                   | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
+| `bind` or the listing fails with `too_large`, `denied` or `not_found`                                                       | The turn ends with `protocol`                                                                                                                                                                             |
+| The reader fails with `upstream_disabled`                                                                                   | The turn ends with that `error` and the mapping's `disabled_action` when the claim answer lists `upstream_disabled`, and with `upstream_unavailable` and no `disabled_action` otherwise                   |
+| An op answers what the engine does not know, or is refused with another code                                                | The turn ends with `internal`                                                                                                                                                                             |
+| An op is answered `RATE_LIMITED`, or a `put` or `put_batch` is answered `MODEL_CALL_DEFERRED`                               | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn                                                                                                          |
+| The channel fails under a `put_batch`, or it is answered `IDEMPOTENT_IN_PROGRESS`                                           | The client sends it again once under its key after 1 second, or asks again at waits that double from 1 second for 180 seconds in all; past that the turn ends with `internal`, or as for a wait           |
+| An op is answered `CLAIM_LOST`                                                                                              | No further op is sent                                                                                                                                                                                     |
+| An op after the claim is answered `UNKNOWN_OP`                                                                              | No further op is sent, the turn's last commit included, and the claim ends by its age; except `put_batch`, which sends the batch and the rest of the turn by `put`, none past the deadline                |
 
 A `timeout` at or past the turn's deadline, once a commit of the turn landed, is the
 bound of step 5, not a failure. Before any commit it ends the turn with `timeout`, so a
 request that never answers backs the source off instead of cutting every turn at the
 same place.
-A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
-`over_budget` the turn still updates what it can, reports removals and ends without an
-error. When an answer that asks for a wait ends the turn, the last commit has
-`listing: partial` and no error, so the next claim goes on from the checkpoint. While
-builds are replaced, one build may serve the claim and an older one answer a later op
-as unknown. That says nothing about the source, so the turn stops without its last
-commit and the source keeps its status, except for `put_batch`: the turn sends the
-batch and the rest of its uploads by `put`, none past its deadline, and ends as a turn
-of puts does.
+A fetched text that is not UTF-8 also counts its document `failed`. Each commit once a
+document failed carries `failed_reasons`, the turn's failed documents by reason so far:
+the fetch's code, `follow_up_failed`, `invalid_text` for a text that is not UTF-8, or the
+refusal of the `put` or of a `put_batch` entry in lower case (`checks_required`,
+`source_address_taken`, `validation_failed`). The source's `sync.failed_reasons` shows
+the last turn's.
+
+The upstream's rate limit ends the turn at any call. The page it was on is not
+committed, so neither its removals nor its cursor are, and the turn's last commit
+carries the upstream's answer (`rate_limit_answers`). A document it cut is not counted.
+
+**A held cursor.** A document whose fetch, or a follow-up call of it, failed with
+`upstream_unavailable` or `timeout` may read at the next pass. When the claim answers
+`cursor_hold_left` above 0, the page it was on commits its removals with the checkpoint
+the page started from, the turn ends with `listing: partial`, and its last commit says
+`held`. The server starts the next turn a minute later, or at once on a request, and
+that turn lists the page again. The server counts the turns that held the cursor since
+it last moved, a turn that ended on it without holding it counting none, and answers
+`cursor_hold_left` as 3 less that count, so after three of them the turn commits the
+page and moves on, the document counted failed until a listing names it again. A commit
+that moves the checkpoint gives the passes back, and a server that answers no
+`cursor_hold_left` holds no cursor. A full listing held on any page but its first goes
+on from that page's cursor, so, as for any listing that does not fit one turn, that pass
+reports no `absent`. A turn that gives up a file on such a page commits no checkpoint
+inside it (`Listed.checkpoint`), which would pass the failed document too: it ends at
+the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it commits the
+checkpoint before the file.
+
+After `over_cap` and `over_budget` the turn still updates what it can, reports
+removals and ends without an error. When an answer that asks for a wait ends the turn,
+the last commit has `listing: partial` and no error, so the next claim goes on from the
+checkpoint. While builds are replaced, one build may serve the claim and an older one
+answer a later op as unknown. That says nothing about the source, so the turn stops
+without its last commit and the source keeps its status, except for `put_batch`: the
+turn sends the batch and the rest of its uploads by `put`, none past its deadline, and
+ends as a turn of puts does.
 `SyncLimits.max_put_bytes` is the longest `put` the backend's channel carries, measured
 as the JSON of the op's arguments; a backend with no cap leaves it unset.
 
@@ -1035,16 +1480,17 @@ python source_worker/qualification/record_mapped.py \
   --denied <id> --name "<a workspace or person name>"
 ```
 
-`factory()` returns the `ToolCaller`. The mapping is one the mapped reader runs: the
-recorder records tool calls, so a mapping with an HTTP call or another feature
-`unsupported` names is refused. The scope must list in exactly two pages, and the
-listing of what changed since must fit one page: the recorder stops otherwise, because
-a recording holds one call of that listing. The recorder writes the mapped tools'
-definitions (`tools.json`), one file a call (`list_first`, `list_second`,
-`list_changed`, `list_empty`, `fetch`, `fetch_missing`, `fetch_truncated`,
-`fetch_denied`), each with the call's name, arguments and result, and `expected.json`:
-per document its id, title, link, revision, modified time and, for the fetched one, the
-SHA-256 of its text.
+`factory()` returns the `ToolCaller`, whose `list_tools` and `call_tool` each take the
+`deadline` keyword. The mapping is one the mapped reader runs: the recorder records tool
+calls, so a mapping with an HTTP request is refused before any call, and so is one with
+`list.levels` or `fetch.follow_ups`, because a recording holds no file for the calls they
+add. The scope must list in exactly two pages, and the listing of what changed since must
+fit one page: the recorder stops otherwise, because a recording holds one call of that
+listing. The recorder writes the mapped tools' definitions (`tools.json`), one file a call
+(`list_first`, `list_second`, `list_changed`, `list_empty`, `fetch`, `fetch_missing`,
+`fetch_truncated`, `fetch_denied`), each with the call's name, arguments and result, and
+`expected.json`: per document its id, title, link, revision, modified time and, for the
+fetched one, the SHA-256 of its text.
 
 Before anything is written, every upstream id, every cursor and every name given with
 `--name` is replaced by a neutral value such as `doc-0001`, the same wherever it recurs.

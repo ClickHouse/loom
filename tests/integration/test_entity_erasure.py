@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -217,3 +217,56 @@ async def test_the_saga_step_waits_out_a_projection_in_flight(ch: Any, ch_client
         params={"org": org},
     )
     assert left == {"n": 0}
+
+
+async def test_a_writers_type_rows_and_clears_leave_with_a_user_erasure(ch: Any) -> None:
+    """A writer's type rows and its clears (type '') carry the identity of the memory row
+    they type, so the user erasure's graph step deletes alice's and leaves bob's."""
+    from server.erasure.store import steps_graph
+    from server.memory.app.triple_projections import project_stated_types
+
+    org = unique_org("etypes")
+    at = datetime.now(UTC).replace(tzinfo=None)
+    for user_id in ("alice", "bob"):
+        row = {
+            "org": org,
+            "namespace": "ns",
+            "agent": "a",
+            "user_id": user_id,
+            "session_id": "-",
+            "memory_key": f"k-{user_id}",
+            "memory_id": str(uuid.uuid4()),
+            "content_sha256": "0" * 64,
+            "status": "active",
+            "entities": ["acme", "globex"],
+        }
+        # Both typed, then the same value again with acme alone: globex cleared.
+        for types, later in (
+            ({"acme": "account", "globex": "account"}, 0),
+            ({"acme": "account"}, 1),
+        ):
+            await project_stated_types(
+                row,
+                types,
+                (),
+                revised=bool(later),
+                keep_from=None,
+                typed_at=at + timedelta(milliseconds=later),
+                op="t",
+                ch=ch,
+            )
+
+    async def held() -> list[tuple[str, str, str]]:
+        rows = await ch.query_all(
+            "SELECT DISTINCT user_id, entity, entity_type FROM loom.entity_type_rows "
+            "WHERE org = {org:String} ORDER BY user_id, entity, entity_type" + _SEQ,
+            params={"org": org},
+        )
+        return [(r["user_id"], r["entity"], r["entity_type"]) for r in rows]
+
+    bobs = [("bob", "acme", "account"), ("bob", "globex", ""), ("bob", "globex", "account")]
+    alices = [("alice", "acme", "account"), ("alice", "globex", ""), ("alice", "globex", "account")]
+    assert await held() == [*alices, *bobs]
+    with erasure_mutations.step_scope("graph_links.delete"):
+        await steps_graph.delete_graph_links_by_user(org, "alice", ch=ch)
+    assert await held() == bobs

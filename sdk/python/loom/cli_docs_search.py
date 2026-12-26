@@ -199,7 +199,7 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="the passages an answer cut to --reply-chars left out: the page it printed",
     )
     p.add_argument("--explain", action="store_true", help="print each passage's scores")
-    # `namespaces`: the names a comma-separated `--namespace` lists after the first
+    # `namespaces`: the names a comma-separated `--namespace` sends as `namespaces`
     # (`cli_docs.split_namespace`).
     p.set_defaults(tokens_op=SEARCH_OP, namespaces=[])
 
@@ -479,11 +479,11 @@ def coverage_lines(answer: Mapping[str, Any], *, record_time: bool) -> list[str]
 
 
 def rank_line(answer: Mapping[str, Any], *, recent: bool) -> str:
-    """`ranked by: ...`: what ranked the vector leg and why an indexed namespace was
-    scanned, what ranked the words, the reranker or the server's sentence for one it
-    skipped, and that a tie of the words was cut by meaning. A method or a reason this
-    build has no words for is printed as sent. With none of them: that the order is by
-    date for `recent`, else "" (a server that names no method)."""
+    """`ranked by: ...`: what ranked the vector leg and why a namespace was ranked by a
+    scan rather than by its method, what ranked the words, the reranker or the server's
+    sentence for one it skipped, and that a tie of the words was cut by meaning. A method
+    or a reason this build has no words for is printed as sent. With none of them: that
+    the order is by date for `recent`, else "" (a server that names no method)."""
     parts: list[str] = []
     if methods := answer.get("vector_methods") or []:
         reasons = ", ".join(

@@ -3,8 +3,9 @@
 `ToolCallerLoom` reaches them through the server's generic op tool, so a worker beside
 an account host needs no other route to Loom than the host's tool channel. `HttpLoom`
 reaches them at `POST /v1/{op}` with a service account's token, for a worker an
-operator runs as a service. Only a fixed code leaves a failed op: no server text,
-argument or answer.
+operator runs as a service, and uploads a file under a turn's claim at
+`POST /v1/knowledge.upload`, which a tool channel cannot carry. Only a fixed code leaves
+a failed op: no server text, argument or answer.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import asyncio
 import re
 import ssl
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 import httpx
@@ -33,6 +34,12 @@ REQUEST_TIMEOUT_S = 120.0
 # embedding run before it answers. `HttpLoom` waits this long for its answer, and a call
 # sent again under its key waits as long for the first copy to finish.
 BATCH_TIMEOUT_S = 180.0
+# Not a setting: how long `HttpLoom` waits on one read or write of a file's upload, and
+# for the answer to the put that names it, which extracts the file first.
+ORIGINAL_TIMEOUT_S = 300.0
+# The header that carries a turn's claim on an upload: never the query, which an access
+# log may record.
+CLAIM_HEADER = "X-Loom-Source-Claim"
 # How long a keyed call whose channel failed waits before it is sent again.
 RESEND_AFTER_S = 1.0
 # The answer to a call sent again under its key while the first copy still runs.
@@ -43,6 +50,9 @@ _IN_PROGRESS = "IDEMPOTENT_IN_PROGRESS"
 QUALIFY_CANARY = "qualify_canary"
 QUALIFY_REVISION = "qualify_revision"
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+# An extension a claim upload's name keeps: its format, and nothing of the file's name.
+_EXTENSION = re.compile(r"[a-z0-9]{1,16}")
+_TRANSCRIPT_SUFFIX = ".transcript.json"
 
 
 class LoomError(Exception):
@@ -92,17 +102,35 @@ def answered_error(code: object) -> LoomError:
     return _RAISED.get(code, LoomError)(code)
 
 
+def claim_upload_name(name: str) -> str:
+    """The file name a claim upload's query carries: `original.<ext>`, with `name`'s
+    extension lower-cased when it is 1 to 16 letters and digits (`transcript.json` for a
+    transcript file's), else `original`. The server reads the format from it as from the
+    real name, which only the put's body carries."""
+    if name.casefold().endswith(_TRANSCRIPT_SUFFIX):
+        return "original" + _TRANSCRIPT_SUFFIX
+    _, dot, extension = name.rpartition(".")
+    extension = extension.lower()
+    return f"original.{extension}" if dot and _EXTENSION.fullmatch(extension) else "original"
+
+
+def _refusal_error(refusal: dict[str, Any]) -> LoomError:
+    """The `LoomError` a refused op raises when it is not sent again: `RateLimited` with
+    the wait asked, or the refusal's own code's."""
+    error = answered_error(refusal.get("code"))
+    if error.code in _WAIT:
+        wait = refusal.get("retry_after_s")
+        return RateLimited(error.code, wait if type(wait) is int and wait > 0 else 0)
+    return error
+
+
 def _wait_asked(refusal: dict[str, Any], waited: bool) -> int:
     """The seconds a refused op asks its caller to wait before one more try. Any other
     refusal raises its `LoomError`, and so does a wait asked a second time or one
     longer than MAX_RATE_WAIT_S."""
-    code, wait = refusal.get("code"), refusal.get("retry_after_s")
-    error = answered_error(code)
-    if error.code in _WAIT:
-        asked = wait if type(wait) is int and wait > 0 else 0
-        if waited or not 0 < asked <= MAX_RATE_WAIT_S:
-            raise RateLimited(error.code, asked)
-        return asked
+    error = _refusal_error(refusal)
+    if isinstance(error, RateLimited) and not waited and 0 < error.retry_after_s <= MAX_RATE_WAIT_S:
+        return error.retry_after_s
     raise error
 
 
@@ -110,8 +138,11 @@ class LoomOps(Protocol):
     """The turn ops. `stored`, `put`, `put_batch`, `commit` and `renew` take the op's
     arguments without `org`, which is the client's, and every method answers the op's
     output, which may leave out an empty string or list. A failed op raises `LoomError`.
-    `put_batch` is sent with `key`, the idempotency key of one batch of one turn: the
-    server answers a call sent again with it as it answered the first."""
+    `put` waits `timeout_s` at most, a wait the server asks for included, where the
+    client bounds a request, its own bound for None. `put_batch` is sent with `key`, the
+    idempotency key of one batch of one turn: the server answers a call sent again with
+    it as it answered the first. `upload` stores the file `chunks` carries under the
+    turn's `claim` of `source` and answers the upload."""
 
     @property
     def org(self) -> str: ...
@@ -122,7 +153,9 @@ class LoomOps(Protocol):
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]: ...
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -131,6 +164,19 @@ class LoomOps(Protocol):
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]: ...
 
 
 class _Ops(ABC):
@@ -151,18 +197,26 @@ class _Ops(ABC):
 
     @abstractmethod
     async def _send(
-        self, op: str, arguments: dict[str, Any], key: str
+        self, op: str, arguments: dict[str, Any], key: str, *, timeout_s: float | None = None
     ) -> tuple[dict[str, Any], bool]:
         """Send `op` once, with the idempotency key `key` unless it is '': its answer and
         False, or the refusal's detail and True."""
 
-    async def _call(self, op: str, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
+    async def _call(
+        self, op: str, arguments: dict[str, Any], key: str = "", *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        """Send `op`, and once more after a wait its answer asks for. Where `_send` bounds
+        a request by `timeout_s`, that bounds the whole call, the wait included: the
+        second request gets what the first and the wait left of it, and a wait that
+        leaves none raises the refusal's `RateLimited`."""
         arguments = {"org": self._org, **arguments}
+        clock = asyncio.get_running_loop().time
         waited = resent = False
         running = 0.0  # seconds waited on the key's first call
         while True:
+            sent_at = clock()
             try:
-                answer, refused = await self._send(op, arguments, key)
+                answer, refused = await self._send(op, arguments, key, timeout_s=timeout_s)
             except LoomError as e:
                 if not key or resent or e.code != "UNAVAILABLE":
                     raise
@@ -179,6 +233,10 @@ class _Ops(ABC):
                 continue
             wait = _wait_asked(answer, waited)
             waited = True
+            if timeout_s is not None:
+                timeout_s -= clock() - sent_at + wait
+                if timeout_s <= 0:
+                    raise _refusal_error(answer)
             await self._sleep(wait)
 
     async def claim(
@@ -204,8 +262,10 @@ class _Ops(ABC):
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("stored", arguments)
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await self._call("put", arguments)
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        return await self._call("put", arguments, timeout_s=timeout_s)
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("put_identities", arguments)
@@ -218,6 +278,21 @@ class _Ops(ABC):
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._call("renew", arguments)
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        # A tool channel carries no file.
+        raise OpsUnavailable("NO_UPLOAD")
 
 
 class ToolCallerLoom(_Ops):
@@ -242,8 +317,9 @@ class ToolCallerLoom(_Ops):
         self._call_tool = call_tool
 
     async def _send(
-        self, op: str, arguments: dict[str, Any], key: str
+        self, op: str, arguments: dict[str, Any], key: str, *, timeout_s: float | None = None
     ) -> tuple[dict[str, Any], bool]:
+        # The channel bounds each call itself.
         if key:
             arguments = {**arguments, "_idempotency_key": key}
         try:
@@ -268,8 +344,10 @@ class HttpLoom(_Ops):
     413 whose body names none a request over a cap, and a 422 whose body names none the
     op's refusal of its input. A call's idempotency key is sent in its
     `Idempotency-Key` header. A put_batch waits BATCH_TIMEOUT_S for its answer, any
-    other op REQUEST_TIMEOUT_S. `sleep` waits out an answer that asks the caller to
-    wait, once an op."""
+    other op REQUEST_TIMEOUT_S; a request whose call names `timeout_s` ends by it, its
+    connection, its body and its answer together. `sleep` waits out an answer that asks
+    the caller to wait, once an op; an upload, whose body is a stream, is never sent
+    again."""
 
     def __init__(
         self,
@@ -296,36 +374,92 @@ class HttpLoom(_Ops):
         await self._client.aclose()
 
     async def _send(
-        self, op: str, arguments: dict[str, Any], key: str
+        self, op: str, arguments: dict[str, Any], key: str, *, timeout_s: float | None = None
     ) -> tuple[dict[str, Any], bool]:
+        # A bound the call names holds for the request whole, as its caller plans it; the
+        # op's own bounds each wait for a connection or the next bytes.
+        per_wait = timeout_s
+        if per_wait is None:
+            per_wait = BATCH_TIMEOUT_S if op == "put_batch" else REQUEST_TIMEOUT_S
         try:
             headers = {"Authorization": f"Bearer {self._token()}"}
             if key:
                 headers["Idempotency-Key"] = key
+            async with asyncio.timeout(timeout_s):
+                response = await self._client.post(
+                    f"/v1/{_OPS}{op}", json=arguments, headers=headers, timeout=per_wait
+                )
+        except (OSError, httpx.HTTPError):  # the token file, the connection or the bound
+            raise LoomError("UNAVAILABLE") from None
+        return _answered(response, 200)
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        """Upload `size` bytes of `chunks` as the file `filename` under `claim`, which
+        travels in a header. The query names the file only by its format
+        (`claim_upload_name`). A refusal raises its `LoomError` at once, a wait asked as
+        `RateLimited`; whatever `chunks` raises ends the upload short, and the server
+        stores nothing of it."""
+        query = {
+            "org": self._org,
+            "namespace": namespace,
+            "filename": claim_upload_name(filename),
+            "content_type": content_type,
+            "sha256": sha256,
+            "source": source,
+        }
+        try:
+            headers = {
+                "Authorization": f"Bearer {self._token()}",
+                CLAIM_HEADER: claim,
+                "Content-Length": str(size),
+                "Content-Type": "application/octet-stream",
+            }
             response = await self._client.post(
-                f"/v1/{_OPS}{op}",
-                json=arguments,
+                "/v1/knowledge.upload",
+                params=query,
                 headers=headers,
-                timeout=BATCH_TIMEOUT_S if op == "put_batch" else REQUEST_TIMEOUT_S,
+                content=chunks,
+                timeout=ORIGINAL_TIMEOUT_S,
             )
         except (OSError, httpx.HTTPError):  # the token file, or the connection
             raise LoomError("UNAVAILABLE") from None
-        status = response.status_code
-        if status == 404:
-            raise OpsUnavailable("UNKNOWN_OP")
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
-        if status == 200:
-            if not isinstance(body, dict):
-                raise LoomError("UNREADABLE")
-            return body, False
-        detail = body.get("detail") if isinstance(body, dict) else None
-        refusal = dict(detail) if isinstance(detail, dict) else {}
-        if status in _UNCODED:
-            refusal.setdefault("code", _UNCODED[status])
-        hint = response.headers.get("Retry-After", "")
-        if "retry_after_s" not in refusal and hint.isdecimal():
-            refusal["retry_after_s"] = int(hint)
-        return refusal, True
+        answer, refused = _answered(response, 201)
+        if refused:
+            # A wait asked is not sat out: the stream cannot be sent again.
+            raise _refusal_error(answer)
+        return answer
+
+
+def _answered(response: httpx.Response, success: int) -> tuple[dict[str, Any], bool]:
+    """An answer of status `success` and False, or the refusal's detail and True, as
+    `_Ops._send` answers them."""
+    status = response.status_code
+    if status == 404:
+        raise OpsUnavailable("UNKNOWN_OP")
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if status == success:
+        if not isinstance(body, dict):
+            raise LoomError("UNREADABLE")
+        return body, False
+    detail = body.get("detail") if isinstance(body, dict) else None
+    refusal = dict(detail) if isinstance(detail, dict) else {}
+    if status in _UNCODED:
+        refusal.setdefault("code", _UNCODED[status])
+    hint = response.headers.get("Retry-After", "")
+    if "retry_after_s" not in refusal and hint.isdecimal():
+        refusal["retry_after_s"] = int(hint)
+    return refusal, True

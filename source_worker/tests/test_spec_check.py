@@ -370,13 +370,80 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
 
     unknown = {**_SITEMAP, "reader": "pages"}
     (finding,) = _profile_findings(unknown)
-    assert finding == Finding("$.reader", "this worker runs the readers sitemap, table", "invalid")
+    runs = "this worker runs the readers http_mapped, mcp_mapped, sitemap, table"
+    assert finding == Finding("$.reader", runs, "invalid")
     extra = {**_SITEMAP, "sitemap_paths": ["/sitemap.xml"]}
     del extra["max_pages"]
     assert [f.line() for f in _profile_findings(extra)] == [
         "$.max_pages: Field required (missing)",
         "$.sitemap_paths: Extra inputs are not permitted (invalid)",
     ]
+
+
+def test_a_mapped_profiles_mapping_is_checked_as_a_mapping_file() -> None:
+    """Fails when a finding in the mapping a mapped profile holds is not named at its key
+    under `$.mapping`, when the finding of one call hides another's, when a budget
+    refusal loses its key path, when the profile reads the mapping's free text or its
+    field profile as a credential and misses one written in a request, when a reader
+    written as a list stops the check, or when a `conformance` block inside the mapping,
+    which a service never qualifies, passes."""
+    profile = {"reader": "http_mapped", "origin": "https://pages.example.com"}
+    assert _profile_findings({**profile, "mapping": _mapping()}) == []
+    claiming = {**profile, "mapping": _mapping(conformance={"words": ["listing"]})}
+    claims = "a mapped profile claims its words at $.conformance, not in its mapping"
+    assert _profile_findings(claiming) == [Finding("$", claims, "invalid")]
+    # A reader that is no name is the profile's own finding, not a stop of the check.
+    listed = {**profile, "reader": ["http_mapped"], "mapping": _mapping()}
+    assert _profile_findings(listed) == [
+        Finding("$.reader", "a profile names its reader", "invalid")
+    ]
+    held = _mapping()
+    held["fetch"]["http"]["retry"] = 2
+    del held["list"]["complete"]
+    assert [f.line() for f in _profile_findings({**profile, "mapping": held})] == [
+        "$.mapping.fetch.http.retry: Extra inputs are not permitted (invalid)",
+        "$.mapping.list.complete: Field required (missing)",
+    ]
+    held = _mapping()
+    held["fetch"]["text_path"] = "$..body"
+    assert _profile_findings({**profile, "mapping": held}) == [
+        Finding("$.mapping.fetch.text_path", BUDGET["expressions"], "budget:expressions")
+    ]
+    held = _mapping(
+        error_states=[
+            {
+                "matcher": {"is_error": True, "text_prefix": "Bearer token expired"},
+                "state": "needs_reconnect",
+            }
+        ],
+        fields={
+            "keep": ["id", "title", "body", "url", "updated_at", "user"],
+            "redact": {"user.api_key": "drop"},
+        },
+    )
+    assert _profile_findings({**profile, "mapping": held}) == []
+    held["fetch"]["http"]["headers"] = {"X-Api-Key": _CANARY}
+    (finding,) = _profile_findings({**profile, "mapping": held})
+    assert (finding.path, finding.code) == (
+        "$.mapping.fetch.http.headers.X-Api-Key",
+        "credential_inline",
+    )
+
+
+def test_a_mapping_whose_calls_mix_the_transports_is_refused() -> None:
+    """Fails when a mapping whose listing calls a tool and whose fetch is an HTTP request
+    passes the checks: no reader runs it, and a host would leave it out after an
+    operator approved and mounted it."""
+    mixed = _mapping()
+    del mixed["list"]["http"]
+    cursor = {"token": {"$value": "cursor"}}
+    mixed["list"].update(
+        tool="list", definition_sha256="0" * 64, arguments=cursor, changed_since=False
+    )
+    mixes = "every call of a mapping is a tool call, or every one an HTTP request"
+    assert _mapping_findings(mixed) == [Finding("$", mixes, "invalid")]
+    profile = {"reader": "http_mapped", "origin": "https://pages.example.com", "mapping": mixed}
+    assert _profile_findings(profile) == [Finding("$.mapping", mixes, "invalid")]
 
 
 def test_a_field_profile_is_checked_as_the_worker_loads_it(

@@ -361,6 +361,7 @@ def test_structured_profiles_use_the_newest_principal_in_their_facts(writers, mo
     async def facts(**kwargs):
         return [
             dict(memory_id=str(version), value="a fact", since="", actor=actor, version=version)
+            | {"namespace": AGENT_NS, "label_set_id": 0, "reach_removed": []}
             for actor, version in (
                 ("process:sa:cell-t1:agent-7", 10),
                 ("worker:structured-profile", 30),

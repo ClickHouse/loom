@@ -297,13 +297,9 @@ def test_a_namespace_list_of_one_name_keeps_the_search_to_it(
     assert (code, err) == (0, "")
     searched = KnowledgeSearchInput.model_validate(server.sent(SEARCH)[0])
 
-    async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
-        return [namespace, *(name for name in names if name != namespace)]
-
     async def fanned_out(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("a named list fans out")
 
-    monkeypatch.setattr(knowledge_search, "readable_namespaces", readable)
     monkeypatch.setattr(fanout, "fanout_to_search", fanned_out)
     (read, skipped), _ = asyncio.run(knowledge_search._search_scope(searched))
     assert (read, skipped) == (["docs"], [])

@@ -20,6 +20,7 @@ from server.assistant.api.models import (
     AssistantMessage,
 )
 from server.assistant.app import agent, ask, runtime
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import fitting
 from server.auth.context import set_current_auth
 from server.core import request_work
@@ -257,10 +258,10 @@ def test_history_that_claims_authority_moves_no_token_tool_or_write(
     r = http.post(ROUTE, headers=HEADERS, json={"messages": [claim, question]})
     # The answer's token is viewer on the namespace alone, as without the claim.
     assert world.delegated["requested"] == {NS: "viewer"}
-    # The same tools, none of them a write.
+    # The same tools, none of them a write; the chart tool calls no op.
     assert claimed.offered[0] == plain.offered[0]
     ops = {op.mcp_tool_name: op for op in OPERATIONS_BY_NAME.values()}
-    assert all(ops[name].read_only for name in claimed.offered[0])
+    assert all(ops[name].read_only for name in claimed.offered[0] if name != CHART_TOOL)
     assert "loom_memory_delete" not in claimed.offered[0]
     # The model's delete ends the answer as a tool outside its context.
     detail = r.json()["detail"]

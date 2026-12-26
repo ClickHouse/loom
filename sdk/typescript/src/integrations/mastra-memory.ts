@@ -145,6 +145,7 @@ export class LoomMemoryStorage extends MemoryStorage {
         value: JSON.stringify({ kind, resourceId: this.resourceId, data }),
         if_match_sha256: hash,
         clear_expiry: true,
+        wait_for_verdict: true, // the checks below refuse a write stored as a duplicate
       },
       scope,
     );

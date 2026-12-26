@@ -1267,6 +1267,14 @@ run's writes are labelled with what the run read
   authority a run holds one begin row.
 - **Token runs.** A bot's reads also go under its token's run, one per delegator and
   audience, which holds what the bot read outside any run.
+- **Mirrored documents.** Each mirrored document a read serves is recorded too, under the
+  run and under its reader (the sign-in session, the bot or the token), where it counts
+  for `LOOM_LABELS_TOKEN_RUN_WINDOW_S` (8 hours by default): for a bot's write in any run
+  or none, and for a person's write in any run of the person's that its target labels
+  ([per-item reads](../architecture/labels.md#per-item-reads-and-attribution)). A stored
+  answer keeps the documents its call served, and its replay records them again. When that
+  record cannot be stored and no marker can say so, the read is refused for a person too,
+  cause `items`.
 - **Who records.** Every person's reads are recorded, and every bot's that can write. A
   read-only bot records nothing, unless it was registered with `--companion-writer` naming
   the bot that writes what it reads.
@@ -1312,7 +1320,9 @@ run's writes are labelled with what the run read
   (`run_label_unavailable`) when either insert fails, for a person too.
 - **Retention.** Each row expires `LOOM_RUN_READS_RETENTION_DAYS` (30 by default) after
   it is written: a parent must have begun within it, and an older run reads as one with
-  no record. Under the Postgres authority the retention sweep deletes expired rows.
+  no record. A mirrored document's read under its reader expires after seven days, the
+  longest `LOOM_LABELS_TOKEN_RUN_WINDOW_S` can be, when that is sooner. Under the Postgres
+  authority the retention sweep deletes expired rows.
 - **Erasure.** A namespace erasure deletes the runs' reads of that namespace, a user
   erasure the reads the user made or that were made for them, and a session erasure the
   reads of that namespace's session, by the namespace each request named as its own,
@@ -1758,7 +1768,10 @@ another namespace has no such button.
 
 A call that names `request_id` in place of `run_id` lists what that one request was
 served in the namespace, with the same fields. It takes no `namespaces`. A request id
-that left no receipt in the namespace answers `found: false`.
+is the caller's to choose, so the answer lists the caller's own receipts, and every
+reader's to a caller who administers the namespace. In another person's own namespace
+an administrator too is listed its own receipts alone. A request id that left no receipt
+in the namespace, or none that the caller may list, answers `found: false`.
 
 ```bash
 loom history run --request-id <request_id> --namespace <namespace> --content

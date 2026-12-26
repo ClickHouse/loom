@@ -1,13 +1,14 @@
 """The label of a row an audit row records, and which audit rows a reader is served.
 
 An audit row is filed under the namespace its op names, and a reader of that namespace may
-list it (`audit.list`, a namespace snapshot's audit tail, `erasure.export`). A row stored in
-a derived shadow, or carrying a removal, is served only to a reader the label scope admits
-(docs/architecture/labels.md), so the audit row of a write, removal or read of such a row
-carries the row's label in its subject under `FIELD`: the namespace the row is stored under
-and its label columns, one entry for each labelled row the audit row names. A reader is
-served the audit row only when its label scope admits every label there (`served`), and
-never the labels themselves (`without_labels`).
+list it (`audit.list`, a namespace snapshot's audit tail, `erasure.export`, the audit chain
+of `memory.lineage`). A row stored in a derived shadow, or carrying a removal, is served
+only to a reader the label scope admits (docs/architecture/labels.md), so the audit row of
+a write, removal or read of such a row carries the row's label in its subject under
+`FIELD`: the namespace the row is stored under and its label columns, one entry for each
+labelled row the audit row names. A reader is served the audit row only when its label
+scope admits every label there (`served`), and never the labels themselves
+(`without_labels`).
 
 A receipt that names its rows sets the field itself (`subject_field`), empty when none is
 labelled, and an empty field is not stored. Any other audit row of a request or worker pass
@@ -20,6 +21,10 @@ its row, and an audit row that names no labelled row is served to every reader o
 namespace. The rows a write or delete leaves behind without serving them to its caller,
 versions under the other name or hidden from it, are written `unnoted`: no audit row of the
 request names them.
+
+A note also marks the request as one that touched a labelled row
+(`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory
+block, which no audit row names, too): its ledger row keeps no payload.
 """
 
 from __future__ import annotations
@@ -94,11 +99,13 @@ def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
     target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`."""
+    `unnoted`. A row noted marks the request as one that touched a labelled row
+    (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():
         return
+    request_work.note_labelled_row()
     get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
     org = str(get("org", "") or "")
     target = naming.target_of(str(label["namespace"]))

@@ -1,10 +1,14 @@
 /**
  * Add a live source, edit one (a re-add that sends only what changed) or rotate its
- * credential. The server runs the source's checklist inside the call, up to 60 s, and
+ * credential. A mapped source names its source worker and live profile in place of a host
+ * and a credential. The server runs the source's checklist inside the call, up to 60 s, and
  * registers nothing when an item fails: the dialog then lists the items, the server's
  * sentences as they are, and keeps every field but the credential. The credential lives in
  * this dialog's state alone and is cleared as it is sent; it never reaches the address,
- * storage or an error line.
+ * storage or an error line. A tier other than the deployment's asks for an override reason
+ * once the deployment's tier is known: from the source's tier check, or from the server's
+ * refusal of a save without one. A save that a server a release behind stored without its
+ * tier fails, and the dialog stays open.
  */
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -18,6 +22,7 @@ import {
   rotateLiveSource,
   type LiveCheckItem,
   type LiveMatcher,
+  type LiveSourceAddBody,
   type LiveSourceRow,
   type PromqlOptions,
 } from "../../api/live";
@@ -26,8 +31,10 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { fieldError } from "../../components/ui/fieldError";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { Summary } from "../../components/ui/Summary";
+import { LIVE_TIER_HINT, tierNeedsReason, tierRefusal } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
+import { NotAppliedError, requireApplied } from "../../lib/notApplied";
 import {
   AD_HOC_OFF,
   ADDED_ENGINES,
@@ -46,6 +53,9 @@ import {
   KEEP_CREDENTIAL,
   LIMIT_DEFAULTS,
   LIMIT_LABELS,
+  MAPPED_LABELS,
+  MAPPED_LINE,
+  mappedProblems,
   MATCHER_OPS,
   MATCHERS_LINE,
   MAY_HAVE_FINISHED,
@@ -55,14 +65,19 @@ import {
   refusalChecks,
   refusalReason,
   ROTATE_LOGIN_LINE,
+  sentTierFields,
   tableShape,
   takesClickHouseFields,
+  TIER_FIELD_LABELS,
+  TIER_NOT_STORED_THEN,
+  tierReasonField,
   unanswered,
   VALUE_COLUMNS_LINE,
   withEngine,
   type LiveSourceForm,
 } from "../../lib/liveSources";
 import { CheckItems } from "../../views/live/LiveParts";
+import { TierField } from "../TierField";
 
 type Ns = { org: string; namespace: string };
 
@@ -92,6 +107,9 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   const [checks, setChecks] = useState<LiveCheckItem[] | null>(null);
   const [credentialError, setCredentialError] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
+  // The deployment's tier, as the source's tier check or a tier refusal named it: a tier
+  // that differs from it asks for an override reason. "" while not known, or none is set.
+  const [deploymentTier, setDeploymentTier] = useState(row?.tier_check?.deployment_tier ?? "");
   const set = <K extends keyof LiveSourceForm>(key: K, value: LiveSourceForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
   const setObject = (i: number, patch: Partial<LiveSourceForm["objects"][number]>) =>
@@ -102,24 +120,43 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
   const setMatcher = (i: number, patch: Partial<LiveMatcher>) =>
     setMatchers((ms) => ms.map((m, j) => (j === i ? { ...m, ...patch } : m)));
 
+  const promql = form.engine === "promql";
+  const mapped = form.engine === "mapped";
   const problems = formProblems(form);
+  const mappedIssues = mapped ? mappedProblems(form) : null;
   const hasProblem =
     mode !== "rotate" &&
     (!!problems.port ||
       problems.objects.some((p) => p !== null) ||
       problems.matchers.some((p) => p !== null) ||
       !!problems.valueColumns ||
-      !!problems.filters);
-  const promql = form.engine === "promql";
-  // A PromQL source signs in with a login only for basic auth, and with no credential at all for none.
-  const showsLogin = !promql || form.promql.auth === "basic";
-  const showsCredential = !promql || form.promql.auth !== "none";
-  const changes = mode === "edit" && row ? changedFields(row, form) : null;
+      !!problems.filters ||
+      (mappedIssues !== null && Object.values(mappedIssues).some((p) => p !== null)));
+  // A PromQL source signs in with a login only for basic auth, and with no credential at all
+  // for none; a mapped one's source worker holds every upstream credential.
+  const showsLogin = !mapped && (!promql || form.promql.auth === "basic");
+  const showsCredential = !mapped && (!promql || form.promql.auth !== "none");
+  const override = mode === "edit" ? row?.tier_check?.override : null;
+  const reason = tierReasonField(form, tierNeedsReason(form.tier, deploymentTier, override));
+  const changes = mode === "edit" && row ? { ...changedFields(row, form), ...reason } : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
   const clickhouseFields = takesClickHouseFields(form.engine);
   const name = row?.name ?? form.name.trim();
   const offWhy = row?.ad_hoc_sql_off ? AD_HOC_OFF[row.ad_hoc_sql_off] : null;
+
+  // A server a release behind stores an add or an edit without its tier fields and names
+  // them in `ignored_args`. The source then takes the deployment's tier, which may let it
+  // serve where the tier chosen would not, so the save shows as failed.
+  const save = (body: LiveSourceAddBody) =>
+    addLiveSource(body).then((answer) =>
+      requireApplied("live.source.add", answer, sentTierFields(body), {
+        governance: true,
+        stored: mode === "add" ? "Added" : "Saved",
+        labels: TIER_FIELD_LABELS,
+        then: TIER_NOT_STORED_THEN,
+      }),
+    );
 
   const send = () => {
     const credential = form.credential;
@@ -132,8 +169,8 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
         ...(typed !== (row.login ?? "") ? { login: typed } : {}),
       });
     }
-    if (mode === "edit" && row) return addLiveSource({ ...id, name: row.name, ...changedFields(row, form) });
-    return addLiveSource({ ...id, ...addBody(form) });
+    if (mode === "edit" && row) return save({ ...id, name: row.name, ...changes });
+    return save({ ...id, ...addBody(form), ...reason });
   };
 
   const submit = async () => {
@@ -155,7 +192,14 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
       if (mounted.current) onSaved(answer.name);
     } catch (e) {
       if (!mounted.current) return;
-      if (unanswered(e)) {
+      // A tier refusal of an add or an edit: the tier field can answer it. A rotate has no
+      // tier field, so it reads the server's words, which say what comes first.
+      const tiers = mode === "rotate" ? null : tierRefusal(e);
+      if (e instanceof NotAppliedError) {
+        // Stored without its tier: the list read again shows the source as it now is.
+        void reload();
+        setError(e.message);
+      } else if (unanswered(e)) {
         // The server may have finished: the list read again says whether it did.
         const now = (await reload())?.find((r) => r.name === name);
         if (!mounted.current) return;
@@ -168,6 +212,11 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
         setError(mode === "rotate" ? OLD_CREDENTIAL_KEPT : NOTHING_REGISTERED);
       } else if (refusalReason(e) === "credential_required") {
         setCredentialError(refusalLine(e));
+      } else if (tiers) {
+        // A tier that differs from the deployment's: the alert names both tiers, and the
+        // tier field now asks for the override reason.
+        setDeploymentTier(tiers.deploymentTier);
+        setError(tiers.text);
       } else {
         setError(refusalLine(e));
       }
@@ -240,17 +289,46 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                     ))}
                   </Select>
                 )}
-                <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
-                <TextField
-                  id={`${ids}-port`}
-                  label="Port"
-                  value={form.port}
-                  onChange={(v) => set("port", v)}
-                  placeholder={defaults.port != null ? String(defaults.port) : undefined}
-                  inputMode="numeric"
-                  {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
-                />
-                {!promql && (
+                {mapped && mappedIssues && (
+                  <>
+                    <TextField
+                      id={`${ids}-worker`}
+                      label={MAPPED_LABELS.workerId}
+                      value={form.workerId}
+                      onChange={(v) => set("workerId", v)}
+                      {...fieldError(`${ids}-worker-error`, shown ? mappedIssues.workerId : null)}
+                    />
+                    <TextField
+                      id={`${ids}-profile`}
+                      label={MAPPED_LABELS.profileDigest}
+                      value={form.profileDigest}
+                      onChange={(v) => set("profileDigest", v)}
+                      {...fieldError(`${ids}-profile-error`, shown ? mappedIssues.profileDigest : null)}
+                    />
+                    <TextField
+                      id={`${ids}-account-profile`}
+                      label={MAPPED_LABELS.accountProfileDigest}
+                      value={form.accountProfileDigest}
+                      onChange={(v) => set("accountProfileDigest", v)}
+                      {...fieldError(`${ids}-account-profile-error`, shown ? mappedIssues.accountProfileDigest : null)}
+                    />
+                  </>
+                )}
+                {!mapped && (
+                  <>
+                    <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
+                    <TextField
+                      id={`${ids}-port`}
+                      label="Port"
+                      value={form.port}
+                      onChange={(v) => set("port", v)}
+                      placeholder={defaults.port != null ? String(defaults.port) : undefined}
+                      inputMode="numeric"
+                      {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
+                    />
+                  </>
+                )}
+                {!promql && !mapped && (
                   <TextField
                     id={`${ids}-database`}
                     label="Database"
@@ -279,8 +357,22 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                 )}
                 {showsCredential && credentialField}
               </div>
-              <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
-              {promql ? (
+              {mapped && mappedIssues ? (
+                <>
+                  <p className="m-0 text-xs text-text-muted">{MAPPED_LINE}</p>
+                  <TextAreaField
+                    id={`${ids}-placement`}
+                    label={MAPPED_LABELS.placementValues}
+                    value={form.placementValues}
+                    onChange={(v) => set("placementValues", v)}
+                    rows={2}
+                    {...fieldError(`${ids}-placement-error`, shown ? mappedIssues.placementValues : null)}
+                  />
+                </>
+              ) : (
+                <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
+              )}
+              {mapped ? null : promql ? (
                 <>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <TextField
@@ -438,6 +530,18 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                   </div>
                 </fieldset>
               )}
+              <TierField
+                id={`${ids}-tier`}
+                value={form.tier}
+                onValue={(v) => set("tier", v)}
+                reason={form.tierReason}
+                onReason={(v) => set("tierReason", v)}
+                admin
+                namespace={id.namespace}
+                deploymentTier={deploymentTier}
+                override={override}
+                hint={LIVE_TIER_HINT}
+              />
               <details className="rounded-lg border border-border">
                 <Summary className="px-3 py-2.5 text-sm">Advanced</Summary>
                 <div className="space-y-3 px-3 pb-3">
@@ -484,15 +588,17 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                       </div>
                     </>
                   )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Checkbox
-                      label={promql ? "Ad hoc PromQL" : "Ad hoc SQL"}
-                      checked={form.adHocSql}
-                      disabled={offWhy !== null}
-                      onCheckedChange={(v) => set("adHocSql", v === true)}
-                    />
-                    {offWhy && <span className="text-xs text-text-muted">{offWhy}</span>}
-                  </div>
+                  {!mapped && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Checkbox
+                        label={promql ? "Ad hoc PromQL" : "Ad hoc SQL"}
+                        checked={form.adHocSql}
+                        disabled={offWhy !== null}
+                        onCheckedChange={(v) => set("adHocSql", v === true)}
+                      />
+                      {offWhy && <span className="text-xs text-text-muted">{offWhy}</span>}
+                    </div>
+                  )}
                 </div>
               </details>
             </>

@@ -22,7 +22,7 @@ import { RestoreVersionDialog } from "./RestoreVersionDialog";
 import { relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
-import { GUIDE_NEEDS_A_PERSON, notAPerson, reviewOn } from "../lib/reviewPolicy";
+import { GUIDE_NEEDS_A_PERSON, notAPerson, reviewOn, reviewReadSignal } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
 
 interface Props {
@@ -119,7 +119,9 @@ export function GuideDialog({
         // A row that cannot be read leaves the edit offered: the server refuses the save.
         const [g, row] = await Promise.all([
           getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal }),
-          canEdit && !at ? getNamespace({ org, namespace }, { signal }).catch(() => null) : null,
+          canEdit && !at
+            ? getNamespace({ org, namespace }, { signal: reviewReadSignal(signal) }).catch(() => null)
+            : null,
         ]);
         if (!live()) return;
         if (at) {

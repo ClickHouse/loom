@@ -22,7 +22,9 @@ is covered without anyone listing it:
 
 The real role gate (`server.auth.authz.check_authorized`) runs. Only its
 storage reads are stubbed: no namespace is restricted, org-readable or
-granted, and the member-write rule admits nobody. The limiter is off (one
+granted, and the member-write rule admits nobody. The one stored source is
+the worker assignment's, assigned the digest its body sends, so MCP's
+person-field check serves that body. The limiter is off (one
 namespace takes a call per op per test, and a bucket is not under test here).
 The handlers are stubs.
 """
@@ -49,8 +51,14 @@ import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
 from server.core import ratelimit
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    encode_assigned_source,
+)
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, normalize_name
 from server.operations.base import Operation, Role
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport.mcp_config import _LOOM_ACTIVATE_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME
@@ -90,11 +98,16 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
     "run.grade": {"run_id": "r", "grade": "pass"},
+    # A declassify selects by items, by run or by filter, one of the three, and names the
+    # namespaces it drops unless its filter takes the lapsed removals.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},
     # A version is decimal text, and the two name different versions.
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
+    # An answer's run id is `assistant-` and 32 lower-case hex characters.
+    "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
     # A search names something to search by: words, a phrase, a time window or a thread.
     "conversation.search": {"query": "q"},
     # A get names a thread or a search hit's ref: one of the two.
@@ -221,8 +234,13 @@ _BODIES: dict[str, dict[str, Any]] = {
         "worker_id": "00000000-0000-4000-8000-000000000003",
         "profile_digest": "a" * 64,
     },
-    # An upload names the hash of its text and what the text is.
-    "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A text put sends its text, the text's hash and its type: each has a default, and the
+    # model requires the three with payload_kind text.
+    "knowledge.source.worker.put": {
+        "payload": "probe",
+        "text_sha256": "a" * 64,
+        "mime_type": "text/plain",
+    },
     # A batch's one entry, as an upload's.
     "knowledge.source.worker.put_batch": {
         "entries": [
@@ -253,6 +271,9 @@ _BODIES: dict[str, dict[str, Any]] = {
     "identity.members_in": {"group": "group:probe"},
     # A designation names the source by its namespace and its name, or sends `clear` alone.
     "org.set_identity_source": {"name": "probe"},
+    # The assignment keeps the digest its source is assigned (`_assigned`): MCP refuses a
+    # call that binds another one.
+    "knowledge.source.worker_assign": {"profile_digest": "a" * 64},
 }
 
 
@@ -320,6 +341,35 @@ def _body(op: Operation) -> dict[str, Any]:
     return body
 
 
+_ASSIGN = OPERATIONS_BY_NAME["knowledge.source.worker_assign"]
+
+
+def _assigned(body: Mapping[str, Any]) -> KnowledgeSource:
+    """The registry row of the source the worker assignment `body` names, assigned the
+    digest it sends."""
+    return encode_assigned_source(
+        org=body["org"],
+        namespace=body["namespace"],
+        name=normalize_name(body["name"]),
+        source_id="00000000-0000-4000-8000-000000000006",
+        worker_subject="sa:probe:worker",
+        registrant="probe-admin",
+        access=NAMESPACE_ACCESS,
+        config=AssignedSourceConfig(
+            version=1,
+            reader="probe",
+            ref="probe",
+            generation=1,
+            profile_digest=body["profile_digest"],
+            selection="selected",
+            changed_since=False,
+            max_documents=1,
+            paused=False,
+        ),
+        items=(AssignedItem(id="probe"),),
+    )
+
+
 def _below(role: Role) -> Role:
     return max(r for r in Role if r < role)
 
@@ -381,6 +431,7 @@ def _patched_app(
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
+    from server.knowledge.store import sources as source_store
     from server.transport import access_refusal, gates
     from server.transport import http as http_mod
 
@@ -408,10 +459,17 @@ def _patched_app(
     async def _none(*_a: Any, **_k: Any) -> None:
         return None
 
+    stored = _assigned(_body(_ASSIGN))
+
+    async def _get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        held = (org, namespace, name) == (stored.org, stored.namespace, stored.name)
+        return stored if held else None
+
     monkeypatch.setattr(authz, "may_be_restricted", _no)
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(member_writes, "is_member", _no)
+    monkeypatch.setattr(source_store, "get_source", _get_source)
     monkeypatch.setattr("server.transport.gates.admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)
@@ -634,6 +692,16 @@ def test_each_handler_org_check_names_a_test_that_exists() -> None:
         module, name = ref.split("::")
         source = (Path(__file__).parent / f"{module}.py").read_text(encoding="utf-8")
         assert f"def {name}(" in source, f"{op}: {ref} is gone"
+
+
+def test_an_assignment_that_binds_another_digest_is_refused_over_mcp(env: _Env) -> None:
+    """The positive control's assignment keeps its source's digest; the same call binding
+    another one is a person's act, refused on MCP at the op's own role."""
+    other = {**_body(_ASSIGN), "profile_digest": "b" * 64}
+    out = _mcp(_ASSIGN, other, _ASSIGN.required_role)["result"]
+    assert out["isError"] and out["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    assert out["structuredContent"]["fields"] == ["profile_digest"]
+    assert env.ran == []
 
 
 def test_a_caller_at_the_ops_role_reaches_its_handler(env: _Env) -> None:

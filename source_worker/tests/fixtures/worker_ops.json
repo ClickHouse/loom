@@ -38,6 +38,16 @@
           "minItems": 1,
           "type": "array"
         },
+        "name": {
+          "default": "",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "namespace": {
+          "default": "",
+          "maxLength": 256,
+          "type": "string"
+        },
         "org": {
           "type": "string"
         },
@@ -143,6 +153,21 @@
           ],
           "type": "object"
         },
+        "KnowledgeSourceWorkerMailbox": {
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "withheld": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerQualify": {
           "properties": {
             "canary": {
@@ -197,6 +222,12 @@
               "default": "",
               "type": "string"
             },
+            "cursor_hold_left": {
+              "default": 0,
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
             "excluded": {
               "items": {
                 "type": "string"
@@ -210,11 +241,29 @@
             "generation": {
               "type": "integer"
             },
+            "item_floor": {
+              "default": "",
+              "type": "string"
+            },
             "items": {
               "items": {
                 "$ref": "#/$defs/KnowledgeSourceWorkerItem"
               },
               "type": "array"
+            },
+            "mailboxes": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/KnowledgeSourceWorkerMailbox"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "name": {
               "type": "string"
@@ -222,12 +271,45 @@
             "namespace": {
               "type": "string"
             },
+            "page_retries": {
+              "default": 6,
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "page_size_floor": {
+              "default": 1,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
             "permission_lag_bound_s": {
               "default": 0,
               "type": "integer"
             },
             "profile_digest": {
               "type": "string"
+            },
+            "proven": {
+              "items": {
+                "enum": [
+                  "listing",
+                  "search",
+                  "revisions",
+                  "removal_evidence",
+                  "subscriptions",
+                  "list_changes",
+                  "complete_enumeration",
+                  "document_permissions",
+                  "identities",
+                  "service_auth",
+                  "live_ops",
+                  "relations",
+                  "facets"
+                ],
+                "type": "string"
+              },
+              "type": "array"
             },
             "qualify": {
               "anyOf": [
@@ -445,6 +527,21 @@
               "minimum": 0,
               "type": "integer"
             },
+            "extraction_failed": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "facets_dropped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "facets_invalid": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "failed": {
               "default": 0,
               "minimum": 0,
@@ -455,7 +552,65 @@
               "minimum": 0,
               "type": "integer"
             },
+            "links_capped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "links_invalid": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "links_refused": {
+              "additionalProperties": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxProperties": 16,
+              "type": "object"
+            },
             "listed": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "no_extractor": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_mismatch": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_missing": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_outside": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "object_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects_audio": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects_document": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "objects_video": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
@@ -475,7 +630,36 @@
               "minimum": 0,
               "type": "integer"
             },
+            "pages": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "passed": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "profile_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "queued": {
               "default": 0,
               "minimum": 0,
               "type": "integer"
@@ -543,6 +727,53 @@
           },
           "required": [
             "outcome"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerMailboxEvidence": {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "maxLength": 254,
+              "type": "string"
+            },
+            "converted_from": {
+              "default": "",
+              "enum": [
+                "user",
+                ""
+              ],
+              "type": "string"
+            },
+            "credential_scope": {
+              "default": "",
+              "enum": [
+                "mailboxes",
+                "wider",
+                "unscoped",
+                ""
+              ],
+              "type": "string"
+            },
+            "failed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "default": "",
+              "enum": [
+                "shared",
+                "group",
+                "list",
+                "resource",
+                "user",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
           ],
           "type": "object"
         },
@@ -651,6 +882,88 @@
           },
           "required": [
             "status"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerTableContract": {
+          "properties": {
+            "access": {
+              "enum": [
+                "namespace",
+                "per_document"
+              ],
+              "type": "string"
+            },
+            "contract": {
+              "const": 1,
+              "type": "integer"
+            },
+            "deletion_mode": {
+              "enum": [
+                "column",
+                "snapshot",
+                "listing"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "default": "table",
+              "enum": [
+                "table",
+                "push"
+              ],
+              "type": "string"
+            },
+            "kit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/KnowledgeSourceWorkerTableKit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "permission_lag_s": {
+              "anyOf": [
+                {
+                  "maximum": 604800,
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "contract",
+            "access",
+            "deletion_mode"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerTableKit": {
+          "properties": {
+            "check": {
+              "default": "",
+              "maxLength": 32,
+              "type": "string"
+            },
+            "detail": {
+              "default": "",
+              "maxLength": 200,
+              "type": "string"
+            },
+            "passed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "passed"
           ],
           "type": "object"
         },
@@ -858,10 +1171,32 @@
           "default": false,
           "type": "boolean"
         },
+        "dropped_elements": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
+        },
         "error": {
           "default": "",
           "maxLength": 32,
           "type": "string"
+        },
+        "failed_reasons": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
         },
         "fields_digest": {
           "anyOf": [
@@ -874,6 +1209,10 @@
             }
           ],
           "default": null
+        },
+        "held": {
+          "default": false,
+          "type": "boolean"
         },
         "link_pattern": {
           "anyOf": [
@@ -906,6 +1245,21 @@
           ],
           "type": "string"
         },
+        "mailbox_evidence": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KnowledgeSourceWorkerMailboxEvidence"
+              },
+              "maxItems": 500,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "maxLength": 64,
           "type": "string"
@@ -918,6 +1272,12 @@
             "$ref": "#/$defs/KnowledgeSourceWorkerObservation"
           },
           "type": "array"
+        },
+        "observed_api_version": {
+          "default": "",
+          "maxLength": 64,
+          "pattern": "^[\\x21-\\x7e]*$",
+          "type": "string"
         },
         "org": {
           "type": "string"
@@ -1021,6 +1381,30 @@
         "seq": {
           "minimum": 1,
           "type": "integer"
+        },
+        "table_contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerTableContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "total_estimate": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1173,6 +1557,25 @@
           ],
           "type": "object"
         },
+        "KnowledgeMediaParticipant": {
+          "additionalProperties": false,
+          "properties": {
+            "email": {
+              "default": "",
+              "maxLength": 320,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerRateLimitAnswer": {
           "additionalProperties": false,
           "properties": {
@@ -1241,6 +1644,11 @@
           "maxLength": 256,
           "type": "string"
         },
+        "content_sha256": {
+          "default": "",
+          "pattern": "^([0-9a-f]{64})?$",
+          "type": "string"
+        },
         "created_at": {
           "default": "",
           "maxLength": 40,
@@ -1254,6 +1662,16 @@
         "document_id": {
           "maxLength": 2048,
           "minLength": 1,
+          "type": "string"
+        },
+        "facets": {
+          "additionalProperties": true,
+          "maxProperties": 32,
+          "type": "object"
+        },
+        "filename": {
+          "default": "",
+          "maxLength": 255,
           "type": "string"
         },
         "labels": {
@@ -1273,13 +1691,32 @@
           ],
           "default": null
         },
+        "links": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "media_type": {
+          "default": "",
+          "maxLength": 255,
+          "type": "string"
+        },
         "mime_type": {
-          "pattern": "^text/(plain|markdown)$",
+          "default": "",
+          "pattern": "^(text/(plain|markdown))?$",
           "type": "string"
         },
         "modified_at": {
           "default": "",
           "maxLength": 40,
+          "type": "string"
+        },
+        "moved_from": {
+          "default": "",
+          "maxLength": 2048,
           "type": "string"
         },
         "name": {
@@ -1292,7 +1729,15 @@
         "org": {
           "type": "string"
         },
+        "participants": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeMediaParticipant"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
         "payload": {
+          "default": "",
           "maxLength": 8000000,
           "type": "string"
         },
@@ -1304,6 +1749,15 @@
           ],
           "type": "string"
         },
+        "payload_kind": {
+          "default": "text",
+          "enum": [
+            "text",
+            "original",
+            "transcript"
+          ],
+          "type": "string"
+        },
         "rate_limit_answers": {
           "items": {
             "$ref": "#/$defs/KnowledgeSourceWorkerRateLimitAnswer"
@@ -1311,9 +1765,20 @@
           "maxItems": 16,
           "type": "array"
         },
+        "recording_link": {
+          "default": "",
+          "maxLength": 2048,
+          "type": "string"
+        },
         "revision": {
           "maxLength": 2048,
           "type": "string"
+        },
+        "size_bytes": {
+          "default": 0,
+          "maximum": 2199023255552,
+          "minimum": 0,
+          "type": "integer"
         },
         "source_author": {
           "default": "",
@@ -1323,6 +1788,11 @@
         "source_link": {
           "default": "",
           "maxLength": 2048,
+          "type": "string"
+        },
+        "started_at": {
+          "default": "",
+          "maxLength": 40,
           "type": "string"
         },
         "tags": {
@@ -1335,11 +1805,17 @@
           "type": "array"
         },
         "text_sha256": {
-          "pattern": "^[0-9a-f]{64}$",
+          "default": "",
+          "pattern": "^([0-9a-f]{64})?$",
           "type": "string"
         },
         "title": {
           "maxLength": 4096,
+          "type": "string"
+        },
+        "upload_id": {
+          "default": "",
+          "pattern": "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$",
           "type": "string"
         }
       },
@@ -1350,10 +1826,7 @@
         "claim",
         "document_id",
         "revision",
-        "text_sha256",
-        "title",
-        "mime_type",
-        "payload"
+        "title"
       ],
       "type": "object"
     },
@@ -1394,6 +1867,32 @@
             }
           ],
           "default": null
+        },
+        "facets_dropped": {
+          "default": 0,
+          "type": "integer"
+        },
+        "facets_invalid": {
+          "default": 0,
+          "type": "integer"
+        },
+        "format": {
+          "default": "",
+          "type": "string"
+        },
+        "links_capped": {
+          "default": 0,
+          "type": "integer"
+        },
+        "links_invalid": {
+          "default": 0,
+          "type": "integer"
+        },
+        "links_refused": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
         },
         "reason": {
           "default": "",
@@ -1507,6 +2006,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "facets": {
+              "additionalProperties": true,
+              "maxProperties": 32,
+              "type": "object"
+            },
             "labels": {
               "anyOf": [
                 {
@@ -1524,6 +2028,14 @@
               ],
               "default": null
             },
+            "links": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "maxItems": 200,
+              "type": "array"
+            },
             "mime_type": {
               "maxLength": 127,
               "pattern": "^(text/(plain|markdown)|application/[a-z0-9][a-z0-9.+-]{0,100})$",
@@ -1532,6 +2044,11 @@
             "modified_at": {
               "default": "",
               "maxLength": 40,
+              "type": "string"
+            },
+            "moved_from": {
+              "default": "",
+              "maxLength": 2048,
               "type": "string"
             },
             "payload": {
@@ -1630,6 +2147,28 @@
             "error_code": {
               "default": "",
               "type": "string"
+            },
+            "facets_dropped": {
+              "default": 0,
+              "type": "integer"
+            },
+            "facets_invalid": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_capped": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_invalid": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_refused": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
             },
             "reason": {
               "default": "",

@@ -55,8 +55,6 @@ def _closed_port() -> int:
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, httpx.AsyncClient]]:
     """(the canary org, a client of the real operations at `BASE`), with the canary on
     for that org and its rounds sent to those operations."""
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.auth.routes import auth_router
@@ -64,6 +62,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, ht
     from server.insights.app import compliance_routes, security_canary
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     set_query_tag("test.security_canary")
     async with _in_process.stores():
@@ -79,7 +78,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, ht
         monkeypatch.setattr(settings, "jwt_revocation_cache_ttl_seconds", 0.0)
         monkeypatch.setattr(settings, "outbound_hosts_mode", "off")
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         app.include_router(auth_router)
         compliance_routes.attach(app)

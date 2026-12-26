@@ -186,6 +186,15 @@ async def stamps_adopted() -> None:
     await asyncio.sleep(STAMP_CACHE_SECONDS + 1)
 
 
+async def until_searchable(found: Callable[[], bool], since: float, bound_s: int) -> None:
+    """Asks `found` once a second until it holds; fails once `bound_s` has passed since
+    `since`, a `time.monotonic()`. `bound_s` is the source's content lag bound as the
+    server under test answers it (`contract.lag_bounds.content_s` of its list entry)."""
+    while not found():
+        assert time.monotonic() - since <= bound_s, f"not searchable within {bound_s} s"
+        await asyncio.sleep(1)
+
+
 # The note in `degraded` of a search that answered without its term leg: the leg was
 # past its wait, or past its work bound, which the server notes alike.
 TERM_LEG_NOT_JOINED = "memory.search: term_definitions_withheld (TimeoutError)"

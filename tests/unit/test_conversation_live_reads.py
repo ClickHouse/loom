@@ -25,6 +25,7 @@ import pytest
 
 from server.cli import instance_export
 from server.core import pg, pg_code_repos
+from server.core.hashing import sha256_text
 from server.erasure.store import exports
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.domain import turn_liveness, turn_saves
@@ -98,7 +99,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             user_id="u",
             embedding_model="e",
             role="user",
-            content="hi",
+            content_sha256=sha256_text("hi"),
             ch=ch,
         ),
         {},
@@ -259,8 +260,8 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 }
 
 
-# What ClickHouse-only sent before conversation tombstones became Postgres heads, by
-# builder: the SHA-256 of its statements (`_digest`), cut to 16 hex digits.
+# What ClickHouse-only sends, by builder: the SHA-256 of its statements (`_digest`), cut to
+# 16 hex digits. A change of a builder's ClickHouse-only text pins its new digest here.
 DIGESTS = {
     "batch_page": "6f8c72770c4de3a3",
     "batch_size": "b23e6ce0b41cabbc",
@@ -268,10 +269,10 @@ DIGESTS = {
     "conversation_turn_numbers": "2942b795c1220ddb",
     "conversation_window": "0a138769e5d9e0f5",
     "count_thread_msgs": "3070c2c43af3aeaa",
-    "embedding_state": "a29fd399524e7e52",
+    "embedding_state": "55f099608d88cae8",
     "export_conversations": "1f1c94baecd46c6d",
     "export_conversations.user": "416f2c089f786ace",
-    "instance_export._left_behind": "c501d78ff022dcf4",
+    "instance_export._left_behind": "952d02eda237e131",
     "list_saved_messages": "c0c0fa7a3ae9613c",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
@@ -280,7 +281,7 @@ DIGESTS = {
     "live_turns": "8a942bcac23aca28",
     "message_exists": "4520f2e6b9daab41",
     "message_state": "c7adeb6e64a025df",
-    "opening_turns": "babbe8f98daa831f",
+    "opening_turns": "5dfd4a88e284a71a",
     "rank_conversations": "8a6b79a3c1974954",
     "rank_conversations.saved": "43f63b872838fa0b",
     "recent_threads": "eac0d27a19a897fa",
@@ -289,7 +290,7 @@ DIGESTS = {
     "term_freq.rebuild": "a104b62e0b14c82d",
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",
-    "thread_turns.opening_turns": "44ba0919fbf19cfb",
+    "thread_turns.opening_turns": "0a7466f16f89db21",
     "titler_candidates": "fa03f554a941d8f7",
     "tombstone_embedding_if_message_gone": "8942e839b59640a1",
     "tombstone_embeddings": "1840344f1d1df98f",
@@ -714,6 +715,9 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
+    "server/memory/store/declassify.py": (
+        "names loom.conversations among the tables it never rewrites, and reads none of it"
+    ),
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",

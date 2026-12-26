@@ -147,13 +147,9 @@ async def test_a_shadow_note_the_caller_is_not_served_answers_as_missing(home: A
 @pytest.mark.asyncio
 async def test_an_unlabelled_note_moves_and_the_team_can_still_be_snapshotted(home: Any) -> None:
     """The stubs let a note through: one that carries no label column moves, and the team's
-    row carries none, so the team's snapshot and an export of it take the row."""
-    from server.cli.instance_export import refuse_labelled
-    from server.memory.app.snapshot_rows import snapshot_fields
-
+    row carries none, so the team's snapshot takes the row during an upgrade too."""
     home.notes[_TO.home] = _note()
     assert await _move() == "moved"
     heads, row = home.reached
     assert (heads, row["namespace"], list(row["reach_removed"])) == ("team heads", _TO.team, [])
-    snapshot_fields(row, keep=set())
-    refuse_labelled(row, "o", _TO.team, "memory")
+    assert not label_scope.is_labelled(row)

@@ -73,12 +73,16 @@ from server.memory.app.set_entities import (
     revision_entities,
     stored_entities,
 )
-from server.memory.app.triple_projections import project_stated_relations
+from server.memory.app.triple_projections import (
+    project_stated_relations,
+    project_stated_types,
+)
 from server.memory.app.write import nested_value_refusal
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
@@ -274,7 +278,8 @@ async def handle_memory_update_by_id(
     if existing is None:
         return _no_live_row(input)
     await gate_row("memory.update_by_id")
-    (notes,) = await write_notes.for_writes(input.org, namespace, [input.relations])
+    (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
+    notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
     if not out.updated:
@@ -294,6 +299,20 @@ def _answered_span(input: Any, row: Mapping[str, Any] | None = None) -> MemoryVa
     if row is None:
         return MemoryValiditySpan()
     return MemoryValiditySpan(valid_at=row["valid_at"], valid_to=row["valid_to"])
+
+
+def _stated(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
+) -> write_notes.Stated:
+    """What a revision of `existing` states, for its notes and the types it stores: its
+    triples, its `entity_types` and the entities the revised row names, as the revision
+    gives them (`_revision_entities`): when it sends none, all the stored ones over an
+    unchanged value, else the stored ones the new value still names."""
+    sha = "" if input.value is None else _content_sha256(input.value)
+    entities = _revision_entities(input.entities, existing, input.value, sha, high=False)
+    if entities is None:  # the row keeps its entities
+        entities = public_entities(existing.entities)
+    return write_notes.Stated(input.relations, input.entity_types, entities)
 
 
 def _no_live_row(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
@@ -424,7 +443,8 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
             span=_answered_span(input),
         )
     assert_own_row(existing, op="memory.update")
-    (notes,) = await write_notes.for_writes(input.org, input.namespace, [input.relations])
+    (noted,) = await write_notes.for_writes(input.org, input.namespace, [_stated(input, existing)])
+    notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
@@ -1731,9 +1751,7 @@ async def _write_revision(
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
         )
-        await project_stated_relations(
-            memory_row, new_value, input.relations, revised=True, op=op, ch=ch
-        )
+        await _state_revision_facts(input, existing, memory_row, new_value, op=op, ch=ch)
     except Exception as e:
         if pending is not None:  # committed: what it retired is followed, and the 503 stands
             follow()
@@ -1743,6 +1761,38 @@ async def _write_revision(
     if pending is not None:
         raise pending
     return _revision_answer(input, existing, memory_row, new_sha, conflict_result, duplicate_of_id)
+
+
+async def _state_revision_facts(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput,
+    existing: MemoryRow,
+    memory_row: dict[str, Any],
+    new_value: Any,
+    *,
+    op: str,
+    ch: Any,
+) -> None:
+    """The relations and entity types a revision of `existing` states on its new row. One
+    that sends no types and changes the value keeps the types of the entities the new
+    value still names."""
+    previous = row_content_sha256(existing)
+    kept = input.entity_types is None and memory_row["content_sha256"] != previous
+    await asyncio.gather(
+        project_stated_relations(
+            memory_row, new_value, input.relations, revised=True, op=op, ch=ch
+        ),
+        project_stated_types(
+            memory_row,
+            input._types,
+            input.relations,
+            sent=input.entity_types or (),
+            revised=True,
+            also_named=existing.entities,
+            keep_from=previous if kept else None,
+            op=op,
+            ch=ch,
+        ),
+    )
 
 
 def _revision_answer(

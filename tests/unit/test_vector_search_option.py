@@ -36,7 +36,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget, methods
+from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
@@ -51,7 +51,6 @@ from server.knowledge.app import (
     copy_freshness,
     knowledge_search,
     search,
-    vector_copy_backfill,
     vector_index_read,
     vector_ivf_build,
 )
@@ -66,6 +65,8 @@ from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embe
 # The state reads themselves, before `install` replaces them with the world's.
 _SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_slots
 _FRESH_SLOT_VALUES = index_state.fresh_slot_values
+# The real gate, which `install` replaces for the tests not about it.
+_IS_WARM = warm.is_warm
 
 
 @pytest.fixture
@@ -913,17 +914,42 @@ async def test_the_scope_serves_the_graph_when_the_read_path_does(
 
     scope = _scope(await _status())
 
-    assert (scope.serving == "hnsw") is (NS in plan.indexed) is (reason == "")
+    assert (scope.serving == "hnsw") is (plan.leg(NS).method == "hnsw") is (reason == "")
     assert (scope.reason, scope.phase) == (reason, phase)
     assert scope.detail == rules.detail(reason, serving=scope.serving, limit=over.get("limit", ""))
     assert scope.budget_limit == over.get("limit", "")
 
 
-async def test_a_build_reports_its_progress_in_whole_percent(world: World) -> None:
-    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
-    world.parts = {**world.parts, "n": 123_456}
+_SERVING_GRAPH = {vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 290_000, "estimate": 2560}}
+
+
+@pytest.mark.parametrize(
+    ("phase", "serving", "indexed", "progress"),
+    [
+        # Before its drop runs, a build has copied nothing, whatever either table holds.
+        (vi.PHASE_DROP, {}, 290_000, 0),
+        (vi.PHASE_DROP, _SERVING_GRAPH, 290_000, 0),
+        (vi.PHASE_FILL, {}, 7, 41),
+        (vi.PHASE_VERIFY, {}, 7, 41),
+        # A worn rebuild keeps its old graph in the index table until the swap.
+        (vi.PHASE_FILL, _SERVING_GRAPH, 290_000, 41),
+        (vi.PHASE_MATERIALIZE, _SERVING_GRAPH, 290_000, 41),
+        (vi.PHASE_REPLACE, _SERVING_GRAPH, 290_000, 41),
+        # From the swap on, the index table holds the build's rows.
+        (vi.PHASE_CATCH_UP, {}, 290_000, 96),
+    ],
+)
+async def test_a_build_reports_its_progress_in_whole_percent(
+    world: World, phase: str, serving: dict[str, Any], indexed: int, progress: int
+) -> None:
+    """A build counts the rows it copied: none before its drop runs, the staging table's
+    from its fill until its swap, whatever the index table holds meanwhile, and the
+    index table's from then on."""
+    world.indexed(vi.BUILDING, phase=phase, staging=True, **serving)
+    world.parts = {**world.parts, "n": indexed}
+    world.staged = 123_456
     scope = _scope(await _status())
-    assert scope.progress == 41 and "41" not in scope.detail
+    assert scope.progress == progress and str(progress) not in scope.detail
 
 
 @pytest.mark.parametrize(
@@ -981,8 +1007,70 @@ async def test_a_failed_recall_check_names_the_measure_and_the_serving_method(wo
     scope = _scope(await _status())
     assert scope.reason == vi.RECALL_CHECK_FAILED
     assert scope.detail == (
-        "The recall check measured 0.91 (needs 0.97); compressed scan keeps serving."
+        "The recall check measured 0.91 (needs 0.95); compressed scan keeps serving."
     )
+
+
+async def test_a_failed_graph_mutation_names_the_mutation_and_the_set_that_retries_it(
+    world: World,
+) -> None:
+    world.indexed(vi.FAILED, reason=vi.MATERIALIZE_FAILED)
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "failed",
+        vi.MATERIALIZE_FAILED,
+    )
+    assert scope.detail == (
+        "ClickHouse could not build the graph: the mutation that builds it was killed or "
+        "still failed an hour after it was created (system.mutations says why); compressed "
+        "scan keeps serving. Setting HNSW again builds the graph again."
+    )
+
+
+@pytest.mark.parametrize("reason", vi.GRAPH_FAIL_REASONS)
+async def test_a_failed_rebuild_whose_old_graph_still_serves_says_why_it_failed(
+    world: World, reason: str
+) -> None:
+    """A worn rebuild that failed keeps the graph it was to replace serving for an audit
+    period from its start: the scope serves that graph, failed, with the reason."""
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(
+        vi.FAILED,
+        reason=reason,
+        checked_recall=0.912,
+        serving=vi.HNSW,
+        graph={"estimate": 2560, "rows": 300_000},
+    )
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == ("hnsw", "failed", reason)
+    assert "; HNSW keeps serving." in scope.detail
+
+
+async def test_a_held_rebuild_whose_old_graph_still_serves_names_what_holds_it(
+    world: World,
+) -> None:
+    """A worn rebuild held for the memory budget keeps the graph it is to replace
+    serving: the scope serves that graph, held, with the sentence and the setting that
+    hold the rebuild."""
+    limit = "vector_index_memory_budget_bytes"
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(
+        vi.HELD,
+        reason=vi.REASON_BUDGET,
+        limit=limit,
+        serving=vi.HNSW,
+        graph={"estimate": 2560, "rows": 300_000},
+    )
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason, scope.budget_limit) == (
+        "hnsw",
+        "held",
+        vi.HELD,
+        limit,
+    )
+    assert scope.detail == rules.detail(vi.HELD, serving="hnsw", limit=limit)
+    assert scope.detail.startswith("The build is held: its loaded bytes would pass")
 
 
 async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
@@ -1127,45 +1215,37 @@ def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
     return {"slot": "copy/documents", "value": value, "detail": detail}
 
 
-@pytest.fixture
-def gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    held = [True]
-
-    async def gate_open() -> bool:
-        return held[0]
-
-    monkeypatch.setattr(vector_copy_backfill, "gate_open", gate_open)
-    return held
-
-
-async def test_the_copy_lives_on_its_class_with_the_one_progress_figure(
-    world: World, gate: list[bool]
-) -> None:
+async def test_the_copy_lives_on_its_class_ready_with_the_namespaces_rows(world: World) -> None:
+    """Every chunk vector of the namespace is in its copy: the block says `ready` and
+    counts the live chunk rows, with the times its row of the serving model records."""
     world.generation = [
         _copy_row(
-            vi.BACKFILLING,
+            vi.READY,
             model=MODEL,
-            copied=1_234_567,
-            total=2_939_445,
             started_at="2026-12-01 10:00:00.000",
+            ready_at="2026-12-01 11:00:00.000",
         )
     ]
     block = (await _status()).classes[0].vector_copy
     assert block is not None
     assert (block.state, block.copied, block.total, block.progress) == (
-        vi.BACKFILLING,
-        1_234_567,
-        2_939_445,
-        rules.progress(1_234_567, 2_939_445),
+        vi.READY,
+        world.chunks,
+        world.chunks,
+        100,
     )
     assert block.started_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert block.ready_at == datetime(2026, 12, 1, 11, tzinfo=UTC)
+    assert block.reason == ""
 
 
-async def test_a_copy_not_begun_is_queued_and_none_without_rows(
-    world: World, gate: list[bool]
+async def test_a_copy_counted_for_another_model_has_no_times_and_none_without_rows(
+    world: World,
 ) -> None:
+    world.generation = [_copy_row(vi.READY, model="other", started_at="2026-12-01 10:00:00.000")]
     block = (await _status()).classes[0].vector_copy
-    assert block is not None and (block.state, block.total) == (vi.QUEUED, world.chunks)
+    assert block is not None and (block.state, block.total) == (vi.READY, world.chunks)
+    assert block.started_at is None and block.ready_at is None
     world.chunks = 0
     assert (await _status()).classes[0].vector_copy is None
 
@@ -1271,6 +1351,7 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         vi.SKIP_FILTERED,
         vi.SKIP_UNVERIFIED,
         vi.RECALL_CHECK_FAILED,
+        vi.MATERIALIZE_FAILED,
         vi.QUEUED,
         vi.HELD,
         rules.REASON_ERASURE,
@@ -1317,3 +1398,108 @@ def test_a_reason_names_what_keeps_a_graph_from_serving(world: World) -> None:
     )
     assert said == "erasure"
     assert rules.not_serving(index, "", disabled=False, fleet_ready=True, below_age_ms=None) == ""
+
+
+# --- Each replica's hold of the graphs ---
+
+_RESTARTED = {"at": 1_700_000_100.0, "cold": False, "ms": 41_500}
+_WARM_ON_TWO = {vi.WARM: {"ch-b": {"at": 1_700_000_000.0, "cold": False}, "ch-a": _RESTARTED}}
+
+
+def _two_replicas(monkeypatch: pytest.MonkeyPatch, reps: Any) -> None:
+    """The real gate, over the replicas `reps` (None: the read failed)."""
+
+    async def replicas(*, ch: Any = None) -> Any:
+        return reps
+
+    monkeypatch.setattr(warm, "replicas", replicas)
+    monkeypatch.setattr(warm, "is_warm", _IS_WARM)
+
+
+async def test_the_scope_lists_each_replica_by_place_or_by_host_for_a_platform_admin(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every replica in host-name order, warm with when and its load time after a
+    restart. Host names are the deployment's: a platform admin reads them, anyone else
+    each replica's place."""
+    from tests.unit.principals import acting_as, principal
+
+    reps = (warm.ReplicaStart("ch-a", 1_699_999_000.0), warm.ReplicaStart("ch-b", 1.0))
+    _two_replicas(monkeypatch, reps)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    with acting_as(principal("viewer", org=ORG, namespaces=[NS])):
+        scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == ("hnsw", "ready", "")
+    assert [(r.replica, r.warm, r.warmup_seconds) for r in scope.replicas] == [
+        ("1", True, 41.5),
+        ("2", True, None),
+    ]
+    assert scope.replicas[0].warmed_at == datetime.fromtimestamp(1_700_000_100, UTC)
+
+    with acting_as(principal("platform_admin", org="*", namespaces=["*"])):
+        scope = _scope(await _status())
+    assert [r.replica for r in scope.replicas] == ["ch-a", "ch-b"]
+
+
+@pytest.mark.parametrize(
+    ("reps", "expected"),
+    [
+        # ch-b restarted after its warm-up
+        (("ch-a", 1_699_999_000.0, "ch-b", 1_700_000_050.0), [("1", True), ("2", False)]),
+        # a third replica never warmed
+        (("ch-a", 1.0, "ch-b", 1.0, "ch-c", 1.0), [("1", True), ("2", True), ("3", False)]),
+        # the replicas could not be read: the recorded ones, none of them warm
+        (None, [("1", False), ("2", False)]),
+    ],
+)
+async def test_a_replica_that_has_not_loaded_the_graphs_holds_the_scope_warming(
+    world: World, monkeypatch: pytest.MonkeyPatch, reps: Any, expected: list[Any]
+) -> None:
+    """A ready graph a search would read but for a cold replica is in phase `warming`,
+    with the reason's sentence, and the replica that is not warm is named."""
+    starts = None
+    if reps is not None:
+        starts = tuple(warm.ReplicaStart(reps[i], reps[i + 1]) for i in range(0, len(reps), 2))
+    _two_replicas(monkeypatch, starts)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "warming",
+        rules.REASON_WARMING,
+    )
+    assert scope.detail == rules.detail(rules.REASON_WARMING, serving="codes_first")
+    assert [(r.replica, r.warm) for r in scope.replicas] == expected
+
+
+async def test_a_rebuild_whose_old_graph_a_replica_has_not_loaded_keeps_its_phase(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph a worn rebuild keeps serving, cold on a replica, is read by no search:
+    the scope names `warming` and keeps the rebuild's phase and progress."""
+    restarted = (warm.ReplicaStart("ch-a", 1.0), warm.ReplicaStart("ch-b", 1_700_000_050.0))
+    _two_replicas(monkeypatch, restarted)
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, staging=True, **_SERVING_GRAPH, **_WARM_ON_TWO)
+    world.staged = 123_456
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason, scope.progress) == (
+        "codes_first",
+        "building",
+        rules.REASON_WARMING,
+        41,
+    )
+    assert [(r.replica, r.warm) for r in scope.replicas] == [("1", True), ("2", False)]
+
+
+async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> None:
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, **_WARM_ON_TWO)
+
+    scope = _scope(await _status())
+
+    assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])

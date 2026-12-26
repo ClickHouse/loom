@@ -22,6 +22,7 @@ from server.knowledge.app import source_sync
 from server.knowledge.app import source_sync_notion_workspace as walk
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import failures
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.sources import KnowledgeSource, home
 from server.knowledge.store import sources as source_store
@@ -198,6 +199,38 @@ def test_an_excluded_creator_s_pages_and_those_under_them_are_not_written(
     assert world.written() == {ROOT}
 
 
+def test_the_generation_records_a_page_an_excluded_creator_made_under_its_item(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn that ends a generation records no page a creator exclusion kept
+    out as `creator_excluded`, at the page's address and under the exclusion item's index,
+    records the creator's id, or records a page kept out only because the page above it
+    was."""
+    from server.knowledge.app import source_unread
+
+    rows: list[dict[str, Any]] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    async def insert(found: list[dict[str, Any]]) -> None:
+        rows.extend(found)
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.store, "insert", insert)
+    theirs, under = oid(3), oid(4)
+    world.add_page(theirs, under_page(ROOT), creator=PERSON)
+    world.add_page(under, under_page(theirs))
+    world.source([{"type": "exclude_creator", "id": PERSON}])
+    assert _generation(world) == 1
+    recorded = world.detail()["unread"]
+    assert recorded["shared"]["counts"] == {"creator_excluded": 1}
+    assert [(r["reason"], r["rule_id"], r["address"]) for r in rows] == [
+        ("creator_excluded", "creator:1", world.uri(theirs))
+    ]
+    assert PERSON not in json.dumps(recorded) + json.dumps(rows, default=str)
+
+
 def test_a_page_whose_place_is_past_the_hop_bound_is_kept_unwritten_and_counted(
     world: Workspace,
 ) -> None:
@@ -340,6 +373,31 @@ def test_a_generation_over_several_turns_reads_each_page_once_and_an_edit_once_m
     assert reads.pop(edited_page) == 2
     assert set(reads.values()) == {1}
     assert world.docs[world.uri(edited_page)]["input"].content.startswith("Edited.")
+
+
+def test_a_generation_s_listing_holds_each_page_it_handled_and_ends_with_it(
+    world: Workspace,
+) -> None:
+    """Fails when the listing a generation begins holds the most pages one of its turns
+    handled in place of their sum, or ends with a turn the generation goes on after, as
+    one that left a failed query of a data source for the next."""
+    kids = _children(world, 100)
+    world.add_database(DB1, ROOT, [DS1])
+    rows = [oid(1, "6"), oid(2, "6")]
+    for row in rows:
+        world.add_row(row, DS1)
+    world.unlisted.update(rows)
+    _fail_once(world, f"/data_sources/{DS1}/query")
+    listings: list[passes.ListingProgress | None] = []
+    while not listings or _traversal(world)["phase"] != "done":
+        assert len(listings) < 60, "the generation never finished"
+        _run()
+        listings.append(passes.ListingProgress.of(world.detail()))
+    *going, last = listings
+    assert going and all(g is not None and not g.ended_at for g in going)
+    assert len(world.queries(DS1)) == 2
+    assert last is not None and last.ended_at
+    assert last.base_done == len({ROOT, *kids, *rows}) == len(world.written())
 
 
 def test_a_copy_with_no_map_is_read_again_by_the_next_generation(world: Workspace) -> None:

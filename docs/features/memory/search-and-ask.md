@@ -485,6 +485,16 @@ it in `superseded_by` and when in `superseded_at`; an entry of `memory.list` car
 status alone. In a search or an ask with a time field no hit names a successor, and
 `superseded_at` is when the key's next version was committed.
 
+With no time field, `memory.search` and `loom_search` also follow the stored link from the
+facts they found to the ones those replaced, one step back and for at most half of `top_k`:
+"what did we use before chDB?" returns the engine that chDB replaced
+([how they rank](../unified-search.md#replaced-facts)). One that moves up has a
+`rank_score` just below that of the fact that replaced it, and under `explain: true`
+`score_components.replaced_lift` is how far that is above its own. One under a
+`min_similarity` that the request or the namespace's `retrieval_defaults` set does not move
+up. `retrieval_confidence` compares the first hit with the next one that did not move up.
+`memory.ask` serves the replaced facts its own search finds.
+
 A value its writer rewrote under the same key leaves no such row:
 [`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
 of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the
@@ -759,7 +769,9 @@ order, the row's own fused score (`rank_score_pre_rerank`). A row moved down bec
 linked code changed carries the places it moved (`code_changed_places`), and one moved down
 because it is undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key` and,
-in `newest_of_key_lift`, how far the place's score is above its own.
+in `newest_of_key_lift`, how far the place's score is above its own. A replaced fact served
+directly behind the fact that replaced it carries `replaced_lift`, how far that place's
+score is above its own.
 
 With `LOOM_SEARCH_TRACE_LOG_ENABLED=true`, every search appends a row to
 `loom.search_trace_log` (keys and scores returned, abstain, risk, latency, run id,
@@ -819,9 +831,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                     |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists it; an answer as of a past time keeps it in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -832,11 +844,11 @@ completion. No later leg reads a held row for what to fetch next, and the answer
 `identifier_chase_added` and `facet_memories_added` count only the rows that stay.
 `memory.ask` drops a held row from both the answer's `results` and its receipt; a read
 outside `memory.ask` still lists it, and an answer as of a past time keeps it in
-`results`. An injected chunk whose parent rows could not be read is held. An answer as of
-a past time holds out of synthesis an `external` hit whose version no attestation of that
-version covers; a shared copy at another time names `imported`, so it is never held
-there. The rows the legs inject by identifier, complete by facet or key prefix and follow
-by key name the class their row stores and whether an attestation binds their text, as a
+`results`. A chunk a leg added whose parent rows could not be read is held. An answer as
+of a past time holds out of synthesis an `external` hit whose version no attestation of
+that version covers; a shared copy at another time names `imported`, so it is never held
+there. The rows the legs add by identifier, complete by facet or key prefix and follow by
+key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
 served again.

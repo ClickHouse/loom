@@ -244,6 +244,7 @@ async def _remember(w: _Linked) -> dict[str, str]:
                 files=[path],
                 tags=[repo_tag(linked.REMOTE)],
                 pinned=key == _KEY,
+                wait_for_verdict=True,
             )
         )
         ids[key] = str(out.memory_id)

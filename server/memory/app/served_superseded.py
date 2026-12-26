@@ -111,10 +111,16 @@ def replaced_facts[RowT](
     staying: list[Any] = [*beside, *kept]
     for h in staying:  # grows as it is read: a fact found below may have replaced another
         for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
-            if id(old) not in found and named(_user(old)) in (None, _user(h)):
+            if id(old) not in found and speaks_for(h, old):
                 found.add(id(old))
                 staying.append(old)
     return [h for h in rows if id(h) in found]
+
+
+def speaks_for(successor: Any, old: Any) -> bool:
+    """Whether `old` may be served because `successor`, the fact that replaced it, was found:
+    a fact kept for one user, only for a fact of that user."""
+    return named(_user(old)) in (None, _user(successor))
 
 
 def _text(row: Any, name: str) -> str:

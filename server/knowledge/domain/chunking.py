@@ -419,13 +419,13 @@ def window_plan(
     """`text` in windows of at most `budget_tokens` by `counter`, each counted with
     `header` before it (cut first to at most half a window, `fit_header`), covering the
     text with no gap. A window's next one starts `stride_share` (0.5 to 1.0) of its length
-    after it, so 1.0 leaves no overlap. A passage of `apart` (sorted, disjoint spans) is
-    windowed on its own. A piece that `turns` (a chat's or a transcript's turn spans,
-    sorted and disjoint) reach is windowed in whole turns (`_turned`), each window's
-    context naming its speakers; `content_class` leaves the windows unchanged. Planning
-    stops at the first window past `max_windows`: a caller that refuses a text for its
-    window count plans no more of it. ValueError for a budget under MIN_WINDOW_TOKENS or a
-    share out of range."""
+    after it, so 1.0 leaves no overlap. `apart`: sorted spans, which may nest or overlap;
+    the text is cut at every span edge and each piece windowed on its own. A piece that
+    `turns` (a chat's or a transcript's turn spans, sorted and disjoint) reach is windowed
+    in whole turns (`_turned`), each window's context naming its speakers; `content_class`
+    leaves the windows unchanged. Planning stops at the first window past `max_windows`: a
+    caller that refuses a text for its window count plans no more of it. ValueError for a
+    budget under MIN_WINDOW_TOKENS or a share out of range."""
     if budget_tokens < MIN_WINDOW_TOKENS:
         raise ValueError(f"a window holds at least {MIN_WINDOW_TOKENS} tokens, not {budget_tokens}")
     if not 0.5 <= stride_share <= 1.0:
@@ -504,9 +504,10 @@ def chunk_document(
     """Chunk a document: split on headings, then window inside each section by `spec`.
     A document without headings is windowed over its whole text, and so is one of
     headings alone; an empty one is one empty chunk. Loom marker lines are blanked first,
-    offsets kept: they are instructions, not text. `apart`: spans (sorted, apart) the
-    original hid, each chunked on its own and never read for headings
-    (`hidden_text.blank_ranges`): a chunk is wholly inside one or wholly outside all.
+    offsets kept: they are instructions, not text. `apart`: sorted spans to chunk apart
+    (the passages the original hid, the pages a write quoted), which may nest or overlap,
+    never read for headings (`hidden_text.blank_ranges`): the text is cut at every span
+    edge, so a chunk is wholly inside or wholly outside each span.
     `turns`: the text's turn spans, which snap the windows of the sections they reach to
     whole turns (`window_plan`). Chunk indices are dense and in document order, and each
     records where it starts in `content` and on which line. Chunking stops at the first

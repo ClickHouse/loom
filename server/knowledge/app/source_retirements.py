@@ -873,7 +873,7 @@ async def retire_listed(
     *,
     decided: Decided,
     records: Deferrals | None = None,
-) -> None:
+) -> bool:
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
     names the source, the count, `item.reason`, how it was decided, the pass and the
@@ -886,17 +886,20 @@ async def retire_listed(
     refuses a copy an upload in flight writes back. A copy under legal hold is kept, with
     a deferral through `records` when given, and unread holds keep every copy: the queue
     retries until nothing holds a copy, and the release leg runs a reported copy's
-    deferral."""
+    deferral. True once every copy is settled, retired or kept under a hold this call
+    read; False when the holds cannot be read or a hold refuses the delete, which keeps
+    copies with no deferral: a caller whose copies have no queue entry refuses its own
+    call then, so that it is sent again (`source_worker_turns._retire_uris`)."""
     try:
         held = await legal_holds.held_documents(item.org, item.home, uris)
     except HoldsUnreadable as e:
         log.warning("source %s: legal holds unread, no copy retired: %s", item.source_id, e)
-        return
+        return False
     if records is not None and held:
         await records.defer(held)
     uris = [uri for uri in uris if uri not in held]
     if not uris:
-        return
+        return True
     pass_id = records.pass_id if records is not None else new_pass_id()
     rows = await document_removals.record_retiring(
         item.org,
@@ -944,6 +947,7 @@ async def retire_listed(
         # After the audit row, which a deleted document's reason matches to its
         # tombstone, and on any failure too: no candidate of the page stays open.
         await document_removals.settle_retiring(rows, retired)
+    return bool(retired)  # the delete committed
 
 
 def _assigned_entry(src: KnowledgeSource) -> queue.Retirement:

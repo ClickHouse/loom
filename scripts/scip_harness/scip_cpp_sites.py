@@ -43,7 +43,7 @@ class CppSites:
     def _point(self, line: int, col: int) -> tuple[int, int] | None:
         if not 1 <= line <= len(self.lines) or col < 0:
             return None
-        text = self.lines[line - 1]
+        text = self.lines[line - 1].removesuffix("\r")
         if text.isascii():
             return (line - 1, col) if col < len(text) else None
         if self.encoding == 1:
@@ -100,6 +100,33 @@ class CppSites:
             return row + 1, len(prefix.encode("utf-16-le")) // 2
         if self.encoding == 3:
             return row + 1, len(prefix)
+        return None
+
+    def invocation_range(self, line: int, col: int) -> tuple[int, int] | None:
+        """Return the byte range of an explicit call whose callee is at this position."""
+        node, point = self._node(line, col)
+        if (
+            node is None
+            or node.type not in {"identifier", "field_identifier"}
+            or node.start_point != point
+        ):
+            return None
+        # A receiver, a template argument or a namespace is not the called name.
+        while node.parent is not None:
+            parent = node.parent
+            if parent.type == "call_expression":
+                if parent.has_error or parent.child_by_field_name("function") != node:
+                    return None
+                return parent.start_byte, parent.end_byte
+            if parent.type in {"qualified_identifier", "template_function", "template_method"}:
+                if parent.child_by_field_name("name") != node:
+                    return None
+            elif parent.type == "field_expression":
+                if parent.child_by_field_name("field") != node:
+                    return None
+            elif parent.type not in {"parenthesized_expression", "dependent_name"}:
+                return None
+            node = parent
         return None
 
     def caller(

@@ -377,6 +377,7 @@ async fn six_verbs_execute_with_application_identity() {
             assert_eq!(sent.body["files"], json!([]));
             assert_eq!(sent.body["tags"], json!(["tag"]));
             assert_eq!(sent.body["source_resource_id"], "source");
+            assert_eq!(sent.body["wait_for_verdict"], true);
         }
         if name == "loom_note" {
             assert_eq!(sent.body["labels"], json!([]));

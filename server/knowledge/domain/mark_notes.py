@@ -883,6 +883,15 @@ REFUSALS: dict[str, str] = {
         "The record is stored; its finding link was not written. Write the record again to "
         "link it, or to read why the link is refused."
     ),
+    # The same, attesting a mail source's mailbox or acknowledging its wide credential.
+    "attestation_person_only": (
+        "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
+        "HTTP, with `--attest-mailbox ADDRESS PURPOSE OWNER` or "
+        "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
+        "--name <source>` for a registered source, and on `loom knowledge source assign` or "
+        "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
+        "list archive) for a new one. Tell the user."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "

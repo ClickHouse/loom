@@ -207,6 +207,10 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
         "content_sha256": "a" * 64,
         "valid_at": None,
         "valid_to": None,
+        # the label columns of the journal's row: a plain row of `team`
+        "has_row": True,
+        "label_set_id": None,
+        "reach_removed": None,
     }
     conn = Mock(fetch=AsyncMock(return_value=[revision]))
     asked: list[tuple[str, str, Role, bool]] = []
@@ -310,15 +314,79 @@ _PINS: tuple[dict[str, str], ...] = (
 
 def test_the_key_holds_the_end_user_a_token_is_pinned_to(reads: list[Any]) -> None:
     """The key the decision reads holds the end user the caller's token is pinned to, as
-    the read scope gate resolves it, and a token with no pin reads the key the org, the
-    subject, the op and the client key alone hash to. The body's hash is one for all, and
-    each decision makes one read. A key that holds no pin fails this at the count of keys."""
+    the read scope gate resolves it, and a token with no pin and through no party reads the
+    key the org, the subject, the op and the client key alone hash to. The body's hash is
+    one for all, and each decision makes one read. A key that holds no pin fails this at
+    the count of keys."""
     decided = [_decide(_op(), _alice(**pin), "k", _In(text="x")) for pin in _PINS]
     assert all(replay.scope is not None for replay in decided)
     _keys_of_alice([replay.scope.key for replay in decided if replay.scope is not None])
     assert [key for key, _ in reads] == [r.scope.key for r in decided if r.scope is not None]
     assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
     assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+# The claims of `alice`'s seven tokens: through no party, through a caller acting for her,
+# through a delegation's bot, through an end user's agent (two agents), pinned to `u1`, and
+# pinned to `u1` through a caller acting for her.
+_PARTIES: tuple[dict[str, str], ...] = (
+    {},
+    {"impersonated_by": "sa:ci"},
+    {"act": "sa:ci"},
+    {"agent_principal": "agent:a"},
+    {"agent_principal": "agent:b"},
+    {"read_user_id": "u1"},
+    {"read_user_id": "u1", "impersonated_by": "sa:ci"},
+)
+
+
+def _keys_by_party(decided: list[str]) -> None:
+    """`decided` holds the keys read for `alice` under each of `_PARTIES`, in order: seven
+    values, the first the key of a token through no party and the sixth the key of the pin
+    `u1` through none."""
+    assert len(decided) == len(_PARTIES)
+    assert len(set(decided)) == 7
+    assert (decided[0], decided[5]) == (_ALICE_KEY, _ALICE_U1_KEY)
+
+
+def test_the_key_holds_each_party_a_call_runs_through(reads: list[Any]) -> None:
+    """The key the decision reads holds each party the call runs through, under its claim:
+    the caller acting for the subject, the bot of a delegation token and the agent of an end
+    user's token, beside the pin. A token through no party reads the key its other parts
+    alone hash to, pinned or not, and a second token through the same party, under another
+    consent, reads the first one's key. The body's hash is one for all. A key that holds no
+    party fails this at the count of keys."""
+    decided = [_decide(_op(), _alice(**claims), "k", _In(text="x")) for claims in _PARTIES]
+    keys = [replay.scope.key for replay in decided if replay.scope is not None]
+    _keys_by_party(keys)
+    second_consent = _alice(act="sa:ci", token_id="t2", delegation_id="d2")
+    again = _decide(_op(), second_consent, "k", _In(text="x"))
+    assert again.scope is not None and again.scope.key == keys[2]
+    assert [key for key, _ in reads] == [*keys, keys[2]]
+    assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
+    assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+def test_under_postgres_the_claim_and_the_row_hold_each_party(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any]
+) -> None:
+    """Under the Postgres authority the decision hands the same key to the one transaction
+    that claims it and reads its row, so the row's `key_hash` and the claim hold the parties
+    too. A key that holds no party fails this at the count of keys."""
+    from server.core import pg
+
+    owned: list[str] = []
+
+    async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
+        owned.append(owner.key)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    for claims in _PARTIES:
+        _decide(_op(), _alice(**claims), "k", _In(text="x"))
+    _keys_by_party(owned)
+    assert reads == []
 
 
 def test_under_postgres_the_claim_and_the_row_hold_the_pinned_end_user(

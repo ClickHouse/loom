@@ -146,6 +146,15 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
     "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
+    "loom.deployment_moves": (
+        "deployment",
+        "the deployment moves and absorbs this store took part in.",
+    ),
+    "loom.move_partitions": (
+        "deployment",
+        "the partitions or whole tables a deployment move or an absorb copied here, and an "
+        "absorb's claim and record of its orgs and its abandon mark.",
+    ),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
         "dropped",
@@ -213,6 +222,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
+    Batch(
+        "loom.label_item_sets",
+        (("item_set_id", "bigint"), ("mirror", "text"), ("source_uri", "text")),
+    ),
     Batch(
         "loom.label_removals",
         (
@@ -446,6 +459,22 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("run_key", "text"),
             ("kind", "text"),
             ("namespace", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
+    Batch(
+        "loom.run_read_items",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("item", "text"),
+            ("reader_person", "text"),
+            ("delegator", "text"),
             ("incarnation", "bigint"),
             ("audience", "text"),
             ("session_namespace", "text"),

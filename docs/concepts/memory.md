@@ -115,7 +115,8 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written.
+   is written. A new key's write that answers `pending` stores its row first and is
+   embedded and judged after the answer.
    `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
    writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
@@ -493,6 +494,12 @@ A searchable `memory.set` runs these checks in order:
    - no close peer → `clear`.
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
+
+Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
+row is stored, and is judged after the answer: a text close to a pinned peer is then
+stored and flagged `conflicted`, not refused. A write that sends
+`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
+([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers
@@ -1009,26 +1016,28 @@ The links are read where the code is:
   serves at most three; when it, or one matched member's read, fails or runs past that
   bound, the definition carries `lessons_unread: true`, so a caller can tell it apart from
   a symbol with none. The lessons it still carries may then be incomplete.
-- `code.search`, `code.callers`, `code.callees`, `code.impact`, `code.outline` and a task's
-  `code.context_pack` attach `lessons` for the answer's top files
-  (`code_result_lessons_paths`): from the same namespaces, less any other repository's code
-  namespace, the memories linked to code in each file or naming it by its path or a tail of it
-  (a bare filename, `search/handler.py`; an absolute path is trusted to name a file below the
-  root that it ends in), each with its `code_state`, within `code_result_lessons_tokens`. Each
-  row carries `path`, `memory_key`, `namespace`, `excerpt`, `code_state`, `rev` (the first 12
-  characters of the commit its link was anchored at) for a linked row, `first_written` (the
-  day it was first written) for a row with a code state, `changed_since` (the
-  commit that put its code in a changed, unresolved or missing state) when one is known, and
-  `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
-  file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. These rows' links
-  are checked against the trunk only: on an answer from another branch, a row that check
-  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
-  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
-  counts the rows the cap, a cut or that rule left out. A decision or constraint is served
-  whole or left out. The read runs after the answer, never enters the search memo, and is
-  skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token
-  narrowed to its own user or session.
+- `code.search`, `code.grep`, `code.read`, `code.callers`, `code.callees`, `code.impact`,
+  `code.enclosing`, `code.outline` and a task's `code.context_pack` attach `lessons` for the
+  answer's top files (`code_result_lessons_paths`): from the same namespaces, less any other
+  repository's code namespace, the memories linked to code in each file or naming it by its
+  path or a tail of it (a bare filename, `search/handler.py`; an absolute path is trusted to
+  name a file below the root that it ends in), each with its `code_state`, within
+  `code_result_lessons_tokens` and a `code.search` call's `token_budget`. Each row carries
+  `path`, `memory_key`, `namespace`, `excerpt`, `code_state`, `rev` (the first 12 characters
+  of the commit its link was anchored at) for a linked row, `first_written` (the day it was
+  first written) for a row with a code state, `changed_since` (the commit that put its code
+  in a changed, unresolved or missing state) when one is known, and `supersedes_key` when it
+  replaces an older row, and `code_moved` (its links to code in the file that is now at
+  another path or symbol than it was written against) when there are any; a row another row
+  read for the answer supersedes is not served. These rows' links are checked against the
+  trunk only: on an answer from another branch, a row that check found `fresh` or `moved`
+  reads `code_state: "unknown"` with no `rev` or `code_moved`, and a `changed`, `unresolved`
+  or `missing` row reads as on trunk. `lessons_left_out` counts the rows those caps, a cut,
+  the reply's room or that rule left out: the lessons beside an answer's rows take only the
+  room the rest of the reply leaves, while a task briefing's are the items its cut pages. A
+  decision or constraint is served whole or left out. The read runs after the answer, never
+  enters the search memo, and is skipped for `include_lessons: false`, with
+  `code_result_lessons` off, or for a token narrowed to its own user or session.
 - `code.grep` in matches mode focuses inline lessons on the definitions its
   matches name in trunk files. When selecting files to read, grep prefers
   files with a current lesson linked to a matched definition at the returned
@@ -1138,6 +1147,16 @@ The links are read where the code is:
   `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
+- A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries
+  whose whole text a deletion or an erasure refused, for a caller who holds the role
+  `memory.restore` needs on the namespace;
+  [Automatic clean-up](../features/memory/retention-and-erasure.md#automatic-clean-up) says
+  which entries are looked up and which reads get no mark. The role read and the lookup
+  start only when the pool of the store that holds them has a free slot, and are cut at
+  most 200 ms after they start; under the Postgres memory authority the list then waits for
+  the cut read's connection, one second at most. When the caller's role or the policy
+  cannot be read, or not in that time, no entry carries a mark and `degraded` names
+  `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
@@ -1676,6 +1695,7 @@ async def main() -> None:
         tags=["kind:constraint", "service:billing"],
         entities=["billing"],
         valid_at=datetime.now(timezone.utc),
+        wait_for_verdict=True,  # the dry run below is judged against it
     )
     print(out["conflict_verdict"], out["content_sha256"])
 

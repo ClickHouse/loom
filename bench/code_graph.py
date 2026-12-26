@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from math import sqrt
 from time import perf_counter
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from server.code.api.models_symbol import CodeEdgeWire
+from server.code.domain.connectivity import Neighborhood, directed_bridges
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 
@@ -281,15 +281,6 @@ def _render_bundle(c: Capture, route: tuple[str, str], budget: int) -> Row:
     return reply
 
 
-@dataclass
-class Neighborhood:
-    adjacent: dict[str, dict[str, float]]
-    seeds: list[str]
-    degree: dict[str, int]
-    bridges: set[str]
-    partial: bool = False
-
-
 def neighborhood(g: Graph, ranked: list[str]) -> Neighborhood:
     # One seed per independent query concept, in the captured search order.
     roots: dict[str, str] = {}
@@ -322,58 +313,6 @@ def neighborhood(g: Graph, ranked: list[str]) -> Neighborhood:
                 adjacent[u][v] = adjacent[v][u] = neighbors[v]
                 count += 1
         frontier = following
-    # A shared sink (a logger) has two supporters too. Reward a directed bridge.
-    bridges = {
-        u
-        for u in adjacent
-        if any(
-            a != b and u in g.forward[a] and b in g.forward[u]
-            for a in seeds
-            for b in seeds
-            if a in adjacent[u] and b in adjacent[u]
-        )
-    }
+    calls = {(u, v) for u in adjacent for v in adjacent[u] if v in g.forward[u]}
+    bridges = directed_bridges(seeds, adjacent, calls)
     return Neighborhood(adjacent, seeds, degree, bridges, partial)
-
-
-def support(n: Neighborhood) -> dict[str, float]:
-    """A distinct concept contributes its best one- or two-hop score exactly once."""
-    scores: dict[str, list[float]] = defaultdict(list)
-    for root in n.seeds:
-        best = {root: 1.0}
-        for u, weight in n.adjacent[root].items():
-            best[u] = max(best.get(u, 0), weight / 2)
-            for v, second in n.adjacent[u].items():
-                best[v] = max(best.get(v, 0), weight * second / 3)
-        for v, score in best.items():
-            scores[v].append(score)
-    return {
-        v: sum(parts) * (1.25 if v in n.bridges else 1) / sqrt(1 + n.degree[v])
-        for v, parts in scores.items()
-        if len(parts) > 1
-    }
-
-
-def personalized(n: Neighborhood, *, weighted: bool) -> dict[str, float]:
-    """Uniform seeds and 0.25 restart. The weighted arm returns dangling mass to seeds."""
-    if not n.seeds:
-        return {}
-    rank = dict.fromkeys(n.seeds, 1.0 / len(n.seeds))
-    for _ in range(25):
-        restart = 0.25
-        next_rank: dict[str, float] = defaultdict(float)
-        for u, mass in rank.items():
-            adjacent = n.adjacent[u]
-            if not adjacent:
-                if weighted:
-                    restart += 0.75 * mass
-                else:
-                    next_rank[u] += 0.75 * mass
-                continue
-            degree = sum(adjacent.values()) if weighted else len(adjacent)
-            for v, weight in adjacent.items():
-                next_rank[v] += 0.75 * mass * (weight if weighted else 1) / degree
-        for u in n.seeds:
-            next_rank[u] += restart / len(n.seeds)
-        rank = next_rank
-    return rank

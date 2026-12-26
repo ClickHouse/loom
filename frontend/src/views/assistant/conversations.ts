@@ -7,22 +7,31 @@
 //   - every write first checks the shared epoch is this tab's, the token is still the
 //     page's person's, and the id has no tombstone, so a write that lands after a
 //     sign-out, another person's sign-in, a Delete all or a Delete cannot bring one back.
+// The namespaces a person chose for an answer to read are kept here too, per owner and home
+// namespace, the newest MAX_CHOSEN, written under the same epoch and token checks; a
+// sign-out clears them with the conversations, and another person's sign-in clears them
+// with theirs (./storedIndex.ts).
 import { isAuthDisabled, isProxyMode, ownsToken, storedToken } from "../../api";
 import {
   CONVERSATION_PREFIX,
   INDEX_KEY,
+  SETS_KEY,
   bumpEpoch,
   readEpoch,
   type IndexEntry,
   type Owner,
   type StoredIndex,
 } from "../../lib/assistantStorage";
-import { readIndex } from "./storedIndex";
+import { isOwner, readIndex, storedSets } from "./storedIndex";
 import {
   amountOf,
+  chartOf,
   coverageOf,
+  droppedOf,
   scopeOf,
   type AnswerScope,
+  type Chart,
+  type ChartDropped,
   type Citation,
   type Completion,
   type Step,
@@ -68,6 +77,18 @@ export interface Turn {
   /** How the answer ran: its cost and time; absent until it ends, and from a server that
    *  sends none. */
   completion?: Completion;
+  /** How many namespaces of its set the answer did not read, never named; absent when it
+   *  read them all, or from a server that sends no count. */
+  unreadCount?: number;
+  /** Namespaces were sent but a server a release behind answered: it read the home only. */
+  homeOnly?: true;
+  /** The charts the answer declared over its query results, in order; absent from a
+   *  server that sends none. Each spec is checked again when it is drawn. */
+  charts?: Chart[];
+  /** The charts the answer declared and left out, each with its reason. */
+  chartsDropped?: ChartDropped[];
+  /** How many of the answer's charts the stored copy left out to fit its size. */
+  chartsNotKept?: number;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -106,6 +127,63 @@ export function randomId(): string {
 
 export const sameOwner = (a: Owner, b: Owner) =>
   a.subject === b.subject && a.org === b.org && a.scope === b.scope && a.user === b.user;
+
+/** The namespaces one owner chose for answers on one home namespace. */
+interface ChosenEntry {
+  owner: Owner;
+  home: string;
+  names: string[];
+}
+
+// The chosen sets kept, newest first: a bound on what this browser holds, not a setting.
+const MAX_CHOSEN = 50;
+
+function isChosen(v: unknown): v is ChosenEntry {
+  if (!v || typeof v !== "object") return false;
+  const e = v as Record<string, unknown>;
+  return (
+    isOwner(e.owner) &&
+    typeof e.home === "string" &&
+    Array.isArray(e.names) &&
+    e.names.every((n) => typeof n === "string")
+  );
+}
+
+/** The stored chosen sets, newest first; none when missing, unreadable or refused. */
+const readSets = (): ChosenEntry[] => storedSets().filter(isChosen);
+
+function writeSets(entries: ChosenEntry[]): void {
+  try {
+    localStorage.setItem(SETS_KEY, JSON.stringify(entries));
+  } catch {
+    /* refused: the choice lasts as long as the tab */
+  }
+}
+
+const chosenBy = (owner: Owner, home: string) => (e: ChosenEntry) => e.home === home && sameOwner(e.owner, owner);
+
+/** The namespaces `owner` chose for answers on `home`; null when none is remembered. */
+export function readChosen(owner: Owner, home: string): string[] | null {
+  return readSets().find(chosenBy(owner, home))?.names ?? null;
+}
+
+/** Remember `names` as `owner`'s choice on `home`, the newest MAX_CHOSEN kept; nothing
+ *  when this tab may not write (`mayWrite`). */
+export function saveChosen(owner: Owner, home: string, names: string[]): void {
+  if (!mayWrite(owner)) return;
+  const mine = chosenBy(owner, home);
+  const others = readSets().filter((e) => !mine(e));
+  writeSets([{ owner, home, names }, ...others].slice(0, MAX_CHOSEN));
+}
+
+/** Forget `owner`'s choice on `home` ("Use default"); every other entry stays, and nothing
+ *  changes when this tab may not write. */
+export function forgetChosen(owner: Owner, home: string): void {
+  if (!mayWrite(owner)) return;
+  const mine = chosenBy(owner, home);
+  const entries = readSets();
+  if (entries.some(mine)) writeSets(entries.filter((e) => !mine(e)));
+}
 
 /** The epoch this tab writes under: taken when it first reads, and again when it reloads
  *  its view after another tab bumped it. */
@@ -210,15 +288,25 @@ function keptCompletion(raw: unknown): Completion | undefined {
   return undefined;
 }
 
-/** A stored turn as it is, its completion only when it reads as one, and of its steps only
- *  those with a label: an older build stored steps with none. */
+/** A stored chart read as an event's is, its spec still unchecked; null when a field is
+ *  missing or of the wrong type. */
+const storedChart = (c: unknown): Chart | null => (isRecord(c) ? chartOf({ ...c, lower_bound: c.lowerBound }) : null);
+
+/** A stored turn as it is, its completion only when it reads as one, of its steps only
+ *  those with a label (an older build stored steps with none), and its charts, their drops
+ *  and the count not kept only when they are lists and a count. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, ...rest } = t;
+  const { completion, steps, charts, chartsDropped, chartsNotKept, ...rest } = t;
   const kept = keptCompletion(completion);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
     ...(kept ? { completion: kept } : {}),
+    ...(Array.isArray(charts) ? { charts: charts.map(storedChart).filter((c): c is Chart => c !== null) } : {}),
+    ...(Array.isArray(chartsDropped) ? { chartsDropped: droppedOf(chartsDropped) } : {}),
+    ...(typeof chartsNotKept === "number" && Number.isInteger(chartsNotKept) && chartsNotKept > 0
+      ? { chartsNotKept }
+      : {}),
   };
 }
 
@@ -250,14 +338,15 @@ export function readConversation(
 }
 
 /** The stored copy: the newest KEPT_TURNS turns; until it fits, the oldest card's snapshot
- *  goes first (the card says to read it again), then the oldest turns. */
+ *  goes first (the card says to read it again), then the oldest answer's charts (the turn
+ *  counts them as not kept), then the oldest turns, never the last. */
 function storedCopy(c: Conversation): { text: string; copy: Conversation } {
   let turns = c.turns.slice(-KEPT_TURNS).map((t) => (t.card ? { ...t, card: storedCard(t.card) } : t));
   let trimmed = c.trimmed || turns.length < c.turns.length;
   for (;;) {
     const copy = { ...c, turns, trimmed };
     const text = JSON.stringify(copy);
-    if (text.length <= MAX_CONVERSATION || turns.length <= 1) return { text, copy };
+    if (text.length <= MAX_CONVERSATION) return { text, copy };
     const snapshot = turns.findIndex((t) => t.card?.data !== undefined);
     if (snapshot >= 0) {
       turns = turns.map((t, i) => {
@@ -267,6 +356,19 @@ function storedCopy(c: Conversation): { text: string; copy: Conversation } {
       });
       continue;
     }
+    if (turns.some((t) => t.charts?.length)) {
+      // Each answer's charts are measured once, and the oldest go until those gone hold the
+      // excess: one more serialisation checks the count each turn gains for them.
+      let over = text.length - MAX_CONVERSATION;
+      turns = turns.map((t) => {
+        if (over <= 0 || !t.charts?.length) return t;
+        over -= JSON.stringify(t.charts).length;
+        const { charts, ...rest } = t;
+        return { ...rest, chartsNotKept: (t.chartsNotKept ?? 0) + charts.length };
+      });
+      continue;
+    }
+    if (turns.length <= 1) return { text, copy };
     turns = turns.slice(1);
     trimmed = true;
   }

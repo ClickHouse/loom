@@ -19,8 +19,10 @@ The cap is `LOOM_MAX_REQUEST_BYTES` (32 MiB by default — a 400-message
 about 10 MB of printable ASCII text, more when its text is non-ASCII or control
 characters). Websocket and lifespan scopes pass through untouched. The paths in
 `own_limit` stream the body against a cap of their own (`POST /v1/knowledge.upload`,
-`LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`). Fixed cell administration caps still apply when the
-global cap is disabled; a positive global cap can only make those limits stricter.
+`LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES`, or `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`
+for a source worker's upload under its turn's claim). Fixed cell administration caps
+still apply when the global cap is disabled; a positive global cap can only make those
+limits stricter.
 
 The same middleware admits every request to the process pools (`server.core.admission`):
 a request or held slot on arrival, a request slot as its op's criticality takes one, and
@@ -38,6 +40,7 @@ from server.core import admission
 from server.core.admission import Criticality, PayloadTooLargeError, ServerBusyError
 from server.core.errors import LoomServerError, classified
 from server.insights.api.models_cell_admin import MAX_BODY_BYTES
+from server.knowledge.domain.worker_originals import CLAIM_HEADER
 from server.operations import registry
 from server.settings import settings
 
@@ -122,7 +125,12 @@ class BodyLimitMiddleware:
             with admission.admitted(admission.Admission(nested=True)) as nested:
                 await self._limited(scope, receive, send, nested)
             return
-        with admission.admitted(admission.Admission(upload=path == admission.UPLOAD_PATH)) as adm:
+        upload = path == admission.UPLOAD_PATH
+        # A source worker's upload under its turn's claim reserves from the claim pool; the
+        # route proves the claim before it reads a byte. The header sent decides, whatever
+        # its value, as it decides the route's mode.
+        claim = upload and _has_header(scope, _CLAIM)
+        with admission.admitted(admission.Admission(upload=upload, claim=claim)) as adm:
             slot, criticality = _arrival_slot(scope.get("method"), path)
             if slot:
                 try:
@@ -150,6 +158,13 @@ class BodyLimitMiddleware:
         except _Refused:
             if not guard.sent_start and guard.refused is not None:
                 await _answer(send, guard.refused.start, guard.refused.body)
+
+
+_CLAIM = CLAIM_HEADER.lower().encode()
+
+
+def _has_header(scope: Any, name: bytes) -> bool:
+    return any(key == name for key, _value in scope.get("headers") or ())
 
 
 def _declared_length(scope: Any) -> int | None:
@@ -186,8 +201,11 @@ class _BodyGuard:
         self.sent_start = False
 
     def _cap(self) -> int:
-        """The most this body may carry: the route's cap, or an upload's own."""
+        """The most this body may carry: the route's cap, or an upload's own, a claim
+        upload's the worker cap."""
         if self.adm.upload and self.limit <= 0:
+            if self.adm.claim:
+                return settings.knowledge_source_worker_max_original_bytes
             return settings.knowledge_upload_max_bytes
         return self.limit
 

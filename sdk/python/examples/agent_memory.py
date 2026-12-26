@@ -55,9 +55,10 @@ async def main() -> None:
 
 
 async def remember_recall_ask(bot: Agent, user: str) -> None:
-    # 3. Remember three things the user said across two conversations.
+    # 3. Remember three things the user said across two conversations. `wait_for_verdict`
+    # answers once a search finds the memory.
     for key, text in KEYS.items():
-        await bot.memory.set(key, text, user_id=user, tags=["travel"])
+        await bot.memory.set(key, text, user_id=user, tags=["travel"], wait_for_verdict=True)
 
     # 4. Recall by meaning.
     hits = await bot.memory.search(

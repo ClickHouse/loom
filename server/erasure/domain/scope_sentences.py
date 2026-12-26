@@ -83,7 +83,9 @@ HELD_SENTENCE: Final = (
 # copies in other namespaces and records them, so a later preview finds them.
 OUTSIDE_LINE: Final = (
     "An org-wide admin's confirmation erases these; otherwise they stay until an admin of "
-    "their namespace or an org-wide admin previews the person again and confirms."
+    "their namespace or an org-wide admin previews the person again and confirms. Those an "
+    "erasure by upstream ids alone leaves are listed only by a preview that matches one of "
+    "those ids in a namespace it searches."
 )
 # On every person receipt, beside the namespaces an erasure reached only to erase rows its
 # requester added from the identifier search: what it did not do there.

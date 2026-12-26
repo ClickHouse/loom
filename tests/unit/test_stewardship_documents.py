@@ -45,7 +45,11 @@ class _Library:
 
     def __init__(self) -> None:
         self.rows: dict[str, documents_repo.DocumentInsertRow] = {}
+        # The sources each head read asked for (`heads`, or the store's `document_heads`
+        # under `documents_from_the_store`), and those each served-copy check there asked
+        # about.
         self.read: list[list[str]] = []
+        self.served_asked: list[list[str]] = []
         # The agents' drafts waiting on the documents, and the reads of them.
         self.drafts: list[OpenRow] = []
         self.drafts_asked: list[list[tuple[str, str]]] = []
@@ -85,10 +89,11 @@ class _Library:
         self.rows[uri]["superseded_at"] = "2026-01-02 00:00:00"
 
     async def heads(
-        self, org: str, namespace: str, uris: list[str]
+        self, org: str, namespace: str, uris: list[str], *, noted: bool = False
     ) -> tuple[dict[str, documents_repo.DocumentHead], set[str]]:
         """The live heads of `uris` the label condition keeps, and apart from them those
-        of `uris`, deleted or not, that it leaves out."""
+        of `uris`, deleted or not, that it leaves out. The rows carry no label, so an
+        assign's or a review's note (`noted`) notes none."""
         self.read.append(list(uris))
         assert (org, namespace) == (ORG, NS)
         live = {
@@ -100,11 +105,16 @@ class _Library:
         }
         return live, self.hidden & set(uris)
 
+    async def note(self, org: str, namespace: str, uris: list[str]) -> None:
+        """The note of an assign that reads no head: the rows carry no label."""
+        assert (org, namespace) == (ORG, NS)
+
 
 @pytest.fixture
 def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     held = _Library()
     monkeypatch.setattr(document_reads, "document_heads_split", held.heads)
+    monkeypatch.setattr(document_reads, "note_documents", held.note)
     monkeypatch.setattr(app.drafts, "open_rows_for", held.open_rows_for)
     held.write()
     return held

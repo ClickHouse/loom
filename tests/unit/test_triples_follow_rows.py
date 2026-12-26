@@ -15,11 +15,11 @@ from server.memory.domain.conflicts import intra_batch_supersessions
 
 
 def test_entity_in_tolerates_backfill_stems() -> None:
-    text = "The chairperson of Fatah is Mahmoud Abbas."
-    assert tfr.entity_in(text, "mahmoud abba")  # the graph's stem
+    text = "The chairperson of Fatah is Hugo Banks."
+    assert tfr.entity_in(text, "hugo bank")  # the graph's stem
     assert tfr.entity_in(text, "fatah")
-    assert not tfr.entity_in(text, "moshe kahlon")
-    assert tfr.entity_in("The director of The Beatles is Joe Hockey.", "beatle")
+    assert not tfr.entity_in(text, "ivo lark")
+    assert tfr.entity_in("The director of The Beatles is Jane Roe.", "beatle")
     assert not tfr.entity_in("anything", "")
 
 
@@ -58,21 +58,21 @@ def test_a_retired_row_about_istanbul_closes_its_fact() -> None:
 
 def test_substituted_spans_finds_the_one_differing_span() -> None:
     assert tfr.substituted_spans(
-        "The chairperson of Fatah is Mahmoud Abbas.", "The chairperson of Fatah is Moshe Kahlon."
-    ) == ("mahmoud abbas", "moshe kahlon")
+        "The chairperson of Fatah is Hugo Banks.", "The chairperson of Fatah is Ivo Lark."
+    ) == ("hugo banks", "ivo lark")
     assert tfr.substituted_spans(
         "Basketball was created in the country of United States of America.",
         "Basketball was created in the country of Soviet Union.",
     ) == ("united states of america", "soviet union")
     # a subject swap is a span too
-    assert tfr.substituted_spans("Steve Sax likes baseball.", "Bo Ryan likes baseball.") == (
-        "steve sax",
-        "bo ryan",
+    assert tfr.substituted_spans("Ada Quill likes baseball.", "Ben Stone likes baseball.") == (
+        "ada quill",
+        "ben stone",
     )
     # the sweep's lead-in is not part of the shape
     assert tfr.substituted_spans(
-        "Thomas Arne was born in the city of London.",
-        "User stated that Thomas Arne was born in the city of Bengaluru.",
+        "Eli Marsh was born in the city of London.",
+        "User stated that Eli Marsh was born in the city of Bengaluru.",
     ) == ("london", "bengaluru")
     # not the same shape: nothing to copy
     assert tfr.substituted_spans("Alice moved to Paris.", "Bob likes tea a lot.") is None
@@ -103,35 +103,35 @@ def test_plan_closes_the_stale_triple_and_writes_the_successor() -> None:
         {
             "subject": "fatah",
             "relation": "chairperson_of",
-            "object": "mahmoud abba",
+            "object": "hugo bank",
             "confidence": 0.9,
             "provenance": "extracted",
         },
-        {"subject": "mahmoud abba", "relation": "profession", "object": "politician"},
-        {"subject": "steve sax", "relation": "associ_with_sport", "object": "baseball"},
+        {"subject": "hugo bank", "relation": "profession", "object": "politician"},
+        {"subject": "ada quill", "relation": "associ_with_sport", "object": "baseball"},
     ]
     pairs = [
         tfr.RowSupersession(
-            "The chairperson of Fatah is Mahmoud Abbas.",
-            "The chairperson of Fatah is Moshe Kahlon.",
-            winner_key="moshe_kahlon_chairperson",
+            "The chairperson of Fatah is Hugo Banks.",
+            "The chairperson of Fatah is Ivo Lark.",
+            winner_key="ivo_lark_chairperson",
         ),
         tfr.RowSupersession(
-            "Steve Sax is associated with the sport of baseball.",
-            "Steve Sax is associated with the sport of association football.",
-            winner_key="steve_sax_association",
+            "Ada Quill is associated with the sport of baseball.",
+            "Ada Quill is associated with the sport of association football.",
+            winner_key="ada_quill_association",
         ),
     ]
     plan = tfr.plan_follow(open_triples, pairs)
     assert plan.closes == [
-        ("fatah", "chairperson_of", "mahmoud abba"),
-        ("steve sax", "associ_with_sport", "baseball"),
+        ("fatah", "chairperson_of", "hugo bank"),
+        ("ada quill", "associ_with_sport", "baseball"),
     ]
-    # Abbas's own profession is not the superseded row's business
-    assert ("mahmoud abba", "profession", "politician") not in plan.closes
+    # Banks's own profession is not the superseded row's business
+    assert ("hugo bank", "profession", "politician") not in plan.closes
     assert [(*i.triple, i.memory_key) for i in plan.inserts] == [
-        ("fatah", "chairperson_of", "moshe kahlon", "moshe_kahlon_chairperson"),
-        ("steve sax", "associ_with_sport", "association football", "steve_sax_association"),
+        ("fatah", "chairperson_of", "ivo lark", "ivo_lark_chairperson"),
+        ("ada quill", "associ_with_sport", "association football", "ada_quill_association"),
     ]
     assert plan.inserts[0][5] == 0.9  # confidence copied from the closed triple
     assert plan.inserts[0][6] == "extracted"  # and its provenance
@@ -140,16 +140,16 @@ def test_plan_closes_the_stale_triple_and_writes_the_successor() -> None:
 
 def test_plan_keeps_triples_the_successor_still_attests_and_lists_open_successors() -> None:
     open_triples = [
-        {"subject": "amala paul", "relation": "citizen_of", "object": "india"},
-        {"subject": "amala paul", "relation": "citizen_of", "object": "belgium"},
+        {"subject": "mara lind", "relation": "citizen_of", "object": "india"},
+        {"subject": "mara lind", "relation": "citizen_of", "object": "belgium"},
     ]
     # an elaboration keeps the value: nothing closes
     plan = tfr.plan_follow(
         open_triples[:1],
         [
             tfr.RowSupersession(
-                "Amala Paul is a citizen of India.",
-                "Amala Paul, an actress, is a citizen of India.",
+                "Mara Lind is a citizen of India.",
+                "Mara Lind, an actress, is a citizen of India.",
             )
         ],
     )
@@ -159,26 +159,26 @@ def test_plan_keeps_triples_the_successor_still_attests_and_lists_open_successor
         open_triples,
         [
             tfr.RowSupersession(
-                "Amala Paul is a citizen of India.", "Amala Paul is a citizen of Belgium."
+                "Mara Lind is a citizen of India.", "Mara Lind is a citizen of Belgium."
             )
         ],
     )
-    assert plan.closes == [("amala paul", "citizen_of", "india")]
+    assert plan.closes == [("mara lind", "citizen_of", "india")]
     # the winner names it as a source; the writer does not write it twice
-    assert [i.triple for i in plan.inserts] == [("amala paul", "citizen_of", "belgium")]
+    assert [i.triple for i in plan.inserts] == [("mara lind", "citizen_of", "belgium")]
 
 
 def test_plan_closes_without_a_successor_when_the_shape_differs() -> None:
     plan = tfr.plan_follow(
-        [{"subject": "thomas arne", "relation": "born_in", "object": "london"}],
+        [{"subject": "eli marsh", "relation": "born_in", "object": "london"}],
         [
             tfr.RowSupersession(
-                "Thomas Arne was born in the city of London.",
-                "Thomas Arne: born and raised in Bengaluru, Karnataka.",
+                "Eli Marsh was born in the city of London.",
+                "Eli Marsh: born and raised in Bengaluru, Karnataka.",
             )
         ],
     )
-    assert plan.closes == [("thomas arne", "born_in", "london")]
+    assert plan.closes == [("eli marsh", "born_in", "london")]
     assert plan.inserts == []
 
 
@@ -229,8 +229,8 @@ def test_object_substitution_requires_a_shared_subject_and_predicate() -> None:
         "Basketball was created in the country of Soviet Union.",
     ) == ("united states of america", "soviet union")
     assert tfr.object_substitution(
-        "Moshe Kahlon works in the field of politician.",
-        "User stated that Moshe Kahlon works in the field of soldier.",
+        "Ivo Lark works in the field of politician.",
+        "User stated that Ivo Lark works in the field of soldier.",
     ) == ("politician", "soldier")
     # two subjects, one object: not an update
     assert (
@@ -253,7 +253,7 @@ def test_object_substitution_requires_a_shared_subject_and_predicate() -> None:
         )
         is None
     )
-    assert tfr.object_substitution("Steve Sax likes baseball.", "Bo Ryan likes baseball.") is None
+    assert tfr.object_substitution("Ada Quill likes baseball.", "Ben Stone likes baseball.") is None
     # one subject and object, two predicates: another fact, not an update
     assert (
         tfr.object_substitution(
@@ -358,19 +358,19 @@ def test_each_closed_triple_takes_its_own_successors_date() -> None:
             loser_valid_to=datetime(2023, 5, 1),
         ),
         RowSupersession(
-            loser_text="The mayor of Paris is Hidalgo",
-            winner_text="The mayor of Paris is Dati",
+            loser_text="The mayor of Paris is Rowe",
+            winner_text="The mayor of Paris is Dane",
             loser_valid_to=datetime(2024, 9, 1),
         ),
     ]
     triples = [
         {"subject": "fatah", "relation": "capital", "object": "ramallah"},
-        {"subject": "paris", "relation": "mayor", "object": "hidalgo"},
+        {"subject": "paris", "relation": "mayor", "object": "rowe"},
     ]
     plan = plan_follow(triples, pairs)
     assert plan.closed_at == {
         ("fatah", "capital", "ramallah"): datetime(2023, 5, 1),
-        ("paris", "mayor", "hidalgo"): datetime(2024, 9, 1),
+        ("paris", "mayor", "rowe"): datetime(2024, 9, 1),
     }
 
 
@@ -692,8 +692,8 @@ _WAS = "I currently live in London"
 _WORKS = ("user", "work_at", "acme")
 _SHOPS = ("user", "shop_at", "marks and spencer")
 _SISTER = ("alice", "sister_of", "bob")
-_FATAH = ("fatah", "chairperson_of", "mahmoud abba")
-_KENNEDY = ("user", "favourit_president", "john f kennedy")
+_FATAH = ("fatah", "chairperson_of", "hugo bank")
+_PRESIDENT = ("user", "favourit_president", "john q public")
 _BOTH = "I live and work in London"
 
 
@@ -848,14 +848,14 @@ def test_a_revision_that_restates_the_statement_keeps_its_successor(old, new, tr
         ("Alice is Bob's sister", "Alice is Bob's sister, they say", _SISTER),
         ("London", "London, UK", _LIVES),
         (
-            "The chairperson of Fatah is Mahmoud Abbas",
-            "The chairperson of Fatah is Mahmoud Abbas, since 2005",
+            "The chairperson of Fatah is Hugo Banks",
+            "The chairperson of Fatah is Hugo Banks, since 2005",
             _FATAH,
         ),
         (
-            "My favourite president is John F Kennedy",
-            "My favourite president is John F Kennedy, still",
-            _KENNEDY,
+            "My favourite president is John Q Public",
+            "My favourite president is John Q Public, still",
+            _PRESIDENT,
         ),
         (_LIVE, "I live in London. I work at Acme.", _LIVES),
         (_LIVE, "I live in London, until May", _LIVES),
@@ -985,8 +985,8 @@ def test_a_revision_that_restates_the_statement_keeps_its_successor(old, new, tr
         ("I visited London once; I currently live in London", "I visited London once", _LIVES),
         ("London", "I left London", _LIVES),
         (
-            "The chairperson of Fatah is Mahmoud Abbas",
-            "The deputy of Fatah is Mahmoud Abbas",
+            "The chairperson of Fatah is Hugo Banks",
+            "The deputy of Fatah is Hugo Banks",
             _FATAH,
         ),
         (

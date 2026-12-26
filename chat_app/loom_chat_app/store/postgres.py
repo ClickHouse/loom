@@ -18,12 +18,15 @@ import asyncpg
 
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
+    DAILY_LEASE_S,
     POSTED_MAX,
     PROMPT_KEEP,
     REPLAYED,
     TURN_COLUMNS,
     VERIFIER_KEEP,
+    Delivery,
     DueTurns,
+    MarkKey,
     NewTurn,
     PersonVerdict,
     State,
@@ -129,11 +132,104 @@ UPDATE chat_turns
            @> jsonb_build_array(jsonb_build_object('key', $2::jsonb->>'key'))
 """
 
+# Sets open[key] only when it is absent. `jsonb_set` never creates a missing parent, so
+# the open object is merged instead. Recording, replacing or dropping a signal leaves
+# updated_at alone: a dead turn keeps the time it died, which `dead` lists by.
+_CLAIM_MARK = """
+UPDATE chat_turns
+   SET marks = marks || jsonb_build_object('open',
+                 COALESCE(marks->'open', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb))
+ WHERE turn_id = $1 AND NOT (COALESCE(marks->'open', '{}'::jsonb) ? $2)
+RETURNING turn_id
+"""
+
+_REPLACE_MARK = """
+UPDATE chat_turns SET marks = jsonb_set(marks, ARRAY['open', $2::text], $3::jsonb)
+ WHERE turn_id = $1 AND marks->'open' ? $2
+"""
+
+_DROP_MARK = """
+UPDATE chat_turns
+   SET marks = marks || jsonb_build_object('open', COALESCE(marks->'open', '{}'::jsonb) - $2::text)
+ WHERE turn_id = $1
+"""
+
+_REQUEST_STOP = """
+UPDATE chat_turns SET stop_requested_at = COALESCE(stop_requested_at, now()), updated_at = now()
+WHERE turn_id = $1 AND state IN ('stored', 'admitted', 'running')
+RETURNING state
+"""
+
+_STOPS_FOR = """
+SELECT turn_id FROM chat_turns
+WHERE state = 'running' AND lease_holder = $1 AND stop_requested_at IS NOT NULL
+"""
+
+_OPEN_IN_SESSION = """
+SELECT * FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND requester = $5
+  AND state IN ('stored', 'admitted', 'running') AND marks->'open'->'status'->>'thread' = $4
+ORDER BY posted_at, turn_id
+LIMIT 1
+"""
+
+# The predicate on dm_message_key repeats the partial index's, so a generic plan of the
+# prepared statement still reads the index.
+_TURN_BY_DM = """
+SELECT * FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND dm_conversation = $3 AND dm_message_key = $4
+  AND dm_message_key <> ''
+LIMIT 1
+"""
+
+_OTHER_SESSION_OWNER = """
+SELECT 1 FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND state = 'running'
+  AND turn_id <> $4 AND marks->'open'->'status'->>'thread' = $5
+LIMIT 1
+"""
+
+# The predicate is the partial index's. An ended turn waits 5 seconds after it ended, for
+# its own replica's settle, then next_attempt_at, which no pick reads once a turn ended,
+# holds the sweep's backoff. The claim moves it and the attempt count, then commits: no
+# platform call runs under the row lock.
+_CLAIM_UNSETTLED = """
+UPDATE chat_turns t
+   SET marks = jsonb_set(t.marks, '{settle_attempts}',
+                         to_jsonb(COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)),
+       next_attempt_at = now() + make_interval(secs => LEAST(600,
+           5 * power(2, COALESCE((t.marks->>'settle_attempts')::int, 0) + 1)))
+ WHERE t.turn_id IN (
+       SELECT turn_id FROM chat_turns
+        WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
+          AND COALESCE((marks->>'settle_attempts')::int, 0) < $2
+          AND next_attempt_at <= now() AND updated_at < now() - interval '5 seconds'
+        ORDER BY next_attempt_at
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED)
+RETURNING t.turn_id
+"""
+
+_ABANDON_UNSETTLED = """
+UPDATE chat_turns SET marks = jsonb_set(marks, '{open}', '{}'::jsonb)
+WHERE state IN ('posted', 'failed', 'dead') AND marks->'open' <> '{}'::jsonb
+  AND COALESCE((marks->>'settle_attempts')::int, 0) >= $1
+RETURNING turn_id
+"""
+
 # A concurrent setter's id wins: the turn keeps the first one.
 _SET_REQUEST_ID = """
 UPDATE chat_turns SET request_id = $2, updated_at = now()
 WHERE turn_id = $1 AND request_id = ''
 RETURNING request_id
+"""
+
+_SET_DELIVERY = """
+UPDATE chat_turns SET delivery = $3,
+    dm_conversation = coalesce(nullif($4, ''), dm_conversation),
+    dm_message_key = coalesce(nullif($5, ''), dm_message_key), updated_at = now()
+WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
+RETURNING turn_id
 """
 
 _RENEW = """
@@ -148,6 +244,14 @@ UPDATE chat_turns SET state = 'running', lease_holder = $2,
     lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id = $1 AND state IN ('stored', 'admitted', 'running')
   AND (lease_holder = $2 OR lease_holder = '' OR lease_until IS NULL OR lease_until < now())
+RETURNING turn_id
+"""
+
+# A turn that waits holds no lease, and the first caller's update makes it `running`.
+_TAKE_WAITING = """
+UPDATE chat_turns SET state = 'running', lease_holder = $2,
+    lease_until = now() + make_interval(secs => $3), updated_at = now()
+WHERE turn_id = $1 AND state IN ('stored', 'admitted')
 RETURNING turn_id
 """
 
@@ -232,19 +336,55 @@ WHERE turn_id IN (SELECT turn_id FROM chat_turns
 RETURNING state, {_ORDER_KEY}
 """
 
+# A replay starts afresh: no Stop, no settle attempts, and the replay's own end mark in
+# place of one the dead turn had still to place. The mark a dead turn ends on, `failed`,
+# is recorded for the replay's start mark to replace.
 _REPLAY = """
 UPDATE chat_turns SET state = 'stored', attempts = 0, reason = $2, outcome = '',
     next_attempt_at = now(), queued_since = now(), lease_holder = '', lease_until = NULL,
+    stop_requested_at = NULL,
+    marks = marks || jsonb_build_object(
+        'settle_attempts', 0,
+        'open', (COALESCE(marks->'open', '{}'::jsonb) - 'end') || jsonb_build_object(
+            'replayed', jsonb_build_object(
+                'conversation', conversation, 'key', message_key, 'mark', 'failed'))),
     updated_at = now()
 WHERE turn_id = $1 AND state = 'dead'
 RETURNING turn_id
 """
 
-_CLAIM_DAILY = """
+# A key exactly one of any claims made at once writes.
+_META_CLAIM = """
+INSERT INTO chat_app_meta (key, value) VALUES ($1, '') ON CONFLICT (key) DO NOTHING RETURNING key
+"""
+
+_META_RELEASE = """
+DELETE FROM chat_app_meta WHERE starts_with(key, $1) AND NOT key = ANY($2::text[])
+  AND updated_at <= now() - make_interval(secs => $3)
+"""
+
+_META_LEASE = """
 INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-WHERE chat_app_meta.updated_at < now() - interval '23 hours'
+WHERE chat_app_meta.updated_at < now() - make_interval(secs => $3)
 RETURNING key
+"""
+
+_META_RENEW = """
+UPDATE chat_app_meta SET updated_at = now() WHERE key = $1 AND value = $2 RETURNING key
+"""
+
+_META_LEASE_HELD = """
+SELECT EXISTS (
+    SELECT 1 FROM chat_app_meta
+     WHERE key = $1 AND updated_at >= now() - make_interval(secs => $2))
+"""
+
+_META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = $1 AND value = $2"
+
+_META_PUT = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
 """
 
 _SWEEP_TURNS = """
@@ -314,6 +454,21 @@ SELECT count(*) AS turns,
        coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
 FROM chat_turns
 WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
+"""
+
+# The longest wait for a slot, of the turns `_EXPIRE_QUEUED` takes; a retry's wait starts
+# at its next attempt.
+_SLOT_WAIT = """
+SELECT coalesce(extract(epoch FROM now() - min(t.queued_since)), 0)::float8
+FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= now()
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_turns e
+      WHERE e.platform = t.platform AND e.workspace = t.workspace
+        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+        AND e.requester = t.requester
+        AND e.state IN ('stored', 'admitted', 'running')
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
 """
 
 
@@ -447,6 +602,67 @@ class PostgresStore:
             row = await conn.fetchrow("SELECT * FROM chat_turns WHERE turn_id = $1", turn_id)
         return None if row is None else _turn(row)
 
+    async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_CLAIM_MARK, turn_id, key, dict(value)) is not None
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_REPLACE_MARK, turn_id, key, dict(value))
+
+    async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_DROP_MARK, turn_id, key)
+
+    async def request_stop(self, turn_id: str) -> State | None:
+        async with self._conn() as conn:
+            return cast(State | None, await conn.fetchval(_REQUEST_STOP, turn_id))
+
+    async def stops_for(self, holder: str) -> list[str]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_STOPS_FOR, holder)
+        return [row["turn_id"] for row in rows]
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(
+                _TURN_BY_DM, platform, workspace, dm_conversation, dm_message_key
+            )
+        return None if row is None else _turn(row)
+
+    async def open_in_session(
+        self, platform: str, workspace: str, conversation: str, thread: str, requester: str
+    ) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(
+                _OPEN_IN_SESSION, platform, workspace, conversation, thread, requester
+            )
+        return None if row is None else _turn(row)
+
+    async def other_session_owner(self, turn: Turn, thread: str) -> bool:
+        async with self._conn() as conn:
+            found = await conn.fetchval(
+                _OTHER_SESSION_OWNER,
+                turn.platform,
+                turn.workspace,
+                turn.conversation,
+                turn.turn_id,
+                thread,
+            )
+        return found is not None
+
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_CLAIM_UNSETTLED, limit, max_attempts)
+        return [row["turn_id"] for row in rows]
+
+    async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
+        async with self._conn() as conn:
+            rows = await conn.fetch(_ABANDON_UNSETTLED, max_attempts)
+        return [row["turn_id"] for row in rows]
+
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         async with self._conn() as conn:
             stored = await conn.fetchval(_SET_REQUEST_ID, turn_id, request_id)
@@ -455,6 +671,21 @@ class PostgresStore:
                     "SELECT request_id FROM chat_turns WHERE turn_id = $1", turn_id
                 )
         return str(stored or request_id)
+
+    async def set_delivery(
+        self,
+        turn_id: str,
+        holder: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> bool:
+        async with self._conn() as conn:
+            found = await conn.fetchval(
+                _SET_DELIVERY, turn_id, holder, delivery, dm_conversation, dm_message_key
+            )
+        return found is not None
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
@@ -466,6 +697,10 @@ class PostgresStore:
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         async with self._conn() as conn:
             return await conn.fetchval(_FENCE, turn_id, holder, float(ttl_s)) is not None
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_TAKE_WAITING, turn_id, holder, float(ttl_s)) is not None
 
     async def settle(
         self,
@@ -573,8 +808,46 @@ class PostgresStore:
         return turns, feedback, grants, prompts
 
     async def claim_daily(self, name: str, holder: str) -> bool:
+        return await self.meta_lease(name, holder, DAILY_LEASE_S)
+
+    async def meta_claim(self, key: str) -> bool:
         async with self._conn() as conn:
-            return await conn.fetchval(_CLAIM_DAILY, name, holder) is not None
+            return await conn.fetchval(_META_CLAIM, key) is not None
+
+    async def meta_delete(self, keys: Collection[str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute("DELETE FROM chat_app_meta WHERE key = ANY($1::text[])", list(keys))
+
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_RELEASE, prefix, list(keep), float(older_than_s))
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_META_LEASE, key, holder, float(period_s)) is not None
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        async with self._conn() as conn:
+            return await conn.fetchval(_META_RENEW, key, holder) is not None
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        async with self._conn() as conn:
+            return bool(await conn.fetchval(_META_LEASE_HELD, key, float(period_s)))
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_RELEASE_LEASE, key, holder)
+
+    async def meta_get(self, key: str) -> str | None:
+        async with self._conn() as conn:
+            value = await conn.fetchval("SELECT value FROM chat_app_meta WHERE key = $1", key)
+        return None if value is None else str(value)
+
+    async def meta_put(self, key: str, value: str) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_META_PUT, key, value)
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         # Batches, each its own statement, so no sweep holds many row locks at once.
@@ -656,3 +929,7 @@ class PostgresStore:
         async with self._conn() as conn:
             row = await conn.fetchrow(_DUE)
         return DueTurns(int(row["turns"]), float(row["oldest"]))
+
+    async def slot_wait(self) -> float:
+        async with self._conn() as conn:
+            return float(await conn.fetchval(_SLOT_WAIT))

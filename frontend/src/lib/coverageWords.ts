@@ -42,6 +42,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   audience: "not readable by the audience",
   not_permitted: "not permitted",
   deadline: "ran out of time",
+  not_ready: "not ready yet",
   timeout: "timed out",
   hits: "result cap reached",
   bytes: "size cap reached",
@@ -58,6 +59,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   lexical_capped: "very common words ranked over a sample",
   budget: "too many live calls at once",
   registration_refused: "its checks failed",
+  tier_mismatch: "its environment tier does not match this deployment",
   reach_unverified: "access could not be verified",
   credential: "its stored key could not be read",
   upstream_error: "the source answered with an error",
@@ -66,12 +68,16 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   kind: "its kind is not searched live",
   source_limit: "past the live source limit",
   access_lists: "too many access lists to check",
+  input_unavailable: "a part it reads from did not return",
+  input_empty: "a part it reads from found nothing",
+  policy: "an access rule denies it",
 };
 
 // A leg skipped for one of these reasons was narrowed away by the request.
 export const NARROWING_REASONS: ReadonlySet<string> = new Set([
   "filtered_out",
   "identity",
+  "input_empty",
   "no_query",
   "not_at_record_time",
   "order_recent",

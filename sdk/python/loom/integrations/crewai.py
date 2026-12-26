@@ -118,7 +118,13 @@ class LoomCrewMemory(Memory):
         tags = self._tags(categories)
         scope_for = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope_for(bound):
-            self.agent.memory.set(key, text, tags=tags or None, user_id=self.user_id)
+            self.agent.memory.set(
+                key,
+                text,
+                tags=tags or None,
+                user_id=self.user_id,
+                wait_for_verdict=True,  # a recall right after the save finds the memory
+            )
         return MemoryRecord(id=key, content=text, scope="/", categories=tags)
 
     def remember_many(

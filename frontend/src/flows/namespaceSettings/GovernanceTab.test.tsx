@@ -131,6 +131,7 @@ describe("the Governance tab", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     const panel = screen.getByRole("tabpanel", { name: "Governance" });
     expect(within(panel).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
+    // The collection's settings alone: Answers reads its collections once it is shown.
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/v1/namespace.get"]);
   });
 

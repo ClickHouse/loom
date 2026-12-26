@@ -5,6 +5,7 @@ team worker source, reading what the server behind it supports, and disconnectin
 for a collection writer, listing or searching that account's resources, and previewing
 and registering a worker source on it."""
 
+from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -91,6 +92,41 @@ class WorkerProfileFields(BaseModel):
     )
 
 
+class WorkerSpecDataSet(BaseModel):
+    """One data set of a worker profile's spec, as its newest qualification report in the
+    collection proves it."""
+
+    name: str = Field(description="The data set's name; `documents` for a document source.")
+    declared_words: list[str] = Field(
+        description="The capability words the spec claims for the data set."
+    )
+    ceiling: str = Field(
+        description="The highest mode the proven words allow: none, live, cache, rolling or "
+        "index; `none` when nothing is proven."
+    )
+
+
+class WorkerSpecSummary(BaseModel):
+    """What a worker profile's spec is proven to do, read from the newest qualification
+    report of its digest stored on a source of this collection. Another collection's
+    reports are never read."""
+
+    api_version: str = Field(
+        "",
+        description="The upstream API version the spec's mapping was reviewed against, as "
+        "the report names it; empty for none.",
+    )
+    transport: Literal["http", "mcp"] = Field(
+        description="How the profile's reader asks the upstream: HTTP requests, or the tools "
+        "of a protocol server."
+    )
+    ceiling: str = Field(description="The highest ceiling of the spec's data sets.")
+    data_sets: list[WorkerSpecDataSet] = Field(description="The spec's data sets.")
+    qualified_at: datetime | None = Field(
+        None, description="When the report's qualification ran, ISO UTC."
+    )
+
+
 class WorkerProfileChoice(BaseModel):
     worker_id: UUID = Field(description="Opaque worker identifier.")
     profile_digest: _ProfileDigest = Field(description="Opaque profile digest.")
@@ -112,6 +148,12 @@ class WorkerProfileChoice(BaseModel):
         description="The operator's statement of the profile's field profile, as the worker "
         "computes it from its configuration: shown, never enforced, since the worker applies "
         "its own. Null when the operator states none, and for a profile it no longer provisions.",
+    )
+    spec: WorkerSpecSummary | None = Field(
+        default=None,
+        description="What the profile's spec is proven to do, from the newest qualification "
+        "report of its digest on a source of this collection, its ceiling judged for that "
+        "source. Null when no source here holds one.",
     )
 
 

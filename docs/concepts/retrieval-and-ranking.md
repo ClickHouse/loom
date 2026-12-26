@@ -321,7 +321,9 @@ changed and that moved down carries how many places (`code_changed_places`; when
 moves is in [memories linked to code](memory.md#memories-linked-to-code)), and one that is
 undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key`, and
-`newest_of_key_lift` is how far the place's score is above its own.
+`newest_of_key_lift` is how far the place's score is above its own. A replaced fact served
+directly behind the fact that replaced it carries `replaced_lift`, how far that place's
+score is above its own.
 `memory.search_trace` takes the same request and scores the vector leg alone (no fusion, assembly or reranker):
 every candidate with its `similarity`, `entity_boost`, `rank_score`, `rank` and the
 plane it came from (`source`: `fact` or `chunk`). With

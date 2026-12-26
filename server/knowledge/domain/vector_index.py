@@ -18,6 +18,8 @@ DOCUMENT_INDEX: Final = IndexSpec(
     migration=155,  # tests/unit/test_vector_index_state.py ties it to the file
     worker="knowledge_vector_index",
     state_in_postgres=True,
+    staging_table="loom.chunk_vectors_staging",
+    staging_migration=444,  # tests/unit/test_vector_staging_structure.py ties it to the file
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.
@@ -83,14 +85,14 @@ ChunkKey = tuple[str, str, int, int]
 
 def nearest_unretired(
     candidates: Iterable[Mapping[str, Any]], keep: int
-) -> tuple[dict[ChunkKey, float], bool]:
+) -> tuple[dict[ChunkKey, Mapping[str, Any]], bool]:
     """Of a candidate read's rows, nearest first: the first `keep` keys whose version
-    is not flagged retired, each once with its distance, and whether more such keys
-    followed them."""
-    nearest: dict[ChunkKey, float] = {}
+    is not flagged retired (a row with no flag is live), each once with its first row,
+    and whether more such keys followed them."""
+    nearest: dict[ChunkKey, Mapping[str, Any]] = {}
     more = False
     for row in candidates:
-        if row["retired"]:
+        if row.get("retired"):
             continue
         key = (
             str(row["namespace"]),
@@ -103,7 +105,7 @@ def nearest_unretired(
         if len(nearest) == keep:
             more = True
             break
-        nearest[key] = float(row["distance"])
+        nearest[key] = row
     return nearest, more
 
 

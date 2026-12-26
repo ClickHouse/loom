@@ -84,7 +84,8 @@ async def test_every_memory_search_is_sent_the_field(
     monkeypatch: pytest.MonkeyPatch, asked: bool, at: datetime | None
 ) -> None:
     """Fails when the search now, the one at another time or the scoped repository's
-    decision search drops the field, or serves replaced facts to a call that sent none."""
+    decision search drops the field, or serves replaced facts to a call that sent none; or
+    when either search of now does not follow the link from a fact to the one it replaced."""
     sent: list[MemorySearchInput] = []
 
     async def search(inp: MemorySearchInput, *_: Any, **__: Any) -> MemorySearchOutput:
@@ -116,6 +117,7 @@ async def test_every_memory_search_is_sent_the_field(
         await repo_decisions.search_repo_decisions(home, "code-kj")
         sent.append(home)
         assert len(sent) == 2
+        assert all(inp._follow_replaced for inp in sent)
     else:
         await fanout._memory_at(plan, SimpleNamespace())  # type: ignore[arg-type]
         assert len(sent) == 1

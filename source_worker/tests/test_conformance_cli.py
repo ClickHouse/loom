@@ -4,6 +4,7 @@ text, and the MCP conformance suite check it runs through the relay."""
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import logging
 import os
@@ -11,9 +12,11 @@ import stat
 import sys
 import tempfile
 from collections.abc import AsyncIterator, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, profile_document
 from loom_source_worker import sync_main
@@ -22,9 +25,12 @@ from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.conformance.harness import CheckResult
 from loom_source_worker.conformance.mcp_suite import LIVE_SCENARIOS
 from loom_source_worker.mapping import digest, load
+from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
+from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.spec_check import BUDGET
 from loom_source_worker.sync_types import SyncDocument
+from mapped_fakes import HTTP_MAPPING, ORIGIN, Origin, PagesApi
 from table_fakes import secret
 from test_host_backend import _EXAMPLE, _PAGE_COUNT, _claiming, _recording
 
@@ -110,7 +116,8 @@ def test_a_table_profile_is_qualified_as_the_source_its_assignment_names(
     )
     breaks = str(profiles["breaks"])
     assert _qualify(monkeypatch, "--offline", "--profile", breaks, "--namespace", "team") == 1
-    assert f"{'listing':<22} failed duplicate_id  (fixtures)" in capsys.readouterr().out
+    # Its table holds an id twice, which the turn's check refuses before the listing.
+    assert f"{'listing':<22} failed reader:protocol  (fixtures)" in capsys.readouterr().out
 
 
 def test_a_per_document_table_profile_is_qualified_as_a_mirrored_source(
@@ -204,8 +211,9 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
 ) -> None:
     """Fails when a mapping over the complexity budget or refused by the format is
     qualified, or its refusal is not the finding `spec-check` prints or echoes a value of
-    the file; or when a mapping is qualified live here, or with a feature this worker
-    does not run."""
+    the file; or when a mapping is qualified live here, with an HTTP request, which a
+    host's channel does not send, or with tool calls and HTTP requests, which no reader
+    runs."""
     raw = _claiming(_recording(tmp_path, {"ids": ["doc-0001"]}), ["listing"])
     path = _mapping_file(tmp_path, raw)
     error = "loom-source-sync qualify: error: "
@@ -233,11 +241,21 @@ def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     assert _qualify(monkeypatch, "--live", "--mapping", str(path)) == 2
     assert capsys.readouterr().err == f"{error}a read mapping qualifies live on its host's turn\n"
 
-    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
-    follow_ups = {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]}
-    path = _mapping_file(tmp_path, {**raw, "fetch": follow_ups})
+    path = _mapping_file(tmp_path, HTTP_MAPPING)
     assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
-    assert capsys.readouterr().err == f"{error}this worker does not run follow_ups\n"
+    expected = f"{error}a mapping with an HTTP request is qualified through its profile\n"
+    assert capsys.readouterr().err == expected
+
+    fetch = {
+        key: value
+        for key, value in raw["fetch"].items()
+        if key not in ("tool", "definition_sha256", "arguments")
+    }
+    fetch["http"] = {"path": ["pages", {"$value": "document_id"}]}
+    path = _mapping_file(tmp_path, {**raw, "version": 2, "fetch": fetch})
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 2
+    mixes = "every call of a mapping is a tool call, or every one an HTTP request"
+    assert capsys.readouterr().err == f"{refused}$: {mixes} (invalid)\n"
 
 
 def test_a_mapping_with_no_conformance_block_loads_and_exits_0(
@@ -347,6 +365,64 @@ def test_a_live_report_shows_no_record_leaving_the_worker(
     assert capsys.readouterr().out.splitlines()[-1] == "Leaving the worker"
     assert _qualify(monkeypatch, "--live", "--profile", profile) == 0
     assert "Leaving the worker" not in capsys.readouterr().out
+
+
+def _paged_recording(tmp_path: Path, api: PagesApi) -> Path:
+    """The listing of `api`, two pages, as the one epoch of a fixture set."""
+    fixtures = tmp_path / "fixtures"
+    epoch = fixtures / "e0"
+    epoch.mkdir(parents=True)
+    for n, query in enumerate(({}, {"token": "2"})):
+        answer = api(httpx.Request("GET", ORIGIN + "/v1/pages", params=query))
+        exchange = {
+            "request": {"method": "GET", "path": "/v1/pages", "query": query},
+            "response": {"status": 200, "body": answer.text},
+        }
+        (epoch / f"list-{n}.json").write_text(json.dumps(exchange))
+    manifest = {
+        "version": 1,
+        "transport": "http",
+        "epochs": ["e0"],
+        "expect": {"ids": list(api.pages)},
+    }
+    (fixtures / "manifest.json").write_text(json.dumps(manifest))
+    return fixtures
+
+
+def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `qualify --live --profile` fails a live check whose next request the
+    profile's pacing allows only past the check's deadline as `reader:timeout`, which
+    reads as an upstream that timed out: the upstream was not asked."""
+    api = PagesApi(["a", "b", "c"])
+    fixtures = _paged_recording(tmp_path, api)
+    # One request every 1,000 s, longer than a qualification, and a full listing as the
+    # source an assignment names reads.
+    mapping = copy.deepcopy(HTTP_MAPPING)
+    mapping["pacing"] = {"requests_per_second": 0.001}
+    mapping["list"]["changed_since"] = False
+    mapping["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    block = {
+        "words": ["listing"],
+        "fixtures": str(fixtures),
+        "fixtures_sha256": fixtures_digest(fixtures),
+    }
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps(
+            {"reader": "http_mapped", "origin": ORIGIN, "mapping": mapping, "conformance": block}
+        )
+    )
+    site = Origin(api)
+    sites = {"http_mapped": partial(HttpSite, **site.options())}
+    monkeypatch.setattr(cli, "ServiceBackend", partial(ServiceBackend, readers=sites))
+
+    assert _qualify(monkeypatch, "--live", "--profile", str(path), "--item", "space") == 1
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"{'listing':<22} failed live:deadline  (fixtures)"
+    ]
+    assert site.targets() == ["/v1/pages"]
 
 
 def test_the_record_leaving_the_worker_is_printed_with_its_controls_escaped(

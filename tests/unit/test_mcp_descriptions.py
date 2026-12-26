@@ -3,7 +3,8 @@ an unconfirmed one as a lead and name where the person confirms it: the decision
 (its Unconfirmed label) or `loom review show <memory_id>`, since a review queue page of
 the default window need not hold it. `namespace.register_ontology` names the vocabulary
 fields an entry takes, `facts.traverse` says what a closure walks and what it does not,
-`namespace.confirm_ontology` says what a confirmation records, and
+the facts reads say first that they take relation names and that a type filter includes
+subtypes, `namespace.confirm_ontology` says what a confirmation records, and
 `namespace.try_ontology` what it shows; the `loom_op` catalog shows
 `namespace.export_ontology`'s first sentence uncut. `memory.delete`, `memory.clear` and
 `memory.apply` say the value they remove stays refused, and `memory.restore` that it
@@ -101,6 +102,32 @@ def test_traverse_says_a_closure_walks_memories_not_code() -> None:
     )
     assistant = ASSISTANT_TOOL_DESCRIPTIONS["facts.traverse"]
     assert assistant.endswith(closure.format("code.symbol, which leads with the callers."))
+
+
+@pytest.mark.parametrize(
+    ("op", "first"),
+    [
+        (
+            "facts.list",
+            "Facts from the entity graph; relation takes a registered name, alias or inverse, "
+            "and a type filter includes subtypes.",
+        ),
+        (
+            "facts.traverse",
+            "Walk the fact graph N hops out from a seed entity; relations take a name, an alias "
+            "or an inverse, and node_types include subtypes.",
+        ),
+        (
+            "facts.related",
+            "The entities that share a relation with entity, ranked by co-occurrence; "
+            "neighbor_type takes a type name or alias and includes subtypes.",
+        ),
+    ],
+)
+def test_the_facts_reads_say_first_what_their_names_and_types_take(op: str, first: str) -> None:
+    # An agent reads a tool's first sentence first: it learns there that a relation takes
+    # an alias or the inverse and that a type takes its subtypes.
+    assert TOOL_DESCRIPTIONS[op].startswith(first)
 
 
 def test_confirm_ontology_says_it_records_the_commits_read() -> None:

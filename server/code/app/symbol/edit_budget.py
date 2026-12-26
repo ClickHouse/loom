@@ -119,6 +119,27 @@ def _source_lines(unit: CodeUnit, focus: int, commit: str) -> list[str]:
     return lines if len(lines) == unit.end_line - unit.start_line + 1 else []
 
 
+def local_read(answer: CodeSymbolOutput, name: str) -> None:
+    """Keep the target and evidence for a client that must read its checkout before editing."""
+    plan = answer.edit_budget
+    plan["source_mode"] = "local_read"
+    if len(answer.definitions) == 1 and not answer.ambiguous and not answer.edit_targets:
+        unit = answer.definitions[0]
+        focus = _line(answer, name, unit)
+        if _source_lines(unit, focus, plan.get("indexed_commit", "")):
+            plan["read_lines"] = [max(unit.start_line, focus - 3), min(unit.end_line, focus + 3)]
+        else:
+            plan["source_unverified"] = True
+    answer.read_sources = None
+    for unit in answer.definitions:
+        unit.body, unit.body_hash = "", ""
+        unit.elided, unit.granularity = True, "card"
+        for example in unit.examples:
+            if isinstance(via := example.get("via"), dict) and "context" in via:
+                example["via"] = {k: v for k, v in via.items() if k != "context"}
+    _price(answer)
+
+
 def _too_small(needed: int) -> ValidationError:
     return ValidationError(
         f"code.edit_context can return this evidence with token_budget={needed}. "

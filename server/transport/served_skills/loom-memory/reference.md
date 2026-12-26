@@ -32,10 +32,11 @@ abstains on a near-verbatim question. These rules prevent that:
 
 Full layout with key patterns and the read side:
 `docs/guides/investigation-agent-memory.md`. For a namespace that already
-holds the wrong shape, run `namespace.audit`. You do not have to go looking:
-when the namespace is being used as an object store, a `context.pack` that
-reads the whole namespace carries a `namespace_health` block; one narrowed
-to one user or session carries none.
+holds the wrong shape, run `namespace.audit`. When the namespace is being
+used as an object store, a `context.pack` that reads the whole namespace
+carries a `namespace_health` block once the server has audited it, so a
+pack without the block does not mean the namespace is healthy. A pack
+narrowed to one user or session carries none.
 
 ## Writing a fact
 

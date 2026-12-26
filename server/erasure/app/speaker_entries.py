@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
+from server.core import ch_params
 from server.erasure.domain.speaker_match import HashedPerson, SuppressionEntry
 from server.erasure.store import speaker_suppressions as store
+from server.knowledge.app.removal_audit import address_sha256
 from server.settings import settings
 
 
@@ -100,6 +104,53 @@ async def erased_whole_among(
     return tuple(decode(org, r) for r in rows)
 
 
+@dataclass(frozen=True, slots=True)
+class Holder:
+    """An active entry that holds one document's address: by id and date, never the
+    person. `whole`: its `added_sha256` holds the address, so the document is kept out
+    whole; False when only its `unit_sha256` does, so the person's turns are kept out of
+    a document that stays stored."""
+
+    entry_id: str
+    created_at: datetime
+    whole: bool
+
+
+async def holding(
+    org: str, namespace: str, addresses: Sequence[str]
+) -> dict[str, tuple[Holder, ...]]:
+    """For each of `addresses` an active entry of `namespace` holds, those entries,
+    oldest first. Each address is hashed as the entries hash it, the address as stored
+    (`removal_audit.address_sha256`), and the hashes are bound a part that fits one
+    parameter at a time. ValueError past `erasure_keep_out_max_entries` entries over the
+    parts: a partial list could answer a held document as not held."""
+    by_hash = {address_sha256(a): a for a in addresses}
+    cap = settings.erasure_keep_out_max_entries
+    rows: list[dict[str, Any]] = []
+    entries: set[str] = set()  # an entry holding hashes of two parts counts once
+    for part in ch_params.chunks(sorted(by_hash)):
+        found_in_part = await store.entries_holding(org, namespace, part, limit=cap + 1)
+        rows += found_in_part
+        entries.update(str(r["entry_id"]) for r in found_in_part)
+        if len(entries) > cap:
+            raise _past(cap)
+    found: dict[str, list[Holder]] = {}
+    for row in rows:
+        whole_hits = _strings(row["whole_hits"])
+        whole = set(whole_hits)
+        for h in dict.fromkeys([*whole_hits, *_strings(row["unit_hits"])]):
+            if (address := by_hash.get(h)) is not None:
+                held = Holder(str(row["entry_id"]), row["created_at"], whole=h in whole)
+                found.setdefault(address, []).append(held)
+    return {address: tuple(held) for address, held in found.items()}
+
+
+async def created_at_of(org: str, namespace: str, entry_ids: Sequence[str]) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` of `namespace` was created, by id; an entry
+    removed since is absent."""
+    return await store.created_at_of(org, namespace, entry_ids)
+
+
 async def entry(org: str, namespace: str, entry_id: str) -> SuppressionEntry | None:
     """One entry in any state, every column decoded; None when no row holds it."""
     row = await store.entry(org, namespace, entry_id)
@@ -118,3 +169,9 @@ async def entry_ids(org: str, namespace: str) -> frozenset[str]:
     if len(ids) > cap:
         raise _past(cap)
     return frozenset(ids)
+
+
+async def emails_held(org: str, hashes: Sequence[str]) -> set[str]:
+    """Of the email hashes `hashes`, those a keep-out entry of any namespace of `org` holds,
+    in any state; raises when they cannot be read."""
+    return await store.email_hashes_held(org, hashes)

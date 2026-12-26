@@ -95,6 +95,51 @@ describe("MembersDialog on a repository", () => {
     expect(member).toHaveTextContent(/Granted .* by ann · asked for maintainer/);
   });
 
+  it("shows when a grant ends and why, and keeps both through a role change", async () => {
+    signIn("ann", ["ADMIN"]);
+    const ends = "2099-01-31T12:00:00Z";
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [row("bob", "viewer", { expires_at: ends, reason: "incident review" })],
+    } as never);
+    const user = userEvent.setup();
+    render(dialog());
+    const bob = (await screen.findByText("bob")).closest("li") as HTMLElement;
+    expect(bob).toHaveTextContent(/Granted .* by ann · ends on Jan 31, 2099, 12:00 UTC/);
+    expect(bob).toHaveTextContent("incident review");
+    await user.click(screen.getByLabelText("Role for bob"));
+    await user.click(await screen.findByText("Maintainer"));
+    await waitFor(() =>
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "bob", "admin", {
+        replace: true,
+        expiresAt: ends,
+        reason: "incident review",
+      }),
+    );
+  });
+
+  it("removes the end date of a grant, keeping its role and reason", async () => {
+    signIn("ann", ["ADMIN"]);
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [
+        row("bob", "admin", { expires_at: "2099-01-31T12:00:00Z", reason: "incident review" }),
+        row("cy", "viewer"),
+      ],
+    } as never);
+    const user = userEvent.setup();
+    render(dialog());
+    await screen.findByText("cy");
+    // Only a grant that ends has the control.
+    expect(screen.queryByRole("button", { name: "Remove the end date of cy's access" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Remove the end date of bob's access" }));
+    await waitFor(() =>
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "bob", "admin", {
+        replace: true,
+        reason: "incident review",
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith("bob keeps maintainer access with no end date", "ok");
+  });
+
   it("words a reader's view of a maintainer, and the withdrawal of their own request", async () => {
     signIn("eve", []);
     vi.mocked(api.listGrants).mockResolvedValue({

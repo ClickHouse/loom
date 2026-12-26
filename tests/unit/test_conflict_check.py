@@ -137,9 +137,9 @@ async def test_a_kind_peer_at_0_95_gives_a_clear_verdict(env: NS, kind: str) -> 
 @pytest.mark.asyncio
 async def test_a_one_word_update_is_a_conflict_not_a_duplicate(env: NS) -> None:
     env.rows[:] = [
-        _row(_P1, "moshe_kahlon_profession", "Moshe Kahlon works in the field of politician", 0.02)
+        _row(_P1, "ivo_lark_profession", "Ivo Lark works in the field of politician", 0.02)
     ]
-    res = await _check("Moshe Kahlon works in the field of soldier", memory_key="kahlon_field")
+    res = await _check("Ivo Lark works in the field of soldier", memory_key="lark_field")
     assert res.verdict == "conflict"
 
 
@@ -308,9 +308,7 @@ def test_templated_substitution_shape() -> None:
         "User read that basketball was created in the country of United States of America.",
         "User read that basketball was created in the country of Soviet Union.",
     )
-    assert ts(
-        "The chairperson of Fatah is Mahmoud Abbas", "The chairperson of Fatah is Moshe Kahlon"
-    )
+    assert ts("The chairperson of Fatah is Hugo Banks", "The chairperson of Fatah is Ivo Lark")
     assert not ts("User likes the beach.", "This user enjoys spending time by the seashore.")
     assert not ts("PR 1 has a bug", "PR 1 has a bug: the root cause is a missing null check")
 
@@ -324,8 +322,8 @@ def test_duplicate_step_requires_the_same_content_words() -> None:
     )
     assert not same_content_words("Nolan Pierce is 26 years old", "Nolan Pierce is 27 years old")
     assert not same_content_words(
-        "Moshe Kahlon works in the field of politician",
-        "Moshe Kahlon works in the field of soldier",
+        "Ivo Lark works in the field of politician",
+        "Ivo Lark works in the field of soldier",
     )
     # A new value in new words is an update, not a paraphrase.
     assert not same_content_words("my PB is 27:10", "beat my PB, 26:30")

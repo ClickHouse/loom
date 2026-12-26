@@ -5,8 +5,10 @@ name without its number, so a renumbered file keeps its check."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+import asyncio
+from collections.abc import Callable, Coroutine, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any
 
 from server.core.ch_names import SCHEMA, physical
 from server.core.listed_names import quoted_scope
@@ -18,6 +20,7 @@ from server.core.naming import (
     shadow_name_sql,
     store_name_sql,
 )
+from server.core.vectors.index.domain import COPY_NAMESPACES, READY
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -188,10 +191,104 @@ def session_backfill_fits(ch: Client) -> None:
         )
 
 
+# The document index's state table, whose `copy/documents` rows say which coded copies
+# are complete (`methods.COPY_SLOT`); under the Postgres authority its rows are
+# Postgres's.
+_STATE_TABLE = "loom.chunk_vector_state"
+_COPY_SLOT = "copy/documents"
+# The models the chunk vectors are of, a retired ingestion's too: `COPY_NAMESPACES` lists
+# the namespaces whose live chunks hold one.
+_CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embedding_dim > 0"
+COPY_NOT_READY = (
+    "document vectors: the copies of {missing} of {total} namespaces into loom.chunk_ivf "
+    "are not complete; the first are {listed}. The previous build keeps serving. Wait "
+    "until the `vector_copy` line of `loom doctor` reads `{total} of {total} namespaces "
+    "ready`, or `loom knowledge vector-search status` reads `Vector copy: ready` for each "
+    "(the previous build's vector index worker copies them in the background; a namespace "
+    "of a suspended or deleting org is copied once the org takes work again, or leaves "
+    "with the org), then migrate again"
+)
+
+
+def _on_own_loop[T](work: Callable[[], Coroutine[Any, Any, T]]) -> T:
+    """Run an async read from this synchronous runner. Boot calls the runner on its event
+    loop's thread, where no second loop can run, so the read runs on a short-lived thread
+    with a loop of its own."""
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, work()).result()
+
+
+async def _ready_in_postgres() -> list[Any]:
+    """The `copy/documents` rows of the document state that say `ready`, read on a
+    connection of its own: a pool opened on the runner's short-lived loop would outlive
+    it."""
+    from server.core import pg
+    from server.core.vectors.index import pg_state
+
+    async with pg.dedicated() as conn:
+        return list(await conn.fetch(pg_state.MODELS_HOLDING, _COPY_SLOT, READY))
+
+
+def _ready_copies(ch: Client) -> set[tuple[str, str, str]]:
+    """The (org, namespace, model) of every coded copy whose `copy/documents` row says
+    `ready`, read where the document state lives: Postgres under the Postgres authority,
+    else ClickHouse."""
+    from server.core import pg
+    from server.core.vectors.index.state import models_holding_sql
+
+    rows: Sequence[Sequence[Any]]
+    if pg.enabled():
+        rows = [(r["org"], r["namespace"], r["model"]) for r in _on_own_loop(_ready_in_postgres)]
+    else:
+        rows = ch.query(
+            models_holding_sql(_STATE_TABLE), parameters={"slot": _COPY_SLOT, "value": READY}
+        ).result_rows
+    return {(str(o), str(n), str(m or "")) for o, n, m in rows}
+
+
+def copy_backfill_complete(ch: Client) -> None:
+    """Once a document chunk stores no vector of its own in loom.chunks, its coded copy is
+    the one place a search reads it: refuse while a namespace that holds live chunk vectors
+    of a model the copies are for (`COPY_NAMESPACES`) has no `ready` copy of that model.
+    The copies are for the models their `ready` rows name: the previous build's back-fill
+    writes them for the model that serves, and an embedding rebuild's publication clears
+    every one, so they name the model the chunks were last embedded with. With no `ready`
+    copy at all, every model the chunks hold is checked. An access mirror keeps its chunks'
+    vectors but is listed all the same: from this migration on, every read and copy of a
+    namespace's vectors but a derived shadow's reads its copy, which nothing fills again.
+    A shadow has no copy and is not listed."""
+    if len(_present(ch, ["chunks", "chunk_vector_state"])) < 2:
+        return  # a dry run against a new server
+    ready = _ready_copies(ch)
+    if ready:
+        models = {m for _, _, m in ready}
+    else:
+        models = {str(m) for (m,) in ch.query(_CHUNK_MODELS).result_rows}
+    listed: set[tuple[str, str]] = set()
+    missing: set[tuple[str, str]] = set()
+    for model in sorted(models):
+        rows = ch.query(
+            f"SELECT org, namespace FROM ({COPY_NAMESPACES})", parameters={"model": model}
+        ).result_rows
+        for org, namespace in rows:
+            listed.add((org, namespace))
+            if (org, namespace, model) not in ready:
+                missing.add((org, namespace))
+    if missing:
+        raise RuntimeError(
+            COPY_NOT_READY.format(
+                missing=f"{len(missing):,}",
+                total=f"{len(listed):,}",
+                listed=_listed({quoted_scope(o, n): ["chunks"] for o, n in missing}),
+            )
+        )
+
+
 PRECHECKS: dict[str, Callable[[Client], None]] = {
     "mirror_names_reserved.sql": no_mirror_names,
     "access_lists_in_mirrors.sql": no_ordinary_access_lists,
     "store_names_reserved.sql": no_store_names,
     "session_term_backfill.sql": session_backfill_fits,
     "label_state.sql": no_shadow_names,
+    "chunk_vectors_in_copy.sql": copy_backfill_complete,
 }

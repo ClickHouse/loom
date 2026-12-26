@@ -326,9 +326,11 @@ async def test_an_expired_upload_is_refused_with_its_index(w: World) -> None:
         {"dry_run": True},
         {"dry_run": True, "upload_ids": [uuid.uuid4()]},
         {"cancel_job": "ai_" + "0" * 24},
+        {"undo_job": "ai_" + "0" * 24, "dry_run": True},
+        {"undo_job": "ai_" + "0" * 24, "confirm": NAME, "preview_sha256": "ab" * 32},
         {},
     ],
-    ids=["probe", "dry run", "cancel", "no mode"],
+    ids=["probe", "dry run", "cancel", "undo dry run", "undo confirm", "no mode"],
 )
 async def test_an_older_fleet_refuses_every_call_before_any_read(
     w: World, mode: dict[str, Any]

@@ -348,11 +348,14 @@ async def _live_thread(
             return False, ""
         if pg.enabled():
             return True, await thread_heads.head_title(input.org, input.namespace, thread_id)
+        params: dict[str, Any] = {"o": input.org, "t": thread_id}
+        # A title carries the removals of the turns it was written from.
+        names = await label_scope.where(params, org=input.org, targets=[input.namespace])
         tt = await _get_client().query_one(
             "SELECT title FROM loom.conversation_threads FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
+            f"WHERE org = {{o:String}} AND {names} "
             "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
-            {"o": input.org, "n": input.namespace, "t": thread_id},
+            params,
         )
     except Exception as e:  # noqa: BLE001 — a thread link is a hint; the rest of the answer is served
         log.warning("memory.provenance: thread unread: %s: %s", type(e).__name__, e)

@@ -19,11 +19,22 @@ from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.html_text import Converted
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
+from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
-from table_fakes import BINDING, START_MS, Row, Table, document, profile, secret
-from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
+from object_fakes import credential, objects_block
+from table_fakes import BINDING, START_MS, Row, Table, document, object_profile, profile, secret
+from test_table_reader import (
+    _Held,
+    _ids,
+    _object_row,
+    _pages,
+    _refused,
+    _rows,
+    _soon,
+    _store,
+    _turn,
+)
 
 # The seconds since 1970 a reader's clock reads: an hour after the first row's time.
 NOW_S = START_MS // 1000 + 3600
@@ -277,11 +288,11 @@ class _Mirrored(_Held):
     def __init__(self) -> None:
         super().__init__()
         self.checked: dict[str, str] = {}
+        self.features = ["access_lists", "put_dates"]
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         answer = await super().claim(readers, digests)
         answer["source"].update(access="mirrored", permission_lag_bound_s=3600)
-        answer["server_features"] = ["access_lists", "put_dates"]
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -290,9 +301,11 @@ class _Mirrored(_Held):
             item["access_checked_at"] = self.checked.get(item["document_id"], "")
         return answer
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         self.checked[arguments["document_id"]] = arguments["access"]["checked_at"]
-        return await super().put(arguments)
+        return await super().put(arguments, timeout_s=timeout_s)
 
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
@@ -317,6 +330,45 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     assert sent["emails"]["emails"] == ["pat@example.com"] and sent["emails"]["groups"] == []
     assert sent["groups"]["groups"] == ["writers"] and sent["groups"]["emails"] == []
     assert loom.sent("commit")[-1]["counts"]["acl_stale"] == 1
+
+
+async def test_a_mirrored_manifest_puts_each_fresh_list_and_reads_no_other_object(
+    password: Path, tmp_path: Path
+) -> None:
+    """Fails when an object row of a mirrored source is put without the list it carries,
+    or a row whose list is stale or was never read is put, or its object read from the
+    store."""
+    now = int(time.time() * 1000)
+    emails = ["pat@example.com"]
+    rows = [
+        _object_row(name, START_MS + n, f"calls/{name}.mp3", name.encode(), **acl)
+        for n, (name, acl) in enumerate(
+            [
+                ("fresh", {"acl_emails": emails, "acl_checked_at": now - 60_000}),
+                ("never", {"acl_emails": emails, "acl_checked_at": None}),
+                ("stale", {"acl_emails": emails, "acl_checked_at": now - 7_200_000}),
+            ]
+        )
+    ]
+    store = _store(*((f"calls/{row.id}.mp3", row.id.encode()) for row in rows))
+    loom = _Mirrored()
+    loom.features = ["access_lists", "put_dates", "originals"]
+    block = objects_block(credential(tmp_path / "objects.json"))
+    keys = {"access": "per_document", "permission_lag_s": 3600}
+    held = object_profile(password, block, *ACCESS_COLUMNS, **keys)
+
+    report = await _turn(loom, Table(rows), held, http=True, store=store)
+
+    counts = report.counts
+    assert (report.error, counts["uploaded"], counts["failed"]) == ("", 1, 0)
+    assert (counts["access_missing"], counts["acl_stale"]) == (1, 1)
+    probe, put = loom.sent("put")
+    assert probe["document_id"] == put["document_id"] == "fresh"
+    assert probe["access"] == put["access"] and put["access"]["emails"] == emails
+    assert loom.uploaded == [b"fresh"]
+    assert [request.url.raw_path for request in store.requests] == [
+        b"/team-recordings/calls/fresh.mp3"
+    ]
 
 
 async def test_a_copy_at_the_listed_revision_holds_the_newest_list(password: Path) -> None:
@@ -354,14 +406,17 @@ async def _listed(reader: Any, *, between: Any = None) -> list[Any]:
 async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
     password: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a snapshot listing reads the count other than with its first page and
-    once after its last, reports a listing complete while a row was added or removed as
-    it was read, or does not log the counts of one that changed."""
-    table = Table(_rows(5))
+    """Fails when a snapshot listing reads the count other than with its walk's first
+    page and once after its last page, reports a listing complete while a row was added
+    or removed as it was read, or does not log the counts of one that changed."""
+    table = Table(_rows(5, apart_ms=100_000))
     pages = await _listed(table.reader(profile(password, page_rows=1)))
     assert pages[-1].complete and len(_ids(pages)) == 5
-    assert table.kinds() == ["readonly", *["listing"] * 6, "count"]
-    listings = [statement for kind, statement, _ in table.sent if kind == "listing"]
+    # Every page carries the count its first page read: the listing's estimate.
+    assert {page.total_estimate for page in pages} == {5}
+    # The walk, then the listing by change after its first row.
+    assert table.kinds() == ["readonly", *["walk"] * 6, "listing", "count"]
+    listings = [statement for kind, statement, _ in table.sent if kind in ("walk", "listing")]
     assert ") AS total FROM" in listings[0]
     assert all(" AS total" not in statement for statement in listings[1:])
 
@@ -369,7 +424,7 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
         table.rows.append(Row("row-9", START_MS + 9000))
 
     def drop() -> None:
-        del table.rows[4]
+        del table.rows[0]
 
     for change, counted in ((add, "total=5 ended=6 seen=6"), (drop, "total=5 ended=4 seen=4")):
         table.rows = _rows(5)
@@ -382,55 +437,139 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
             in caplog.text
         )
 
-    # A row added and another dropped past the cursor leave the counts as they were: the
-    # listing named the table as it ended.
+    # A row added above the walk's first and another dropped below its cursor leave the
+    # counts as they were: the listing named the table as it ended.
     table.rows = _rows(5)
 
     def swap() -> None:
-        table.rows[4] = Row("row-8", START_MS + 8000)
+        table.rows[0] = Row("row-8", START_MS + 8000)
 
     pages = await _listed(table.reader(profile(password, page_rows=2)), between=swap)
     assert pages[-1].complete and _ids(pages)[-1] == "row-8"
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "changed"),
     [
-        httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}),
-        httpx.Response(200, json={"meta": [], "data": [], "rows": 0}),
-        httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}), False),
+        (httpx.Response(200, json={"meta": [], "data": [], "rows": 0}), False),
+        (httpx.Response(500, content=b"TIMEOUT_EXCEEDED"), False),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}), True),
     ],
 )
 async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_partial(
-    password: Path, answer: httpx.Response
+    password: Path, answer: httpx.Response, changed: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when an end count that is no number, is missing or differs from the first
-    reports the listing complete."""
+    """Fails when an end count that is no number, is missing, fails or differs from the
+    first reports the listing complete, when one that fails takes the listing's last page
+    with it, or when one that was not read is logged as a table that changed or logged
+    more than once."""
     table = Table(_rows(5))
     table.instead[("count", 1)] = answer
-    pages = await _listed(table.reader(profile(password)))
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert ("table snapshot changed during its listing" in caplog.text) is changed
+    assert caplog.text.count("table row count unread") == (not changed)
+
+
+async def test_a_first_page_that_names_no_count_sends_no_end_count(
+    password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a snapshot listing whose first page named no count reports the listing
+    complete, sends an end count whose answer could change nothing, or logs the count it
+    did not read more than once."""
+    table = Table(_rows(5))
+    monkeypatch.setattr(table, "_count", lambda statement, values: [{"total": "x"}])
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
+    assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert "count" not in table.kinds()
+    assert caplog.text.count("table row count unread") == 1
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
-    """Fails when a snapshot listing that skipped a second row of one key, or one that
-    went on from an earlier call's checkpoint, reports itself complete, or when a
-    resumed listing reads a count."""
+    """Fails when a full listing of a table that holds a key twice starts, when a
+    snapshot listing that skipped a second row of one key, or one that went on from an
+    earlier call's checkpoint, reports itself complete, or when a resumed listing reads
+    a count or checks the ids again."""
     table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    reader = table.reader(profile(password))
+    assert await _refused(_listed(reader)) == "protocol"
+    assert table.kinds() == ["readonly"]
+    assert reader.kit == KitResult(False, "unique_id", "1 of 4 current rows repeats an id")
+    # A row written twice after the check is skipped, and the listing is not complete.
+    table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    passed = {"meta": [], "data": [{"n": "3", "u": "3"}], "rows": 1}
+    table.instead[("unique", 1)] = httpx.Response(200, json=passed)
     pages = await _listed(table.reader(profile(password)))
-    assert _ids(pages) == ["row-1", "row-2", "row-3"] and not pages[-1].complete
+    assert _ids(pages) == ["row-3", "row-2", "row-1"] and not pages[-1].complete
 
     table = Table(_rows(3))
     reader = table.reader(profile(password, page_rows=1), pages_per_call=1)
     (first,) = await _pages(reader)
-    assert not first.complete
+    assert not first.complete and len(table.of("unique")) == 1
     del table.sent[:]
     pages = await _pages(reader, first.checkpoint)
     assert "count" not in table.kinds() and not any(page.complete for page in pages)
+    # A full call that goes on with an open walk runs no id check.
+    assert not table.of("unique")
+
+
+async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
+    password: Path,
+) -> None:
+    """Fails when two rows with an empty id, or two sharing an id past the bound, which no
+    listing names, refuse the table at its turn's checks, whether they share an id or
+    run an hour ahead of the table server's clock, or keep its snapshot listing from
+    being complete."""
+    long, ahead = "x" * (table_reader.MAX_ID_BYTES + 1), START_MS + 3_600_000
+    unnamed = [Row("", START_MS + 10_000), Row("", ahead)]
+    unnamed += [Row(long, START_MS + 12_000), Row(long, ahead)]
+    table = Table([*_rows(3), *unnamed])
+    reader = table.reader(profile(password))
+    pages = await _listed(reader)
+    assert _ids(pages) == ["row-3", "row-2", "row-1"] and pages[-1].complete
+    assert reader.kit == KitResult(True)
+    bound = str(table_reader.MAX_ID_BYTES)
+    assert table.of("clock") == [{"skew": "300", "id_bytes": bound}]
+    assert table.of("unique") == [{"id_bytes": bound}]
+
+
+async def test_a_column_listing_from_the_start_estimates_the_rows_it_names(password: Path) -> None:
+    """Fails when a column table's listing from its start sends no estimate, counts other
+    than every row of the scope, a removed one too, reads the count other than on its own
+    before its first page, fails or stops for a count its ClickHouse does not answer, or
+    when a listing that goes on from a checkpoint sends one."""
+    rows = _rows(5)
+    rows[2].deleted = 1  # named by the listing as removed, so counted
+    table = Table(rows)
+    column = profile(password, "deleted", deletion_mode="column", page_rows=2)
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {5} and pages[-1].complete
+    assert table.kinds() == ["readonly", "count", *["walk"] * 3, "listing"]
+    counted = [kind for kind, _, _ in table.sent].index("count")
+    assert all(" AS total" not in statement for _, statement, _ in table.sent[counted + 1 :])
+
+    # A count past the statement's limit: the listing goes on, with no estimate.
+    del table.sent[:]
+    table.instead[("count", 1)] = httpx.Response(500, content=b"TIMEOUT_EXCEEDED")
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {None} and pages[-1].complete
+    assert table.kinds() == ["readonly", "count", *["walk"] * 3, "listing"]
+
+    one_row = profile(password, "deleted", deletion_mode="column", page_rows=1)
+    reader = table.reader(one_row, pages_per_call=1)
+    (first,) = await _pages(reader)
+    assert first.total_estimate == 5
+    del table.sent[:]
+    pages = await _pages(reader, first.checkpoint)
+    assert pages and all(page.total_estimate is None for page in pages)
+    assert "count" not in table.kinds()
 
 
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
-    """Fails when a column table reads a count, retires the copy of a row it no longer
+    """Fails when a column table reads an end count, retires the copy of a row it no longer
     holds, sends an absence observation, keeps the copy of a row it marks deleted, says
     its listing judged every copy while one it did not name is left, or not once none
     is, or does not say on each turn's last commit that its absence retires nothing, so
@@ -443,7 +582,9 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
     report = await _turn(loom, table, held)
     assert (report.error, report.listing, report.counts["absent"]) == ("", "complete", 0)
     assert loom.retired == [] and "row-7" in loom.copies
-    assert "count" not in table.kinds()
+    # Only the estimate's count, before the first page: none after the last.
+    kinds = [kind for kind in table.kinds() if kind in ("count", "listing")]
+    assert kinds.count("count") == 1 and kinds[0] == "count"
     commits = loom.sent("commit")
     assert all(seen["kind"] != "absent" for c in commits for seen in c["observations"])
     assert not commits[-1].get("absence_checked")
@@ -472,12 +613,14 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
 async def test_a_row_names_its_own_body_format(
     password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an HTML row is sent as HTML, a row's format is not the media type it
-    is sent with, a row without one is not sent in the profile's, a row of a format the
-    contract does not name is sent or ends the turn, or such rows are logged more than
-    once a turn or with their format."""
+    """Fails when an HTML row is sent as HTML or its commit does not count what its
+    conversion left out, a row's format is not the media type it is sent with, a row
+    without one is not sent in the profile's, a row of a format the contract does not
+    name is sent or ends the turn, or such rows are logged more than once a turn or with
+    their format."""
+    plan = "<h1>Plan</h1><p>Ship <b>it</b>.</p><img src='/plan.png'>"
     rows = [
-        Row("html", START_MS + 1, body="<h1>Plan</h1><p>Ship <b>it</b>.</p>", body_format="html"),
+        Row("html", START_MS + 1, body=plan, body_format="html"),
         Row("md", START_MS + 2, body="# Plan", body_format="markdown"),
         Row("text", START_MS + 3, body="Plan.", body_format="text"),
         Row("default", START_MS + 4, body="# Plan"),
@@ -496,11 +639,15 @@ async def test_a_row_names_its_own_body_format(
         "text": ("Plan.", "text/plain"),
         "default": ("# Plan", "text/markdown"),
     }
+    assert loom.sent("commit")[-1]["dropped_elements"] == {"img": 1}
     logged = [r.getMessage() for r in caplog.records if "unknown body format" in r.getMessage()]
-    assert logged == ["table source row names an unknown body format: source='team/wiki' length=15"]
+    # The newest of the two, which the walk lists first.
+    assert logged == ["table source row names an unknown body format: source='team/wiki' length=3"]
 
     # HTML whose Markdown passes the text bound is too large, as any other row's text.
-    monkeypatch.setattr(table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001))
+    monkeypatch.setattr(
+        table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001, ())
+    )
     reader = table.reader(held)
     assert await _refused(reader.fetch("html", deadline=_soon())) == "too_large"
 
@@ -529,21 +676,3 @@ async def test_a_row_sends_its_author_and_creation_time_to_a_server_that_stores_
     await _pages(reader := profiled.reader(profile(password, "author", fields=fields)))
     assert (await reader.fetch("row-1", deadline=_soon())).author == ""
     assert all("`author`" not in statement for _, statement, _ in profiled.sent)
-
-
-def test_the_contract_binding_defaults_to_a_namespace_source() -> None:
-    """Fails when a binding built without an access mode reads as mirrored."""
-    binding = SyncBinding(
-        org="acme",
-        namespace="team",
-        name="wiki",
-        source_id="source-1",
-        reader="table",
-        profile_digest="d" * 64,
-        ref="docs",
-        generation=1,
-        selection="listed",
-        changed_since=True,
-        items=("*",),
-    )
-    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)

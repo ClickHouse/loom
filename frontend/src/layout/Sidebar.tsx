@@ -15,7 +15,7 @@ import {
 } from "../lib/state";
 import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
-import { reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
+import { LABELLED_KIND, readReviewWork, reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHealth, sharedUpstreamProbe } from "../lib/sharedReads";
@@ -168,25 +168,23 @@ export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "g
 /** How the rail lists Review queue: not at all, as an entry, or as an entry with its count. */
 export type ReviewEntry = "hidden" | "listed" | "counted";
 
-/** Review queue's place in the rail for a caller. A namespace that holds no memory has no
- *  entry, and neither has a role still being read, so the rail never shows an entry it then
- *  takes away. A known role reads the count. A role that settled unknown (the membership
- *  read failed, or it holds no active grant here) keeps the entry, so the page stays
- *  reachable, and reads no count: an unknown role makes no request. */
-export function reviewEntry(
-  whoami: WhoAmI | null,
-  read: NamespaceRoleRead,
-  namespace: string,
-  mine: MyNamespaceEntry[] | null,
-): ReviewEntry {
-  if (!whoami || read.loading || !isMemoryNamespace(namespace, mine)) return "hidden";
+/** Review queue's place in the rail for a caller. A namespace that holds no memory
+ *  (`memory`, as `isMemoryNamespace` reads it) has no entry, unless the caller has labelled
+ *  outputs to review (`whoami.declassifies`), which the page's Labelled outputs tab lists
+ *  there; a role still being read has none, so the rail never shows an entry it then takes
+ *  away. A known role reads the count. A role that settled unknown (the membership read
+ *  failed, or it holds no active grant here) keeps the entry, so the page stays reachable,
+ *  and reads no count: an unknown role makes no request. */
+export function reviewEntry(whoami: WhoAmI | null, read: NamespaceRoleRead, memory: boolean): ReviewEntry {
+  if (!whoami || read.loading || (!memory && !whoami.declassifies)) return "hidden";
   return read.role ? "counted" : "listed";
 }
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the decisions waiting that the caller's role
- *  settles (`reviewBadge`), the sum of those Review queue tabs' counts, and its name says so;
- *  a count that is not known shows none. Runs
+ *  settles (`reviewBadge`), the sum of those Review queue tabs' counts, with the labelled
+ *  outputs waiting for the caller's review, and its name says so; a count that is not
+ *  known shows none. Runs
  *  counts the viewer's runs that need them (`runsNeedYou`). The sidebar and the phone's More
  *  sheet both list these. */
 export function railGroups(
@@ -203,7 +201,7 @@ export function railGroups(
       if (item.id !== "admin:review_queue" || entry === "listed") return [item];
       if (entry === "hidden") return [];
       // Open conflicts the role decides warn; otherwise the entry keeps its icon.
-      const review = badges?.review ?? 0;
+      const review = (badges?.review ?? 0) + (badges?.labelled ?? 0);
       return [
         {
           ...item,
@@ -273,12 +271,13 @@ export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "User
 // The deployment's orgs: the org ops serve a platform admin with auth on alone.
 const ORGS_ITEM: NavItem = { id: "admin:orgs", label: "Orgs", icon: "building", scope: "deployment" };
 /** Platform-admin-only items: the deployment's orgs; its own settings, which apply to every
- *  org and which `/v1/admin/settings.*` serves to a platform admin alone; and its instance
- *  transfers, which move whole orgs. */
+ *  org and which `/v1/admin/settings.*` serves to a platform admin alone; its instance
+ *  transfers, which move whole orgs; and its stores, moves and absorbs (`deployment.status`). */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   ORGS_ITEM,
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },
   { id: "admin:transfers", label: "Instance transfers", icon: "share-network", scope: "deployment" },
+  { id: "admin:deployment", label: "Stores and moves", icon: "database", scope: "deployment" },
 ];
 /** The drawer's Access group: the operator entries shown to platform / org admins. */
 const ACCESS_GROUP: NavGroup = { label: "Access", items: ADMIN_OPERATOR_ONLY };
@@ -390,8 +389,10 @@ export function Sidebar() {
   const roleRead = useNamespaceRoleRead(namespaceHere);
   const roleHere = roleRead.role;
   // The badges count the Review queue, the budget and the agents of the memory plane; a
-  // code index or a tracker namespace has none, so no role is polled for them there.
-  const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
+  // code index or a tracker namespace has none, so it is counted only for its labelled
+  // outputs.
+  const memoryHere = isMemoryNamespace(namespaceHere, roleRead.rows);
+  const review = reviewEntry(whoami, roleRead, memoryHere);
   const pollsBadges = review === "counted";
   // The worklist, agents and health require the whole namespace.
   const { readScope } = memoryReadLimits(storedToken(), whoami);
@@ -414,7 +415,8 @@ export function Sidebar() {
   // remembered for the session, so a full reload shows the badges at once from it and
   // refreshes them behind. The key is this shape's own (the Review queue's part a count of
   // what the role settles), so a bundle that stores another shape reads none of it.
-  const badgeKey = identity ? `admin-badges:${identity.org}/${identity.namespace}` : "";
+  const scope = identity ? `${identity.org}/${identity.namespace}` : "";
+  const badgeKey = scope && `admin-badges:${scope}`;
   // A badge belongs to one namespace: on a switch, show the new namespace's remembered
   // answer or nothing — never the previous namespace's numbers — and make its first read
   // ask agents.connected, so no tick carries the old count into the new cache key.
@@ -426,7 +428,7 @@ export function Sidebar() {
   }, [badgeKey, wholeNamespace]);
   // The Review queue's count draws the namespace's latest answer, whoever read it (this
   // poll or the page): the page's tabs draw the same one. A failed read hides it.
-  const reviewWork = useStore((s) => (identity ? s.reviewWork[`${identity.org}/${identity.namespace}`] : undefined));
+  const reviewWork = useStore((s) => s.reviewWork[scope]);
   useEffect(() => {
     if (reviewWork === undefined || !wholeNamespace) return;
     const conflict = reviewWork === "failed" ? undefined : reviewWork.counts.conflict;
@@ -444,6 +446,9 @@ export function Sidebar() {
     const fetch_ = async () => {
       const tasks: Promise<void>[] = [];
       const next: AdminBadges = { overCap: false, newAgents: 0 };
+      // What the badges show now, which a count not read on this tick keeps.
+      const before = useStore.getState().adminBadges;
+      const onFifth = agentsTick.current % AGENTS_EVERY_N_TICKS === 0;
       let counted = false;
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
@@ -454,9 +459,10 @@ export function Sidebar() {
       // as its own session memories (`memory.proposal_decide`). A token narrowed below the
       // namespace is refused the worklist and shows no count.
       const settlesAny = canCall("memory.proposal_decide", roleHere, whoami);
-      if (wholeNamespace && settlesAny && (fresh || agentsTick.current % AGENTS_EVERY_N_TICKS === 0)) {
+      const fifth = fresh || onFifth;
+      if (memoryHere && wholeNamespace && settlesAny && fifth) {
         tasks.push(
-          readReviewCounts({ org: identity.org, namespace: identity.namespace }).then(
+          readReviewCounts(identity).then(
             () => {
               counted = true;
             },
@@ -464,12 +470,25 @@ export function Sidebar() {
           ),
         );
       }
-      // The reads below are an admin's, as its drawer is: a viewer's token reaches them
-      // too, and a viewer has no entry that would show their answers.
-      const drawer = roleHere === "admin";
+      // The labelled outputs waiting for the caller's review, for a caller whose whoami says
+      // it reviews some: one count of their kind, on the same ticks. A server a release
+      // behind does not know the kind, and a failed read counts nothing: the badge leaves
+      // them out.
+      if (whoami?.declassifies) {
+        if (wholeNamespace && fifth)
+          tasks.push(
+            readReviewWork(identity, {}, [LABELLED_KIND]).then((w) => {
+              next.labelled = w.counts[LABELLED_KIND]?.n;
+            }),
+          );
+        else next.labelled = before?.labelled;
+      }
+      // The reads below are an admin's, as its drawer is, of the memory plane: a viewer's
+      // token reaches them too, and a viewer has no entry that would show their answers.
+      const drawer = roleHere === "admin" && memoryHere;
       if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
-          sharedBudgetStatus({ org: identity.org, namespace: identity.namespace })
+          sharedBudgetStatus(identity)
             .then((s) => {
               next.overCap = !!s.over_cap;
             })
@@ -496,15 +515,10 @@ export function Sidebar() {
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.
-      if (
-        drawer &&
-        wholeNamespace &&
-        canCall("agents.connected", roleHere, whoami) &&
-        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
-      ) {
+      if (drawer && wholeNamespace && canCall("agents.connected", roleHere, whoami) && onFifth) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
-          countNewAgents({ org: identity.org, namespace: identity.namespace, window_hours: 24 })
+          countNewAgents(identity)
             .then((count) => {
               next.newAgents = count;
             })
@@ -513,17 +527,13 @@ export function Sidebar() {
             }),
         );
       } else {
-        next.newAgents = useStore.getState().adminBadges?.newAgents ?? 0;
+        next.newAgents = before?.newAgents ?? 0;
       }
       // Whether the namespace holds a watched edge (`knownUpstreamEdges`), which spares the
       // counts of what rests on a memory where it holds none, on the agents badge's ticks.
-      if (
-        wholeNamespace &&
-        canCall("memory.health", roleHere, whoami) &&
-        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
-      ) {
+      if (memoryHere && wholeNamespace && canCall("memory.health", roleHere, whoami) && onFifth) {
         tasks.push(
-          sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace }).then(
+          sharedUpstreamProbe(identity).then(
             () => {},
             () => {},
           ),
@@ -564,7 +574,7 @@ export function Sidebar() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions, wholeNamespace]);
+  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions, wholeNamespace, memoryHere]);
 
   return (
     <aside

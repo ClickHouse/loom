@@ -547,9 +547,9 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     a first write's at an empty address (`unchanged` for the same text, a conflict that
     names that document), or its row carries that document's label or settings. That
     document goes, as one the caller is not served goes with a delete."""
-    from tests.unit.test_knowledge_write_overtaken import _Writes
+    from tests.unit.document_store_fake import DocumentWrites
 
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
 
     async def remove_unserved(org: str, docs: list[DocumentRow]) -> int:
@@ -593,9 +593,9 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
 async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.unit.test_knowledge_write_overtaken import _Writes
+    from tests.unit.document_store_fake import DocumentWrites
 
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     previous = _doc(SHADOW, 1)
     newer = _doc(SHADOW, 2)
     store.documents[URI] = previous
@@ -627,7 +627,9 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
     does not hold stays unserved."""
     held = "c#1"
     world.put(_doc(NS, 1))
-    labelled = _doc(SHADOW, 2).model_copy(update={"input_namespaces": [held]})
+    labelled = _doc(SHADOW, 2).model_copy(
+        update={"input_namespaces": [held], "label_set_id": label_scope.label_identity([held], 0)}
+    )
     world.put(labelled)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
@@ -636,7 +638,12 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
 
     monkeypatch.setattr(label_scope, "_loader", loader)
     assert await source_claims.served_document(ORG, NS, URI) == labelled
-    world.put(labelled.model_copy(update={"input_namespaces": [held, "other#1"]}))
+    other = [held, "other#1"]
+    world.put(
+        labelled.model_copy(
+            update={"input_namespaces": other, "label_set_id": label_scope.label_identity(other, 0)}
+        )
+    )
     assert await source_claims.served_document(ORG, NS, URI) == world.live[NS]
 
 

@@ -319,6 +319,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
+        "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim.py:_write": "pg:server.auth.pg_scim.upsert",
@@ -527,7 +528,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
         # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
         "server/core/instances.py:_read_live_keeper": "ch_only",
-        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:read_below_both": "pg:server.core.pg_instances.below",
         "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
         "server/core/instances.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",

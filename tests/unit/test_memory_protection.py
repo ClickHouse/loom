@@ -19,6 +19,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import bulk_set, provenance, update
 from server.memory.app.write import handle_memory_set
+from server.memory.domain import admission
 from server.memory.domain import protection as p
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.record_kinds import SET_ASIDE_TAGS
@@ -98,6 +99,7 @@ CHANGES: list[tuple[dict[str, Any], dict[str, Any], str]] = [
     (DECISION, {"tags": ["repo:shop", PROPOSED_TAG]}, "retire"),
     (PINNED, {"tags": ["repo:shop", *SET_ASIDE_TAGS[:1]]}, "retire"),
     (PINNED, {"sensitivity": "high"}, "retire"),
+    (PINNED, {"input_namespaces": ["elsewhere"]}, "retire"),
     (PINNED, {"tags": ["repo:shop", "billing"]}, ""),
     (PINNED, {"status": "conflicted", "conflict_with": "refunds-2"}, ""),
     (PINNED, {"confidence": 0.9, "confirmed_at": NOW}, ""),
@@ -129,6 +131,52 @@ def test_refused_change_table(
     assert refused.value.extra["refused_action"] == action
     # The rule of another namespace judges nothing here.
     p.enforce_protection(*batch, protection=frozenset({("acme", "elsewhere")}))
+
+
+TEAM_RULE = frozenset({("acme", "team")})
+LABEL = {"input_namespaces": ["elsewhere"]}
+
+
+@pytest.mark.parametrize("held", [PINNED, VERIFIED], ids=["pinned", "verified"])
+@pytest.mark.parametrize(
+    ("holds", "stores", "label"),
+    [("team", "team~derived", LABEL), ("team~derived", "team", {})],
+    ids=["labelled", "unlabelled"],
+)
+def test_a_row_is_judged_against_the_memory_its_key_holds_under_either_name(
+    held: dict[str, Any], holds: str, stores: str, label: dict[str, Any]
+) -> None:
+    """A key has one current version across its namespace and the derived shadow."""
+    head = _head(namespace=holds, **held)
+
+    def judge(row: dict[str, Any], *heads: MemoryRow) -> None:
+        current = {identity_key(h): h for h in (head, *heads)}
+        p.enforce_protection([row], current, protection=TEAM_RULE)
+
+    for changes in ({"value": OTHER}, {}):  # the same text too: the memory leaves its place
+        row = _next(head, namespace=stores, **label, **changes)
+        assert admission.other_names([row], {}, TEAM_RULE) == [identity_key(head)]
+        assert not admission.other_names([row], {}, p.NONE)
+        with pytest.raises(p.MemoryProtectedError) as refused:
+            judge(row)
+        change = refused.value.change
+        assert change is not None
+        assert (change.namespace, change.memory_id) == (holds, head.memory_id)
+        assert change.apart == bool(label)
+    # A row that takes no memory's place changes none: what its key serves stays.
+    for retired in ({"tombstoned_at": NOW}, {"status": "superseded"}, {"status": "proposed"}):
+        row = _next(head, namespace=stores, value=OTHER, **retired)
+        assert not admission.other_names([row], {}, TEAM_RULE)
+        judge(row)
+    # A newer served version under the row's own name is the current one, and not protected.
+    own = _head(namespace=stores, version=5)
+    judge(_next(own, value=OTHER), own)
+    assert not p.held_apart(own, head)
+    for passed in ({"version": 0}, {"expires_at": PAST}, {"status": "duplicate"}):
+        older = own.model_copy(update=passed)
+        assert p.held_apart(older, head)
+        with pytest.raises(p.MemoryProtectedError):
+            judge(_next(own, value=OTHER), older)
 
 
 def test_an_agent_changes_what_no_person_stands_behind() -> None:

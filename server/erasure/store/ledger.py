@@ -619,6 +619,59 @@ async def stamp_storage_clear(
     )
 
 
+async def completed_detail_with(
+    needles: Sequence[str],
+    *,
+    after: tuple[datetime, str] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """id, org, detail and completed_at of the completed sagas whose `detail` holds one of
+    `needles`, by completion time and id from the first past `after`, (completed_at, id)
+    of the last one an earlier page read, or from the first of all; `limit` at most."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"needles": list(needles), "limit": limit}
+    past = ""
+    if after is not None:
+        past = " AND (completed_at, id) > ({at:DateTime}, {last:UUID})"
+        params["at"], params["last"] = after
+    return await ch.query_all(
+        "SELECT id, org, detail, completed_at FROM loom.erasure_requests FINAL "
+        "WHERE status = 'completed' AND multiSearchAny(detail, {needles:Array(String)}) AND "
+        + LIVE_LEDGER
+        + past
+        + " ORDER BY completed_at, id LIMIT {limit:UInt32}",
+        params=params,
+    )
+
+
+async def rewrite_detail(
+    erasure_id: str, *, was: str, detail: str, ch: _CHClient | None = None
+) -> bool:
+    """Set the `detail` of the completed saga `erasure_id` to `detail` while it still reads
+    `was`, every other column kept; whether the row reads `detail` after, which it does not
+    once a run of the saga, or another recovery pass, wrote since. The row's version goes up
+    by one, so a checkpoint a later run of the saga writes, which a later clock stamps,
+    still wins. Both statements read with sequential consistency: the row was written on
+    any replica."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        await ch.execute(
+            "INSERT INTO loom.erasure_requests "
+            "SELECT * REPLACE ({detail:String} AS detail, version + 1 AS version) FROM ("
+            "SELECT * FROM loom.erasure_requests FINAL WHERE id = {id:UUID} "
+            "AND status = 'completed' AND detail = {was:String} AND " + LIVE_LEDGER + ")",
+            params={"id": erasure_id, "was": was, "detail": detail},
+        )
+        rows = await ch.query_all(
+            "SELECT detail FROM loom.erasure_requests FINAL WHERE id = {id:UUID} AND "
+            + LIVE_LEDGER
+            + " LIMIT 1",
+            params={"id": erasure_id},
+        )
+    return bool(rows) and rows[0]["detail"] == detail
+
+
 async def completed_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """The erasures that completed after `point`, requested within the live ledger's 89
     days (`LIVE_LEDGER`), oldest first: those a Postgres restore to `point` undid

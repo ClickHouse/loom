@@ -611,6 +611,7 @@
   "memory.pin::include_per_item": 1,
   "memory.pin::pinned": 1,
   "memory.pin::sensitivity": 1,
+  "memory.pin::wait_for_verdict": 1,
   "memory.promote::promoted_from_candidate_id": 1,
   "memory.provenance::audience": 1,
   "memory.provenance::include_per_item": 1,

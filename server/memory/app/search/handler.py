@@ -220,7 +220,7 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
     input = input.model_copy()
-    input._private_notes = input._names_replaced = True
+    input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
     # The memories the search withheld for the audience (`audience_count`).
     with coverage_tally.collect() as tally:

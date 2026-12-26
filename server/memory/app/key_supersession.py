@@ -39,7 +39,7 @@ from server.memory.store.reads import CURRENT_ROWS
 log = logging.getLogger(__name__)
 
 # Suffixes an extractor adds to avoid "overwriting" an attribute it has seen
-# (`andy_warhol_death_location_alternate`). The store keeps every version, so
+# (`lise_ambry_death_location_alternate`). The store keeps every version, so
 # the key stays the attribute's. `old` / `previous` / `former` are NOT here:
 # they name a different, closed-window fact.
 VARIANT_SUFFIXES: frozenset[str] = frozenset(
@@ -75,7 +75,7 @@ VARIANT_SUFFIXES: frozenset[str] = frozenset(
 
 
 def strip_variant_suffix(key: str) -> str:
-    """`andy_warhol_death_location_alternate` → `andy_warhol_death_location`.
+    """`lise_ambry_death_location_alternate` → `lise_ambry_death_location`.
     A key with fewer than three parts is left alone (`user_current` is a
     whole key, not a variant of `user`)."""
     parts = key.split("_")

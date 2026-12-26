@@ -105,7 +105,7 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
         "created_at": None,
         "version": 9,
         "input_namespaces": [held],
-        "label_set_id": 5,
+        "label_set_id": label_scope.label_identity([held], 0),
         "reach_removed": [],
     }
 
@@ -123,6 +123,7 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
     assert pair.served is not None and pair.served.input_namespaces == (held,)
     stored["input_namespaces"] = [held, "other#1"]
+    stored["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
     assert pair.served is None and len(pair.hidden) == 1
 

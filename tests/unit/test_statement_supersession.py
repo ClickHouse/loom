@@ -48,48 +48,46 @@ def _conflict(a, b):
 
 def test_superseded_rows_leave_the_pool_and_chunks_stay() -> None:
     hits = [
-        _hit("microsoft_ceo", "The chief executive officer of Microsoft is Steve Jobs."),
+        _hit("contoso_ceo", "The chief executive officer of Contoso is Bram Hollis."),
         _hit(
-            "microsoft_ceo_of",
-            "The chief executive officer of Microsoft is Satya Nadella.",
+            "contoso_ceo_of",
+            "The chief executive officer of Contoso is Dara Voss.",
             status="superseded",
         ),
         _hit("chunk:c:2", "Some text.", source="chunk", status=""),
     ]
     cur, old = split_pool_by_state(hits)
-    assert [h.memory_key for h in cur] == ["microsoft_ceo", "chunk:c:2"]
-    assert [h.memory_key for h in old] == ["microsoft_ceo_of"]
+    assert [h.memory_key for h in cur] == ["contoso_ceo", "chunk:c:2"]
+    assert [h.memory_key for h in old] == ["contoso_ceo_of"]
 
 
 def test_stale_sentences_are_masked_in_chunks_and_summaries_only() -> None:
     old = [
         _hit(
-            "microsoft_ceo",
-            "The chief executive officer of Microsoft is Satya Nadella.",
+            "contoso_ceo",
+            "The chief executive officer of Contoso is Dara Voss.",
             status="superseded",
         )
     ]
     hits = [
-        _hit("microsoft_ceo", "The chief executive officer of Microsoft is Steve Jobs."),
+        _hit("contoso_ceo", "The chief executive officer of Contoso is Bram Hollis."),
         _hit(
             "summary:chunk-00002",
-            "The chief executive officer of Microsoft is Satya Nadella. Windows Phone was developed by Microsoft. "
-            "The chief executive officer of Microsoft is Steve Jobs.",
+            "The chief executive officer of Contoso is Dara Voss. Orvane Phone was developed by Contoso. "
+            "The chief executive officer of Contoso is Bram Hollis.",
             source="summary",
             status="",
         ),
-        _hit(
-            "chunk:chunk-00002:1", "Satya Nadella is a citizen of India.", source="chunk", status=""
-        ),
+        _hit("chunk:chunk-00002:1", "Dara Voss is a citizen of India.", source="chunk", status=""),
     ]
     out, n = _mask(hits, old)
     assert n == 1
-    assert out[0].content_excerpt.endswith("Steve Jobs.")  # fact rows untouched
-    assert "Nadella" not in out[1].content_excerpt.split("Windows")[0]
-    assert "Windows Phone was developed by Microsoft." in out[1].content_excerpt
-    assert "Steve Jobs" in out[1].content_excerpt  # the current statement stays
+    assert out[0].content_excerpt.endswith("Bram Hollis.")  # fact rows untouched
+    assert "Voss" not in out[1].content_excerpt.split("Orvane")[0]
+    assert "Orvane Phone was developed by Contoso." in out[1].content_excerpt
+    assert "Bram Hollis" in out[1].content_excerpt  # the current statement stays
     # A sentence about the same entity that does not restate the attribute survives.
-    assert out[2].content_excerpt == "Satya Nadella is a citizen of India."
+    assert out[2].content_excerpt == "Dara Voss is a citizen of India."
 
 
 def test_masking_is_silent_without_superseded_rows_or_distinguishing_tokens() -> None:
@@ -121,13 +119,13 @@ def test_templated_conflicts_resolve_to_the_later_row_on_single_valued_attribute
         fact("capital_france_harare", "The capital of France is Harare.", "2026-09-13 16:46:23"),
         # A different attribute of a different subject with the same template stays.
         fact(
-            "apple_inc_ceo_of",
-            "The chief executive officer of Apple Inc. is Tim Cook.",
+            "fabrikam_inc_ceo_of",
+            "The chief executive officer of Fabrikam Inc. is Rex Holt.",
             "2026-09-13 16:40:00",
         ),
         fact(
-            "twitter_ceo_of",
-            "The chief executive officer of Twitter is Bernard Arnault.",
+            "northwind_ceo_of",
+            "The chief executive officer of Northwind is Otto Vance.",
             "2026-09-13 16:41:00",
         ),
         # A multi-valued preference is not an attribute: both survive.
@@ -145,8 +143,8 @@ def test_templated_conflicts_resolve_to_the_later_row_on_single_valued_attribute
     assert [h.memory_key for h in retired] == ["capital_france"]
     assert "capital_france_harare" in [h.memory_key for h in kept]
     assert {
-        "apple_inc_ceo_of",
-        "twitter_ceo_of",
+        "fabrikam_inc_ceo_of",
+        "northwind_ceo_of",
         "melanie_likes_pottery",
         "melanie_likes_camping",
         "chunk:c:1",
@@ -160,12 +158,12 @@ def test_same_value_for_different_subjects_is_not_a_conflict() -> None:
     # Two subjects sharing a long value must not retire each other
     # (MemoryAgentBench single-hop abstains on rows the pool dropped).
     assert not _conflict(
-        "Hal Needham is a citizen of United States of America.",
-        "Robert A. Heinlein is a citizen of United States of America.",
+        "Rosa Lindqvist is a citizen of United States of America.",
+        "Tomas A. Brandt is a citizen of United States of America.",
     )
     assert not _conflict(
-        "The chief executive officer of Apple Inc. is Tim Cook.",
-        "The chief executive officer of Twitter is Bernard Arnault.",
+        "The chief executive officer of Fabrikam Inc. is Rex Holt.",
+        "The chief executive officer of Northwind is Otto Vance.",
     )
     assert not _conflict(
         "The headquarters of The University of the Arts is located in the city of Philadelphia.",
@@ -175,24 +173,24 @@ def test_same_value_for_different_subjects_is_not_a_conflict() -> None:
     # the middle, or sharing a token.
     assert _conflict("The capital of France is Paris.", "The capital of France is Harare.")
     assert _conflict(
-        "Robert Parish plays the position of center.",
-        "Robert Parish plays the position of quarterback.",
+        "Wes Dunmore plays the position of center.",
+        "Wes Dunmore plays the position of quarterback.",
     )
     assert _conflict(
-        "The author of Our Mutual Friend is Charles Dickens.",
-        "The author of Our Mutual Friend is Charles Darwin.",
+        "The author of Our Mutual Friend is Lena Hawkes.",
+        "The author of Our Mutual Friend is Lena Holden.",
     )
     hits = [
         SimpleNamespace(
-            memory_key="hal_needham_citizen_of",
-            content_excerpt="Hal Needham is a citizen of United States of America.",
+            memory_key="rosa_lindqvist_citizen_of",
+            content_excerpt="Rosa Lindqvist is a citizen of United States of America.",
             source="fact",
             status="active",
             created_at="2026-09-13 17:15:03",
         ),
         SimpleNamespace(
-            memory_key="robert_a_heinlein_citizen_of",
-            content_excerpt="Robert A. Heinlein is a citizen of United States of America.",
+            memory_key="tomas_a_brandt_citizen_of",
+            content_excerpt="Tomas A. Brandt is a citizen of United States of America.",
             source="fact",
             status="active",
             created_at="2026-09-13 17:15:04",
@@ -295,10 +293,10 @@ def test_write_order_breaks_a_created_at_tie_by_version_and_long_values_still_co
     kept, retired = resolve_templated_conflicts(hits)
     assert [h.memory_key for h in retired] == ["christianity_foundation_jerusalem"]
     assert kept[0].memory_key == "christianity_foundation_taipei"
-    # A titled value ("Tony Hall, Baron Hall of Birkenhead") is still one value.
+    # A titled value ("Ned Corley, Baron Corley of Birkenhead") is still one value.
     assert _conflict(
-        "The director of British Broadcasting Corporation is Tony Hall, Baron Hall of Birkenhead.",
-        "The director of British Broadcasting Corporation is Narendra Modi.",
+        "The director of Halden Broadcasting Corporation is Ned Corley, Baron Corley of Birkenhead.",
+        "The director of Halden Broadcasting Corporation is Asha Kember.",
     )
 
 

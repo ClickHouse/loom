@@ -13,6 +13,7 @@ from server.code.domain.index import test_gate as tg
 from server.code.store.index.symbol_rank import _prefer_scip
 from server.core.errors import ValidationError
 from server.settings import settings
+from tests.unit.code_fixtures import RepairState
 
 # ---- pure helpers --------------------------------------------------------------
 
@@ -1149,7 +1150,7 @@ def _edge(frm: str, to: str, fq: str, path: str, kind: str = "calls") -> dict[st
     }
 
 
-class _Repo:
+class _Repo(RepairState):
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set(getattr(self, "marks", set()))
 
@@ -1629,6 +1630,16 @@ async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(in
     out = await _gate(intel, repo, files=["tests/test_w.py"])
     assert [t["why"] for t in out.tests] == ["changed_test"]
     assert (out.epistemic, out.causes) == ("lower_bound", [])
+
+
+async def test_repairs_limit_static_links_but_keep_measurements_and_changed_tests(intel) -> None:
+    repo = _py_repo()
+    repo.coverage_files = {"pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[1, 99]]", "tests": 1}}
+    repo.pending_repairs = 1
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
+    assert (out.epistemic, out.causes) == ("measured", ["repair_pending"])
+    tests = await _gate(intel, repo, files=["tests/test_w.py"])
+    assert tests.causes == []
 
 
 async def test_a_stale_changed_source_file_is_a_gate_cause(intel) -> None:

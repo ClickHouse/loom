@@ -78,7 +78,7 @@ def _gate(op_name: str, auth: AuthInfo, org: str = "acme") -> None:
     assert op.skip_namespace_authz
     asyncio.run(
         authz.check_authorized(
-            auth, required_role=op.required_role, org=org, namespace=None, **authz.scope_flags(op)
+            auth, required_role=op.required_role, org=org, namespace=None, **authz.gate_flags(op)
         )
     )
 
@@ -103,11 +103,45 @@ def test_adding_a_repository_takes_a_writer_of_the_org() -> None:
     _gate("code.repos", _flat("acme", Role.VIEWER))
 
 
+def test_a_token_of_another_org_lists_no_repository_of_this_org() -> None:
+    """`code.repos` answers a token of another org nothing of this org, so none of its
+    repositories' audience grants either: the gate refuses it, whatever org role it holds,
+    before the handler reads a row. A platform admin of another org is admitted, as on any
+    org-level op."""
+    for refused in (
+        _flat("other", Role.VIEWER),
+        _flat("other", Role.ADMIN, Role.ORG_ADMIN),
+        _scoped("other"),
+    ):
+        with pytest.raises(PermissionError):
+            _gate("code.repos", refused)
+    _gate("code.repos", _flat("other", Role.PLATFORM_ADMIN))
+
+
 def test_a_scoped_token_adds_no_repository() -> None:
     """A scoped token's authority is its namespaces, and an add names none: refused,
     whatever role it holds on them."""
     with pytest.raises((IdentityIncompleteError, PermissionError)):
         _gate("code.repo.add", _scoped("acme"))
+
+
+def test_a_write_claim_passes_the_gate_of_an_add_that_names_no_namespace() -> None:
+    """The adds that make new namespaces name none for the gate. A token with a role map
+    is refused there, as `code.repo.add` refuses it above; one with a write claim
+    (`ns_write`) and no map passes on its own role, and the handler holds the names it
+    makes to the claim (`namespace.reaches_new_name`)."""
+    claimed = AuthInfo(
+        subject="bob@x",
+        org="acme",
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        write_namespaces=("ns-b",),
+    )
+    for name in ("code.repo.add", "tracker.source.add"):
+        _gate(name, claimed)
+    with pytest.raises((IdentityIncompleteError, PermissionError)):
+        _gate("tracker.source.add", _scoped("acme"))
 
 
 def test_no_viewer_starts_an_index_or_changes_who_reads_one() -> None:

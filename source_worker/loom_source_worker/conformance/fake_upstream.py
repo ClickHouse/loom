@@ -141,8 +141,8 @@ class FaultyCaller:
     def __init__(self, inner: ToolCaller, faults: Faults) -> None:
         self._inner, self._injector = inner, _Injector(faults)
 
-    async def list_tools(self) -> list[ToolDefinition]:
-        return await self._inner.list_tools()
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        return await self._inner.list_tools(deadline=deadline)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -254,7 +254,7 @@ class _ToolReplay:
     def __init__(self, recorded: Recorded) -> None:
         self._recorded = recorded
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return self._recorded.tools()
 
     async def call_tool(

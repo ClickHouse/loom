@@ -1082,16 +1082,14 @@ class FilesMixin(CodeRepoBase):
         *,
         limit: int = 64,
     ) -> list[dict[str, Any]]:
-        """track_path diagnostic: every live chunk of a few named paths
-        scored with the SAME lexical expression the lexical leg
-        uses (tokens + positional idfs) and the same cosine the vector leg
-        uses. The predicate walks the ORDER BY prefix (org, namespace,
-        embedding_model, path), so only those files' granules are read;
-        plain WHERE like every read in this plane. `distance` is -1 for a
-        chunk with no vector or when no query vector was given (arrayResize
-        pads the empty vector so cosineDistance never throws on it; the `if`
-        masks the NaN). On 26.8 with 3072-dim bf16 vectors: one indexed file
-        8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
+        """track_path diagnostic: every live chunk of a few named paths scored as the
+        lexical leg scores it (tokens + positional idfs; the writer stores each token once)
+        and with the same cosine the vector leg uses. The predicate walks the ORDER BY
+        prefix (org, namespace, embedding_model, path), so only those files' granules are
+        read; plain WHERE like every read in this plane. `distance` is -1 for a chunk with
+        no vector or when no query vector was given (arrayResize pads the empty vector so
+        cosineDistance never throws on it; the `if` masks the NaN). On 26.8 with 3072-dim
+        bf16 vectors: one indexed file 8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
         without — the vector column's granule is the bytes."""
         if not paths:
             return []

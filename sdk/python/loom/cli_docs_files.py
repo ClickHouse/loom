@@ -583,11 +583,16 @@ def _fresh_lines(args: argparse.Namespace, doc: Mapping[str, Any], target: str) 
 
 def _fresh_line(target: str, item: Mapping[str, Any]) -> str:
     """What --fresh read of a found document: when, and whether it changed, or the state of
-    one no longer present at its source; or why its source was not read."""
+    one no longer present at its source; of an entity, when, and how many rows its live
+    operation read, which has no copy to compare; or why neither was read."""
     live = item.get("fresh")
     if not live:
         reason = item.get("fresh_unavailable") or "unavailable"
         return line(CLI_TEXT["cli.files.fresh_unavailable"].format(address=target, reason=reason))
+    rows = live.get("rows")
+    if isinstance(rows, list):
+        key = "cli.files.fresh_rows_cut" if live.get("rows_cut") else "cli.files.fresh_rows"
+        return line(CLI_TEXT[key].format(address=target, read_at=live.get("read_at"), n=len(rows)))
     outcome = live.get("state") or ""
     if outcome == "present":
         outcome = "changed" if live.get("changed") else "unchanged"

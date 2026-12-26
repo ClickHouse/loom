@@ -8,7 +8,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/code_retrieval.py tasks.jsonl predictions
 ```
 
 The command uses saved responses. Omit `--limit` to read the whole manifest.
-It writes two predictions per task to a new file and prints one summary per mode.
+It writes two predictions per task to a new file. The summary for both modes
+goes to stdout and to `predictions.summary.json` beside the predictions.
+Use `--summary` to choose a different file. Both outputs must be new.
 Use a new output path for each run. A failure can leave an incomplete file.
 Check the exit code and row count before comparing results.
 
@@ -61,6 +63,35 @@ model chooses tools or the cost of the model's reasoning.
 - Use `code.read` with a path and inclusive line bounds. The supplied path earns
   no localization credit. The reply still costs time and tokens.
 
+## Compare the first search across ranking settings
+
+Use one manifest per assignment. Keep the task IDs, checkouts, query text, budgets,
+follow-ups and server settings fixed. Add a `ranking` object to each task for the
+first search only. The two optional keys are `connectivity` and `focus_paths`.
+For example, compare `{"connectivity":"off"}` with `{"connectivity":"support"}`,
+`{"connectivity":"pagerank"}` and `{"connectivity":"weighted"}`. To isolate the
+effect of active files, hold connectivity fixed and repeat with
+`"focus_paths":["src/cart.py"]` in the object. Freeze up to 20 paths from activity
+available before the query. Picking them from the expected edits leaks the answer.
+
+For replay, record the same `ranking` object with the first step alongside `op`,
+`ms` and `reply`. The harness checks this declaration against the task and checks
+the counters under `reply.retrieval_work`. Capture it with the request. A matching
+count alone cannot establish which files were sent. The prediction retains the
+counters and omits the hint list. The summary refuses a mix of assignments.
+Follow-up searches use the default settings. The reader checks them for unexpected
+ranking declarations and counters before counting their hits.
+
+Read `graph_states` and `focus_states` beside recall and elapsed time. Both
+include `off` and `unobserved`. For example, an exact lookup can skip the graph.
+A successful graph run with candidates counts as `ran`. A completed walk without
+candidates counts as `no_candidates`. The harness counts a completed walk over
+sampled neighbors as `sampled` and an interrupted walk as `partial`. Focus counts
+as `ran` even when `focus_swaps` is zero. When graph ranking protects candidates,
+focus stays `unobserved`. Neither counter proves that the first
+file changed. Keep all assigned tasks in the denominator and compare the ranked
+paths for each task, including those where a stage did no work.
+
 ## Optional local run
 
 For an approved run, add `--local` with the loopback URL of a private test server.
@@ -79,6 +110,20 @@ distinct expected paths found by the number expected. MRR averages reciprocal
 first-hit rank, with zero for a miss. The summaries include every task. They give
 mean estimated response tokens and nearest-rank p50 and p95 cumulative request latency.
 Group prediction rows by repository and language to compare the same cohorts.
+
+The prediction's `first_gold` records how many tool calls, milliseconds and
+estimated reply tokens it took to reach any expected file. A single reply
+can name several files. A file at rank three can therefore be a first-call
+hit. A miss has no first-hit values. Revision drift invalidates an earlier hit.
+The full trace still includes later requests, even on failure.
+
+The summary reports hit and miss counts. Its first-hit percentiles cover hits
+only. For `calls_per_hit` and `estimated_tokens_per_hit`, count through the
+first hit on each successful trace, add the attempted work on every miss and
+divide by the number of hits. No hits leaves these ratios null. Compare the
+same tasks at equal coverage and check partial replies separately. These
+estimates cover tool replies. Use [paired cost](code_cost.md) and
+[service charges](code_service.md) for the bill.
 
 The estimate is compact JSON characters divided by four per reply. Elapsed
 time includes the request and decoding. Scoring stops at a failed, late or

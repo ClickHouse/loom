@@ -14,6 +14,7 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 FILES = (
     "scip_to_delta.py",
     "scip_cpp_sites.py",
+    "scip_sites.py",
     "scip_ts_paths.py",
     "utf8_paths.py",
     "vendor/scip_pb2.py",

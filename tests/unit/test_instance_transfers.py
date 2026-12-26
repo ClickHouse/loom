@@ -116,9 +116,20 @@ class _Store:
                 r["status"] in ("queued", "running")
                 or (r["status"] == "receiving" and r["updated_at"] < idle_before)
             )
-            and (r["kind"] == "upload" or r["id"] not in waiting)
+            and (r["kind"] in ("upload", "absorb") or r["id"] not in waiting)
         ]
         return sorted(rows, key=lambda r: r["created_at"])[:limit]
+
+    async def open_absorbs(self) -> list[dict[str, Any]]:
+        rows = [
+            r
+            for r in self.rows.values()
+            if r["kind"] == "absorb" and r["apply"] and r["status"] in ("queued", "running")
+        ]
+        return [
+            {"id": r["id"], "source": r["source"]}
+            for r in sorted(rows, key=lambda r: r["created_at"])
+        ]
 
     async def put_part(self, transfer_id: str, seq: int, data: bytes, expires_at: Any) -> None:
         self.parts[(transfer_id, seq)] = data
@@ -185,6 +196,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
         "get",
         "recent",
         "open_transfers",
+        "open_absorbs",
         "put_part",
         "part",
         "held_parts",
@@ -1285,6 +1297,78 @@ async def test_the_index_read_takes_its_transfers_in_parts_that_each_fit_a_field
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_open_absorbs_are_those_that_apply_queued_or_running(tmp_path: Path) -> None:
+    """`open_absorbs`, which keeps a second absorb pass or abandon from being queued beside
+    one (`instance_transfers._refuse_beside`), reads the absorb transfers that apply and
+    are queued or running, oldest first, each at its latest version: no plan, no transfer
+    that ended and no other kind."""
+    ch = KeptCH(tmp_path, ddl("instance_transfers"))
+    for tid, kind, apply, status, minute, version in (
+        ("a3", "absorb", True, "running", 3, 1),
+        ("a1", "absorb", True, "queued", 1, 1),
+        ("a2", "absorb", False, "queued", 2, 1),
+        ("a4", "absorb", True, "queued", 4, 1),
+        ("a4", "absorb", True, "done", 4, 2),
+        ("e1", "export", True, "queued", 0, 1),
+    ):
+        await ch.execute(
+            "INSERT INTO loom.instance_transfers (id, version, kind, status, requested_by, "
+            "apply, source, created_at, updated_at, expires_at) VALUES ({id:String}, "
+            "{v:UInt64}, {k:String}, {s:String}, 'root', {a:Bool}, {src:String}, "
+            "toDateTime64('2030-01-01 00:00:00', 3, 'UTC') + toIntervalMinute({m:UInt32}), "
+            "now64(3), toDateTime64('2099-01-01 00:00:00', 3, 'UTC'))",
+            {
+                "id": tid,
+                "v": version,
+                "k": kind,
+                "s": status,
+                "a": apply,
+                "src": f"{{{tid}}}",
+                "m": minute,
+            },
+        )
+    assert await store.open_absorbs(ch=ch) == [  # type: ignore[arg-type]
+        {"id": "a1", "source": "{a1}"},
+        {"id": "a3", "source": "{a3}"},
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_an_absorb_is_a_leftover_for_its_credentials_only_once_it_ended(
+    tmp_path: Path,
+) -> None:
+    """An absorb that ended, done or failed, with an older version that still holds its
+    sealed credentials is a leftover, whose older versions the worker drops. A queued or
+    running absorb is none, whatever its latest version's `sealed` reads. The rows go in
+    one part that the insert does not collapse, so no merge drops an older version before
+    the read."""
+    ch = KeptCH(tmp_path, ddl("instance_transfers"), ddl("instance_transfer_parts"))
+    rows = (
+        ("done", "queued", "x", 1),
+        ("done", "done", "", 2),
+        ("failed", "running", "x", 1),
+        ("failed", "failed", "", 2),
+        ("live", "queued", "x", 1),
+        ("live", "running", "", 2),
+        ("held", "queued", "x", 1),
+        ("held", "running", "x", 2),
+    )
+    await ch.execute(
+        "INSERT INTO loom.instance_transfers (id, version, kind, status, requested_by, apply, "
+        "sealed, created_at, updated_at, expires_at) SELECT r.1, r.2, 'absorb', r.3, 'root', "
+        "true, r.4, now64(3), now64(3), toDateTime64('2099-01-01 00:00:00', 3, 'UTC') "
+        "FROM (SELECT arrayJoin({rows:Array(Tuple(String, UInt64, String, String))}) AS r) "
+        "SETTINGS optimize_on_insert = 0",
+        {"rows": [(tid, version, status, sealed) for tid, status, sealed, version in rows]},
+    )
+    left = await store.leftovers(10, ch=ch)  # type: ignore[arg-type]
+    assert sorted((r["id"], r["status"], r["version"]) for r in left) == [
+        ("done", "done", 2),
+        ("failed", "failed", 2),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
 async def test_session_delete_refuses_running_bundle(tmp_path: Path) -> None:
     """A session delete fails a running transfer as any erasure does, named by its
     namespace and time; an unfinished one only for the 6 days its row is read."""
@@ -1790,6 +1874,7 @@ def test_no_transfer_answer_is_kept_in_the_replay_cache() -> None:
 
     by_name = {o.name: o for o in OPERATIONS}
     assert {n for n, o in by_name.items() if not o.idempotent} == {
+        "instance.absorb",
         "instance.export",
         "instance.import",
     }
@@ -1804,6 +1889,7 @@ def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
 
     by_name = {o.name: o for o in OPERATIONS}
     assert {n for n, o in by_name.items() if o.audit} == {
+        "instance.absorb",
         "instance.export",
         "instance.import",
         "instance.transfer.delete",

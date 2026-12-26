@@ -16,8 +16,9 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
-`DERIVED_STORES`, with why it needs no step: its class says what this build writes, and
-its reason what the rows an earlier build wrote there keep.
+`DERIVED_STORES`, with why it needs no step: its class says what this build writes and
+its reason why. Where an earlier build wrote text of such a copy there, the reason also
+says what those rows keep and what removes them.
 """
 
 from __future__ import annotations

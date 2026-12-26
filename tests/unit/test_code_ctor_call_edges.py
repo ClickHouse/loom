@@ -27,6 +27,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.unit.code_fixtures import RepairState
+
 pytest.importorskip("tree_sitter_cpp")
 
 from server.code.app.index import scip_delta
@@ -768,7 +770,7 @@ def _sym(name: str, sid: str, path: str = "src/A.cpp") -> dict[str, Any]:
     }
 
 
-class _ReadRepo:
+class _ReadRepo(RepairState):
     def __init__(
         self, *, state: dict[str, str], scip_paths: set[str], edges=None, tier: str = "scip"
     ) -> None:

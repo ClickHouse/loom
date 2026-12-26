@@ -79,6 +79,7 @@ from server.identity.app.grants import (
     enforce_principal_target,
     listed_subject,
     public_reserved,
+    refuse_past,
     store_grant,
 )
 from server.identity.domain import invites as domain
@@ -173,6 +174,7 @@ async def _held(org: str, person: str) -> str | None:
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     person = _person(input.to)
     enforce_principal_target(input.namespace, person)
+    refuse_past(input.expires_at)
     subject = await _held(input.org, person)
     if subject is not None:
         # An email verified for an account is someone in the org, told where the role is.
@@ -193,6 +195,13 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     # own), the grant waits for their first sign-in: no password invite is sent.
     if await org_connections.sso_only(input.org):
         return await _granted(input, person)
+    if input.expires_at is not None or input.reason:
+        # A link carries neither, and the grant it makes would last with no reason.
+        raise ValidationError(
+            f"no account in {quoted_name(input.org)} holds {person!r}, so it would get an "
+            "invitation link, which carries no expiry or reason: invite them without either, "
+            "and set them with grants.create once they accept"
+        )
     kind = await namespaces_repo.active_kind(input.org, input.namespace)
     if kind is None:
         raise NotFoundError(
@@ -215,13 +224,22 @@ async def _granted(
     # account verified moves onto that account's handle.
     granted = await store_grant(
         GrantsCreateInput(
-            org=input.org, namespace=input.namespace, subject=subject, role=input.role
+            org=input.org,
+            namespace=input.namespace,
+            subject=subject,
+            role=input.role,
+            expires_at=input.expires_at,
+            reason=input.reason,
         )
     )
     maker = mail_maker()
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
     return GrantsInviteOutput(
-        outcome="granted", role=input.role, subject=granted.subject, emailed=emailed
+        outcome="granted",
+        role=input.role,
+        subject=granted.subject,
+        expires_at=granted.expires_at,
+        emailed=emailed,
     )
 
 

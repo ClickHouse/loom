@@ -426,7 +426,14 @@ async def _widen_by_question(
                     run.ranked.append(h)
                     added += 1
             run.entity_followed.append(_bridge)
-            logger.info("memory.ask entity-follow %r via %s added %d hit(s)", _bridge, _path, added)
+            # The entity's length, not its name: the pool's records it is drawn from may hold
+            # a rolling copy's words.
+            logger.info(
+                "memory.ask entity-follow of %d characters via %s added %d hit(s)",
+                len(_bridge),
+                _path,
+                added,
+            )
     return inference_note, temporal_derive, chain_question
 
 
@@ -584,10 +591,11 @@ async def _complete_options(run: _AskRun) -> None:
                 run.ranked = _opt_hits + run.ranked
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
+                # The counts, not the rows' keys.
                 logger.info(
-                    "memory.ask: option completion added %d memories %s",
+                    "memory.ask: option completion added %d memories for %d option(s)",
                     len(_opt_hits),
-                    [getattr(h, "memory_key", "") for h in _opt_hits],
+                    len(_opt_texts),
                 )
     run.intent = intent
 
@@ -623,12 +631,11 @@ async def _complete_bridges(run: _AskRun) -> None:
                 _prefixes.append(_kp)
         if _prefixes:
             _bridge_max = int(_settings.memory_ask_bridge_completion_max or 24)
-            held_out = bool(_settings.memory_ask_exclude_unverified_external)
             # Probation before a row widens the window or names the row hops' prefixes.
             _bridge_extra = _hold_out_unattested(
                 run,
                 await _bridge_complete_memories(
-                    search_input, _prefixes, run.ranked, limit=_bridge_max, held_out=held_out
+                    search_input, _prefixes, run.ranked, limit=_bridge_max
                 ),
             )
             if _bridge_extra:
@@ -637,17 +644,18 @@ async def _complete_bridges(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.window = max(run.window, min(len(run.ranked), run.window + bridge_added))
                 run.synth_pool = run.ranked[: run.window]
+                # The prefixes' count, not their names, which the top hits' keys give.
                 logger.info(
-                    "memory.ask: bridge completion added %d memories for %s",
+                    "memory.ask: bridge completion added %d memories for %d prefix(es)",
                     bridge_added,
-                    _prefixes,
+                    len(_prefixes),
                 )
             # Row hops: the proper nouns the top hits and their bridged siblings name as
-            # objects ("The director of The Beatles is Joe Hockey") are the next hop when
+            # objects ("The director of The Marlow Quartet is Jane Roe") are the next hop when
             # the triple plane has no path — a sweep-recovered fact with no triple, a seed
-            # the graph spells with an accent (`joe_hockey_citizen_of` and
+            # the graph spells with an accent (`jane_roe_citizen_of` and
             # `italy_capital_duluth` active in the store, the reader told "no memory records
-            # Joe Hockey's country"). Two hops at most, eight prefixes each, the same row
+            # Jane Roe's country"). Two hops at most, eight prefixes each, the same row
             # cap; the chain bridge below repeats none of these.
             _hop_rows: list[Any] = chain_first(
                 list(run.ranked[:_top_n]) + _bridge_extra, run.query_text
@@ -662,11 +670,7 @@ async def _complete_bridges(run: _AskRun) -> None:
                 _hop_extra = _hold_out_unattested(
                     run,
                     await _bridge_complete_memories(
-                        search_input,
-                        _hop_prefixes,
-                        run.ranked,
-                        limit=_bridge_max,
-                        held_out=held_out,
+                        search_input, _hop_prefixes, run.ranked, limit=_bridge_max
                     ),
                 )
                 if not _hop_extra:
@@ -676,11 +680,12 @@ async def _complete_bridges(run: _AskRun) -> None:
                 run.results = run.ranked[: run.target_k]
                 run.window = max(run.window, min(len(run.ranked), run.window + len(_hop_extra)))
                 run.synth_pool = run.ranked[: run.window]
+                # The prefixes' count, not their names, which the rows' text gives.
                 logger.info(
-                    "memory.ask: row hop %d added %d memories for %s",
+                    "memory.ask: row hop %d added %d memories for %d prefix(es)",
                     _hop_no + 1,
                     len(_hop_extra),
-                    _hop_prefixes,
+                    len(_hop_prefixes),
                 )
                 _hop_rows = list(_hop_extra)
             bridge_added += _row_hops_added

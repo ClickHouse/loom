@@ -523,7 +523,7 @@ account's `org`, `namespace` and `agent`; a header with an empty token is refuse
 
 ```bash
 curl -sX POST http://localhost:7777/v1/memory.set -H 'Content-Type: application/json' \
-  -d '{"memory_key":"deploy_window","value":"Tue and Thu only; never Friday."}'
+  -d '{"memory_key":"deploy_window","value":"Tue and Thu only; never Friday.","wait_for_verdict":true}'
 
 curl -sX POST http://localhost:7777/v1/memory.get -H 'Content-Type: application/json' \
   -d '{"memory_key":"deploy_window"}' | jq '{found, value}'
@@ -532,7 +532,8 @@ curl -sX POST http://localhost:7777/v1/memory.search -H 'Content-Type: applicati
   -d '{"query":"when can we deploy?"}' | jq '.results[0].content_excerpt'
 ```
 
-The `memory.set` response carries `memory_id`, `content_sha256` and `status`.
+The `memory.set` response carries `memory_id`, `content_sha256` and `status`, and
+`wait_for_verdict` holds it until a search finds the new key.
 `memory.get` reads one key back: `found` says whether the key holds a live value, and
 `value` is the value as written. The search response carries `results` and `abstain`,
 which says whether the best hit is strong enough to answer from. Search reads every
@@ -567,7 +568,9 @@ async def main():
         agent="quickstart",  # names the writer in the audit log
         base_url="http://localhost:7777",
     ) as a:  # sends a credential it finds; none needed in single-user mode
-        await a.memory.set("standup_time", "Daily standup is at 9:30.")
+        await a.memory.set(  # waits until a search finds the new key
+            "standup_time", "Daily standup is at 9:30.", wait_for_verdict=True
+        )
         row = await a.memory.get("standup_time")  # None when the key is unset
         print(row["value"] if row else "unset")
         for hit in await a.memory.search("when is standup?"):

@@ -214,6 +214,8 @@ export async function getMemory(
     include_reviews?: boolean;
     /** Whether the namespace shares the key, in `shared`. */
     include_shared?: boolean;
+    /** The served type of each entity the memory names, in `entity_types`. */
+    with_entity_types?: boolean;
     known_as_of?: string;
     as_of?: string;
     version?: string;
@@ -223,6 +225,7 @@ export async function getMemory(
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
   if (opts.include_reviews) body["include_reviews"] = true;
   if (opts.include_shared) body["include_shared"] = true;
+  if (opts.with_entity_types) body["with_entity_types"] = true;
   // A read at another time: the answer carries `verdict` and `coverage`, and is today's
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
@@ -259,11 +262,17 @@ export async function bulkGetMemories(
   return post("/v1/memory.bulk_get", { ...id, memory_keys: keys }, opts.signal);
 }
 
-interface SetResult {
-  version: number;
-  pinned: boolean;
+export interface MemoryWriteReceipt {
+  memory_id?: string;
+  conflict_verdict?: string;
+  duplicate_of?: string;
   /** A proposal stays out of recall until it is accepted. */
   status?: string;
+}
+
+interface SetResult extends MemoryWriteReceipt {
+  version: number;
+  pinned: boolean;
   /** The namespace the row is in. */
   namespace?: string;
   /** True when a save that asked for it was kept private. */
@@ -295,6 +304,8 @@ export async function setMemory(
     charLimit?: number | null;
     /** Keep the note in the caller's own namespace, where nobody on the team reads it. */
     private?: boolean;
+    /** Ask for review even when allowed to publish directly. Never replace a pending proposal. */
+    proposed?: boolean;
   } = {},
 ): Promise<SetResult> {
   const body: Record<string, unknown> = {
@@ -302,6 +313,7 @@ export async function setMemory(
     memory_key: key,
     value,
     tags: opts.tags || [],
+    wait_for_verdict: true, // the receipt says whether Loom kept, merged or flagged the memory
     // Server defaults to "semantic" when omitted.
     ...(opts.memoryType ? { memory_type: opts.memoryType } : {}),
   };
@@ -317,6 +329,10 @@ export async function setMemory(
     body.char_limit = opts.charLimit;
   }
   if (opts.private) body.private = true;
+  else if (opts.proposed) {
+    body.proposed = true;
+    body.if_match_sha256 = "absent";
+  }
   return post<SetResult>("/v1/memory.set", body);
 }
 
@@ -541,7 +557,7 @@ export async function proposeMemoryTo(
   toNamespace: string,
   key: string,
   row: MemoryDetail,
-): Promise<{ version: number; status: string }> {
+): Promise<MemoryWriteReceipt & { version: number; status: string }> {
   const { source_trace: _trace, source_resource_id: _resource, ...fields } = rowFields(row);
   return post("/v1/memory.set", {
     org,

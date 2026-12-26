@@ -48,9 +48,9 @@ _SEP: Final = "  "
 _ADDED_UNLISTED: Final = "not listed: a receipt lists 500 at most, only rows you read"
 _DOT: Final = " · "
 _STALE: Final = (
-    "This person's words in a selected document or an added row changed since the preview, "
-    "the preview holds an added row you may not read, or Loom no longer holds the preview "
-    "(it is more than 89 days old)."
+    "This preview can no longer be confirmed: a selected document or an added row changed, "
+    "the preview holds an added row you may not read, or the preview expired or was made "
+    "before an upgrade."
 )
 
 
@@ -256,6 +256,11 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
                 f"titles rewritten {n('titles_rewritten'):,}",
                 f"titles kept {n('titles_kept'):,}",
                 f"decisions deleted {n('decisions_purged'):,}",
+                *(
+                    [f"decisions kept with this person removed {removed:,}"]
+                    if (removed := n("decisions_person_removed"))
+                    else []
+                ),
             ]
         ),
         f"Found after the preview: {n('found_after_preview'):,}{_DOT}not erased (name only, "
@@ -372,8 +377,9 @@ def _by_kind(counts: object) -> str:
 
 def _derived_lines(s: Mapping[str, Any]) -> list[str]:
     """A speaker erasure's derived rows: erased and scrubbed by kind, those out of its
-    reach, the held documents still waiting where the caller administers, and the
-    receipt's fixed lines. Nothing from a server a release behind."""
+    reach, the held documents still waiting where the caller administers, those behind
+    each mirror (a platform admin's receipt alone carries them), and the receipt's fixed
+    lines. Nothing from a server a release behind."""
     if s.get("derived_erased") is None and not s.get("derived_line"):
         return []
     lines = [
@@ -390,7 +396,30 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
             f"{_line(h.get('namespace'))}/{_escaped(h.get('source_uri'))}" for h in held
         )
         lines.append(f"Derived documents waiting on legal holds: {where}")
+    if behind := [m for m in s.get("mirror_lines") or [] if m.get("derived")]:
+        counted = ", ".join(f"{_escaped(m.get('code'))} {int(m['derived']):,}" for m in behind)
+        lines.append(f"Derived rows behind mirrors: {counted}")
     lines += [_line(s[k]) for k in ("held_sentence", "derived_line") if s.get(k)]
+    return lines
+
+
+def _owner_lines(s: Mapping[str, Any]) -> list[str]:
+    """One line for each table or push source whose owner the erasure told: the source,
+    its copies reached, the channel and how far the notice got. The owner keeps the raw
+    records the source copied. Then one for the sources past the notices an erasure sends,
+    whose owners were not told."""
+    lines = []
+    for n in s.get("owner_notices") or []:
+        copies = n.get("documents")
+        reached = "" if copies is None else f", {_plural(int(copies), 'copy', 'copies')}"
+        why = f" ({_line(n.get('reason'))})" if n.get("reason") else ""
+        lines.append(
+            f"Owner of {_line(n.get('namespace'))}/{_line(n.get('source'))}{reached}: "
+            f"{_line(n.get('channel'))}, {_line(n.get('state'))}{why}; raw records owner managed"
+        )
+    if cut := int(s.get("owner_notices_cut") or 0):
+        sources = _plural(cut, "source", "sources")
+        lines.append(f"Owners not told: {sources} past the notices one erasure sends")
     return lines
 
 
@@ -419,6 +448,7 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         lines.append("Residue found: " + ", ".join(f"{_line(t)} {c:,}" for t, c in left))
     if waits := _waits(s):
         lines.append(waits)
+    lines += _owner_lines(s)
     lines += _written_left_lines(s)
     if copies:
         lines.append("Stores reached:")
@@ -499,6 +529,17 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
                         _plural(int(r.get("documents_rewritten") or 0), "document", "documents"),
                         _plural(int(r.get("turns_removed") or 0), "turn", "turns"),
                         _plural(int(r.get("decisions_purged") or 0), "decision", "decisions"),
+                        *(
+                            [
+                                _plural(
+                                    removed,
+                                    "decision kept with this person removed",
+                                    "decisions kept with this person removed",
+                                )
+                            ]
+                            if (removed := int(r.get("decisions_person_removed") or 0))
+                            else []
+                        ),
                     ]
                 )
             )

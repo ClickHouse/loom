@@ -487,6 +487,8 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
         "actor": row.actor,
         "source_class": "derived",
         "version": team["version"],
+        "label_set_id": row.label_set_id,
+        "reach_removed": row.reach_removed,
     }
     assert json.loads(written["severity"]["explain"]) == {"input": "text", "span": [9, 10]}
     record = links.record(row.source_uri)

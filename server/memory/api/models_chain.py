@@ -49,7 +49,8 @@ class ChainRow(KindStateOptional):
     # The first 200 characters of its text; '' when the row reads high. Over MCP it is
     # fenced as data on a row copied from outside Loom.
     excerpt: str = ""
-    # `imported` or `external` for a row copied from outside Loom; '' for any other.
+    # `imported` or `external` for a row copied from outside Loom, `imported` too for one
+    # that stores no class Loom knows; '' for any other.
     source_class: str = ""
     # Who wrote its current claim, and when; '' and null when its history is not read yet,
     # or is too long to read back to the claim's first version.

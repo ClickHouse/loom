@@ -10,8 +10,8 @@ contract between the two. Running the worker is in its
 
 - `source_worker/loom_source_worker/http_service.py` (`create_app`) serves the two
   read routes on the private socket, the enrollment route when `enrollment` is on
-  (which requires the enrollment key), and the two authorization routes when a profile
-  carries an authorization block.
+  (which requires the enrollment key), the two authorization routes when a profile
+  carries an authorization block, and the live operation route when `live_ops` is on.
 - `source_worker/loom_source_worker/protocol.py` (`verify_read_grant`) checks a grant
   against the pinned issuer and the worker's own identity.
 - `source_worker/loom_source_worker/enrollment.py` (`EnrollmentService.admitted`)
@@ -26,6 +26,10 @@ contract between the two. Running the worker is in its
 - `source_worker/loom_source_worker/read_service.py` (`ReadService.admitted_read`)
   holds a read slot, checks the connection record and runs the read;
   `ReadService.admitted_watch` does the same for one source's watch call.
+- `source_worker/loom_source_worker/live_ops.py` (`LiveOpService.answer`) runs one
+  operation of a live profile for its grant, and
+  `source_worker/loom_source_worker/live_profiles.py` (`load_live_profiles`) reads the
+  live profiles at startup ([live operations](#live-operations)).
 - `source_worker/loom_source_worker/watch.py` (`WatchRegistry`) keeps the watching
   session of each connection and what each source was told since its last call, in
   memory only.
@@ -95,7 +99,10 @@ account supports. None of the four takes a query string or a body.
 `POST /v1/watch` names the resources of one source to watch and returns which of them
 the server said changed. It takes no query string, and its body is the one that carries
 data: a JSON array of 1 to 240 ids in at most 524,288 bytes, as `application/json`,
-whose SHA-256 the grant signs. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+whose SHA-256 the grant signs. When `live_ops` is on, `POST /v1/live-op` runs one operation of a live profile; it takes
+no query string, and its body carries the operation's parameters as
+`{"params": {...}}` in at most 524,288 bytes, as `application/json`, whose SHA-256 the
+grant signs. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
 does not serve it. When a profile carries an authorization block,
@@ -104,8 +111,8 @@ authorization and `POST /v1/authorize/revoke` ends it; they take no body and no 
 string, and a worker with no block does not serve them. The worker answers a query string, a body on a read, listing, capabilities or authorization
 route, or a transfer encoding with `400` and `invalid`, and on the enrollment route also
 a body other than `{}`, another content type or a content encoding, and on the watch
-route a body past a bound, of another shape or with another digest than its grant's,
-another content type or a content encoding; the proxy refuses
+and live operation routes a body past a bound, of another shape or with another digest
+than its grant's, another content type or a content encoding; the proxy refuses
 most of these first with its own non-JSON error page, whose statuses the
 [README](../../source_worker/README.md#responses) lists.
 
@@ -119,7 +126,9 @@ selection and the requester's authority before it issues a grant and again befor
 delivers a result. A listing grant names the account in the same way and, in place of
 a source, a selection and a resource, carries the query and the cursor. A watch grant
 names the account in the same way, with the source, its selection generation, a lease of
-at most an hour and the digest of the body's ids. Each kind of
+at most an hour and the digest of the body's ids. A live operation grant names the live
+registration, the live profile, the operation and the digest Loom approved it by, whose
+credential it is sent with and the digest of the body's parameters. Each kind of
 grant is refused on the other's routes. A grant never authorizes a stored write.
 
 ## Enrollment
@@ -315,6 +324,75 @@ mapping are not part of a profile's digest, and neither is a read mapping's abse
 profile: only a profile that carries one hashes it, with every field and default, so a
 profile without one has the same digest under a build that knows none of them.
 
+## Live operations
+
+A live operation is one read a live registration runs on demand: one HTTP request to an
+upstream's origin, or one tool call of its MCP server, whose rows Loom shows and keeps
+nowhere. The operator mounts each live profile as a JSON file under
+`/etc/loom-source-worker/live/` and turns `live_ops` on; a worker that runs live
+operations may approve no profile of its own. A live profile names the organizations it
+serves, the one origin every operation is sent to, over HTTP or as tool calls of the
+server at `mcp_path`, and its operations, each written as a read mapping writes a live
+operation: the call, the parameter schema, the kind (`query`, `get`, `status` or
+`search`), whose credential it is sent with, the columns of its rows and its bounds. The
+worker refuses to start on a profile whose origin is not `https://host[:port]`, an
+operation over the other transport, an operation that admits more bytes than one read
+(`content_bytes`), or one past the read mapping's complexity budget.
+
+A profile holds no secret. A `service` operation is sent with the record its
+`service_records` names for the caller's organization: an operator's record owned by
+`service`, bound to this worker, the organization and the live profile's digest, a
+`bearer` one for the profile's `bearer_audience` or an `anonymous` one where it names
+none. A `connected` or `obo` operation is sent with the person's own account on the
+profile's `account_profile`, an approved profile at the same origin: the grant names
+that account, and its record must be the current one, owned by the person the grant
+names. A `none` operation reads no record and sends no credential. The profile's digest
+is the SHA-256 of its canonical JSON without `service_records`, so a record for one
+more organization changes no digest Loom approved.
+
+A request is checked in this order, and each refusal sends nothing upstream: the grant
+(`denied`), the SHA-256 of the body against the grant's (`400`), the profile and the
+organization, the operation and its credential mode (`denied`), the digest Loom approved
+the operation by against the SHA-256 of the operation as the profile writes it
+(`refused: mapping_changed`), then the parameters against the operation's schema
+(`refused: param_invalid`, naming the parameter). The call then takes a read slot of the
+worker and of the organization, and runs to the earliest of the operation's `deadline_s`,
+the worker's `timeout_seconds` and the grant's expiry. It reads at most the slot's share
+of the 16 MiB of upstream answers the read slots may hold at once: an HTTP request its
+`max_result_bytes`, and a tool call 16 MiB divided by `concurrent`, its tool listing
+included.
+
+A tool is called only once the server's `tools/list` advertises it once, with the
+read-only hint and with the definition the operation pins (`definition_sha256`, which
+covers the hint and both schemas); otherwise the answer is `mapping_changed` and no tool
+is called. The tool called is the operation's own: no other tool is called, whatever
+its hints say, and a parameter value naming another tool is an argument. An HTTP request
+goes to the profile's origin alone, pinned to the public address it resolved and with no
+proxy, and follows no redirect: a `3xx` answers `unavailable: upstream_error`. Each
+path parameter is one percent-encoded segment, so `/` and `?` stay inside it; a value
+that is empty or holds a `.` or `..` segment once decoded is refused as
+`param_invalid`, since an upstream may decode `%2F` before it resolves a step up. A
+request whose path and query pass 2,048 characters once percent-encoded is refused as
+`param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
+`false` and `""` are sent, and only an absent or null one is left out.
+
+The rows of a result are its elements when it is a list, else the one value: at most
+`max_rows` of them, one for `get`, each cell the value at its column's path kept when its
+JSON type is the column's type, and null otherwise. A `json` cell holds the compact JSON
+text of its value, whatever its type, so a string and the object its text spells stay
+apart, and a `string` cell holds an object or a list as its compact JSON text; such
+text past 4,096 characters leaves the cell null and the reply `truncated`. With no
+columns, a row holds the element's compact JSON text in one `json` column, `value`.
+An upstream answer past `max_result_bytes`, or a tool call's answers past the slot's
+share, are `cut_off: bytes`; rows past the bound, or past what keeps the encoded reply
+within `max_result_bytes`, are dropped from the end and the reply says `truncated`.
+A rate-limited answer is `rate_limited` with its `Retry-After` in whole seconds, and
+the rate-limit headers of the answer that carried the result leave the worker by the
+budget's allow-list; a tool call's answer carries none. The upstream's
+`403`, to a request or to any message of a tool call's session, is `denied` with the
+`upstream_access` reason, its `401` is `reconnect`, and any other failure is
+`unavailable: upstream_error`, with no upstream text.
+
 ## Field profiles
 
 A field profile names which fields of an upstream record may leave the worker, and how
@@ -360,14 +438,14 @@ for. Nothing of a refused record leaves.
 
 A profile applies wherever a record leaves the worker:
 
-- A read mapping's `fields` (`readers/mcp_mapped.py`) reads every fetched record. Every
-  path the fetch reads lies inside `keep`, and no redaction lies at, above or inside the
-  id, revision, date or access paths, or the mapping is refused at load. Without a
-  `text_path` the document's text is the record's rendering, one `path: value` line per
-  kept value (`field_profile.render`). The listing gives the document only its id,
-  revision and modified time: a listed title, link, author or creation time did not pass
-  the profile and fills nothing. A refused record counts `profile_refused`, and the turn
-  goes on.
+- A read mapping's `fields` (`readers/mapped.py`, the walk both mapped readers share)
+  reads every fetched record. Every path the fetch reads lies inside `keep`, and no
+  redaction lies at, above or inside the id, revision, date or access paths, or the
+  mapping is refused at load. Without a `text_path` the document's text is the record's
+  rendering, one `path: value` line per kept value (`field_profile.render`). The listing
+  gives the document only its id, revision and modified time: a listed title, link,
+  author or creation time did not pass the profile and fills nothing. A refused record
+  counts `profile_refused`, and the turn goes on.
 - A resource profile's `read.fields` (`mcp_client.py`) reads the document object a live
   read returns, under the same rules. An empty `text_path` reads the object's rendering,
   and a refused object answers `unsupported`. A search row is not read through it, so
@@ -421,12 +499,13 @@ sends is, names only the rest, and one that names no document reports nothing ab
 does one whose check the turn's time cut, or whose retirement the share guard holds, and
 either way the note is cleared for the next listing. A `selected` source names each
 document it holds and has no absence check to run. A table whose `deletion_mode` is
-`column` retires only the rows it marks deleted: the copy of a row it dropped stays as
-it was made, with what the earlier field profile let leave. Its worker still reads the
-copies after a complete full listing, and says its check ran to its end only when the
-listing named every copy, so the mark stays while such a copy is left. Writing those
-rows back marked deleted retires their copies and lets the mark clear, and removing the
-source and assigning it again starts its copies anew.
+`column` retires only the rows it marks deleted, or private under a table profile
+without `allow_private`: the copy of a row it dropped stays as it was made, with what
+the earlier field profile let leave. Its worker still reads the copies after a complete
+full listing, and says its check ran to its end only when the listing named every copy,
+so the mark stays while such a copy is left. Writing those rows back marked deleted
+retires their copies and lets the mark clear, and removing the source and assigning it
+again starts its copies anew.
 
 `loom-source-sync spec-check` checks the field profile of a mapping or a table profile
 as the worker loads it, and `qualify` runs the same checks first; the credential rule
@@ -501,3 +580,9 @@ source's last call and whether the resource list changed, for at most the source
 lease. None of it is written to a disk, the credential backend or Loom, and a restart
 loses it. The worker pushes nothing to Loom and reopens no session on its own: Loom asks
 at its next call.
+
+A live operation keeps nothing either: its parameters, rows and credential leave only in
+the reply, and the service writes no log record at any level, since a failure's text can
+carry a request's address and its values. It calls no tool an operation does not name,
+sends no request to another origin and writes nothing upstream: an HTTP `POST` is sent
+only where the operation marks it a read.

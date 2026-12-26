@@ -138,6 +138,7 @@ def test_put_get_delete_round_trip_with_tags_ttl_and_index_false() -> None:
     assert k == "lg/users/alice/prefs" and v == {"seat": "aisle"}
     assert kw["tags"] == ["tenant:acme", "lg:users", "lg:users/alice"]
     assert kw["memory_type"] == "semantic" and kw["ttl_seconds"] == 300
+    assert kw["wait_for_verdict"] is True  # a search right after the put finds the item
     assert mem.sets[1][2]["memory_type"] == "episodic" and "ttl_seconds" not in mem.sets[1][2]
 
     item = store.get(("users", "alice"), "prefs")

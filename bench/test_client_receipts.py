@@ -427,7 +427,9 @@ def test_only_search_lines_can_drop_indentation(tmp_path: Path, context: Row) ->
             *call("2", "Read", "1→    w = 1", file_path="indent.py"),
             END,
         )
-        return collect(rows, context, tmp_path, codex=False)["rereads"]
+        rereads = collect(rows, context, tmp_path, codex=False)["rereads"]
+        assert rereads is None or type(rereads) is int
+        return rereads
 
     assert read_after(lines=["1: w = 1"]) == 1
     assert read_after(body="w = 1") is None
@@ -467,3 +469,409 @@ def test_optional_file_pin_uses_empty_string_for_no_pin(tmp_path: Path, context:
             END,
         )
         assert collect(rows, context, tmp_path, codex=False)["rereads"] == expected
+
+
+def _turns(tmp_path: Path, context: Row, *groups: list[Row], codex: bool = False) -> Row:
+    from bench.client_receipts import collect_turns
+
+    lines = stream(*(event for group in groups for event in group))
+    return collect_turns(lines, context, tmp_path, codex=codex)
+
+
+def test_prior_turn_delivery_is_distinct_from_repeats_inside_one_turn(
+    tmp_path: Path, context: Row
+) -> None:
+    previous = [INIT, *call("1", READ, answer(context)), END]
+    again = [
+        INIT,
+        *call("2", "Read", "2→δ-private", file_path=PATH),
+        *call("3", "Read", "1→one", file_path="twin.py"),
+        *call("4", READ, answer(context)),
+        *call("5", "Read", "1→one", file_path=PATH),
+        END,
+    ]
+    result = _turns(tmp_path, context, previous, again)
+    assert result["coverage_complete"] and len(result["turns"]) == 2
+    follow = result["turns"][1]
+    assert follow["prior_turn_rereads"] == 2 and follow["same_turn_rereads"] == 1
+    assert follow["rereads"] == 2
+    assert follow["cache_read_input_tokens"] == 100
+    assert follow["reported_dollars"] == 0.2 and "dollars" not in result
+    assert "private" not in json.dumps(result)
+    with pytest.raises(MixedSessions):
+        collect(stream(*previous, *again), context, tmp_path, codex=False)
+
+
+@pytest.mark.parametrize(
+    "reset", ["compact_boundary", "permission_revoked", "context_reset", "edit"]
+)
+def test_next_turn_obeys_visibility_boundary(tmp_path: Path, context: Row, reset: str) -> None:
+    events = (
+        call("2", "Edit", "private") if reset == "edit" else [{"type": "system", "subtype": reset}]
+    )
+    result = _turns(
+        tmp_path,
+        context,
+        [INIT, *call("1", READ, answer(context)), END],
+        [INIT, *events, *call("3", "Read", "1→one", file_path=PATH), END],
+    )
+    assert result["turns"][1]["rereads"] == 0
+    assert result["turns"][1]["prior_turn_rereads"] == 0
+
+
+@pytest.mark.parametrize("second", [dict(INIT, session_id="alien"), dict(INIT, session_id=None)])
+def test_turns_cannot_borrow_another_identity(tmp_path: Path, context: Row, second: Row) -> None:
+    with pytest.raises(MixedSessions):
+        _turns(tmp_path, context, [INIT, MESSAGE, END], [second, MESSAGE, END])
+
+
+def test_missing_and_unfinished_turns_preserve_unknowns(tmp_path: Path, context: Row) -> None:
+    result = _turns(
+        tmp_path,
+        context,
+        [INIT, *call("1", "Bash", "private", command="private"), END],
+        [INIT, MESSAGE, END],
+        [INIT, MESSAGE],
+    )
+    assert not result["coverage_complete"]
+    assert [turn["rereads"] for turn in result["turns"]] == [None, None, None]
+    assert result["turns"][0]["reported_dollars"] == 0.2
+    assert result["turns"][2]["reported_dollars"] is None
+    assert not result["turns"][2]["stream_complete"]
+
+
+def test_resumed_exec_turns_keep_cache_and_listing_unknowns(tmp_path: Path, context: Row) -> None:
+    item = {
+        "type": "mcp_tool_call",
+        "server": "loom",
+        "tool": "loom_code_read",
+        "id": "1",
+        "result": {"content": [{"type": "text", "text": answer(context)}]},
+    }
+    read = {
+        "id": "2",
+        "type": "command_execution",
+        "exit_code": 0,
+        "command": f"sed -n 2,3p {PATH}",
+        "aggregated_output": "δ-private\nthree\n",
+    }
+    result = _turns(
+        tmp_path,
+        context,
+        [*START, {"type": "item.completed", "item": item}, DONE],
+        [*START, {"type": "item.completed", "item": read}, DONE],
+        [
+            *START,
+            {"type": "item.completed", "item": {"type": "context_compaction"}},
+            {"type": "item.completed", "item": dict(read, id="3")},
+            DONE,
+        ],
+        codex=True,
+    )
+    assert [turn["prior_turn_rereads"] for turn in result["turns"]] == [0, 1, 0]
+    for turn in result["turns"]:
+        assert turn["input_tokens"] == 13 and turn["cache_read_input_tokens"] == 77
+        assert turn["listed"] is None and turn["reported_dollars"] is None
+        assert turn["cache_creation_input_tokens"] is None
+
+
+def test_local_repeats_are_distinct_from_code_tool_delivery(tmp_path: Path, context: Row) -> None:
+    first = [INIT, *call("a", "Read", "1→one", file_path=PATH), END]
+    second = [INIT, *call("b", "Read", "1→one", file_path=PATH), END]
+    reset = [
+        INIT,
+        {"type": "system", "subtype": "compact_boundary"},
+        *call("c", "Read", "1→one", file_path=PATH),
+        END,
+    ]
+    result = _turns(tmp_path, context, first, second, reset)
+    assert [turn["local_repeats"] for turn in result["turns"]] == [0, 1, 0]
+    assert [turn["rereads"] for turn in result["turns"]] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("codex", [False, True])
+def test_planner_counts_need_the_same_session_and_one_record_per_turn(
+    tmp_path: Path, context: Row, codex: bool
+) -> None:
+    import hashlib
+
+    from bench.client_receipts import collect_turns
+
+    group = [*START, DONE] if codex else [INIT, MESSAGE, END]
+
+    def report() -> Row | None:
+        return collect_turns(
+            stream(*(group * 3)), context, tmp_path, codex=codex, prompt_receipt_dir=tmp_path
+        )["prompt_plan"]
+
+    assert report() is None
+    key = hashlib.sha1(b"private").hexdigest()[:12]
+    path = tmp_path / f"loom-prompt-decisions-{key}.jsonl"
+    record = dict(
+        client="codex" if codex else "claude-code",
+        action="visible",
+        route="symbol",
+        recheck=False,
+        bytes=0,
+    )
+    records = [
+        record,
+        dict(record, action="pointer", bytes=119, recheck=True),
+        dict(record, action="pointer", route="edit", bytes=170),
+    ]
+
+    def write(rows: list[Row]) -> None:
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+        path.chmod(0o600)
+
+    write(records)
+    result = report()
+    assert result == {
+        "actions": {"visible": 1, "pointer": 2},
+        "routes": {"symbol": 2, "edit": 1},
+        "automatic_lookups_suppressed": 1,
+        "read_or_recheck_prompts": 1,
+        "pointer_bytes": 289,
+    }
+    for change in (
+        dict(client="other"),
+        dict(recheck=True),
+        dict(route="private"),
+        dict(bytes=1),
+        dict(file="private"),
+    ):
+        write([record | change, *records[1:]])
+        assert report() is None
+    write(records[:2])
+    assert report() is None
+    write(records + [record])
+    assert report() is None
+    write(records)
+    path.chmod(0o644)
+    assert report() is None
+
+
+def navigation_run(root: Path, *events: Row) -> Row:
+    from bench.navigation_receipts import measure, pin
+
+    return measure(b"".join(stream(INIT, *events)).decode(), root, pin(root), "scope", "repo")
+
+
+def flow_answer(context: Row, **overrides: object) -> str:
+    entry = dict(
+        path=PATH,
+        start_line=1,
+        end_line=3,
+        source="2\tδ-private\n3\tthree\n",
+        indexed_commit=context["revision"],
+    )
+    entry.update(overrides)
+    return json.dumps(
+        {
+            "flow": {"head": context["revision"], "status": "found", "symbols": [entry]},
+            "definitions": [],
+        }
+    )
+
+
+def test_navigation_charges_each_native_call_once_and_keeps_cache_split(
+    tmp_path: Path, context: Row
+) -> None:
+    from bench.navigation_receipts import summarize_navigation
+
+    report = navigation_run(
+        tmp_path,
+        *call("a", "mcp__loom__loom_code_edit_context", flow_answer(context)),
+        *call("b", "Read", "1→one", file_path=PATH),
+        *call("c", "Read", "2→δ-private\n3→three", file_path=PATH),
+        *call("d", "Grep", f"{PATH}:2:δ-private\n{PATH}:3:three", output_mode="content"),
+        *call("e", "Grep", PATH, output_mode="files_with_matches"),
+        {"type": "system", "subtype": "compact_boundary"},
+        *call("f", "Read", "2→δ-private", file_path=PATH),
+        dict(END, num_turns=5),
+    )
+    assert report["verified"] and report["delivered"]
+    assert report["calls"] == {"Read": 3, "Grep": 2}
+    assert report["overlap"] == {"Read": 1, "Grep": 1}
+    assert "private" not in json.dumps(report)
+    row = {"arm": "with", "navigation": report}
+    group = summarize_navigation([row, dict(row, error="incorrect")])["with"]
+    assert group["failed"] == 1 and group["attempts"] == 2 and group["turns"] == 10
+    assert group["cache_read_input_tokens"] == 200 and group["cache_creation_input_tokens"] == 4
+    assert group["input_tokens"] == 24 and group["dollars"] == 0.4
+    assert group["overlap"] == {"Read": 2, "Grep": 2}
+    group = summarize_navigation([row, {"arm": "with", "error": "timeout"}])["with"]
+    assert group["verified"] == 1 and group["turns"] is group["dollars"] is group["overlap"] is None
+
+
+@pytest.mark.parametrize("op", ["symbol", "edit_context"])
+def test_numbered_window_must_match_checkout_and_coordinates(
+    tmp_path: Path, context: Row, op: str
+) -> None:
+    row = dict(path=PATH, start_line=2, end_line=3, body="2\tδ-private\n3\tthree")
+    reply: Row = {"definitions": [row]}
+    if op == "edit_context":
+        reply["edit_budget"] = {"indexed_commit": context["revision"]}
+    else:
+        reply["as_of"] = {"commit": context["revision"]}
+
+    def run() -> Row:
+        return navigation_run(
+            tmp_path,
+            *call("a", "mcp__loom__loom_code_" + op, json.dumps(reply), source_mode="numbered"),
+            *call("b", "Read", "2→δ-private", file_path=PATH),
+            END,
+        )
+
+    assert run()["overlap"] == {"Read": 1, "Grep": 0}
+    for invalid in [
+        "2\tδ-private\n4\tthree",
+        "2\tchanged\n3\tthree",
+        "2\tδ-private",
+        "1\tone\n2\tδ-private",
+    ]:
+        row["body"] = invalid
+        assert run()["overlap"] is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"indexed_commit": "f" * 40},
+        {"source": "4\tbad"},
+        {"source": "2\tbad"},
+        {"outline_only": True},
+    ],
+)
+def test_unverified_flow_does_not_manufacture_zero_overlap(
+    tmp_path: Path, context: Row, overrides: Row
+) -> None:
+    report = navigation_run(
+        tmp_path,
+        *call("a", "mcp__loom__loom_code_edit_context", flow_answer(context, **overrides)),
+        END,
+    )
+    assert report["overlap"] is None and report["dollars"] == 0.2
+
+
+def test_parallel_grep_or_incomplete_output_stays_unknown(tmp_path: Path, context: Row) -> None:
+    ask, answer_event = call("a", READ, answer(context))
+    grep, lines = call("b", "Grep", f"{PATH}:1:one", output_mode="content")
+    assert navigation_run(tmp_path, ask, grep, answer_event, lines, END)["overlap"] is None
+    assert navigation_run(tmp_path, ask, answer_event, grep, END)["overlap"] is None
+    partial = call("c", "Grep", "partial output", output_mode="content")
+    assert navigation_run(tmp_path, ask, answer_event, *partial, END)["overlap"] is None
+
+
+def test_a_location_without_a_body_is_not_delivery(tmp_path: Path, context: Row) -> None:
+    report = navigation_run(
+        tmp_path,
+        *call("a", "mcp__loom__loom_code_edit_context", flow_answer(context, source="")),
+        *call("b", "Read", "2→δ-private", file_path=PATH),
+        END,
+    )
+    assert report["verified"] and not report["delivered"]
+    assert report["overlap"] == {"Read": 0, "Grep": 0}
+
+
+def test_navigation_runner_checks_checkout_outside_client_process(
+    tmp_path: Path, context: Row, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from argparse import Namespace
+
+    from bench.agent_localization_ab import run_arm
+
+    raw = b"".join(
+        stream(
+            INIT,
+            *call("a", READ, answer(context)),
+            *call("b", "Read", "2→δ-private", file_path=PATH),
+            dict(END, num_turns=2, result='["cart.py"]'),
+        )
+    ).decode()
+    run = subprocess.run
+
+    def invoke(command: list[str], **kwargs: object):
+        if command[0] == "claude":
+            return subprocess.CompletedProcess(command, 0, raw, "")
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", invoke)
+    args = Namespace(
+        session="bare",
+        model="m",
+        max_turns=3,
+        timeout_s=20,
+        unique_prompts=False,
+        code_repo="fixture",
+        org="org",
+        mcp_url="http://localhost/mcp",
+        token_file=str(tmp_path / "test-token"),
+        plugin_dir="",
+    )
+    (tmp_path / "test-token").write_text("test")
+    trial = run_arm("with", tmp_path, "q", args, "scope", navigation=True)
+    assert trial["navigation"]["overlap"] == {"Read": 1, "Grep": 0}
+    assert trial["navigation"]["dollars"] == trial["cost_usd"] == 0.2
+    assert trial["turns"] == 2
+    assert "navigation" not in run_arm("without", tmp_path, "q", args, "scope")
+
+
+def test_stale_numbered_source_cannot_prove_coverage(tmp_path: Path, context: Row) -> None:
+    source = json.loads(answer(context))
+    source["as_of"]["stale"] = True
+    result = navigation_run(tmp_path, *call("a", READ, json.dumps(source)), END)
+    assert result["overlap"] is None and not result["verified"]
+
+
+def test_unstamped_symbol_only_establishes_localization_overlap(
+    tmp_path: Path, context: Row
+) -> None:
+    row = dict(path=PATH, start_line=1, end_line=2, body="1\tone\n2\tδ-private")
+    symbol = call(
+        "a", "loom_code_symbol", json.dumps({"definitions": [row]}), source_mode="numbered"
+    )
+    read = call("b", "Read", "2→δ-private", file_path=PATH)
+    data = navigation_run(tmp_path, *symbol, *read, END)
+    assert data["checkout_only"] and data["overlap"] == {"Read": 1, "Grep": 0}
+    strict = collect(stream(INIT, *symbol, *read, END), context, tmp_path, codex=False)
+    assert strict["rereads"] is None
+    for args in ({"at_commit": "a" * 40}, {"namespace": "somewhere-else"}):
+        other = call(
+            "a",
+            "loom_code_symbol",
+            json.dumps({"definitions": [row]}),
+            source_mode="numbered",
+            **args,
+        )
+        assert navigation_run(tmp_path, *other, *read, END)["overlap"] is None
+
+
+@pytest.mark.parametrize("flag", ["deferred", "truncated", "isTruncated"])
+def test_parseable_cut_tool_response_never_proves_overlap(
+    tmp_path: Path, context: Row, flag: str
+) -> None:
+    ask, reply = call("r", READ, answer(context))
+    reply["message"]["content"][0][flag] = True
+    report = navigation_run(
+        tmp_path, ask, reply, *call("g", "Grep", f"{PATH}:1:one", output_mode="content"), END
+    )
+    assert report["overlap"] is report["delivered"] is None
+    assert report["dollars"] == 0.2 and report["calls"] == {"Read": 0, "Grep": 1}
+
+    for on_result in (False, True):
+        result = {"content": [{"type": "text", "text": answer(context)}]}
+        item: Row = {
+            "id": "r",
+            "type": "mcp_tool_call",
+            "server": "loom",
+            "tool": "loom_code_read",
+            "status": "completed",
+            "result": result,
+        }
+        (result if on_result else item)[flag] = True
+        rows = stream(*START, {"type": "item.completed", "item": item}, DONE)
+        saved = collect(rows, context, tmp_path, codex=True)
+        assert saved["rereads"] is None and saved["unknown_spans"] == 1
+        assert saved["cache_read_input_tokens"] == 77
+        assert not any(e["kind"] == "delivered" for e in saved["spans"])

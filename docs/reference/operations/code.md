@@ -452,8 +452,8 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
 | `overlay` | `bool` | On the wire only when `pr_number` or `working_files` was given. |
@@ -475,6 +475,8 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
 | `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
 | `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -524,8 +526,8 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
 | `overlay` | `bool` | On the wire only when `pr_number` or `working_files` was given. |
@@ -547,6 +549,8 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
 | `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
 | `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -658,8 +662,8 @@ Briefing at the START of a task, instead of exploring file by file.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet; '' on a `page` that expired. |
 | `tokens_used` | `int` | Estimated tokens of `context`. |
 | `source` | `Literal['precomputed', 'task', 'orientation', 'unavailable']` | precomputed (the PR's stored pack) \| task (a briefing for `task`) \| orientation (the repository map) \| unavailable (no pack for the PR). |
@@ -1000,13 +1004,15 @@ Before editing, read source, tests and notes.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `name` | `str` | `''` | Name, path:symbol, path:line or clue file. |
+| `name` | `str` | `''` | Name, path:symbol or path:line. |
+| `flow_to` | `str` | `''` | Trace calls from name. |
 | `clues` | `list[str]` | *(computed)* | Literal text fragments or exact declarations. |
 | `names` | `list[str]` | *(computed)* | Batch of exact names or locations. |
+| `source_mode` | `Literal['inline', 'numbered', 'local_read']` | `'inline'` | Return raw bodies by default, numbered lines or local read locations. |
 | `include_related_source` | `bool` | `True` | Set false to omit related bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
-| `token_budget` | `int` | `0` | Tokens for one reply or batch definitions, 0 uncapped. |
+| `token_budget` | `int` | `0` | Reply or batch token cap. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -1038,6 +1044,7 @@ Before editing, read source, tests and notes.
 | `neighbour_tokens` | `int` | Estimated tokens the `neighbours` block cost (counted in `tokens_returned`). |
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
+| `flow` | `dict[str, Any]` | With flow_to, the directed static path from name. |
 | `edit_budget` | `dict[str, Any]` | File revision, anchor and omitted lines or blocks for a budgeted single edit. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
@@ -1077,8 +1084,8 @@ Batched `path:line` -> enclosing function.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `results` | `list[dict[str, Any]]` | one entry per input location, input order preserved: {path, line, symbol, symbol_id, qualified_name, signature, tier, kind, start_line, end_line} kind is "function" / "method" / "fixture" for a line inside a function body; "class"… |
 | `resolved` | `int` | Locations that landed inside a function, type, or document section. |
 | `paths_indexed` | `int` | distinct input paths that have any symbol rows |
@@ -1221,6 +1228,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Include linked lessons (default true) or set false when you already have the relevant notes. |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `focus_paths` | `list[str]` | *(computed)* | Prefer up to 20 active paths in close matches, empty by default. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1256,7 +1264,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: the block code.symbol leads with, for the first page's first function, method, class or type definition outside test files and documents whose name the pattern holds, else the first such one. |
 | `matches` | `list[dict[str, Any]]` | {path, line, text, scope, scope_start_line, scope_end_line} per matching LINE, path/line ordered except when prioritize_patterns gives different literals first-page slots. scope_* is the span of the enclosing unit named by `scope` (0/0… |
@@ -1399,8 +1407,8 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `impacted_symbols` | `list[dict[str, Any]]` | Each row {qualified_name, path, hop, tier}; a row whose function is a registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`) carries `via: "registration"` — the seed is reached through a registry; the key is absent otherwise. |
 | `impacted_tests` | `list[dict[str, Any]]` | The test files code.test_gate lists for the same change at its default depth (2, whatever `depth` the radius is walked at), at most 30, strongest evidence first: each row as a code.test_gate `tests` row ({test_path, why, evidence, run… |
 | `co_change_files` | `list[dict[str, Any]]` | Files changed in the same merged PRs as the seed paths, most often first ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape. |
@@ -1423,6 +1431,8 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `paths_seen` | `list[dict[str, str]]` | Diff shape: every path the request named, with its class — `test` \| `doc` \| `config` \| `unindexed` (outside the indexed prefixes, or a source path the index holds no file row for) \| `src` — so the verdict is actionable without re-deriving… |
 | `registrations` | `list[RegistrationWire]` | With the verdict `no_static_callers`: where the symbol's definitions, or the functions the change touches, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are… |
 | `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `note` | `str` | Says that a function without a direct call is registered, so it can be called indirectly; "" and off the wire when no entry of `registrations` is surely about one of the functions. |
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
 | `overlay_head_sha` | `str` | As on code.callers: the head parsed, or `working:` and a digest of the files sent. |
@@ -1619,8 +1629,8 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
 | `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
 | `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `path` | `str` | The repo-relative path read, normalised from the request. |
 | `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier}; every entry of a file sent in `working_files` comes from its text, with tier `overlay` |
 | `total` | `int` | declarations found for the requested kinds |
@@ -1809,8 +1819,8 @@ Read path:start-end or path + [[start,end]].
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
 | `as_of` | `dict[str, Any]` |  |
 | `trace_run_id` | `str` | Joins this read to the code trace and request ledger. |
@@ -2453,7 +2463,7 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations by question, behavior or identifier using `query`.
+Find implementations with `query`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 
@@ -2463,12 +2473,14 @@ Find implementations by question, behavior or identifier using `query`.
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `focus_paths` | `list[str]` | *(computed)* | Prefer up to 20 active paths in close matches, empty by default. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `query` | `str` | required | Issue, task, behavior question or identifier to locate in indexed code. |
+| `delivered_ranges` | `list[CodeDeliveredRange]` | *(computed)* | Break close ties away from up to 16 inclusive line ranges still visible at the given Git head and blob, empty by default. |
 | `report` | `str` | `''` | The whole text, with its line breaks, when `query` is only its opening (a bug report the caller cut to search with). |
 | `top_k` | `int` | `5` | At most this many results per page (1-25). |
 | `token_budget` | `int \| None` | `None` | Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET (default 0). |
@@ -2478,7 +2490,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
-| `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |
+| `bodies` | `Literal['auto', 'none', 'preview', 'paths'] \| None` | `None` | paths or preview lines. auto gives source, none cards. |
 | `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
@@ -2491,6 +2503,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `path_globs` | `list[str]` | *(computed)* | Indexed-route file filters, rg `-g` / `-t` style: keep paths matching any glob (`*.cpp`, `src/Parsers/`), drop paths matching any exclude, restrict to a language's extension set (cpp, python, sql, ...). |
 | `exclude_globs` | `list[str]` | *(computed)* | Drop paths matching any of these globs (same syntax as path_globs); at most 8. |
 | `langs` | `list[str]` | *(computed)* | Keep only files of these languages by extension (cpp, c, python/py, js, ts, go, rust, java, sql, md, ...); an unknown name is a 422 listing the known ones. |
+| `connectivity` | `Literal['off', 'support', 'pagerank', 'weighted']` | `'off'` | Rank by connections between independent query matches using support counts, uniform PageRank or tier-weighted PageRank, off by default. |
 | `legs` | `Literal['hybrid', 'lexical', 'vector'] \| None` | `None` | Leg ablation for A/B: None/"hybrid" = both legs; "lexical" skips the vector leg AND the embedding call; "vector" skips the lexical leg. |
 | `track_path` | `str` | `''` | Developer diagnostic, not exposed to the shunt: the path of the file the caller EXPECTED to see. |
 | `vector_model` | `str` | `''` | Second vector model: the spec of an embedder the deployment lists in LOOM_CODE_SEARCH_VECTOR_MODELS. |
@@ -2504,7 +2517,7 @@ Find implementations by question, behavior or identifier using `query`.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`, `dependencies_changed`… |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `results` | `list[CodeUnit]` | The ranked units served on this page, cut to top_k and the token budget; empty on an abstain with no pool or a not-covered path. |
 | `route` | `str` | symbol_exact \| hybrid \| symbol_miss_hybrid |
@@ -2637,6 +2650,7 @@ Find an exact definition by name or path:line.
 | `name` | `str` | `''` | Definition name, path:line, or path:symbol. |
 | `symbol_id` | `str` | `''` | An index symbol id (a definition's `unit_id`, an edge's `*_symbol_id`); when set it wins over `name` and resolves exactly that definition. |
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
+| `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |
@@ -2689,6 +2703,7 @@ Find an exact definition by name or path:line.
 | `neighbour_tokens` | `int` | Estimated tokens the `neighbours` block cost (counted in `tokens_returned`). |
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
+| `flow` | `dict[str, Any]` | With flow_to, the directed static path from name. |
 | `edit_budget` | `dict[str, Any]` | File revision, anchor and omitted lines or blocks for a budgeted single edit. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
@@ -2933,6 +2948,8 @@ Verify one closed-form claim against the index and return a three-valued verdict
 | `index_verdict` | `str` | The index's own verdict behind a `not_established` claim ('' otherwise). |
 | `registrations` | `list[RegistrationWire]` | With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are not dead code. |
 | `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.verify_citations`

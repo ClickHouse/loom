@@ -33,7 +33,7 @@ from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
-    UID_KINDS,
+    USER_ID_KINDS,
     Participant,
     Turn,
     TurnMap,
@@ -58,9 +58,9 @@ CHAT_KIND = "slack"
 # theirs by user id, `github:id:<n>`, which no login spells (a login holds no `:`).
 CODE_HOST_KIND = "github"
 # The kinds an upstream id given to a preview may be of: those whose items key their
-# authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
-# member ids.
-UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
+# authors by a user id (`discussion.USER_ID_KINDS`). The chat kind's member ids are given
+# as chat member ids.
+UPSTREAM_KINDS = USER_ID_KINDS
 # The name a document lists the person's turns that carry no label under (a wiki block's
 # turn names no speaker), and a participant entry of theirs with no name and no turn: a
 # selection keeps or leaves them as it does a name, so a listed document always has one.
@@ -563,6 +563,12 @@ def turn_body(text: str, turn: Turn) -> str:
     body = text[turn.char_start : turn.char_end]
     head = f"{turn.speaker}: "
     return body[len(head) :] if turn.speaker and body.startswith(head) else body
+
+
+def turn_bodies(text: str, turn_map: TurnMap, turn_ids: Iterable[int]) -> list[str]:
+    """The words of each turn of `turn_map` among `turn_ids` (a match's), in turn order."""
+    mine = set(turn_ids)
+    return [turn_body(text, t) for t in turn_map.turns if t.turn_id in mine]
 
 
 def turn_sha256(label: str, body: str) -> str:
@@ -1143,6 +1149,7 @@ __all__ = [
     "selection_hash",
     "text_run_hashes",
     "turn_bases",
+    "turn_bodies",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",

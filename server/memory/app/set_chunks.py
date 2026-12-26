@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -272,6 +272,46 @@ async def tombstone_row_chunks_fail_open(
     )
 
 
+async def relabel_row_chunks(
+    row: Any, *, label_set_id: int, reach_removed: Sequence[str], ch: Any = None
+) -> int:
+    """Store the live chunks of the memory row `row` again with the label columns of its
+    declassified version, each over itself as `_chunk_state_row` puts one back: a chunk
+    keeps no wider label than its row. Every writer of the key shares its chunk session,
+    so only `row`'s own chunks are relabelled: its agent's, under its label before the
+    declassify, holding a passage of its value; another writer's chunk keeps its own
+    label. A failure is logged, never raised: a chunk left with the old label is served
+    to fewer readers, never more. Returns the chunks stored."""
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    try:
+        rows = await _key_chunks(
+            client,
+            org=row.org,
+            namespace=row.namespace,
+            memory_key=row.memory_key,
+            user_id=str(row.user_id or "-"),
+            strong=True,
+        )
+        own_label = label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+        passages = passage_identities(row.value, row.memory_type)
+        relabelled = [
+            _chunk_state_row(r, org=row.org, namespace=row.namespace, live=True)
+            | {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+            for r in rows
+            if r.get("agent") == row.agent
+            and label_scope.carried(r, label_scope.DEPENDENT_COLUMNS) == own_label
+            and (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256"))) in passages
+        ]
+        if relabelled:
+            await _insert_chunk_states(client, relabelled)
+        return len(relabelled)
+    except Exception as e:  # noqa: BLE001 — the row's own declassified version stands
+        log.warning("chunk relabel failed for %s (non-fatal): %s", row.memory_key, e)
+        return 0
+
+
 def set_chunk_identities(
     value: Any, memory_type: str, memory_key: str, *, at_least: int = 0
 ) -> frozenset[tuple[int, str]]:
@@ -347,6 +387,12 @@ async def _embed_chunks(embedder: Any, chunks: list[str]) -> list[list[float]]:
             log.warning("memory.set chunks: embed failed for chunk %d: %s", i, e)
             serial.append([])
     return serial
+
+
+def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
+    """Whether `write_set_chunks` writes chunks for `value`: a value of a searchable type
+    that the row's own excerpt does not hold whole."""
+    return bool(_chunked_text(value, memory_type, memory_key, None))
 
 
 def plan_set_chunks(

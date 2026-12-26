@@ -139,6 +139,8 @@ from server.knowledge.domain.kinds.linear import (
     TEAM_NOT_VISIBLE,
     TEAM_OK,
     TEAM_PRIVATE,
+    TEAM_READ,
+    TEAM_SETTLED,
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.linear_address import ADDRESS_PREFIX
@@ -150,7 +152,6 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     data_sets,
     home,
-    item_data_sets,
     json_object,
     mirror_uri_suffix,
 )
@@ -169,7 +170,6 @@ ORG, TEAMS, STREAMS, SETS, MOVES, REMOVALS = (
     kind.MOVES_STATE,
     kind.REMOVALS_STATE,
 )
-_READ = (TEAM_OK, TEAM_ARCHIVED)
 _CUSTOMER_REQUESTS = "customer_requests"
 _RESCOPE = "rescope"  # a team entry's mark: it turned private, and `_rescope` is owed
 # A team entry's mark: when a turn stopped in its comment reconcile, which puts it behind
@@ -316,10 +316,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         for team_id, entry in t.teams.items():
             if entry["status"] == TEAM_NOT_VISIBLE and not entry["private"] and not t.stopped:
                 await _look_into(t, team_id)
-            if entry["private"] and team_id in held and entry["status"] not in _READ:
+            if entry["private"] and team_id in held and entry["status"] not in TEAM_READ:
                 await _privacy_remove(t, team_id)
         named = _issue_teams(src, t.teams)
-        t.readable = [i for i in named if t.teams[i]["status"] in _READ]
+        t.readable = [i for i in named if t.teams[i]["status"] in TEAM_READ]
         t.reading = frozenset(t.readable)
         t.unseen = frozenset(
             i
@@ -434,8 +434,8 @@ def _teams(
         entry.setdefault("private", "")
         entry.setdefault("withheld", "")
         entry.setdefault("listed_at", "")
-        if entry["status"] not in _READ or (named is not None and team_id not in named):
-            entry.pop("settled", None)
+        if entry["status"] not in TEAM_READ or (named is not None and team_id not in named):
+            entry.pop(TEAM_SETTLED, None)
         teams[team_id] = entry
     return teams
 
@@ -446,29 +446,16 @@ def _issue_teams(src: KnowledgeSource, teams: Mapping[str, dict[str, str]]) -> l
     return list(teams) if named is None else [i for i in named if i in teams]
 
 
-def _sets_of(src: KnowledgeSource) -> dict[str, tuple[str, ...]]:
-    """{team id: the data sets its item names}; the workspace item's under '*'."""
-    found: dict[str, tuple[str, ...]] = {}
-    for item in src.items:
-        if item.get("type") == "workspace":
-            found["*"] = item_data_sets(item)
-        elif item.get("type") == "team" and item.get("id"):
-            found[str(item["id"])] = item_data_sets(item)
-    return found
-
-
 def _set_teams(t: _Turn, data_set: str) -> list[str]:
-    """The visible teams whose items name `data_set` and whose issues the source shows its
-    readers alike: public ones, and on a source that attested its private teams those
-    too. On a source in the mirror a private team reaches no other data set: those
-    copies admit anyone."""
-    sets = _sets_of(t.src)
+    """The visible teams the turn reads `data_set` through (`kind.reads_set_team`, which a
+    fresh read of a project document shares): of those whose items name it, the public
+    ones, and on a source that attested its private teams those too. On a source in the
+    mirror a private team reaches no other data set: those copies admit anyone."""
     return [
         i
         for i, entry in t.teams.items()
-        if entry["status"] in _READ
-        and not (t.mirrored and entry["private"])
-        and data_set in sets.get("*", sets.get(i, ()))
+        if entry["status"] in TEAM_READ
+        and kind.reads_set_team(t.src, data_set, i, private=bool(entry["private"]))
     ]
 
 
@@ -523,7 +510,7 @@ async def _read_streams(t: _Turn) -> bool:
     the turn stopped. `t.ended` says whether the moves stream and the shared issue stream
     ran to their end: on a source in the mirror the moves stream also reads the teams
     whose own stream has not ended, which may take many passes."""
-    settled = [i for i in t.readable if t.teams[i].get("settled")]
+    settled = [i for i in t.readable if t.teams[i].get(TEAM_SETTLED)]
     ended = True
     if t.readable:
         out = await _moves(t, settled if t.mirrored else t.readable)
@@ -532,8 +519,13 @@ async def _read_streams(t: _Turn) -> bool:
         ended = out == "done"
     base = "*" if kind.team_ids(t.src) is None else "teams"
     scopes = ([(base, settled)] if settled else []) + [
-        (f"team:{i}", [i]) for i in t.readable if not t.teams[i].get("settled")
+        (f"team:{i}", [i]) for i in t.readable if not t.teams[i].get(TEAM_SETTLED)
     ]
+    # A team's own stream that starts reads its issues from their start: the source's
+    # first streams list it from its start, and a later team's goes on with the listing.
+    if any(name not in t.streams for name, _ in scopes if name != base):
+        t.result.walk_began = not t.streams
+        t.result.item_began = True
     t.streams = {name: t.streams.get(name) or {} for name, _ in scopes}
     t.ended = ended and not settled  # a shared stream, the first scope, decides it below
     for name, team_ids in scopes:
@@ -571,7 +563,7 @@ def _settle(t: _Turn, team_id: str, base: str) -> None:
             shared[k] = min(shared.get(k, ""), own.get(k, ""))
         # Its filter changes: a cursor of the old one is no good.
         _forget_run(shared, "_issues", "_comments")
-    t.teams[team_id]["settled"] = "1"
+    t.teams[team_id][TEAM_SETTLED] = "1"
 
 
 def _forget_run(state: dict[str, str], *suffixes: str) -> None:
@@ -985,7 +977,7 @@ def _private_request(t: _Turn, node: Mapping[str, Any]) -> bool:
     if not t.mirrored or not team_id:
         return False
     entry = t.teams.get(team_id)
-    return entry is None or bool(entry["private"]) or entry["status"] not in _READ
+    return entry is None or bool(entry["private"]) or entry["status"] not in TEAM_READ
 
 
 async def _moves(t: _Turn, kept: list[str]) -> str:
@@ -1052,7 +1044,7 @@ async def _full_listing(t: _Turn) -> None:
         (
             i
             for i in _issue_teams(t.src, t.teams)
-            if t.teams[i]["status"] == TEAM_PRIVATE or t.teams[i].get("settled")
+            if t.teams[i]["status"] == TEAM_PRIVATE or t.teams[i].get(TEAM_SETTLED)
         ),
         key=lambda i: t.teams[i]["listed_at"],
     )
@@ -1581,8 +1573,7 @@ async def _rescope(t: _Turn) -> bool:
     marked = [i for i, entry in t.teams.items() if entry.get(_RESCOPE)]
     if not marked:
         return True
-    sets = _sets_of(t.src)
-    named = {d for i in marked for d in sets.get("*", sets.get(i, ()))}
+    named = {d for i in marked for d in kind.team_data_sets(t.src, i)}
     left = False
     for data_set in kind.OTHER_SETS:
         if data_set not in named or not t.counts.get(data_set):
@@ -1668,7 +1659,7 @@ async def _retire_dropped(t: _Turn) -> None:
         if container in LINEAR_DATA_SETS:
             return container in sets
         entry = t.teams.get(container, {})
-        if entry.get("private") and entry.get("status") not in _READ:
+        if entry.get("private") and entry.get("status") not in TEAM_READ:
             return True  # the privacy removal's
         return bool(container) and (named is None or container in named)
 

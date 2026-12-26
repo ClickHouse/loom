@@ -53,7 +53,7 @@ async def _flagged_pair(agent: Any) -> None:
         return hits if any(h.memory_key == "style" for h in hits) else None
 
     await eventually(indexed, description="the first row's embedding is readable")
-    await agent.memory.set("style_v2", SECOND, memory_type="semantic")
+    await agent.memory.set("style_v2", SECOND, memory_type="semantic", wait_for_verdict=True)
     assert await _status(agent) == ("conflicted", "conflicted")
 
 

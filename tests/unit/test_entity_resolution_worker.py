@@ -792,6 +792,29 @@ async def test_a_walk_cut_at_its_deadline_goes_on_from_there_and_then_starts_aga
     assert seen[3:] == ["acme/a", "acme/b", "acme/c"]
 
 
+async def test_a_namespace_left_a_full_window_is_passed_again_before_the_walk_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace with a backlog ends the walk behind, so the next pass walks
+    every namespace again for each of its windows: it is passed again while the pass has
+    time, its windows counted together, and the walk ends idle once it is drained."""
+    world.namespaces = [(ORG, "a"), (ORG, "b"), (ORG, "c")]
+    seen: list[str] = []
+    windows = {"b": 3}
+
+    async def spy(ch: Any, org: str, ns: str) -> sp.NamespaceOutcome:
+        seen.append(ns)
+        windows[ns] = left = windows.get(ns, 1) - 1
+        return sp.NamespaceOutcome(mentions=2, full=left > 0)
+
+    monkeypatch.setattr(sp, "namespace_pass", spy)
+    passes = Passes(entity_resolution.WORKER)
+    got = await passes.run(lambda: sp.run(None, deadline=time.monotonic() + 60))  # type: ignore[arg-type]
+    assert seen == ["a", "b", "b", "b", "c"]
+    assert not got.behind and (got.namespaces, got.mentions) == (3, 10)
+    assert passes.cursor == "[]"
+
+
 async def test_a_walk_past_its_deadline_is_behind(world: World) -> None:
     got = await sp.run(None, deadline=time.monotonic() - 1)  # type: ignore[arg-type]
     assert got.behind and got.namespaces == 0

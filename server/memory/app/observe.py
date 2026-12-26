@@ -23,6 +23,7 @@ import re
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.auth.machines import fleet_at_cached
 from server.core.ch import get_client
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
@@ -52,6 +53,7 @@ from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
+_CAPTURE_DEMOTION_MIGRATION = 414
 # 16 rows take 16 key fences and one refusal stripe of each scope.
 _ROWS_PER_WRITE = 16
 
@@ -332,6 +334,17 @@ def _narrated(input: ObserveRecordInput, kind: str) -> tuple[str, list[str]]:
     return narrative, _extract_paths(input.tool_input, input.file_paths, narrative)
 
 
+async def _capture_demote_days(input: ObserveRecordInput) -> int | None:
+    """Schedule only once every live worker can carry the timer."""
+    from server.settings import settings
+
+    if input.demote_after_capture and await fleet_at_cached(_CAPTURE_DEMOTION_MIGRATION):
+        days = max(0, settings.memory_run_complete_expire_days)
+        # A setting outside the UInt32 interval cannot be stored. Still record the step.
+        return days if days < 2**32 else None
+    return None
+
+
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
     """Zero-token ambient capture. ONE insert into the episodic plane.
 
@@ -407,17 +420,20 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     # An observation with no date is dated at the request time.
     from server.core.datetimes import parse_iso_dt
     from server.memory.domain.observation_date import resolve_observation_date
-    from server.settings import settings as _od_settings
+    from server.settings import settings
 
     observation_date, _od_source = resolve_observation_date(
         input.observation_date or input.observed_at,
-        default=str(_od_settings.memory_extract_observation_date_default),
+        default=str(settings.memory_extract_observation_date_default),
     )
     valid_at: datetime | None = parse_iso_dt(observation_date) if observation_date else None
 
     serialized = _json.dumps(value)
     import server.memory.store as memory_repo
 
+    # Keep confidence independent of expires_at. A later table TTL would otherwise
+    # turn this timer into a deletion deadline.
+    days = await _capture_demote_days(input)
     row = memory_repo.build_first_version_row(
         {
             "org": input.org,
@@ -431,6 +447,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
             "value": serialized,
             "value_json": serialized,
             "confidence": 1.0,
+            "capture_demote_days": days,
             "source_trace": "observe.record",
             "actor": writer_actor(),
             "source_class": "observed",
@@ -457,6 +474,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         has_error=has_error,
         narrative_chars=len(narrative),
         skipped_reason=skipped,
+        capture_demote_days=days,
     )
 
 

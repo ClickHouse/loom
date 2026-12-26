@@ -1024,7 +1024,7 @@ async def test_extractors_run_off_the_loop_and_keep_it_responsive(
     lags: list[float] = []
     real_contribute = item_links_write.contribute
 
-    async def beating(inputs: Any) -> Any:
+    async def beating(inputs: Any, quoted: Any = ()) -> Any:
         running = True
 
         async def heartbeat() -> None:
@@ -1035,7 +1035,7 @@ async def test_extractors_run_off_the_loop_and_keep_it_responsive(
 
         beat = asyncio.create_task(heartbeat())
         try:
-            return await real_contribute(inputs)
+            return await real_contribute(inputs, quoted)
         finally:
             running = False
             await beat

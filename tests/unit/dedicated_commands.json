@@ -1,6 +1,38 @@
 [
   {
     "cli": "sdk",
+    "words": ["compliance", "declassify"],
+    "ops": ["governance.declassify"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "compliance",
+      "declassify",
+      "--namespace",
+      "eng",
+      "--run",
+      "run-1",
+      "--drop",
+      "legal",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "governance.declassify": {
+        "dry_run": true,
+        "count": 0,
+        "titles": [],
+        "titles_truncated": false,
+        "unreadable": [],
+        "dropped_namespaces": ["legal"],
+        "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declassified": 0,
+        "moved_to_target": 0
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["compliance", "export"],
     "ops": ["compliance.export"],
     "json": true,
@@ -155,6 +187,40 @@
         "leads_with_unchecked": false,
         "as_of": "2026-11-02T10:00:00Z",
         "search_forms": ["ana@acme.com", "octo"]
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["live", "catalogue", "confirm"],
+    "ops": ["live.catalogue.confirm"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "live",
+      "catalogue",
+      "confirm",
+      "--namespace",
+      "team",
+      "--name",
+      "directory",
+      "--operation",
+      "accounts",
+      "--partition",
+      "eu",
+      "--json"
+    ],
+    "answers": {
+      "live.catalogue.confirm": {
+        "source_name": "directory",
+        "operation": "accounts",
+        "partition": "eu",
+        "accepted_rows": 100,
+        "proposed_rows": 30,
+        "would_retire": 70,
+        "preview_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "confirmed": false,
+        "refresh_requested": false
       }
     }
   },
@@ -638,6 +704,41 @@
         "name": "chat",
         "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
         "starts_after": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "source", "locate"],
+    "ops": ["knowledge.source.locate"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "locate",
+      "https://docs.example.com/d/1",
+      "--org",
+      "acme",
+      "--namespace",
+      "team",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.locate": {
+        "entries": [
+          {
+            "entry": "https://docs.example.com/d/1",
+            "matches": [
+              {
+                "source": "handbook",
+                "kind": "notion",
+                "state": "indexed",
+                "address": "notion:page:1"
+              }
+            ]
+          }
+        ]
       }
     }
   },

@@ -92,6 +92,7 @@ async def _seed(client: httpx.AsyncClient, me: dict[str, str], user: str) -> Non
             "memory_key": SEED_KEY,
             "value": SEED,
             "memory_type": "preference",
+            "wait_for_verdict": True,  # a pack that follows searches for it
         },
     )
 

@@ -629,8 +629,9 @@ async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[st
         hits = await _attach(_hit(A))
     finally:
         read_receipts._notes.reset(token)
-    assert list(notes) == [(MEMORY, "n", B)]
-    assert list(notes[(MEMORY, "n", B)]) == [3]
+    # With them, the hit at the version it serves, whose hash its head confirmed.
+    noted = {key: list(held) for (_, _, key), held in notes.items()}
+    assert noted == {A: [1], B: [3]}
     # The answer's receipt names the hit and the claim its mark carries, at its version.
     answer = MemorySearchInput(org="o", namespace="n", agent="bot", query="q")
     items = read_receipts._hit_items(hits, answer.namespace)

@@ -24,6 +24,7 @@ from server.operations.toolsets import (
     _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
+    SYNTHETIC_TOOL_OPS,
 )
 from server.settings import settings
 from server.transport import mcp_op
@@ -757,11 +758,12 @@ def test_roster_sizes_derive_from_the_registry():
     # `context` lists its ops and `loom_op`, with no code tools and no `loom_activate`:
     # search.query is `loom_search`.
     assert len(_listing("context", True)) == len(_MCP_CONTEXT_OPS) + 1
-    # `all` lists the stable surface plus every curated-tier op.
+    # `all` lists the stable surface plus every curated-tier op; a synthetic tool's op
+    # (`search.query`, `loom_search`) is counted among the synthetic tools.
     visible_all = [
         op
         for op in ALL_OPERATIONS
-        if op.name not in _MCP_HIDDEN_OPS
+        if op.name not in _MCP_HIDDEN_OPS | SYNTHETIC_TOOL_OPS
         and not op.name.startswith("code.")
         and (op.maturity == "stable" or op.name in _MCP_CORE_OPS | _MCP_ATOMIC_OPS)
     ]
@@ -803,11 +805,13 @@ CORE_CODE_CEILING = 9_257
 # 1,800, and the listing may reach its parent's ceiling less the parent's own `loom_search`
 # and `loom_op` (1,242 and 223 tokens on core, 877 and 216 on coding), plus the whole
 # context listing and 200 for the union. The texts measure `loom_search` at 1,401 tokens on
-# `context` and 1,792 on `core+context` (76 of them its `linked_to` and `not_linked`
+# `context` and 1,788 on `core+context` (76 of them its `linked_to` and `not_linked`
 # options, each listed as an object alone with a sentence that names its options, and 93
 # its `facets`, listed the same way, and `facet_counts`),
-# `loom_fetch` at 680 (41 of them its `links` option, listed the same way, its sentence
-# naming `derived` too, and 4 the items its LIMITS line admits with `links`), `loom_query`
+# `loom_fetch` at 695 (41 of them its `links` option, listed the same way, its sentence
+# naming `derived` too, 4 the items its LIMITS line admits with `links`, 6 the entity
+# address its `source_uri` reads too, which a graph's entity node names, and 9 the live
+# operation its `fresh` runs on such an address), `loom_query`
 # at 887 and `loom_op` at 232 and 230.
 CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
@@ -818,15 +822,15 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 3_204
-CORE_CONTEXT_CEILING = 7_721
-CORE_CODE_CONTEXT_CEILING = 11_188
-CODING_CONTEXT_CEILING = 13_081
+CONTEXT_CEILING = 3_220
+CORE_CONTEXT_CEILING = 7_736
+CORE_CODE_CONTEXT_CEILING = 11_204
+CODING_CONTEXT_CEILING = 13_097
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,263 tokens with memory.update's `valid_at`,
+# in the compact shapes, measured at 9,247 tokens with memory.update's `valid_at`,
 # `valid_to` and `clear_valid_to`.
-CODING_CONTEXT_PLUGIN_CEILING = 9_263
+CODING_CONTEXT_PLUGIN_CEILING = 9_288
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -895,10 +899,10 @@ def test_listing_budget_chars_over_four():
     # the dashboard place an admin marks it in (45 tokens, 46 on the next listing): an
     # agent asked to forget a name must not refuse every write that contains it when an
     # admin can mark it not an entity.
-    # `loom_search`'s `since` and `until` (71 tokens, 72 on the next listing and the atomic
-    # one), on every listing here: "what did we decide last week" selects decisions by
-    # when they were said, and each names the offset a bare date lacks, which the field
-    # refuses. The coding listing, at its end-state ceiling, leaves them out.
+    # `loom_search`'s `since` and `until` (62 tokens), on every listing here and the atomic
+    # one: "what did we decide last week" selects decisions by when they were said. `since`
+    # names the offset a bare date lacks, which both fields refuse, and `until` refers to
+    # it. The coding listing, at its end-state ceiling, leaves them out.
     # The sentence that has an agent present an unconfirmed meeting or chat decision as a
     # lead and name where the person confirms it ends `loom_search` and
     # `loom_context_pack` (59 tokens each). Every listing here has both, except the
@@ -963,6 +967,11 @@ def test_listing_budget_chars_over_four():
     # memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending
     # a fact (104 tokens): an agent ends a fact when its successor takes effect, and reopens
     # one it ended by mistake.
+    # `loom_search`'s `include_superseded` (24 tokens, 23 on the next listing and the atomic
+    # one), on every listing without a `context` part, the coding and tasks ones included:
+    # only the agent can tell that a question is about what held before, and the field lets
+    # it say so. The listings with a `context` part leave it out: `context` and
+    # `core+context` have no room for it.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).

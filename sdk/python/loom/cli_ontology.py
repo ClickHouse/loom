@@ -5,6 +5,7 @@ transitive.
 
   loom ontology list --namespace billing
   loom ontology list --kind entity_type --tree --namespace billing
+  loom ontology list --kind entity_type --counts --namespace billing
   loom ontology show customer --namespace billing
   loom ontology set customer --usage-notes "Excludes test accounts (is_test)." \\
       --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
@@ -34,7 +35,9 @@ waiting while a new ref waits for its first check, else current (not resolved is
 for an admin, while a ref's code could not be found), and WARN, the number of the term's
 warnings, which `show` prints. Without --status it lists every status; --stale lists the
 possibly stale terms only; --tree lists each entity type under its parent type, its NAME
-indented.
+indented. --counts adds ENTITIES after STATE: about how many entities each accepted entity
+type holds, each entity counted under the type most of its memories give it; when the
+server could not count them, ENTITIES shows - and standard error says so.
 
 An entity type may name a parent type, an entity type of the namespace it is a kind of
 (`set --parent`; `--no-parent` makes it top-level): a relation whose endpoint types name
@@ -340,6 +343,11 @@ def add_parser(sub: Any) -> None:
         "--tree",
         action="store_true",
         help="each entity type under its parent type, its NAME indented (not with --json)",
+    )
+    listing.add_argument(
+        "--counts",
+        action="store_true",
+        help="an ENTITIES column: about how many entities each accepted entity type holds",
     )
     show = _action(actions, "show", "every field of one term")
     _name_arguments(show, "the term, or KIND/NAME")
@@ -684,10 +692,27 @@ def tree_order(
     return ordered
 
 
-def render_list(answer: Mapping[str, Any], *, stale: bool = False, tree: bool = False) -> str:
+# The line a list with --counts prints on standard error when the server could not count,
+# and where its ENTITIES column goes: after STATE.
+COUNTS_UNREAD = "Could not count entities per type."
+_ENTITIES_AT = _HEADER.index("STATE") + 1
+
+
+def _entities_cell(entry: Mapping[str, Any], counts: object) -> str:
+    """About how many entities an accepted entity type holds, by `counts`, the answer's
+    `type_counts`; - for another term, or when the server could not count."""
+    if not isinstance(counts, Mapping) or entry.get("kind") != "entity_type":
+        return "-"
+    n = counts.get(str(entry.get("name")))
+    return f"about {n}" if isinstance(n, int) else "-"
+
+
+def render_list(
+    answer: Mapping[str, Any], *, stale: bool = False, tree: bool = False, counts: bool = False
+) -> str:
     """The table, then what keeps the namespace's terms from agents, when the answer's
     `delivery` says so; with `tree`, the entity types in `tree_order`, each NAME indented
-    two spaces a parent type above it."""
+    two spaces a parent type above it; with `counts`, an ENTITIES column after STATE."""
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     if stale:
         entries = [e for e in entries if e.get("possibly_stale")]
@@ -695,8 +720,12 @@ def render_list(answer: Mapping[str, Any], *, stale: bool = False, tree: bool = 
         what = "possibly stale term" if stale else "term"
         return f"No {what} in {_line(answer.get('namespace'))}."
     rows = tree_order(entries) if tree else [(0, e) for e in entries]
-    cells = [_HEADER] + [
-        (
+    header = list(_HEADER)
+    if counts:
+        header.insert(_ENTITIES_AT, "ENTITIES")
+    cells = [header]
+    for depth, e in rows:
+        row = [
             _line(e.get("kind")),
             "  " * depth + _line(e.get("name")),
             status_word(e),
@@ -707,10 +736,11 @@ def render_list(answer: Mapping[str, Any], *, stale: bool = False, tree: bool = 
             _refs_cell(e),
             _state_cell(e),
             _warn_cell(e),
-        )
-        for depth, e in rows
-    ]
-    widths = [max(len(row[i]) for row in cells) for i in range(len(_HEADER))]
+        ]
+        if counts:
+            row.insert(_ENTITIES_AT, _entities_cell(e, answer.get("type_counts")))
+        cells.append(row)
+    widths = [max(len(row[i]) for row in cells) for i in range(len(header))]
     lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in cells
@@ -945,6 +975,8 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
     body: dict[str, Any] = {"status": status}
     if args.kind:
         body["kind"] = args.kind
+    if args.counts:
+        body["counts"] = True
     answer = await agent.call(LIST_OP, body)
     if hidden:
         answer = {**answer, "entries": [e for e in answer.get("entries") or () if e.get("hidden")]}
@@ -954,8 +986,12 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
             answer = {**answer, "entries": [e for e in entries if e.get("possibly_stale")]}
         print(_dump(answer))
     else:
-        print(render_list(answer, stale=args.stale, tree=args.tree))
+        print(render_list(answer, stale=args.stale, tree=args.tree, counts=args.counts))
     cli_output.print_notes(answer)
+    # A server that ignores `counts` raises NotAppliedError in the transport, so a null
+    # here is a count that failed.
+    if args.counts and answer.get("type_counts") is None:
+        print(COUNTS_UNREAD, file=sys.stderr)
     return 0
 
 
@@ -1369,8 +1405,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         raise _Stop(1, _REFS_UNREAD)
     body = _set_body(args, kind, term)
     if args.dry_run:
-        await _set_dry_run(args, agent, kind, term, body)
-        cli_output.print_notes(listing)
+        await _set_dry_run(args, agent, kind, term, body, listing)
         return 0
     answer = await _registered(agent, args, body)
     if args.json:
@@ -1401,31 +1436,34 @@ async def _set_dry_run(
     kind: str,
     term: Mapping[str, Any] | None,
     body: Mapping[str, Any],
+    listing: Mapping[str, Any],
 ) -> None:
     """`set` without --apply: what the register would change and the line agents would
-    read, or with --json the body and the try answer, naming the fields it leaves out."""
+    read, or with --json the body and the try answer, naming the fields it leaves out;
+    then the notes of `listing` and of the try answer, each once."""
     tried, untried = await _tried(agent, body)
     if args.json:
         out: dict[str, object] = {"register_ontology": body, "preview": tried, "new": term is None}
         if untried:
             out["preview_without"] = list(untried)
         print(_dump(out))
-        return
-    lines = await _new_term_lines(args, agent, kind) if term is None else []
-    lines += _changes(term, body) or ["no change"]
-    description = body.get("description") or ""
-    stored = (term or {}).get("description") or ""
-    if len(description) > _DESCRIPTION_SHOWN and description != stored:
-        lines.append(
-            f"agents read its first {_DESCRIPTION_SHOWN} characters; "
-            "put operational detail in --usage-notes"
-        )
-    lines += _layer_lines(term, tried, agent.namespace)
-    if tried is not None:
-        lines += _preview_lines(str(body["name"]), kind, tried)
-    if untried:
-        lines.append(_TRY_OLDER)
-    print("\n".join([*lines, APPLY_HINT]))
+    else:
+        lines = await _new_term_lines(args, agent, kind) if term is None else []
+        lines += _changes(term, body) or ["no change"]
+        description = body.get("description") or ""
+        stored = (term or {}).get("description") or ""
+        if len(description) > _DESCRIPTION_SHOWN and description != stored:
+            lines.append(
+                f"agents read its first {_DESCRIPTION_SHOWN} characters; "
+                "put operational detail in --usage-notes"
+            )
+        lines += _layer_lines(term, tried, agent.namespace)
+        if tried is not None:
+            lines += _preview_lines(str(body["name"]), kind, tried)
+        if untried:
+            lines.append(_TRY_OLDER)
+        print("\n".join([*lines, APPLY_HINT]))
+    cli_output.print_notes(listing, tried)
 
 
 def _layer_lines(

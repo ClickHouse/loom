@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Iterable
 from typing import Any, Literal
 
 NAMESPACE_MAX_LEN = 128
@@ -178,6 +179,11 @@ def key_names(namespace: str) -> list[str]:
     `namespace`'s target, then the target's derived shadow."""
     target = target_of(namespace)
     return [target, shadow_of(target)]
+
+
+def shadow_targets(names: Iterable[str]) -> dict[str, str]:
+    """The target of each derived shadow among `names`, by its name."""
+    return {ns: target_of(ns) for ns in names if is_shadow(ns)}
 
 
 def is_reserved_name(namespace: str) -> bool:

@@ -96,7 +96,8 @@ def test_the_listing_is_byte_identical_for_any_caller_and_sources(
 
 
 @pytest.mark.parametrize(
-    ("union", "parent"), [("core+context", "core"), ("coding+context", "coding")]
+    ("union", "parent"),
+    [("core+context", "core"), ("coding+context", "coding"), ("tasks+context", "tasks")],
 )
 def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: str) -> None:
     by_union = listed_tools(union)
@@ -104,7 +105,9 @@ def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: 
     assert set(by_union) == set(by_parent) | {"loom_fetch", "loom_query"}
     search = list(by_union["loom_search"]["inputSchema"]["properties"])
     assert len(search) == len(set(search))
-    assert set(by_parent["loom_search"]["inputSchema"]["properties"]) <= set(search)
+    # A `context` part keeps this one field of the other part off the union (`_UNLISTED_FIELDS`).
+    of_parent = set(by_parent["loom_search"]["inputSchema"]["properties"])
+    assert of_parent - set(search) == {"include_superseded"}
     context = [n for n in CONTEXT_FIXED_SETS["loom_search"] if n in set(search)]
     assert search[: len(context)] == context
     assert {"since", "until", "sections", "fields"} <= set(search), "listed on the context set"

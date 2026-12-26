@@ -4,6 +4,7 @@ others with their client functions replaced. No network."""
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -236,7 +237,7 @@ def _linear(
 ) -> list[str]:
     calls: list[str] = []
 
-    async def document_state(key: Any, document_id: str) -> dict[str, Any]:
+    async def document_reach(key: Any, document_id: str) -> dict[str, Any]:
         calls.append("state")
         if isinstance(state, Exception):
             raise state
@@ -248,7 +249,7 @@ def _linear(
             raise doc
         return doc or {}
 
-    monkeypatch.setattr(linear, "document_state", document_state)
+    monkeypatch.setattr(linear, "document_reach", document_reach)
     monkeypatch.setattr(linear, "document", document)
     return calls
 
@@ -616,6 +617,177 @@ async def test_a_linear_issue_read_sends_nothing_it_cannot_ask(
     got = await native.linear_issue_item(_team_source(), ISSUE_ADDRESS, opts)
     assert got == (ItemRead(state="unknown") if credential else ReadUnavailable("credential"))
     assert asked == []
+
+
+# --- a linear project document on a team or workspace source ----------------------------
+
+OTHER_TEAM = "5a6b7c8d-1111-4222-8333-444455556666"
+PUBLIC = (TEAM_ID, "public")
+PRIVATE = (TEAM_ID, "private")
+ELSEWHERE = (OTHER_TEAM, "public")
+DOC_UPDATED = "2026-02-01T10:00:00.000Z"
+DOC_LINK = "https://linear.example.com/acme/document/plan"
+
+
+def _document_reach(
+    *teams: tuple[str, str], more: bool = False, paged: bool = True
+) -> dict[str, Any]:
+    """A document as its reach read answers it, its project reached by `teams` (each an id
+    and a visibility), `more` when the project has teams past those; without the teams'
+    page info unless `paged`."""
+    nodes = [{"id": team_id, "visibility": visibility} for team_id, visibility in teams]
+    page: dict[str, Any] = {"nodes": nodes}
+    if paged:
+        page["pageInfo"] = {"hasNextPage": more}
+    project = {"id": PROJECT, "teams": page}
+    return {"project": project, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
+
+
+# A reach read whose project names no teams.
+UNTEAMED = {"project": {"id": PROJECT}, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "expected"),
+    [
+        # A project item reads its project's documents, whatever teams reach it.
+        (_document_reach(ELSEWHERE), _source("linear"), "present"),
+        # A team item that reads documents by default, or names them, and reaches it.
+        (_document_reach(PUBLIC), _team_source(), "present"),
+        (
+            _document_reach(ELSEWHERE, PUBLIC),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
+            "present",
+        ),
+        # Any public team on a workspace item that reads documents.
+        (_document_reach(ELSEWHERE), _team_source(items=[{"type": "workspace"}]), "present"),
+        # A private team, on a source whose namespace readers a person attested.
+        (_document_reach(PRIVATE), _team_source(kind_options=ATTESTED), "present"),
+        # The first page of teams names one the source reads: the rest cannot undo it, nor
+        # an answer without page info.
+        (_document_reach(PUBLIC, more=True), _team_source(), "present"),
+        (_document_reach(PUBLIC, paged=False), _team_source(), "present"),
+        # Moved to a project out of the source's teams, or one no team reaches.
+        (_document_reach(ELSEWHERE), _team_source(), "moved"),
+        (_document_reach(), _team_source(), "moved"),
+        (_document_reach(), _team_source(items=[{"type": "workspace"}]), "moved"),
+        # A team or workspace item that does not read documents.
+        (
+            _document_reach(PUBLIC),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["issues"]}]),
+            "moved",
+        ),
+        (
+            _document_reach(ELSEWHERE),
+            _team_source(items=[{"type": "workspace", "include": ["issues"]}]),
+            "moved",
+        ),
+        # A private team the source withholds, named by a team item or on a workspace.
+        (_document_reach(PRIVATE), _team_source(), "moved"),
+        (_document_reach(PRIVATE), _team_source(items=[{"type": "workspace"}]), "moved"),
+        # A private team on a source in the mirror, whose document copies admit anyone.
+        (
+            _document_reach(PRIVATE),
+            _team_source(
+                access=MIRRORED_ACCESS, kind_options={"private_teams": {"access": "members"}}
+            ),
+            "moved",
+        ),
+        # More teams than were read, none of them one the source reads, or an answer that
+        # does not say whether more follow or names no teams: no evidence.
+        (_document_reach(ELSEWHERE, more=True), _team_source(), "unknown"),
+        (_document_reach(ELSEWHERE, paged=False), _team_source(), "unknown"),
+        (UNTEAMED, _team_source(), "unknown"),
+        (UNTEAMED, _team_source(items=[{"type": "workspace"}]), "unknown"),
+    ],
+)
+async def test_a_linear_document_is_in_reach_while_a_team_the_source_reads_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], src: KnowledgeSource, expected: str
+) -> None:
+    """A team or workspace source reads a project's documents through the project's teams,
+    as its documents stream does (`kinds.linear.set_filter`); a project item reads its own
+    project's. Nothing but the state is read."""
+    calls = _linear(monkeypatch, state)
+    got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
+    assert isinstance(got, ItemRead) and got.state == expected
+    if expected == "present":
+        assert got == ItemRead(
+            state="present",
+            revision=DOC_UPDATED,
+            source_modified_at=parse_iso_aware(DOC_UPDATED),
+            permalink=DOC_LINK,
+        )
+    else:
+        assert got == ItemRead(state=got.state)  # its state and nothing else
+    assert calls == ["state"]
+
+
+ARCHIVED_AT = "2026-02-02T10:00:00.000Z"
+ARCHIVED_PRESENT = ItemRead(
+    state="present",
+    revision=DOC_UPDATED,
+    source_modified_at=parse_iso_aware(DOC_UPDATED),
+    status="archived",
+    permalink=DOC_LINK,
+)
+
+
+@pytest.mark.parametrize(
+    ("teams", "src", "expected"),
+    [
+        # A team or workspace source's turn keeps the copy, marked archived: on a team item
+        # that reads documents and no issues too, and on a source that retires archived
+        # issues, since that option applies to issues alone.
+        ((PUBLIC,), _team_source(), ARCHIVED_PRESENT),
+        ((ELSEWHERE,), _team_source(items=[{"type": "workspace"}]), ARCHIVED_PRESENT),
+        (
+            (PUBLIC,),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
+            ARCHIVED_PRESENT,
+        ),
+        ((PUBLIC,), _team_source(kind_options={"archived": "retire"}), ARCHIVED_PRESENT),
+        # Out of its reach, it is moved first.
+        ((ELSEWHERE,), _team_source(), ItemRead(state="moved")),
+        # A project item's turn retires it.
+        ((PUBLIC,), _source("linear"), ItemRead(state="gone", status="archived")),
+    ],
+)
+async def test_an_archived_linear_document_reads_as_its_turn_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+    teams: tuple[tuple[str, str], ...],
+    src: KnowledgeSource,
+    expected: ItemRead,
+) -> None:
+    calls = _linear(monkeypatch, {**_document_reach(*teams), "archivedAt": ARCHIVED_AT})
+    got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
+    assert got == expected
+    assert calls == ["state"]
+
+
+async def test_the_reach_read_asks_for_the_projects_teams_archived_ones_too(
+    monkeypatch: pytest.MonkeyPatch, draw_scope: DrawScope
+) -> None:
+    """The fresh read's own query asks for the project's first 50 teams, archived ones too,
+    as a turn lists teams; the state read the turn's lookup and the live search's
+    revalidation send asks for no teams. Each sends the document's id alone."""
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"document": {"id": DOC_ID}}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(linear, "get_client", lambda: client)
+    await linear.document_reach("key-acme", DOC_ID)
+    await linear.document_state("key-acme", DOC_ID)
+    reach, state = (" ".join(body["query"].split()) for body in sent)
+    assert reach.startswith("query DocumentReach(")
+    assert (
+        "project { id teams(first: 50, includeArchived: true) "
+        "{ nodes { id visibility } pageInfo { hasNextPage } } }"
+    ) in reach
+    assert state.startswith("query DocumentState(") and "teams" not in state
+    assert [body["variables"] for body in sent] == [{"id": DOC_ID}, {"id": DOC_ID}]
 
 
 # --- notion ------------------------------------------------------------------------------

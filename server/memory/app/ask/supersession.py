@@ -247,9 +247,9 @@ def templated_conflict(ta: list[str], tb: list[str]) -> bool:
     attribute of one subject with two values: the tokens agree up to a common
     prefix that names both the attribute (a noun from `_ATTRIBUTE_NOUNS`) and
     the subject (a token that is not such a noun), and the remainders are two
-    short, disjoint values. "Hal Needham is a citizen of the USA" and "Robert
-    Heinlein is a citizen of the USA" share no prefix; "The CEO of Apple is
-    Tim Cook" and "The CEO of Twitter is Bernard Arnault" share only the
+    short, disjoint values. "Rosa Lindqvist is a citizen of the USA" and "Tomas
+    Brandt is a citizen of the USA" share no prefix; "The CEO of Fabrikam is
+    Odile Varga" and "The CEO of Northwind is Pell Okafor" share only the
     attribute; neither is a conflict. Pure."""
     if not ta or not tb or ta == tb:
         return False
@@ -284,7 +284,7 @@ def resolve_templated_conflicts(hits: list[Any]) -> tuple[list[Any], list[Any]]:
         # A governed definition is the admin's text: no other row retires it.
         and not getattr(h, "governed", None)
         # A `duplicate` row whose value differs from its peer's is a mis-filed
-        # update (the Darwin row filed under Dickens); it competes like an
+        # update (the Brandt row filed under Lindqvist); it competes like an
         # active one and, written later, wins.
         and str(getattr(h, "status", "") or "active") in ("active", "duplicate")
     ]

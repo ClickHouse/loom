@@ -114,9 +114,12 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
             vector_queries=len(ctx.namespaces),
         )
     ):
+        # The log names the composed query's length, not its text: its excerpts may hold
+        # a rolling copy's words, which no trace row stores either.
         log.info(
-            "memory.search: iterative judge said retrieval didn't answer; retrying with %r",
-            suggested,
+            "memory.search: iterative judge said retrieval didn't answer; retrying with a "
+            "query of %d characters",
+            len(suggested),
         )
         try:
             # The model wrote the query from the excerpts it was shown and the parent's

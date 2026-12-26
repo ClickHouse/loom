@@ -221,7 +221,7 @@ def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, mon
     monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     names = ["app/jobs.cc:3", "steady.cc:1"]
     query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"][:12])
-    out = asyncio.run(handler._edit_context_at_commit(query))
+    out = asyncio.run(handler._edit_context_at_commit(query, None))
     assert asked == [["app/jobs.cc:5", "steady.cc:1"]]
     assert [t.name for t in out.edit_targets] == names
     wire = out.model_dump()
@@ -596,7 +596,8 @@ def test_a_names_batch_lists_what_its_token_budget_cut_under_the_callers_names(
 def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:
     asked: list[str] = []
 
-    async def single(input: CodeEditContextInput) -> CodeSymbolOutput:
+    async def single(input: CodeEditContextInput, pending: object) -> CodeSymbolOutput:
+        assert pending is None
         asked.append(input.name)
         return CodeSymbolOutput(definitions=[])
 
@@ -605,7 +606,7 @@ def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:
     query = CodeEditContextInput(
         org="o", namespace="n", name="lib/old.cc:10", at_commit=mirror["old"]
     )
-    out = asyncio.run(handler._edit_context_at_commit(query))
+    out = asyncio.run(handler._edit_context_at_commit(query, None))
     assert asked == ["lib/new.cc:11"]
     assert out.at_commit["names"] == [
         {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "line_changed_since_at": False}
@@ -724,7 +725,8 @@ def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
         targets = [CodeEditContextTarget(name=n, status="resolved") for n in input.names]
         return CodeSymbolOutput(definitions=[], edit_targets=targets)
 
-    async def single(input: CodeEditContextInput) -> CodeSymbolOutput:
+    async def single(input: CodeEditContextInput, pending: object) -> CodeSymbolOutput:
+        assert pending is None
         raise AssertionError("a deleted file's name is not looked up")
 
     monkeypatch.setattr(handler, "_batched_edit_context", batched)
@@ -732,7 +734,7 @@ def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
     monkeypatch.setattr(handler, "CodeRepo", lambda: _HeadRepo([], mirror["head"]))
     names = ["gone.cc:f", "steady.cc:1", "gone.cc:1"]
     query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"])
-    out = asyncio.run(handler._edit_context_at_commit(query))
+    out = asyncio.run(handler._edit_context_at_commit(query, None))
     assert asked == [["steady.cc:1"]]
     assert [(t.name, t.status) for t in out.edit_targets] == [
         ("gone.cc:f", "not_found"),
@@ -745,7 +747,7 @@ def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
         ("gone.cc:1", True),
     ]
     one = query.model_copy(update={"names": [], "name": "gone.cc:f"})
-    out = asyncio.run(handler._edit_context_at_commit(one))
+    out = asyncio.run(handler._edit_context_at_commit(one, None))
     assert out.definitions == [] and out.at_commit["names"][0]["at_head"] == ""
 
 

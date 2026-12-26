@@ -262,24 +262,136 @@
       "raises": { "fields": ["expected_revision"], "stored": true }
     },
     {
-      "name": "an object proof whose members are null is present",
-      "op": "probe.write",
-      "read_only": false,
-      "applied": { "clear_valid_to": "span", "valid_to": "span" },
-      "payload": { "clear_valid_to": true },
+      "name": "a memory.get whose type read failed answers entity_types null",
+      "op": "memory.get",
+      "read_only": true,
+      "applied": { "include_embedding_models": "", "with_entity_types": "" },
+      "payload": { "memory_key": "k", "with_entity_types": true },
       "headers": {},
-      "answer": { "updated": true, "span": { "valid_at": null, "valid_to": null } },
+      "answer": { "found": true, "entities": ["acme"], "entity_types": null },
       "raises": null
     },
     {
-      "name": "an object proof left out, with no ignored field named",
-      "op": "probe.write",
-      "read_only": false,
-      "applied": { "clear_valid_to": "span", "valid_to": "span" },
-      "payload": { "valid_to": "2025-06-01T00:00:00Z" },
+      "name": "a memory.get that ignored with_entity_types",
+      "op": "memory.get",
+      "read_only": true,
+      "applied": { "include_embedding_models": "", "with_entity_types": "" },
+      "payload": { "memory_key": "k", "with_entity_types": true },
       "headers": {},
-      "answer": { "updated": true, "idempotent_replay": "committed" },
-      "raises": { "fields": ["valid_to"], "stored": true }
+      "answer": { "found": true, "entities": ["acme"], "ignored_args": ["with_entity_types"] },
+      "raises": {
+        "fields": ["with_entity_types"],
+        "stored": false,
+        "message": "memory.get: this server does not support with_entity_types; it answered without it"
+      }
+    },
+    {
+      "name": "a memory.set that ignored entity_types",
+      "op": "memory.set",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "version": 1, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.set: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.bulk_set whose entity_types resolved none",
+      "op": "memory.bulk_set",
+      "read_only": false,
+      "applied": { "entries[].entity_types": "types_resolved" },
+      "payload": {
+        "entries": [{ "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "acount" } }]
+      },
+      "headers": {},
+      "answer": { "written": [], "types_resolved": 0 },
+      "raises": null
+    },
+    {
+      "name": "a memory.bulk_set answered without types_resolved",
+      "op": "memory.bulk_set",
+      "read_only": false,
+      "applied": { "entries[].entity_types": "types_resolved" },
+      "payload": {
+        "entries": [{ "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "account" } }]
+      },
+      "headers": {},
+      "answer": { "written": [] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.bulk_set: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.get_by_id whose type read failed answers entity_types null",
+      "op": "memory.get_by_id",
+      "read_only": true,
+      "applied": { "with_entity_types": "" },
+      "payload": { "memory_id": "m1", "with_entity_types": true },
+      "headers": {},
+      "answer": { "found": true, "entities": ["acme"], "entity_types": null },
+      "raises": null
+    },
+    {
+      "name": "a memory.get_by_id that ignored with_entity_types",
+      "op": "memory.get_by_id",
+      "read_only": true,
+      "applied": { "with_entity_types": "" },
+      "payload": { "memory_id": "m1", "with_entity_types": true },
+      "headers": {},
+      "answer": { "found": true, "entities": ["acme"], "ignored_args": ["with_entity_types"] },
+      "raises": {
+        "fields": ["with_entity_types"],
+        "stored": false,
+        "message": "memory.get_by_id: this server does not support with_entity_types; it answered without it"
+      }
+    },
+    {
+      "name": "a memory.update that ignored entity_types",
+      "op": "memory.update",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_key": "k", "value": "v2", "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "updated": true, "version": 2, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.update: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.update_by_id that ignored entity_types",
+      "op": "memory.update_by_id",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_id": "m1", "value": "v2", "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "updated": true, "version": 2, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.update_by_id: this server does not support entity_types; it stored the write without it"
+      }
+    },
+    {
+      "name": "a memory.pin that ignored entity_types",
+      "op": "memory.pin",
+      "read_only": false,
+      "applied": { "entity_types": "" },
+      "payload": { "memory_key": "k", "value": "v", "entities": ["acme"], "entity_types": { "acme": "account" } },
+      "headers": {},
+      "answer": { "version": 1, "ignored_args": ["entity_types"] },
+      "raises": {
+        "fields": ["entity_types"],
+        "stored": true,
+        "message": "memory.pin: this server does not support entity_types; it stored the write without it"
+      }
     }
   ]
 }

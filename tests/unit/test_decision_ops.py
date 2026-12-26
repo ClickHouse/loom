@@ -1191,6 +1191,61 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     assert after.tags.count("decision") == 1
 
 
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        ("", "imported"),
+        ("mirrored", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("derived", "derived"),
+        ("asserted", None),
+        ("extracted", None),
+        ("observed", None),
+    ],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "derived",
+        "asserted",
+        "extracted",
+        "observed",
+    ],
+)
+def test_a_rewrite_stores_the_class_its_row_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, written: str | None
+) -> None:
+    """Fails when a rewrite over a row that stores no class, or one Loom does not know,
+    declares none: the version keeps the row's text, which is read as copied, and would be
+    stored as its writer's own statement. A row written in Loom declares none."""
+    from server.memory.app import decision
+
+    sent: dict[str, Any] = {}
+
+    async def write(**fields: Any) -> str:
+        sent.update(fields)
+        return "written"
+
+    monkeypatch.setattr(decision, "_write_decision", write)
+    row = SimpleNamespace(
+        org="o",
+        namespace="n",
+        memory_key="decision:deploy:x",
+        valid_at=None,
+        files=[],
+        source_class=stored,
+        source_resource_id="",
+        pinned=False,
+        entities=[],
+    )
+    writer = SimpleNamespace(agent="a", user_id="-", session_id="-", record_json="{}")
+    payload = {"scenario": "Roll back or hotfix?", "outcome": "rollback"}
+    asyncio.run(decision.rewrite_decision(row, writer, payload, tags=[], if_match_sha256="h"))
+    assert sent["source_class"] == written
+
+
 def test_record_input_refuses_a_class_the_body_may_not_declare() -> None:
     import pydantic
 

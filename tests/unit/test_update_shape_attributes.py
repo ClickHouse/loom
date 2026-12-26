@@ -31,8 +31,8 @@ def test_two_attributes_of_one_subject_are_not_an_update(old: str, new: str) -> 
     ("old", "new"),
     [
         ("The capital of Italy is Rome.", "The capital of Italy is Duluth."),
-        ("The chairperson of Fatah is Mahmoud Abbas.", "The chairperson of Fatah is Moshe Kahlon."),
-        ("Amala Paul is a citizen of India.", "Amala Paul is a citizen of Belgium."),
+        ("The chairperson of Fatah is Hugo Banks.", "The chairperson of Fatah is Ivo Lark."),
+        ("Mara Lind is a citizen of India.", "Mara Lind is a citizen of Belgium."),
         ("Wang Xiaoming is 28 years old.", "Wang Xiaoming is 29 years old."),
         (
             "basketball was created in the country of United States of America.",

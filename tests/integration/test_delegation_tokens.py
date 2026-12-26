@@ -54,8 +54,6 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     fixed issuer, so a key's client assertion names this token endpoint, `FRONT_DOOR` a
     trusted caller, and the outermost middleware the server's op routes run under, which
     commits what a read of a mirrored copy defers before its answer."""
-    from fastapi import FastAPI
-
     from server.auth import oauth, revocation, routes
     from server.auth.context import set_current_auth
     from server.core.request_tail import RequestTailMiddleware
@@ -64,6 +62,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -74,7 +73,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.delegation_tokens")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
         app.include_router(org_router)

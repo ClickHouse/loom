@@ -28,7 +28,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
-from server.auth import agents
+from server.auth import agents, namespace_labels
 from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -70,6 +70,7 @@ from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import (
     clean_up,
     curator_citing,
+    labelled_list,
     link_suggestions,
     names_replaced,
     names_replaced_worklist,
@@ -233,6 +234,7 @@ FIXED_ORDER = [
     "channel_proposed",
     "question",
     "correction",
+    "labelled_output",
     "names_replaced",
 ]
 
@@ -364,6 +366,17 @@ class _DisputeRead:
             capped=self.capped,
             unread_names=self.unread_names,
         )
+
+
+@pytest.fixture(autouse=True)
+def no_labelled_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An org with no label set and no namespace that asks for review: the labelled
+    outputs' lister reads nothing."""
+
+    async def names(org: str) -> namespace_labels.ReviewNames:
+        return namespace_labels.ReviewNames()
+
+    monkeypatch.setattr(namespace_labels, "review_names", names)
 
 
 @pytest.fixture(autouse=True)
@@ -1189,6 +1202,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "channel_proposed",
         "question",
         "correction",
+        "labelled_output",
         "names_replaced",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1299,6 +1313,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
         ("names_replaced", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -1482,6 +1497,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
         ("names_replaced", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -2084,6 +2100,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),
+        # A labelled output is every reader's to list, counted only to a holder of the
+        # label's declassify role or the target's admin, and a person's to declassify.
+        "labelled_output": ("viewer", "governance.declassify", "viewer", 1),
     }
     assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
@@ -2110,6 +2129,10 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
     assert "correction" not in worklist_app.ANY_CALLER
+    # The labelled outputs come after the corrections, and their lister reads its caller.
+    assert KINDS[-2].kind == "labelled_output"
+    assert worklist_app.LISTERS["labelled_output"] is labelled_list.labelled_outputs_waiting
+    assert "labelled_output" not in worklist_app.ANY_CALLER
     # The kind is the table's last, so its read takes the time the others left.
     assert KINDS[-1].kind == "names_replaced"
     assert worklist_app.LISTERS["names_replaced"] is names_replaced_worklist.list_names_replaced
@@ -2498,6 +2521,51 @@ def test_every_caller_shares_the_read_of_a_kind_that_answers_them_all_the_same(
 
     first, *later = asyncio.run(scenario())
     assert [_read_number(out) for out in (first, *later)] == [1] + [2] * 39
+
+
+@pytest.mark.parametrize("any_caller", [True, False], ids=["any-caller", "per-caller"])
+def test_calls_under_two_label_scopes_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, any_caller: bool
+) -> None:
+    """Fails when a call is answered by a read made under another label scope: one caller's
+    call for `group:x`, whose scope leaves out rows the caller alone reads, would be served
+    the rows read for the caller alone, whether the kind's read is shared by every caller
+    or by the calls of one."""
+    from server.auth import reach
+    from server.core import label_scope
+
+    _ch([]).install(monkeypatch)
+    entry = "finance#0:default_label"
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        bound = reach.current()
+        hides = bound is not None and bound.audience.kind == "group"
+        return LabelScope(
+            targets=targets, unheld={t: (entry,) for t in targets or ()} if hides else {}
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset({"report"} if any_caller else ()))
+    alone = reach.Reach(org="o")
+    group = reach.Reach(org="o", audience=reach.Audience("group", "x", "group:x"))
+
+    async def scenario() -> list[NamespaceWorklistOutput]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        with reach.bound(alone):
+            first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        with reach.bound(group):
+            shared = asyncio.create_task(_call())
+        with reach.bound(alone):
+            again = asyncio.create_task(_call())
+        await _asked()
+        # The group's call reads at once; the second call for the caller alone waits for
+        # the read after the first.
+        assert (lister.reads, lister.running) == (2, 1)
+        lister.gate.set()
+        return await asyncio.gather(first, shared, again)
+
+    assert [_read_number(out) for out in asyncio.run(scenario())] == [1, 2, 3]
 
 
 class _Unread:
@@ -2891,6 +2959,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("channel_proposed", 0),
         ("question", 0),
         ("correction", 0),
+        ("labelled_output", 0),
         ("names_replaced", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -3056,6 +3125,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "channel_proposed",
         "question",
         "correction",
+        "labelled_output",
         "names_replaced",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [

@@ -34,7 +34,7 @@ from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, search_legs
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.store import chunks as chunks_repo
-from tests.integration import _postings, lexical_reference
+from tests.integration import _copy_vectors, _postings, lexical_reference
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_chunk_terms_ch import (
     USER_STEPS,
@@ -122,6 +122,7 @@ async def _seed_words(ch: CHClient, org: str, model: str, *, n: int, first: int 
             "min_insert_block_size_bytes": 0,
         },
     )
+    await _copy_vectors.copy_written(org, NS, ch=ch)
 
 
 async def _tagged(ch: CHClient, tag: str) -> list[dict[str, Any]]:  # noqa: F811
@@ -185,6 +186,7 @@ async def test_the_real_text_replay_gives_the_text_statement_s_pages(
     assert len(rows) > 200 and len(headings) > 60
     for at in range(0, len(rows), 250):
         await chunks_repo.insert_chunks(rows[at : at + 250], ch=ch)
+    await _copy_vectors.copy_written(org, NS, ch=ch)
     await _complete(ch, org, model)
 
     from server.embedding.fake import FakeNGramEmbedder
@@ -581,6 +583,8 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         await chunks_repo.insert_chunks(
             _rows(other_org, NS, "kb://o", ["zebra other org"], model=model), ch=ch
         )
+        for where in ((org, NS), (org, "neighbour"), (other_org, NS)):
+            await _copy_vectors.copy_written(*where, ch=ch)
         await _complete(ch, org, model)
 
         # What a page may hold changes as the writes are answered.

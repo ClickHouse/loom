@@ -9,9 +9,9 @@
    that reads undecided (`memory_stage`) is in no conflict and owes the
    conflict resolver no judgement; merge, a substitution's refinement and an
    undecided write's duplicate still read it.
-4. Pinned short-circuit: a non-pinned write conflicting with a pinned
-   peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
-   invariant, not a UI badge.
+4. Pinned short-circuit: a non-pinned write conflicting with a pinned peer is rejected with
+   409 PINNED_CONFLICT when it waits for its verdict, and flagged `conflicted` with the
+   pinned row when judged after its answer; the pinned row stands either way.
 
 A row past its expiry or its validity, which no search serves, is no peer, pinned or not,
 and a write that is past its own is always clear.
@@ -76,9 +76,11 @@ from server.memory.domain.memory_types import (
     judged_alone,
 )
 from server.memory.domain.provenance import is_okf_trace
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
+from server.memory.store import protection_gate, refusals
 from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
@@ -86,7 +88,9 @@ from server.memory.store.conflict_candidates import (
     not_renamed_key,
     peer_candidates,
     pinned_peers_sql,
+    written_before,
 )
+from server.memory.store.rows import build_memory_version_row
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -112,6 +116,22 @@ def renaming(memory_key: str) -> Iterator[None]:
         yield
     finally:
         _renamed_key.reset(token)
+
+
+# Where the peer read leaves its nearest candidates, for a caller that lists the notes near a write.
+_nearest: ContextVar[list[Any] | None] = ContextVar("conflict_nearest", default=None)
+
+
+@contextmanager
+def nearest_noted(near: list[Any] | None) -> Iterator[None]:
+    """A verdict reached inside leaves the identity and similarity of its nearest candidates in
+    `near`, nearest first, whatever their distance and type. Each read replaces them: a commit
+    under Postgres can send the write back to its verdict. None notes nothing."""
+    token = _nearest.set(near)
+    try:
+        yield
+    finally:
+        _nearest.reset(token)
 
 
 def _own_keys(memory_key: str) -> dict[str, str]:
@@ -348,12 +368,14 @@ async def nearest_peer_rows(
     label = await _peer_label(params, label_set_id)
     k = settings.memory_conflict_candidates_max
     cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
+    if (near := _nearest.get()) is not None:
+        near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
     inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
     rows: list[dict[str, Any]] = []
     if inside and from_heads:
         rows = await _peer_heads(params, inside, label)
     elif inside:
-        sql = label_scope.fill(_PEER_ROWS_SQL, label, params)
+        sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
         rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
     live = {_ident(r): r for r in rows}
     out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
@@ -378,10 +400,10 @@ async def _pinned_past(
 ) -> list[dict[str, Any]]:
     """The scope's pinned peers inside `max_dist` past the candidates (`seen`), for a read
     whose candidates were all inside `max_dist` and left places empty: a live peer may sit
-    past them, and a pinned one must still refuse the write (pinned is a write-time
-    invariant). `pinned_peers_sql` bounded to the scope, so its rows are disjoint from the
-    foreign pinned arm's (`_foreign_pinned_rows`), and under `label`, the label scope the
-    candidates were read under."""
+    past them, and a pinned one must still refuse or flag the write. `pinned_peers_sql`
+    bounded to the scope, so its rows are disjoint from the foreign pinned arm's
+    (`_foreign_pinned_rows`), and under `label`, the label scope the candidates were read
+    under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
     rows = await ch.query_all(
         label_scope.fill(pinned_peers_sql(bound), label, params), params=params
@@ -478,7 +500,7 @@ async def _foreign_pinned_rows(
 ) -> list[dict[str, Any]]:
     """The pinned peers the scoped peer query cannot see, for a write whose scope is
     below the namespace: a pinned row outside it (another user's or a shared one)
-    still blocks the write. Its own statement (`pinned_peers_sql`), so the writer's
+    still refuses or flags the write. Its own statement (`pinned_peers_sql`), so the writer's
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
     `row_in_read_scope` test the same user and session), so no row appears in both."""
@@ -616,13 +638,14 @@ async def _read_peers(
     scope: ReadFilters | None,
     write_scope: tuple[str, ...],
     label_set_id: int = 0,
+    inserted: tuple[int, int] | None = None,
 ) -> list[dict[str, Any]]:
     """The peers `check_on_commit` reads for a write when its caller passed none: its
     nearest rows inside the writer's `scope`, and for a type not identified by its key
     the pinned rows outside it too, beside the write's label set `label_set_id`. Under the
     Postgres authority the scoped rows are their heads, as `peer_rows` reads them for
     memory.set: ClickHouse's copy of a key revised since can still hold the bytes the key
-    no longer does."""
+    no longer does. `inserted`: as `check_on_commit` takes it."""
     from server.core import pg
 
     # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
@@ -639,6 +662,8 @@ async def _read_peers(
         "max_dist": _peer_query_distance(threshold),
         "dim": len(embedding),
     }
+    if inserted is not None:
+        params["before_s"], params["before_version"] = inserted
     if memory_type not in KEY_IDENTIFIED_TYPES:
         return await _scoped_and_pinned_peers(
             ch,
@@ -683,9 +708,11 @@ async def check_on_commit(
     undecided: bool = False,
     ended: bool = False,
     label_set_id: int = 0,
+    inserted: tuple[int, int] | None = None,
 ) -> ConflictResult:
-    """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
-    and applies merge/conflict flags on insert.
+    """Run the 4-step algorithm. A caller that waits raises 409 on verdict=='rejected' and
+    applies merge/conflict flags on insert; one judging after its answer flags the row
+    `conflicted` with the pinned peer instead.
 
     `write_scope`: the new row's `fact_scope.scope_key`. Only rows of that key are peers:
     an everywhere fact is never absorbed by a session row, and a one-time override never
@@ -726,6 +753,13 @@ async def check_on_commit(
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
     lookups are skipped.
 
+    `inserted`: the write's own row and search document are in already, under ClickHouse
+    alone: the `created_at` second and `version` it was stored at. Only rows written before
+    it are scoped peers (`written_before`), so of two close writes that both answer before
+    their verdict, the later judges the earlier and not the reverse. A write that waits
+    checks before its own insert and reads every stored row. A pinned row is weighed
+    whenever it was written.
+
     The result's `read_ids` hold the memory id of every row of the write's scope the
     verdict was reached on."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
@@ -758,6 +792,7 @@ async def check_on_commit(
             scope=scope,
             write_scope=write_scope,
             label_set_id=label_set_id,
+            inserted=inserted,
         )
     rows = await without_erased(org, namespace, rows)
     rows = fact_scope.peers_for(rows, write_scope)
@@ -1053,11 +1088,12 @@ async def apply_refines(
     """The `refines` verdict, after the new row is in: every non-pinned peer
     the new row replaces is superseded (status, superseded_by = the new row,
     invalid_at now — never deleted; recall drops it, the audit trail and `as_of`
-    keep it). Best effort; returns the number of peers superseded. With `expected_sha256`
-    (a verdict reached after the write) nothing is retired once the
-    new row is another revision's, read sequentially right before the supersede;
-    `skip_peer` leaves a peer whose head row it answers True for (the resolver's:
-    revised since it was judged).
+    keep it). Best effort; returns the number of peers superseded. The new row, read
+    sequentially, decides: a proposal retires nothing, nor with `expected_sha256` (a verdict
+    reached after the write) a row that no longer holds the content judged or was redacted
+    (`takes_verdict`), and no row retires the peer that retired it since its check.
+    `skip_peer` leaves a peer whose head row it answers True for (the resolver's: revised
+    since it was judged).
 
     The peers that did retire are recorded as `memory.auto_supersede`
     (`auto_resolution`): into `record_into` (reason -> entries) when the caller
@@ -1077,14 +1113,29 @@ async def apply_refines(
     from server.memory.store import get_by_id, supersede_duplicates
 
     # A proposal (a fact on trial) retires nothing, whichever path reached this verdict.
+    # Sequential: the row was just written, and a replica behind it would answer an earlier
+    # version of its key.
     try:
-        new_row = await get_by_id(
-            new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
-        )
-    except Exception:  # noqa: BLE001 — unreadable: the verdict applies
+        with sequential_reads():
+            new_row = await get_by_id(
+                new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
+            )
+    except Exception:  # unreadable: an inline verdict applies, a late one fails its step
+        if expected_sha256:
+            raise
         new_row = None
     if new_row is not None and str(getattr(new_row, "status", "") or "") == "proposed":
         return 0
+    # The verdict takes effect at this read: a revision committed after it is the serial
+    # order "A refined its peers, then B replaced A", which leaves the same rows. Fencing B
+    # itself would put a lock on every memory.set. One difference: B's own inline check saw
+    # a peer active that this then retires, so B's conflict_with can name a superseded row
+    # (review queue only).
+    if expected_sha256 and (new_row is None or not takes_verdict(new_row, expected_sha256)):
+        return 0
+    # A peer that retired this row since its check stays: two close writes that each refine
+    # the other would otherwise leave neither served.
+    retired_by = str(getattr(new_row, "superseded_by", "") or "")
     victims = [
         {
             "memory_id": p.memory_id,
@@ -1096,20 +1147,8 @@ async def apply_refines(
             "superseded_by": new_memory_id,
         }
         for p in refined_peers
-        if not p.pinned and p.memory_id and p.memory_id != new_memory_id
+        if not p.pinned and p.memory_id and p.memory_id not in (new_memory_id, retired_by)
     ]
-    if expected_sha256:
-        # The verdict takes effect at this read: a revision committed after it is
-        # the serial order "A refined its peers, then B replaced A", which leaves
-        # the same rows. Fencing B itself would put a lock on every memory.set.
-        # One difference: B's own inline check saw a peer active that this then
-        # retires, so B's conflict_with can name a superseded row (review queue only).
-        with sequential_reads():
-            current = await get_by_id(
-                new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
-            )
-        if current is None or str(current.content_sha256 or "") != expected_sha256:
-            return 0
     n = 0
     if victims:
         from server.memory.app import standing as row_standing
@@ -1281,7 +1320,9 @@ async def mark_peers_conflicted(
     under `expected_sha256` no longer the judged write), and no peer is touched;
     `clear` when no peer was live, and for a derived shadow's rows, which are never
     flagged: no operation settles a pair stored there and the conflict resolver reads
-    none."""
+    none. A served row whose key holds a protected memory under its other name is left as
+    one retired is, never refused (`protection_gate.rejudged_apart`): the new row's write
+    stands. A proposal is marked, since it takes no memory's place."""
     import server.memory.store as memory_repo
 
     if is_shadow(namespace):
@@ -1353,14 +1394,16 @@ async def mark_peers_conflicted(
             "conflict_with": _merged(row.conflict_with, live),
         }
 
-    marked = await memory_repo.write_versions_by_ids(
-        org,
-        [new_memory_id],
-        lambda row: _new(row) | version(row),
-        namespace=namespace,
-        skip=_skip_new,
-        strong=True,
-        judged=judged_skip is not None,
+    marked = await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            [new_memory_id],
+            lambda row: _new(row) | version(row),
+            namespace=namespace,
+            skip=lambda row: _skip_new(row) or held(row),
+            strong=True,
+            judged=judged_skip is not None,
+        )
     )
     if not marked:
         return "moved"
@@ -1370,37 +1413,105 @@ async def mark_peers_conflicted(
     # every column, but they were read before the new row was marked: a peer revised
     # or retired in the meantime would be written back over at a higher version,
     # undoing that change. Reading just before the write keeps that window small.
-    await memory_repo.write_versions_by_ids(
-        org,
-        live,
-        lambda row: {
-            "status": "proposed" if row.status == "proposed" else "conflicted",
-            "conflict_with": _merged(row.conflict_with, [new_memory_id]),
-            # A judged peer lands above the row read, never above a later revision.
-            **({"version": int(row.version) + 1} if peer_sha256 is not None else {}),
-        },
-        # Retired (or, judged, revised or pinned) between the read above and this
-        # write: left as it is.
-        namespace=namespace,
-        skip=_peer_moved,
-        strong=True,
-        judged=peer_sha256 is not None,
+    await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            live,
+            lambda row: {
+                "status": "proposed" if row.status == "proposed" else "conflicted",
+                "conflict_with": _merged(row.conflict_with, [new_memory_id]),
+                # A judged peer lands above the row read, never above a later revision.
+                **({"version": int(row.version) + 1} if peer_sha256 is not None else {}),
+            },
+            # Retired (or, judged, revised or pinned) between the read above and this
+            # write: left as it is.
+            namespace=namespace,
+            skip=lambda row: _peer_moved(row) or (holds_fact(row) and held(row)),
+            strong=True,
+            judged=peer_sha256 is not None,
+        )
     )
     return "conflict"
+
+
+async def mark_judged_write(
+    *,
+    org: str,
+    namespace: str,
+    memory_id: str,
+    expected_sha256: str,
+    update: Callable[[Any], dict[str, Any]],
+) -> bool:
+    """Land a verdict reached after a write on that row alone, no peer touched:
+    `update(row)`'s columns, at its read version + 1, while it is live and still holds
+    the content `expected_sha256` hashes (`judged_write`). Where the namespace's
+    protection is on, a row a person stands behind by now takes a flag and is made no
+    duplicate, which only they may do, and one whose key holds such a memory under its
+    other name is left (`protection_gate.rejudged_apart`). Whether it landed."""
+    import server.memory.store as memory_repo
+
+    judged_skip, version = judged_write(expected_sha256)
+    if judged_skip is None:
+        return False  # a row stored without a hash is no write a later verdict can name
+
+    def _moved(row: Any) -> bool:
+        return row.status not in _MARKABLE or judged_skip(row)
+
+    refused = False
+
+    async def land(held: Callable[[Any], bool]) -> int:
+        nonlocal refused
+        # The first pass leaves the read of the rule to its commit.
+        persons = await protection_gate.skipper(org, namespace, "retire") if refused else None
+        refused = True  # another pass runs only when this one is
+
+        def _left(row: Any) -> bool:
+            if _moved(row) or held(row):
+                return True
+            if persons is None:
+                return False
+            return update(row).get("status") == "duplicate" and persons(row)
+
+        return await memory_repo.write_versions_by_ids(
+            org,
+            [memory_id],
+            lambda row: update(row) | version(row),
+            namespace=namespace,
+            skip=_left,
+            strong=True,
+            judged=True,
+        )
+
+    return bool(await protection_gate.rejudged_apart(land))
 
 
 def judged_write(
     sha: str,
 ) -> tuple[Callable[[Any], bool] | None, Callable[[Any], dict[str, Any]]]:
     """(skip, version) for `write_versions_by_ids` landing a later verdict on the
-    write it judged: a row of other content is left alone, and the new version is
+    write it judged: a row `takes_verdict` refuses is left alone, and the new version is
     the read's + 1, so a revision committed after the read stays the newest row.
     No-ops without `sha` (an inline verdict, or a row stored without one)."""
     if not sha:
         return None, lambda _row: {}
     return (
-        lambda row: str(getattr(row, "content_sha256", "") or "") != sha,
+        lambda row: not takes_verdict(row, sha),
         lambda row: {"version": int(row.version) + 1},
+    )
+
+
+def takes_verdict(row: Any, sha: str) -> bool:
+    """Whether a verdict on the content `sha` hashes may land on `row`: it holds that
+    content still. A redaction replaces the content and keeps the stored hash."""
+    return row.redacted_at is None and holds_content(row, sha)
+
+
+def holds_content(row: Any, sha: str) -> bool:
+    """Whether `sha` is the row's stored hash, or the hash of its value in its other form:
+    `memory.verify` stores the hash of the value as a read serves it, which differs from
+    the hash of the text where the JSON column renders the object otherwise."""
+    return str(row.content_sha256 or "") == sha or refusals.holds(
+        build_memory_version_row(row), sha
     )
 
 
@@ -1477,16 +1588,22 @@ async def mark_restaters(
         )
         return {"status": "conflicted", "conflict_with": list(named), "version": version}
 
-    written = await memory_repo.write_versions_by_ids(
-        org,
-        [*peer_values, successor_id],
-        change,
-        namespace=namespace,
-        skip=skip,
-        strong=True,
-        judged=True,
-        guard_sha256={successor_id: successor_sha},
-    )
+    async def write(apart: Callable[[Any], bool]) -> int:
+        nonlocal held
+        held = False
+        flagged.clear()  # what a refused write would have flagged
+        return await memory_repo.write_versions_by_ids(
+            org,
+            [*peer_values, successor_id],
+            change,
+            namespace=namespace,
+            skip=lambda row: skip(row) or apart(row),
+            strong=True,
+            judged=True,
+            guard_sha256={successor_id: successor_sha},
+        )
+
+    written = await protection_gate.rejudged_apart(write)
     return MarkedRestaters(flagged if written else {}, list(already), not held)
 
 

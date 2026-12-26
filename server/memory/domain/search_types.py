@@ -627,6 +627,10 @@ class SearchTraceHit(SearchHit):
 # then the score of the rank the reranker gave it (`search/ranking.py`).
 RANK_SCORE_PRE_RERANK = "rank_score_pre_rerank"
 
+# On a replaced fact served behind the fact that replaced it (`search/replaced.py`): how far
+# that place's score is above its own.
+REPLACED_LIFT = "replaced_lift"
+
 
 def hit_sort_key(h: Any) -> tuple[float, float, str, str, str, str, str]:
     """The one order every ranked list uses: best rank_score, nearest distance, then the

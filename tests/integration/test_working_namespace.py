@@ -45,7 +45,8 @@ async def test_a_bots_run_for_a_person_reads_and_writes_its_working_namespace(
     assert claims["ns_roles"] == {w.k: "viewer", w.r: "viewer"}
     assert claims["ns_working"] == {w.w: "writer"}
 
-    stored = await w.ok(token, "memory.set", {**note(w), "value": "Ship the rota on Monday."})
+    rota = {**note(w), "value": "Ship the rota on Monday.", "wait_for_verdict": True}
+    stored = await w.ok(token, "memory.set", rota)
     assert stored["namespace"] == w.w, stored
     assert await _found(w, token) is True
 
@@ -58,7 +59,9 @@ async def test_a_bots_run_for_a_person_reads_and_writes_its_working_namespace(
 
     # `loom_search` names no namespace and reads every one the run reads (`all_mine`): MCP
     # addresses it among them before it binds the call's reach, and `w` is among them.
-    served = await w.mcp(token, "loom_search", {"query": "rota"})
+    # The query repeats the note: with the test embedder one word of it scores under the
+    # similarity `loom_search` asks of a memory in any namespace (`apply_precision_floor`).
+    served = await w.mcp(token, "loom_search", {"query": "Ship the rota on Monday"})
     assert [hit["memory_key"] for hit in served["memory"]["results"]] == ["plan"], served
 
     # A bot `working_for` does not name reads it as missing in its run for ada too.
@@ -79,7 +82,7 @@ async def test_an_audience_that_does_not_read_the_label_withholds_the_working_na
     await w.label(working_for=[w.x], default_label=[w.k])
     token = await w.delegated(w.x)
     await w.ok(token, "memory.set", {**note(w), "value": "Ship the rota on Monday."})
-    shared = {"namespace": w.r, "agent": "desk", "memory_key": "plan"}
+    shared = {"namespace": w.r, "agent": "desk", "memory_key": "plan", "wait_for_verdict": True}
     await w.ok(w.admin(), "memory.set", {**shared, "value": "The rota is shared."})
 
     # Bob reads `r` but not `k`, so for him the run reads `r` and not `w`.
@@ -100,7 +103,9 @@ async def test_an_audience_that_does_not_read_the_label_withholds_the_working_na
     # Carol reads `k` and holds no grant on `w`: for her the run reads `w` through its label.
     carol = {"X-Loom-Audience": f"user:{w.carol}"}
     assert await _found(w, token, **carol) is True
-    for_carol = await w.ok(token, "memory.search", search, **carol)
+    # She does not read `r` either, so her search is addressed to `k`: the gate refuses a
+    # namespace the audience does not read.
+    for_carol = await w.ok(token, "memory.search", {**search, "namespace": w.k}, **carol)
     assert w.w in for_carol["namespaces_searched"], for_carol["namespaces_searched"]
 
 

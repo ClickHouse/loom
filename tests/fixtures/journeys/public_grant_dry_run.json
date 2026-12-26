@@ -1,0 +1,31 @@
+{
+  "op": "grants.create",
+  "answer": {
+    "org": "acme",
+    "namespace": "acme-public-docs",
+    "subject": "public",
+    "role": "viewer",
+    "granted": false,
+    "granted_at": null,
+    "preview": {
+      "items_without_removals": 2,
+      "items_readable": 2,
+      "feeding_sources": [
+        {
+          "name": "help-center",
+          "kind": "wiki",
+          "sync_status": "",
+          "last_synced_at": null
+        }
+      ],
+      "feeding_sources_truncated": false,
+      "rows_readable": 0,
+      "lapsed_withheld": [],
+      "lapsed_withheld_truncated": false,
+      "shadow_rows_withheld": 0,
+      "preview_sha256": "38dc151cc1d6f0437518e4a1a8304eacb61c376001d302f56ee63399aea6ebdb"
+    },
+    "previewed": null,
+    "applied": null
+  }
+}

@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from loom_source_worker.host import (
     MAX_MAPPINGS,
     PUT_HEADROOM_BYTES,
     HostLimits,
+    HostState,
     RunSummary,
     load_mappings,
     run_once,
@@ -33,9 +35,17 @@ from loom_source_worker.host_backend import HostBackend
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
 from loom_source_worker.mapping_budget import MappingRefused
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import ONE_DOCUMENT, ReaderError, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import (
+    ONE_DOCUMENT,
+    ReaderError,
+    StepSpent,
+    ToolDefinition,
+    ToolResult,
+)
+from loom_source_worker.upstream_http import Spacing
+from mapped_fakes import Clock
 from test_reader_contract import _mapping, _raw, _Upstream
-from test_sync_engine import _NO_COUNTS, _Server
+from test_sync_engine import _NO_COUNTS, _ok, _refused, _Server
 
 # What the host's gateway adds to a call; the worker is never given it.
 _CREDENTIAL = "gateway-credential-0001"
@@ -77,6 +87,33 @@ class _Assigned(_Server):
         return answer
 
 
+class _ByMapping(_Assigned):
+    """`_Assigned` with a source of each mapping in `left`, by digest, and the turns it
+    has left: a claim answers the first of them it names with a turn left, and `none`
+    once none has one, naming the source in `waiting` of each digest it named as
+    waiting for a person, as the server does."""
+
+    def __init__(self, left: dict[str, int], waiting: dict[str, dict[str, str]]) -> None:
+        super().__init__()
+        self.left, self.waiting = left, waiting
+        self.due_turns = sum(left.values())
+
+    def _claim(self, arguments: dict[str, Any]) -> ToolResult:
+        named = arguments["profile_digests"]
+        due = [key for key, left in self.left.items() if key in named and left > 0]
+        if not due:
+            waiting = [self.waiting[key] for key in named if key in self.waiting]
+            return _ok({"status": "none", "retry_after_s": 45, "attention": waiting})
+        self.source["profile_digest"] = due[0]
+        return super()._claim(arguments)
+
+    def _commit(self, arguments: dict[str, Any]) -> ToolResult:
+        answer = super()._commit(arguments)
+        if arguments["done"] and not answer.is_error:
+            self.left[self.source["profile_digest"]] -= 1
+        return answer
+
+
 class _Host:
     """An account host: its two functions reach the upstream server `docs` and Loom's op
     tool. Its gateway adds the credential of a call, so no argument carries one."""
@@ -105,7 +142,8 @@ class _Host:
         assert ref == "docs"
         if self.listing_raises is not None:
             raise self.listing_raises
-        return await self.upstream.list_tools()
+        # The host's function is given no deadline: the reader holds the call to its own.
+        return await self.upstream.list_tools(deadline=math.inf)
 
     async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
         self.received.append(("call_tool", args, kwargs))
@@ -134,6 +172,7 @@ async def _run(
     allowed: frozenset[str] = frozenset({"docs"}),
     limits: HostLimits | None = None,
     raw: dict[str, Any] | None = None,
+    state: HostState | None = None,
 ) -> RunSummary:
     return await run_once(
         call_tool=host.call_tool,
@@ -143,6 +182,7 @@ async def _run(
         org="acme",
         home_namespace="team",
         limits=limits or HostLimits(),
+        state=state or HostState(),
     )
 
 
@@ -210,6 +250,10 @@ async def test_host_backend_never_sees_a_token(
         "mappings",
         "allowed_refs",
         "home_namespace",
+        "call_timeout_s",
+        "spacings",
+        "clock",
+        "sleep",
     ]
     assert list(inspect.signature(run_once).parameters) == [
         "call_tool",
@@ -219,6 +263,7 @@ async def test_host_backend_never_sees_a_token(
         "org",
         "home_namespace",
         "limits",
+        "state",
     ]
     server = _Assigned()
     server.due_turns = 2
@@ -230,8 +275,11 @@ async def test_host_backend_never_sees_a_token(
     host.fetch_raises.clear()
     read = await _run(host, tmp_path)
 
-    assert [turn.error for turn in failed.turns] == ["upstream_unavailable"]
-    assert [turn.counts["uploaded"] for turn in read.turns] == [4]
+    # The failure costs its page alone, which the next turn reads.
+    assert [(turn.error, turn.failed_reasons) for turn in failed.turns] == [
+        ("", {"upstream_unavailable": 1})
+    ]
+    assert [turn.counts["uploaded"] for turn in failed.turns + read.turns] == [4, 1]
     # Each function was given the connection, the tool and its arguments, and no more.
     assert {(name, len(args), len(kwargs)) for name, args, kwargs in host.received} == {
         ("list_tools", 1, 0),
@@ -367,6 +415,7 @@ async def test_run_once_is_quiet_without_a_source_and_without_the_ops(
         org="acme",
         home_namespace="team",
         limits=HostLimits(),
+        state=HostState(),
     )
     assert nothing == RunSummary() and host.received == []
 
@@ -457,6 +506,250 @@ async def test_a_result_the_channel_refuses_for_size_is_too_large(tmp_path: Path
     assert sorted(server.copies) == [page for page in _PAGES if page != "page-2"]
 
 
+class _Stalled(_Host):
+    """A host whose channel never answers a call of the upstream server."""
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
+        if args[0] != LOOM_REF:
+            await asyncio.Event().wait()
+        return await super().call_tool(*args, **kwargs)
+
+
+async def test_a_tool_call_ends_by_the_hosts_call_timeout(tmp_path: Path) -> None:
+    """Fails when a tool call the host's channel never answers holds the turn past the
+    host's own bound of one call."""
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    limits = HostLimits(turns=1, call_timeout_s=0.2)
+    (turn,) = (await _run(_Stalled(_Assigned()), tmp_path, limits=limits)).turns
+    assert (turn.outcome, turn.error, turn.listing) == ("done", "timeout", "partial")
+    assert loop.time() - started < 2
+
+
+async def test_a_mappings_pace_holds_across_the_readers_of_one_connection() -> None:
+    """Fails when each reader bound to a connection starts the mapping's pace again: a
+    turn's live checks bind readers one after another, and each one's first call would
+    reach the upstream with no wait after the last one's."""
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.01}}
+    host = _Host(_Assigned())
+    backend = _backend(host, raw=raw)
+    deadline = asyncio.get_running_loop().time() + 30
+    await (await backend.bind(_binding(raw))).fetch("page-1", deadline=deadline)
+
+    # The next call may start 100 s after the first, past the step's deadline: the next
+    # reader sends nothing.
+    second = await backend.bind(_binding(raw))
+    with pytest.raises(StepSpent):
+        await second.fetch("page-1", deadline=deadline)
+    assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
+
+
+async def test_a_run_leaves_a_profile_its_pace_ended_out_of_its_claims(tmp_path: Path) -> None:
+    """Fails when a run claims the sources of a profile whose mapping's pace ended a turn
+    with a wait longer than a turn before that pace lets a request start: each such turn
+    would end at its first call with nothing sent, a claim and a commit through the
+    host's channel for nothing, until the run's bound. The turn, which listed at once
+    and could fetch nothing, ends `timeout`: no turn reads a document at that pace."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    paced = digest(_mapping(raw))
+    server = _Assigned(profile_digest=paced)
+    server.due_turns = 3
+    host = _Host(server)
+
+    (turn,) = (await _run(host, tmp_path, raw=raw)).turns
+
+    assert (turn.outcome, turn.listing, turn.error) == ("done", "partial", "timeout")
+    assert turn.paced_until is not None and turn.paced_until[0] == paced
+    # The source is still due, and the run sent no second claim.
+    assert server.due and server.claims == 1
+    assert [call[0] for call in host.upstream_calls()] == ["list_tools", "call_tool"]
+
+
+async def test_a_run_claims_the_other_mappings_while_one_waits_for_its_pace(
+    tmp_path: Path,
+) -> None:
+    """Fails when a run ends, or claims the sources of a mapping whose pace ended a turn
+    with a wait longer than a turn, while another mapping's source is due; or when the
+    claim that finds nothing due names a source of the mapping left out among those
+    that wait for a person, which the run's claims did not ask about."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    paced = digest(_mapping(raw))
+    handbook = {**_WAITING, "name": "handbook"}
+    server = _ByMapping({paced: 2, _DIGEST: 1}, waiting={paced: handbook, _DIGEST: _WAITING})
+    host = _Host(server)
+    directory = _mappings(tmp_path)
+    (directory / "paced.json").write_text(json.dumps(raw))
+
+    summary = await run_once(
+        call_tool=host.call_tool,
+        list_tools=host.list_tools,
+        mappings_dir=directory,
+        allowed_refs=frozenset({"docs"}),
+        org="acme",
+        home_namespace="team",
+        limits=HostLimits(),
+        state=HostState(),
+    )
+
+    assert [claim["profile_digests"] for claim in server.sent("claim")] == [
+        sorted([paced, _DIGEST]),
+        [_DIGEST],
+        [_DIGEST],
+    ]
+    assert [(turn.outcome, turn.listing, turn.error) for turn in summary.turns] == [
+        ("done", "partial", "timeout"),
+        ("done", "complete", ""),
+    ]
+    assert summary.turns[1].counts["uploaded"] == len(_PAGES)
+    # The paced mapping's source is still due, and its waiting source is not named.
+    assert server.left == {paced: 1, _DIGEST: 0}
+    assert summary.attention == [_WAITING]
+
+
+async def test_a_run_claims_again_a_profile_whose_pace_wait_fits_in_a_turn(tmp_path: Path) -> None:
+    """Fails when a run leaves a profile out of its claims, and so ends, after its
+    mapping's pace ended a turn that stored documents with a wait that leaves the next
+    turn a call's timeout: the next turn waits for that pace within its own time and
+    reads on, so a moderately paced mapping's import would take one run a turn."""
+    # One call every 0.4 s in a turn that reads for 1 s. The first turn lists at 0,
+    # fetches at 0.4 and 0.8 and is cut at the next listing call, which may start 0.4 s
+    # on, leaving a turn claimed then more than the call's 0.25 s. The second, claimed
+    # at once, lists at 1.2 and fetches at 1.6.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 2.5}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 2
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 1
+    host = _Host(server)
+    clock = Clock()
+
+    summary = await _run(
+        host,
+        tmp_path,
+        raw=raw,
+        limits=HostLimits(call_timeout_s=0.25),
+        state=HostState(clock=clock, sleep=clock.sleep),
+    )
+
+    assert [(turn.outcome, turn.listing, turn.paced_until) for turn in summary.turns] == [
+        ("done", "partial", None),
+        ("done", "partial", None),
+    ]
+    assert [turn.counts["uploaded"] for turn in summary.turns] == [2, 1]
+    # The second turn waited for the pace and sent its listing call.
+    listings = [call for call in host.upstream_calls() if call[:2] == ("call_tool", "list")]
+    assert len(listings) == 2 and server.claims == 2
+
+
+async def test_a_profile_left_out_for_its_pace_stays_out_in_the_jobs_next_run(
+    tmp_path: Path,
+) -> None:
+    """Fails when each run starts with no profile left out: a job that runs more often
+    than a mapping's pace would claim its sources at every run, and each such turn would
+    send a claim and a commit through the host's channel for nothing."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 3
+    host = _Host(server)
+    state = HostState()
+
+    first = await _run(host, tmp_path, raw=raw, state=state)
+    second = await _run(host, tmp_path, raw=raw, state=state)
+
+    assert len(first.turns) == 1 and second == RunSummary()
+    assert server.claims == 1 and server.due
+    assert [call[0] for call in host.upstream_calls()] == ["list_tools", "call_tool"]
+
+
+async def test_a_turn_its_pace_ended_rests_its_profile_when_its_last_commit_is_lost(
+    tmp_path: Path,
+) -> None:
+    """Fails when a run rests a profile only after a turn whose last commit landed: a
+    turn its pace ended, whose commit was lost, would leave no rest, and the job's next
+    run would claim the profile before its pace allows a request."""
+    # One call every 1,000 s, longer than a turn: the listing is sent, the fetch is not.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.001}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 3
+    server.scripted["commit"] = [_refused("CLAIM_LOST")]
+    host = _Host(server)
+    state = HostState()
+
+    first = await _run(host, tmp_path, raw=raw, state=state)
+    second = await _run(host, tmp_path, raw=raw, state=state)
+
+    (turn,) = first.turns
+    assert turn.outcome == "lost" and turn.paced_until is not None
+    assert second == RunSummary() and server.claims == 1
+
+
+class _Timed(_Host):
+    """`_Host` that notes when each call for the upstream server is sent, on `clock`."""
+
+    def __init__(self, server: _Server, clock: Clock) -> None:
+        super().__init__(server)
+        self.clock = clock
+        self.sent_at: list[float] = []
+
+    async def list_tools(self, *args: Any, **kwargs: Any) -> list[ToolDefinition]:
+        self.sent_at.append(self.clock())
+        return await super().list_tools(*args, **kwargs)
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> ToolResult:
+        if args[0] != LOOM_REF:
+            self.sent_at.append(self.clock())
+        return await super().call_tool(*args, **kwargs)
+
+
+async def test_a_mappings_pace_holds_from_one_run_to_the_next(tmp_path: Path) -> None:
+    """Fails when each run paces a mapping's calls afresh: the first call of a job's
+    next run would reach the upstream with no wait after the last call of the run
+    before, faster than the mapping's pace, at every run of a job that runs more often
+    than that pace."""
+    # One call every 0.5 s in a turn that reads for 1 s, with a call timeout of 0.25 s:
+    # each turn's pace leaves the next turn its call, so no profile is left out.
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 2}}
+    server = _Assigned(profile_digest=digest(_mapping(raw)))
+    server.due_turns = 2
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 1
+    clock = Clock()
+    host = _Timed(server, clock)
+    limits = HostLimits(turns=1, call_timeout_s=0.25)
+    state = HostState(clock=clock, sleep=clock.sleep)
+
+    await _run(host, tmp_path, raw=raw, limits=limits, state=state)
+    sent = len(host.sent_at)
+    await _run(host, tmp_path, raw=raw, limits=limits, state=state)
+
+    assert server.claims == 2 and len(host.sent_at) > sent
+    # The second run's tool listing, which its first call starts with, waits for the
+    # pace of the first run's last call.
+    assert host.sent_at[sent] - host.sent_at[sent - 1] == pytest.approx(0.5)
+
+
+def test_a_backend_drops_the_pace_of_a_connection_or_mapping_it_no_longer_runs() -> None:
+    """Fails when the spacings a job keeps from run to run hold one for each connection
+    and mapping a run ever bound: a long-running job whose connections or mappings
+    change would keep every one of them for its lifetime."""
+    raw = {**_raw(), "version": 2, "pacing": {"requests_per_second": 0.01}}
+    held = digest(_mapping(raw))
+    spacings = {
+        (ref, profile): Spacing() for ref in ("docs", "gone") for profile in (held, "e" * 64)
+    }
+    host = _Host(_Assigned())
+    HostBackend(
+        host.call_tool,
+        host.list_tools,
+        mappings={held: _mapping(raw)},
+        allowed_refs=frozenset({"docs"}),
+        home_namespace="team",
+        spacings=spacings,
+    )
+    assert list(spacings) == [("docs", held)]
+
+
 async def test_a_put_over_the_channels_request_cap_is_counted_and_not_sent(
     tmp_path: Path,
 ) -> None:
@@ -521,9 +814,24 @@ async def test_each_channel_refusal_has_its_code(
 
     (turn,) = (await _run(host, tmp_path, raw=raw)).turns
 
-    assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
     last = server.commits[-1]
-    assert (last["done"], last["error"]) == (True, committed) and server.observed() == []
+    assert last["done"] and server.observed() == []
+    # A fetch the upstream may answer at the next pass costs its document, and only
+    # CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn. A selected source lists
+    # the tools inside each fetch until a listing succeeds.
+    if committed in sync.TRANSIENT and at == "call":
+        assert (turn.outcome, turn.error, turn.listing) == ("done", "", "complete")
+        assert turn.failed_reasons == {committed: 1} == last["failed_reasons"]
+        assert sorted(server.copies) == [page for page in _PAGES if page != "page-2"]
+        return
+    assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
+    assert last["error"] == committed
+    if committed in sync.TRANSIENT and selection == "selected":
+        assert host.upstream_calls() == [("list_tools",)] * sync.CONSECUTIVE_TRANSIENT_MAX
+        assert turn.counts == {**_NO_COUNTS, "listed": 3, "failed": 3}
+        assert turn.failed_reasons == {committed: 3}
+        assert sorted(server.copies) == chosen
+        return
     if at == "listing":
         # The tools are listed once and no tool is called after a listing that was
         # refused or failed: no document is counted, uploaded or retired.
@@ -561,6 +869,7 @@ async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
         org="acme",
         home_namespace="team",
         limits=HostLimits(),
+        state=HostState(),
     )
 
     if at == "loom":
@@ -573,37 +882,39 @@ async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
         assert server.commits[-1]["done"] and server.observed() == [] and server.copies == {}
 
 
-def _follow_up(raw: dict[str, Any]) -> dict[str, Any]:
-    """`raw` as version 2, with a follow-up this build does not run."""
-    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
-    return {
-        **raw,
-        "version": 2,
-        "fetch": {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]},
+def _over_http(raw: dict[str, Any]) -> dict[str, Any]:
+    """`raw` as version 2, with a fetch that is an HTTP request, which the host's
+    channel does not send."""
+    fetch = {
+        key: value
+        for key, value in raw["fetch"].items()
+        if key not in ("tool", "definition_sha256", "arguments")
     }
+    fetch["http"] = {"path": ["pages", {"$value": "document_id"}]}
+    return {**raw, "version": 2, "fetch": fetch}
 
 
-def test_a_mapping_with_a_feature_this_build_does_not_run_is_left_out(
+def test_a_mapping_with_an_http_request_is_left_out(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a mapping with a follow-up is held, which would read its documents in
-    part, when the warning does not name its file, or when the version 1 mapping beside
-    it is left out too."""
+    """Fails when a mapping with an HTTP request is held, which the host's channel
+    cannot send, when the warning does not name its file, or when the tool mapping
+    beside it is left out too."""
     directory = _mappings(tmp_path)
-    (directory / "comments.json").write_text(json.dumps(_follow_up(_raw())))
+    (directory / "pages.json").write_text(json.dumps(_over_http(_raw())))
     with caplog.at_level(logging.WARNING, logger="loom_source_worker.host"):
         assert list(load_mappings(directory)) == [_DIGEST]
     (line,) = [r.getMessage() for r in caplog.records if r.name == "loom_source_worker.host"]
-    assert line == "mapping comments.json is left out: this worker does not run follow_ups"
+    assert line == "mapping pages.json is left out: this worker calls tools only"
 
 
-async def test_a_bound_mapping_this_build_does_not_run_is_refused_before_any_call() -> None:
-    """Fails when a backend given a mapping that `load_mappings` leaves out reads it in
-    part instead of refusing it before any call of the host."""
+async def test_a_bound_mapping_with_an_http_request_is_refused_before_any_call() -> None:
+    """Fails when a backend given a mapping that `load_mappings` leaves out sends any of
+    it through the host instead of refusing it before any call."""
     host = _Host(_Assigned())
-    raw = _follow_up(_raw())
+    raw = _over_http(_raw())
     backend = _holding(host, load(json.dumps(raw).encode()))
-    with pytest.raises(ValueError, match="^the mapped reader does not run follow_ups$"):
+    with pytest.raises(ValueError, match="^the mcp_mapped reader calls tools only$"):
         await backend.bind(_binding(raw))
     assert host.received == []
 
@@ -713,6 +1024,59 @@ async def test_a_mapping_that_claims_words_is_qualified_on_its_recording(tmp_pat
     assert outcome(await qualified(plan), "listing") == ("proven", "")
     # A mapping without the block claims nothing.
     assert _backend(host).qualification_plan(_binding()) is None
+
+
+async def test_a_paced_mapping_is_qualified_on_its_recording_with_no_wait(
+    tmp_path: Path,
+) -> None:
+    """Fails when the reader of a recorded epoch keeps the mapping's pace: the recording
+    answers each call at once, and at one call every 1,000 s each call after the first
+    would be refused as the step's time spent, so words the recording proves would
+    fail."""
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    paced = {"requests_per_second": 0.001}
+    raw = _claiming(_recording(tmp_path, {"ids": ids}), ["listing"], pacing=paced)
+    mapping = load(json.dumps(raw).encode())
+    plan = _holding(_Host(_Assigned()), mapping).qualification_plan(
+        _binding(raw, items=("scope-0001",))
+    )
+    assert plan is not None
+    async with asyncio.timeout(5):
+        assert outcome(await qualified(plan), "listing") == ("proven", "")
+
+
+class _Counting(_Upstream):
+    """The scripted server, advertising `count-pages` read-only beside its own tools."""
+
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        counted = ToolDefinition("count-pages", _COUNT_INPUT, None, True)
+        return [*await super().list_tools(deadline=deadline), counted]
+
+
+async def test_a_live_operation_keeps_the_pace_of_its_connections_readers() -> None:
+    """Fails when a live operation calls the bound connection with no wait for the
+    mapping's pace: a turn's live check would reach the upstream back to back with the
+    turn's reader."""
+    raw = {
+        **_raw(),
+        "version": 2,
+        "pacing": {"requests_per_second": 0.01},
+        "live_ops": [_PAGE_COUNT],
+        "conformance": {"words": ["live_ops"]},
+    }
+    host = _Host(_Assigned())
+    host.upstream = _Counting()
+    backend = _backend(host, raw=raw)
+    plan = backend.qualification_plan(_binding(raw))
+    assert plan is not None
+    (operation,) = plan.live_ops
+    deadline = asyncio.get_running_loop().time() + 30
+    await (await backend.bind(_binding(raw))).fetch("page-1", deadline=deadline)
+
+    # The operation's call may start 100 s after the reader's, past its deadline.
+    with pytest.raises(StepSpent):
+        await operation.run(operation.golden, upstream=None, deadline=deadline)
+    assert host.upstream_calls() == [("list_tools",), ("call_tool", "get", "page-1")]
 
 
 @pytest.mark.parametrize(

@@ -345,3 +345,136 @@ def test_a_short_definition_costs_less_than_its_omitted_ranges():
     assert actual.tokens_returned == budget
     assert actual.definitions[0].body == unit.body
     assert actual.edit_budget == expected.edit_budget
+
+
+def test_local_read_keeps_the_verified_location_without_duplicating_the_body(monkeypatch):
+    code_plane_on(monkeypatch)
+    from server.code.api.models_read import CodeReadWindow
+
+    async def verify(repo, org, ns, spans):
+        spans[0].status = "complete"
+        spans[0].indexed_commit = SHA
+        spans[0].windows = [CodeReadWindow(start_line=10, end_line=10, text="<body f>")]
+
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", verify)
+    row = dict(edit_row("f", "Cart::checkout", "src/cart.py", end_line=10), indexed_commit="b" * 40)
+    args = dict(name="src/cart.py:10", source_mode="local_read")
+    for budget in (0, 600):
+        repo = EditRepo([row])
+        out = run_edit_context(repo, token_budget=budget, **args)
+        (trace,) = repo.traces
+        assert trace["trace_run_id"] == out.trace_run_id
+        assert trace["tokens_returned"] == out.tokens_returned
+        assert trace["args"]["source_mode"] == "local_read"
+        unit = out.definitions[0]
+        assert not unit.body and not unit.body_hash and unit.elided
+        assert unit.granularity == "card"
+        assert unit.test_link_state == "unlinked"
+        assert not out.read_sources
+        assert out.edit_budget == {
+            "source_mode": "local_read",
+            "indexed_commit": SHA,
+            "read_lines": [10, 10],
+        }
+        assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json"))
+    with pytest.raises(ValidationError, match="token_budget="):
+        run_edit_context(EditRepo([row]), reply_chars=55, **args)
+
+
+def test_local_read_plan_keeps_test_evidence_and_uses_the_clue_for_the_window():
+    from server.code.app.symbol.edit_budget import local_read
+
+    answer = _answer()
+    answer.edit_budget["match_line"] = 304
+    local_read(answer, "")
+    out = pack_edit(answer, "", 470)
+    assert out.edit_budget["read_lines"] == [301, 307]
+    assert out.definitions[0].examples[0]["line"] == 10
+    assert not out.definitions[0].body and not out.read_sources
+    assert out.tokens_returned <= 470
+
+
+def test_local_read_never_promises_a_pin_for_unverified_or_ambiguous_targets():
+    from server.code.app.symbol.edit_budget import local_read
+
+    answer = _answer()
+    answer.edit_budget = {}
+    local_read(answer, "src/cart.py:240")
+    assert answer.edit_budget["source_unverified"]
+    assert "read_lines" not in answer.edit_budget and not answer.definitions[0].body
+    answer = _answer()
+    answer.ambiguous = True
+    answer.definitions.append(answer.definitions[0].model_copy())
+    local_read(answer, "src/cart.py:42")
+    assert not any(u.body for u in answer.definitions)
+    assert "read_lines" not in answer.edit_budget and answer.ambiguous
+
+
+@pytest.mark.parametrize("kw", [{"names": ["a"]}, {"diff": "one"}])
+def test_local_read_refuses_a_batch(monkeypatch, kw):
+    code_plane_on(monkeypatch)
+    with pytest.raises(ValidationError, match="local_read"):
+        run_edit_context(EditRepo([]), source_mode="local_read", **kw)
+
+
+def test_required_local_read_strips_the_indirect_caller_but_keeps_the_test():
+    from server.code.app.symbol.edit_budget import local_read
+
+    answer = _answer()
+    test = answer.definitions[0].examples[0]
+    test["via"] = {"path": "wrapper.py", "line": 9, "context": {"text": "return checkout()"}}
+    local_read(answer, "src/cart.py:30")
+    kept = answer.definitions[0].examples[0]
+    assert kept["context"] == "test_checkout()"
+    assert kept["via"] == {"path": "wrapper.py", "line": 9}
+
+
+def test_declaration_clues_trace_the_served_cards(monkeypatch):
+    from server.code.app.symbol import edit_target
+
+    code_plane_on(monkeypatch)
+    rows = [edit_row(k, k, k + ".py", end_line=10) for k in ("a", "b")]
+
+    async def locate(_input):
+        return edit_target.EditTarget(
+            declarations=[
+                edit_target.EditTarget(name=k, rows=[row])
+                for k, row in zip(("a", "b"), rows, strict=True)
+            ]
+        )
+
+    monkeypatch.setattr(edit_target, "locate_edit_target", locate)
+    repo = EditRepo(rows)
+    out = run_edit_context(repo, clues=["def a()", "def b()"], source_mode="local_read")
+    assert len(out.definitions) == 2 and all(not unit.body for unit in out.definitions)
+    (trace,) = [r for r in repo.traces if r["trace_run_id"] == out.trace_run_id]
+    assert trace["args"]["source_mode"] == "local_read"
+    assert trace["tokens_returned"] == out.tokens_returned
+
+
+def test_a_second_spelling_adds_only_the_cost_of_its_test_links():
+    from server.code.app.symbol.symbol import _cut_to_budget, _placed_definitions
+    from server.code.domain.units import estimate_unit_tokens
+
+    unit = CodeUnit(unit_id="fn", path="lib.py", symbol="run", body="code\n" * 200)
+    linked = unit.model_copy(
+        update={
+            "test_link_state": "linked",
+            "tests": [{"test_path": "tests/test_run.py", "why": "static_call"}],
+        }
+    )
+    names = ["lib.py:1", "run"]
+    reads = {
+        name: CodeSymbolOutput(definitions=[record])
+        for name, record in zip(names, (unit, linked), strict=True)
+    }
+    keys = {name: name for name in names}
+    limit = estimate_unit_tokens(linked) + 2 * estimate_json_tokens([])
+    kept, unread, cut = _cut_to_budget(names, keys, names, [], reads, limit - 1)
+    assert kept == names[:1] and unread == names[1:]
+    assert not cut[names[0]].definitions[0].tests
+    kept, unread, cut = _cut_to_budget(names, keys, names, [], reads, limit)
+    assert kept == names and not unread
+    placed, targets = _placed_definitions(names, cut)
+    assert len(placed) == 1 and len(targets) == 2
+    assert placed[0].test_link_state == "linked" and placed[0].tests == linked.tests
