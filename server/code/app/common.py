@@ -391,6 +391,7 @@ def _shipped_as_of(
 
 async def _local_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     """`index_as_of` of an entry this deployment indexes: cached 30 s per namespace."""
+    generation = _AS_OF_CACHE.generation
     hit = _AS_OF_CACHE.get((org, ns))
     if hit is not None:
         block = dict(hit[0])
@@ -439,7 +440,8 @@ async def _local_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         if failing := failing_tiers(state, cfg, ingest_lag=lag):
             # A failing tier stops moving: what it answers may trail the head, and why.
             block["failing_tiers"] = failing
-        _AS_OF_CACHE.put((org, ns), (block, lag_failure))
+        # An ingest or refresh may have invalidated this head during the read.
+        _AS_OF_CACHE.put((org, ns), (block, lag_failure), generation=generation)
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
         _as_of_unread(org, ns, err)
@@ -552,6 +554,10 @@ class AsOfAcross:
             block = await index_as_of(self.repo, self.org, self.ns, since=self.watch)
         elif self._early is not None:
             block = await self._early
+            # The cached head can expire or change while the answer is being read.
+            live = _AS_OF_CACHE.get((self.org, self.ns))
+            if block != (live[0] if live is not None else {}):
+                block = await index_as_of(self.repo, self.org, self.ns)
         else:
             block = await index_as_of(self.repo, self.org, self.ns)
         if not block or rnd is None:
