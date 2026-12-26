@@ -1037,17 +1037,21 @@ def _migration_uses_replicated_mergetree(ch: Client) -> bool:
     return replicated
 
 
+def _lease_wait_ended(lease: Lease) -> str:
+    """Why a run stops when the lease stayed with another process past its wait."""
+    return (
+        f"migration lease still held by another process after {lease.waited_s:.0f} s; "
+        "giving up so the boot retries"
+    )
+
+
 def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> int:
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
-        print(
-            f"  ✗ migration lease still held by another process after "
-            f"{lease.waited_s:.0f} s; giving up so the boot retries",
-            file=sys.stderr,
-        )
+        print(f"  ✗ {_lease_wait_ended(lease)}", file=sys.stderr)
         lease.release()
         return 1
     try:
@@ -1105,11 +1109,7 @@ def _views_under_lease(ch: Client, files: list[Path]) -> int:
     lease = _acquire_lease(ch)
     try:
         if lease.outcome == "timeout":
-            print(
-                f"  ✗ migration lease still held by another process after "
-                f"{lease.waited_s:.0f} s; giving up so the boot retries",
-                file=sys.stderr,
-            )
+            print(f"  ✗ {_lease_wait_ended(lease)}", file=sys.stderr)
             return 1
         return _finish_views(ch, ledger_report(applied_migrations(ch), files))
     finally:
@@ -1184,8 +1184,9 @@ def _ledger_refused(
     report: LedgerReport,
 ) -> bool:
     """Print the ledger report on a dry run or a stranded ledger; whether the ledger
-    refuses the run: files it is stranded on, or a deployment older than the release this
-    build upgrades from."""
+    refuses the run: files it is stranded on, a deployment older than the release this
+    build upgrades from, or a floor the run cannot judge under the lock (`_floor_refusal`).
+    """
     if args.dry_run or report.stranded:
         print_ledger_report(report, applied_count=len(applied), file_count=len(files))
     if report.stranded:
@@ -1210,16 +1211,17 @@ def _floor_refusal(ch: Client, applied: dict[str, str], *, dry: bool) -> str | N
     older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
     if older is None or dry:
         return older
+    print(
+        f"  · the ledger stops below migration {upgrade_floor.CLICKHOUSE}: judging it again "
+        "under the migration lock"
+    )
     try:
         lease = _acquire_lease(ch)
     except KeeperRequired as e:
         return str(e)
     try:
         if lease.outcome == "timeout":
-            return (
-                f"migration lease still held by another process after "
-                f"{lease.waited_s:.0f} s; giving up so the boot retries"
-            )
+            return _lease_wait_ended(lease)
         return upgrade_floor.refusal("ClickHouse", applied_migrations(ch), upgrade_floor.CLICKHOUSE)
     finally:
         lease.release()
@@ -1298,8 +1300,8 @@ def main(
             return rc
         print(f"  dry-run — {len(to_apply)} pending, nothing applied")
         return 0 if (report.clean or not args.strict) else 1
-    # The apply path is serialised across containers by the KeeperMap lock; the file lock in
-    # server/main.py stays the intra-container fast path.
+    # The KeeperMap lock serialises the apply path across every process of the deployment,
+    # the web processes of one container among them.
     try:
         rc = fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
