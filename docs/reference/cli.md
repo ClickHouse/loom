@@ -918,7 +918,7 @@ python scripts/codegen/docs_reference.py
 | `loom lookup outline` | print the file's declarations | `<PATH>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom lookup paths` | print up to five ranked file paths | `<QUESTION>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom lookup preview` | show verified lines or locations in up to three files | `<QUESTION>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
+| `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss drafts, read or record case results, and draw, label and report on a decision sample (`loom suites --help`). |  |
 | `loom suites list` | the suites, one line each | `--namespace`, `--org`, `--server`, `--profile`, `--json` |
 | `loom suites show` | one suite: what it covers, its cases and its waiting drafts | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--revision`, `--out`, `--json` |
 | `loom suites publish` | publish a suite file as the next revision; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<FILE>`, `--repin`, `--apply`, `--dry-run`, `--json` |
@@ -927,6 +927,10 @@ python scripts/codegen/docs_reference.py
 | `loom suites drafts dismiss` | dismiss the waiting drafts named by id; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `<ID>`, `--apply`, `--dry-run`, `--json` |
 | `loom suites results` | how a suite's cases went for one content of a key or document | `--namespace`, `--org`, `--server`, `--profile`, `--key`, `--source-uri`, `--sha256`, `--json` |
 | `loom suites submit` | record how a suite's cases went, from a file; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<FILE>`, `--apply`, `--dry-run`, `--json` |
+| `loom suites decisions` | draw, label and report on a deployment decision stratum |  |
+| `loom suites decisions sample` | draw a decision sample, read its progress or close it (knowledge.suites.decision_sample); a draw or a close is a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `--status`, `--close`, `--task`, `--origins`, `--precision`, `--documents`, `--since`, `--until`, `--no-linked`, `--source`, `--seed`, `--apply`, `--dry-run`, `--json` |
+| `loom suites decisions label` | claim, read, label and give back sampled items (knowledge.suites.decision_label); a claim, a submit or a release is a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `--task`, `--list`, `--claim`, `--item`, `--precision`, `--submit`, `--release`, `--adjudicate`, `--if-version`, `--apply`, `--dry-run`, `--out`, `--json` |
+| `loom suites decisions report` | compute, store and print a task's figures per origin against the gate (knowledge.suites.decision_sample) | `--namespace`, `--org`, `--server`, `--profile`, `--task`, `--json` |
 | `loom definitions` | List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`). |  |
 | `loom definitions disputes` | the names whose definitions differ, with each definition | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--term` |
 | `loom definitions allow` | record that two definitions both apply; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run`, `--sha256`, `--peer-sha256` |
