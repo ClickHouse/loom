@@ -803,6 +803,7 @@ def test_compact_repetition_cannot_displace_a_stronger_match() -> None:
     [
         ("Read width twice then check width", "    verify()", 12),
         ("Read width twice then check width for Game-Region", '    read("game-region")', 1),
+        ("Read width twice then check width for X-Id", '    field = headers["x-id"]', 1),
         (
             "Read left width and right width in parse() for Game-Region",
             '    field = headers["game-region"]',
@@ -843,17 +844,21 @@ def test_compact_keeps_short_protocols_on_a_named_type() -> None:
     }
 
 
-def test_compact_keeps_the_only_mention_of_a_named_field() -> None:
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [("USER_NAME", "USER_NAME"), ("config.limit", "config.limit"), ("X-Id", 'headers["x-id"]')],
+)
+def test_compact_keeps_the_only_mention_of_a_named_field(name: str, field: str) -> None:
     source = (
         "def read():\n    return settings\n"
-        + "def validate():\n    if not USER_NAME:\n        raise ValueError()\n"
+        + f"def validate():\n    if not {field}:\n        raise ValueError()\n"
         + "    step()\n" * 40
     )
     result = python_edit_excerpt(
-        "Why does read() lose USER_NAME?", [("a.py", 1)], {"a.py": source}, compact=True
+        f"Why does read() lose {name}?", [("a.py", 1)], {"a.py": source}, compact=True
     )
     assert "def read():" in result.context
-    assert "if not USER_NAME:" in result.context
+    assert f"if not {field}:" in result.context
 
 
 def test_compact_keeps_the_call_to_a_displayed_helper_without_compressing_the_caller() -> None:
@@ -872,3 +877,34 @@ def test_compact_keeps_the_call_to_a_displayed_helper_without_compressing_the_ca
     )
     assert {line.method for line in result.lines} == {"parse", "verify"}
     assert {2, 3, 12} <= {line.number for line in result.lines if line.method == "parse"}
+
+
+@pytest.mark.parametrize("field", ["config.limit", "self.limit", "self.config.limit"])
+def test_compact_keeps_a_qualified_field_outside_the_repeated_terms(field: str) -> None:
+    source = (
+        "class Parser:\n    def parse(self, width, config):\n"
+        "        left = width[0]\n        right = width[1]\n"
+        + "        step()\n" * 8
+        + f"        if left > {field}:\n            raise ValueError()\n"
+        + "        step()\n" * 50
+    )
+    query = f"Check left width and right width against {field} in Parser.parse"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source}, compact=True)
+    assert (
+        ExcerptLine("a.py", 13, f"        if left > {field}:", "Parser.parse", True) in result.lines
+    )
+
+
+def test_compact_keeps_a_helper_that_reads_a_qualified_field() -> None:
+    source = (
+        "class Parser:\n    def parse(self, value):\n"
+        + "        step()\n" * 6
+        + "        return self.validate(value)\n"
+        "    def validate(self, value):\n"
+        + "        step()\n" * 6
+        + "        return value <= self.limit\n"
+    )
+    result = python_edit_excerpt(
+        "Check Parser.parse against self.limit", [("a.py", 2)], {"a.py": source}, compact=True
+    )
+    assert "return value <= self.limit" in result.context

@@ -98,7 +98,8 @@ class _Question:
     labels: set[str]
     calls: set[str]
     actions: set[str]
-    prose: bool
+    attributes: set[str]
+    literal_labels: set[str]
     compact: bool
     repeated: set[str]
 
@@ -121,13 +122,12 @@ def _question(query: str, *, compact: bool) -> _Question:
     if compact:
         frequency = Counter(word for name in re.findall(r"\w+", query) for word in _tokens(name))
         repeated = {word for word, count in frequency.items() if count > 1}
-    labels = {
-        label
-        for label in re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+\b", query.lower())
-        if _tokens(label)
-    }
+    # Short labels like X-Id can protect a line even when none of their
+    # words identify a method.
+    literal_labels = set(re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+\b", query.lower()))
+    labels = {label for label in literal_labels if prose and _tokens(label)}
     # A compound like "hex-encoded" can name a call to hexencode.
-    calls = {label.replace("-", "") for label in labels} if prose else set()
+    calls = {label.replace("-", "") for label in labels}
     for word in tuple(calls):
         if word.endswith("ed"):
             calls.update((word[:-1], word[:-2]))
@@ -140,7 +140,8 @@ def _question(query: str, *, compact: bool) -> _Question:
         phrases=_phrases(query) if prose else set(),
         labels=labels,
         calls=calls,
-        prose=prose,
+        attributes={leaf for _, leaf in qualified},
+        literal_labels=literal_labels,
         compact=compact,
         repeated=repeated,
         actions={word for word, count in counts.items() if count > 1} if prose else set(),
@@ -268,10 +269,6 @@ class _Method:
 
 def _mentioned(method: _Method, query: _Question) -> bool:
     """Look for a code name in a question that names no declaration."""
-    # A label can protect a source line alongside an explicit call, but
-    # only a prose query uses it to pick the method.
-    if not query.prose:
-        return False
     action = method.fn.name.strip("_").lower()
     repeated = (
         action in query.actions
@@ -393,7 +390,7 @@ def _methods(
 def _explicit_functions(ranked: list[_Method], query: _Question) -> list[_Method]:
     # A qualified call names its owner. Only a separate call or quoted name
     # can identify a module function alongside that method.
-    names = query.explicit.difference(leaf for _, leaf in query.qualified)
+    names = query.explicit - query.attributes
     if not names:
         return []
     matches = [m for m in ranked if m.fn.name in names]
@@ -429,6 +426,17 @@ def _terms(method: _Method, query: _Question) -> set[str]:
     return _tokens(method.text) & query.words
 
 
+def _named_value(node: ast.expr, query: _Question) -> bool:
+    # The receiver can have a different name inside a helper.
+    if isinstance(node, ast.Attribute):
+        return node.attr in query.attributes
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.lower() in query.literal_labels
+    )
+
+
 def _identified(method: _Method, query: _Question) -> bool:
     return (
         method.qualified
@@ -438,6 +446,14 @@ def _identified(method: _Method, query: _Question) -> bool:
             query.specific and query.specific.intersection(re.findall(rf"\b{_NAME}\b", method.text))
         )
         or _mentioned(method, query)
+        or (
+            bool(query.attributes or query.literal_labels)
+            and any(
+                _named_value(node, query)
+                for node in _nodes(method.fn)
+                if isinstance(node, ast.expr)
+            )
+        )
     )
 
 
@@ -633,12 +649,9 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
             ranges.append((node.lineno, node.end_lineno))
             if isinstance(node, ast.If) and node.orelse:
                 ranges.append((node.lineno, node.body[-1].end_lineno or node.lineno))
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and node.value.lower() in query.labels
-        ):
+        if isinstance(node, ast.expr) and _named_value(node, query):
             keep.add(node.lineno)
+            keep.add(node.end_lineno or node.lineno)
     if not hits:
         return window
     terms = {n: _tokens(method.file.lines[n]) & query.words for n in window}
