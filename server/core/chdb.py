@@ -40,7 +40,7 @@ from typing import Any, cast
 
 from clickhouse_connect.driver.exceptions import ProgrammingError
 
-from server.core.ch_errors import error_code
+from server.core.ch_errors import NOTHING_TO_KILL_CODE, error_code
 from server.core.errors import caller_text
 from server.settings import settings
 
@@ -83,8 +83,6 @@ _CONFIG = """<clickhouse>
 
 # A chDB connection's code for "another process holds this directory".
 DIRECTORY_LOCKED = 76
-# KILL QUERY's code when no statement matches.
-NOTHING_TO_KILL = 785
 # The custom setting that carries a statement's id: chDB drops `query_id`.
 QUERY_ID = "loom_query_id"
 # How often a kill looks again for a statement that has not shown in system.processes.
@@ -461,7 +459,7 @@ class AsyncChdbClient:
                     self._kill_client.command(_KILL_SQL, parameters=params)
                     return
                 except Exception as e:
-                    if error_code(e) != NOTHING_TO_KILL:
+                    if error_code(e) != NOTHING_TO_KILL_CODE:
                         raise
                 wait = _KILL_RETRY_S
         except Exception as e:  # noqa: BLE001 — a failed kill leaves the statement to its time limit
