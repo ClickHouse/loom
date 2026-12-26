@@ -1423,15 +1423,17 @@ An ordinary new memory also answers before its embed and its conflict verdict: i
 committed owing its search document, with no vectors staged, and the step after its answer
 embeds it, stores its search document once the lanes published the row, then judges it.
 `memory.get` by key serves the committed head at once, and `memory.search` finds the row
-once its document is stored. Until then the delivery owes that document, so a read that
-waits for a namespace's search documents (a waiting write's gap check,
-`memory.update_by_id`'s check, a `SEARCHED` barrier, the search overlay past its cap) waits
-for the step's embed and insert, at most until the lanes send a stub for it 2 s after the
-commit; a commit on the step's own process measures the row by the step's vector at once
-(`pg_admission.remember`). A row whose step never ran gets that stub, which the embedding
-worker fills, with no verdict. A verdict lands through commits over the heads it read, so
-one whose row or peer another write changed first is not landed, and counts as a failed step
-([a verdict reached after the
+once its document is stored. Until then the delivery owes that document with no vectors
+staged. A check that measures peers by their vectors (a waiting write's admission,
+`memory.update_by_id`'s check) does not wait for it: ClickHouse holds no vector of the row,
+and no wait brings one sooner than the step, so the check measures the row out of reach, as
+a check reading ClickHouse alone finds it, and a commit on the step's own process measures
+it by the step's vector (`pg_admission.remember`). A read that waits for the search tables
+(a `SEARCHED` barrier, the search overlay past its cap) waits for it, at most until the
+lanes send a stub 2 s after the commit. A row whose step never ran gets that stub, which the
+embedding worker fills, with no verdict. A verdict lands through commits over the heads it
+read, so one whose row or peer another write changed first is not landed, and counts as a
+failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A lane claims each delivery under a new token and a lease of
@@ -1627,28 +1629,31 @@ that document is unpublished, its vectors are read from the stage its commit wro
 one ClickHouse's copy gives), with no wait: one statement for the measured keys, where a
 copy is served by the newest earlier stage row of its memory with its content hash
 (`pg_memory.staged_vectors`). A key with no stage row to read waits until ClickHouse holds
-every search document its gap revisions owe, then is measured on ClickHouse's copy: an
-ordinary new memory stages none, so a key it wrote waits for its step's document, or the
-stub the lanes send 2 s after its commit. The delivery that publishes a document deletes its
-stage row, so a key whose document is published finds nothing to wait for and is read at
-once; a key whose stage a crash emptied, or whose stage row is a stub, waits for its
-documents. Nothing else is waited for: not a copy's memory row, as the measure reads none,
-and not a retirement of older vectors, which tombstones only the versions below its own,
-never a newer document's vectors. ClickHouse's copy measures a key only on a vector of its
-newest gap revision's text, told by content hash (`embeddings.published_vectors`). A key
-with no live row of the model, or whose live row is a stub or holds another text, has no
-vector of that text and is no peer, as a check reading ClickHouse finds. A revision
-committed with no search document, such as a `namespace.restore`'s rows, leaves its key as
-it was until its send writes the stub that queues it for the embedding worker: the replaced
-text's vector live, or no live row for a key deleted since or new to the namespace. A key
-deleted after the gap holds no live row either, and its delete moved the generation, so the
-commit writes nothing and judges the delete in the next gap. A placeholder hash, on the
-revision or on the key's live vector, proves neither a shared text nor another, so the key
-has no vector to measure and `memory.set` reads its peers anew; a key with no live vector is
-no peer whatever its hash. Other keys' revisions are not waited for, so another writer's
-unpublished write to another key does not hold the wait, which ends with 503
-`PROJECTION_BEHIND` at the write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from
-its first verdict, or from a batch's first commit).
+every search document its gap revisions owe, then is measured on ClickHouse's copy, but for
+a revision that owes only its search document with no vectors staged
+(`pg_memory._VECTORS_FOLLOW`): an ordinary new memory's until its step's document is in, or
+one whose stage a crash emptied until the lanes' stub. ClickHouse holds no vector of it
+before then, so it is not waited for and is measured out of reach, and the namespace's
+watermark passes it (`pg_memory.capture`). The delivery that publishes a document deletes
+its stage row, so a key whose document is published finds nothing to wait for and is read at
+once; a key whose stage row is a stub waits for its documents. Nothing else is waited for:
+not a copy's memory row, as the measure reads none, and not a retirement of older vectors,
+which tombstones only the versions below its own, never a newer document's vectors.
+ClickHouse's copy measures a key only on a vector of its newest gap revision's text, told by
+content hash (`embeddings.published_vectors`). A key with no live row of the model, or whose
+live row is a stub or holds another text, has no vector of that text and is no peer, as a
+check reading ClickHouse finds. A revision committed with no search document, such as a
+`namespace.restore`'s rows, leaves its key as it was until its send writes the stub that
+queues it for the embedding worker: the replaced text's vector live, or no live row for a
+key deleted since or new to the namespace. A key deleted after the gap holds no live row
+either, and its delete moved the generation, so the commit writes nothing and judges the
+delete in the next gap. A placeholder hash, on the revision or on the key's live vector,
+proves neither a shared text nor another, so the key has no vector to measure and
+`memory.set` reads its peers anew; a key with no live vector is no peer whatever its hash.
+Other keys' revisions are not waited for, so another writer's unpublished write to another
+key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission
+deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first
+commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503

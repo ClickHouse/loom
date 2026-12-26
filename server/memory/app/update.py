@@ -831,7 +831,7 @@ async def row_verdict(
     if waits:
         through = await pg_memory.generation(org, namespace)
         try:
-            await pg_admission.wait_searchable(org, namespace, through)
+            await pg_admission.wait_searchable(org, namespace, through, for_peers=True)
         except pg_admission.ProjectionBehindError as e:
             # Nothing is written yet: the same call can be sent again.
             e.extra["retryable"] = True
