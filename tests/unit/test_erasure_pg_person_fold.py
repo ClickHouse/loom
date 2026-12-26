@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import re
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ import pytest
 
 from server.core import pg
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
-from server.erasure.store import memory_names, pg_spellings, steps_pg
+from server.erasure.store import memory_names, pg_spellings, predicates, steps_pg
 from server.erasure.store.predicates import names_user, resolver_pattern
 from tests.unit._pg_counts import counting
 from tests.unit.clickhouse_local import CLICKHOUSE, run
@@ -370,3 +372,118 @@ def test_the_held_heads_a_delivery_owes_bind_the_spellings_widened_by_the_docume
     ]
     assert wide_args == ("o", ["n"])
     assert "= ANY($6::text[])" in heads and args[5] == BOUND
+
+
+# ---- a marker naming the user -----------------------------------------------------------
+
+# Each spelling, with names that fold to it letter by letter as RE2 folds them under `(?i)`
+# and names that do not: a capital beyond ASCII, a sharp s, a dotless ı whose capital is not
+# I, a final sigma, and a Kelvin sign, which folds with the ASCII k.
+_MARKER_CASES = {
+    "josé@x.io": (["JOSÉ@x.io", "josé@X.IO", "JoSé@x.io"], ["josè@x.io", "JOSE@x.io"]),
+    "straße@x.io": (["STRAẞE@x.io", "Straße@x.io"], ["STRASSE@x.io", "strasse@x.io"]),
+    "yılmaz@x.io": (["YıLMAZ@x.io", "yılmaz@X.IO"], ["YILMAZ@x.io", "yilmaz@x.io", "yİlmaz@x.io"]),
+    "οδος@x.io": (["ΟΔΟΣ@x.io", "οδοσ@x.io", "Οδος@x.io"], ["οδοc@x.io"]),
+    "\u212aim@x.io": (["kim@x.io", "KIM@x.io", "\u212aIM@x.io"], ["kin@x.io"]),
+}
+
+
+def test_a_marker_pattern_brackets_each_letter_beyond_ascii_by_its_case_class() -> None:
+    """Each letter beyond ASCII is the bracket of every character that folds as it does; a
+    letter with no other case stays as it is, and a spelling of ASCII alone gives the
+    pattern it always gave, so ClickHouse-only binds the same."""
+    assert predicates._any_case("josé@x.io") == "jos[Éé]\\@x\\.io"
+    assert predicates._any_case("straße") == "stra[ßẞ]e"
+    assert predicates._any_case("yılmaz") == "yılmaz"
+    assert predicates._any_case("οδος") == "[Οο][Δδ][Οο][Σςσ]"
+    assert predicates._any_case("\u212aim") == "[Kk\u212a]im"
+    assert resolver_pattern(["bo@x.io", "bo"]) == (
+        "(?is)(resolve:.*?(?:[^a]|[^s]a|[^:]sa):(?:human:(?:user:)?|process:)?)"
+        "(?:bo|bo\\@x\\.io)( \\| |\\nmoved:|$)"
+    )
+
+
+@pytest.mark.parametrize("spelling", list(_MARKER_CASES))
+def test_postgres_under_c_finds_a_marker_as_its_letters_fold(spelling: str) -> None:
+    """Fails when a marker's pattern leaves a letter beyond ASCII to `(?i)`: Postgres under
+    "C" folds ASCII letters alone (as Python's `re.ASCII` does), so `JOSÉ` is left for
+    `josé`, which ClickHouse-only's RE2 rewrites. The pattern finds each name that folds to
+    the spelling letter by letter, and no other."""
+    pattern = re.compile(resolver_pattern([spelling]), re.ASCII)
+    folding, other = _MARKER_CASES[spelling]
+    for name in folding:
+        trace = f"resolve:keep:human:{name}"
+        assert pattern.sub(predicates.RESOLVER_ERASED, trace) == "resolve:keep:human:<erased>"
+    assert not any(pattern.search(f"resolve:keep:human:{name}") for name in other)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_clickhouse_only_reads_a_bracketed_marker_as_it_read_the_spelling() -> None:
+    """ClickHouse-only's RE2 finds with the bracketed pattern exactly the markers it found
+    with the spelling as it is, so its statements keep their behaviour (run on
+    clickhouse-local)."""
+    # The pattern a spelling gave before: as it is, its punctuation escaped.
+    as_is = "|".join(predicates._PUNCTUATION.sub(r"\\\1", s) for s in sorted(_MARKER_CASES))
+    rows = run(
+        [],
+        "SELECT t, match(t, {new:String}) AS new, match(t, {old:String}) AS old "
+        "FROM (SELECT arrayJoin({traces:Array(String)}) AS t)",
+        {
+            "traces": [
+                f"resolve:keep:human:{name}"
+                for spelling, (folding, other) in _MARKER_CASES.items()
+                for name in [*folding, *other]
+            ],
+            "new": resolver_pattern(list(_MARKER_CASES)),
+            "old": resolver_pattern(["zz"]).replace("(?:zz)", f"(?:{as_is})"),
+        },
+    )
+    assert [(r["t"], r["new"]) for r in rows] == [(r["t"], r["old"]) for r in rows]
+    folding = {f"resolve:keep:human:{n}" for f, _ in _MARKER_CASES.values() for n in f}
+    assert {r["t"] for r in rows if r["new"]} == folding
+
+
+# ---- a label set naming the user --------------------------------------------------------
+
+
+def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the delete of a user's label sets binds their spellings alone: the person
+    of an entry `user:JOSÉ@x.io` folds to `josÉ@x.io` under "C", whatever the database's
+    locale (the column's collation is "C"), so it is left for `josé@x.io`, which
+    ClickHouse-only's lowerUTF8 deletes. The persons beyond ASCII are read first, on a
+    connection of their own, and each name widened by them is deleted."""
+    conn = _WideConn(["JOSÉ@x.io", "JOSÈ@x.io"])
+    paged: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_WideConn]:
+        yield conn
+
+    async def pages(org: str, delete: str, pred: str, values: Any, user_id: Any) -> int:
+        paged.append((pred, values, user_id))
+        return 2
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_erase_in_pages", pages)
+    assert asyncio.run(steps_pg.delete_pg_label_sets_by_user("o", "U", [SPELLING])) == 2
+    [(sql, args)] = conn.sent
+    assert sql == steps_pg._LABEL_SET_WIDE and args == ("o",)
+    assert paged == [(steps_pg._LABEL_SET_OF_USER, ["josÉ@x.io", SPELLING, "u"], "U")]
+
+
+def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
+    """The census counts the label sets the delete deletes, by the same names."""
+    conn = _WideConn(["JOSÉ@x.io"])
+    asked: list[tuple[Any, ...]] = []
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        asked.append((sql, *args))
+        return 1
+
+    conn.fetchval = fetchval  # type: ignore[attr-defined]
+    counted = asyncio.run(steps_pg._scope_label_state(conn, "o", "user_id", "u", [SPELLING]))
+    assert counted == {"pg:loom.label_sets": 1}
+    [(sql, org, names)] = asked
+    assert steps_pg._LABEL_SET_OF_SPELLINGS in sql and names == ["josÉ@x.io", SPELLING, "u"]

@@ -9,7 +9,10 @@ rewrite of their name on other writers' document heads
 principal of an act on another writer's memory (`steps_pg.pg_residue`,
 `steps_pg.scrub_pg_principals`) find `JOSÉ@x.io` for the spelling `josé@x.io`, as
 `predicates.names_user` does (`tests/unit/test_erasure_pg_person_fold.py`), and leave
-another person's `JOSÈ@x.io` (`server/erasure/store/pg_spellings.py`)."""
+another person's `JOSÈ@x.io` (`server/erasure/store/pg_spellings.py`). So do the count and
+the rewrite of the name in a conflict's `resolve:` marker, as ClickHouse-only's RE2 reads
+`predicates.resolver_pattern`, and the count and the delete of the label sets holding a
+person entry of the user (`steps_pg.delete_pg_label_sets_by_user`)."""
 
 from __future__ import annotations
 
@@ -198,3 +201,65 @@ async def test_a_memory_principal_beyond_ascii_is_matched_as_clickhouse_only_mat
         }
     residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=[SPELLING])
     assert not any(residue[k] for k in steps_pg.PG_PRINCIPAL_CENSUS)
+
+
+async def _label_set(org: str, set_id: int, *entries: str) -> None:
+    await pg.execute(
+        "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces) "
+        "VALUES ($1, $2, $3, $4)",
+        org,
+        f"{NS}~derived",
+        set_id,
+        list(entries),
+    )
+
+
+@pytest.mark.parametrize("database", ["C", "en_US.utf8"], indirect=True)
+@pytest.mark.usefixtures("database")
+async def test_a_marker_and_a_label_set_beyond_ascii_are_erased_as_clickhouse_only_erases_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("pg-fold")
+    monkeypatch.setattr(memory_names, "_default_client", _NoHistory)
+    # The user also goes by a name with a dotless ı, whose capital is not I: RE2 leaves
+    # `YILMAZ`, and so must Postgres under every locale.
+    spellings = [SPELLING, "yılmaz@x.io"]
+    at = "2026-01-01 00:00:00.000"
+    for n, by in enumerate((JOSE, OTHER, "YILMAZ@x.io"), start=1):
+        trace = f"resolve:keep:human:{by}"
+        await _memory(org, f"m{n}", "human:ann@x.io", journal=n, source_trace=trace, updated_at=at)
+    await _label_set(org, 1, "docs#1", f"user:{JOSE}")
+    await _label_set(org, 2, f"user:{JOSE}/bot#kept")
+    await _label_set(org, 3, f"user:{OTHER}", "user:YILMAZ@x.io")
+    named = await memory_names.named_memories(org, spellings)
+    assert [ns for ns, _ in named.resolves] == [NS]
+    marked = [f"source_trace:pg:{t}" for t in ("loom.memory_current", "loom.memory_journal")]
+    residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=spellings)
+    assert {k: residue[k] for k in (*marked, "pg:loom.label_sets")} == {
+        **dict.fromkeys(marked, 1),
+        "pg:loom.label_sets": 2,
+    }
+
+    # The marked memory's head and journal row rewritten, and the person's two label sets.
+    assert await steps_pg.scrub_pg_principals(org, spellings) == 2
+    assert await steps_pg.delete_pg_label_sets_by_user(org, "u", spellings) == 2
+    traces = {
+        "m1": f"resolve:keep:human:{ERASED}",
+        "m2": f"resolve:keep:human:{OTHER}",
+        "m3": "resolve:keep:human:YILMAZ@x.io",
+    }
+    heads = await pg.fetch(
+        "SELECT memory_key, row->>'source_trace' AS t FROM loom.memory_current WHERE org = $1",
+        org,
+    )
+    journal = await pg.fetch(
+        "SELECT memory_key, payload->'row'->>'source_trace' AS t FROM loom.memory_journal "
+        "WHERE org = $1",
+        org,
+    )
+    for rows in (heads, journal):
+        assert {r["memory_key"]: r["t"] for r in rows} == traces
+    sets = await pg.fetch("SELECT label_set_id FROM loom.label_sets WHERE org = $1", org)
+    assert [r["label_set_id"] for r in sets] == [3]
+    residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=spellings)
+    assert not any(residue[k] for k in (*marked, "pg:loom.label_sets"))
