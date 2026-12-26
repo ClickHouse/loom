@@ -101,8 +101,9 @@ class State:
     catalogue: CatalogueRead | None = None
     corpus: bool = False
     planned: list[str] = field(default_factory=list)
-    # Every tool call in call order, and the calls the tool budget counts: those sent
-    # (`Tools.calls_used`), never a repeat or a call after the wrap-up.
+    # Every tool call in the order it ran, each turn's chart declarations after its op
+    # calls, and the calls the tool budget counts: those sent (`Tools.calls_used`), never
+    # a repeat or a call after the wrap-up.
     calls: list[CallRecord] = field(default_factory=list)
     calls_used: int = 0
     # The coverage legs the answer reports that no receipt holds, joined to its reads'
@@ -365,18 +366,16 @@ def _append(
     calls: list[models.ToolCall],
     records: list[CallRecord],
     *,
-    shown: Sequence[dict[str, Any]],
     nonce: str,
     vertex_parts: list[dict[str, Any]] | None = None,
     provider_blocks: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
-    """The model's tool calls and what it reads of their results (`shown`, `_shown`), each
-    without the time its read took (`timings.untimed`) and with the text of each item
-    copied from outside Loom or read live fenced with the answer's `nonce`
-    (`prompt_fence.fence_untrusted`). A turn's provider parts (`vertex_parts`) and blocks
-    (`provider_blocks`, its reasoning and the place of each call in it) ride on its
-    message, for its route to send back.
+    """The model's tool calls and their results, each without the time its read took
+    (`timings.untimed`) and with the text of each item copied from outside Loom or read
+    live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`). A turn's
+    provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning and the
+    place of each call in it) ride on its message, for its route to send back.
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
     rest of its result as `details`, both built from the fenced result; its `content`
@@ -391,8 +390,8 @@ def _append(
     if provider_blocks is not None:
         message["provider_blocks"] = provider_blocks
     messages.append(message)
-    for call, record, result in zip(calls, records, shown, strict=True):
-        fenced, _ = prompt_fence.fence_untrusted(untimed(result), nonce)
+    for call, record in zip(calls, records, strict=True):
+        fenced, _ = prompt_fence.fence_untrusted(untimed(record.result), nonce)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": call.id,
@@ -583,13 +582,9 @@ async def _host_context(
     ]
     records = await _send_checked(tools, state, checked)
     for call, record in zip(calls, records, strict=True):
+        _show(state, record)
         _append(
-            messages,
-            [call],
-            [record],
-            shown=[_shown(state, record)],
-            nonce=state.nonce,
-            sends_search_results=sends_search_results,
+            messages, [call], [record], nonce=state.nonce, sends_search_results=sends_search_results
         )
         yield _event(
             "loom.context",
@@ -611,15 +606,16 @@ async def _tool_turn(
     share: float,
     sends_search_results: bool,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The calls of one model turn: checked in call order, those that pass sent together
-    (`_send_checked`), then its chart declarations run in call order (`_declare`), so one
-    may name the result of a query sent beside it; then each announced as `loom.tool` and
-    their results appended to `messages`, in call order. The first op call that would take
-    the tool calls past `share` of their budget, a live request by each of its calls
-    (`Tools.counts`), is refused with the rest of the turn's op calls, and the wrap-up
-    follows the results; a declaration spends nothing and is never refused for it. A turn
-    whose calls are refused once the answer was wrapping up counts toward switching its
-    tools off."""
+    """The calls of one model turn: its op calls checked in call order and those that pass
+    sent together (`_send_checked`), then its chart declarations run in call order
+    (`_declare`), so one may name the result of a query sent beside it. Each call is then
+    announced as `loom.tool` in the order it ran, the declarations after the op calls as
+    `State.calls` keeps them, and their results appended to `messages` in call order. The
+    first op call that would take the tool calls past `share` of their budget, a live
+    request by each of its calls (`Tools.counts`), is refused with the rest of the turn's
+    op calls, and the wrap-up follows the results; a declaration spends nothing and is
+    never refused for it. A turn whose calls are refused once the answer was wrapping up
+    counts toward switching its tools off."""
     wrapped_before = state.wrapped
     if state.spent >= settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError(
@@ -644,11 +640,9 @@ async def _tool_turn(
             tools.prepare(call.id, call.name, args, origin="model_tool", wrapped=wrapped)
         )
     records = await _send_checked(tools, state, checked)
-    shown = {r.call_id: _shown(state, r) for r in records}
-    for call_id, args in declared:
-        record = _declare(tools, state, call_id, args)
-        records.append(record)
-        shown[call_id] = record.result
+    for record in records:
+        _show(state, record)
+    records += [_declare(tools, state, call_id, args) for call_id, args in declared]
     for record in records:
         yield _event(
             "loom.tool",
@@ -665,7 +659,6 @@ async def _tool_turn(
         messages,
         turn.calls,
         [by_call[call.id] for call in turn.calls],
-        shown=[shown[call.id] for call in turn.calls],
         nonce=state.nonce,
         vertex_parts=turn.vertex_parts,
         provider_blocks=turn.provider_blocks,
@@ -675,24 +668,27 @@ async def _tool_turn(
         yield _wrap_up(state, messages, pending)
 
 
-def _shown(state: State, record: CallRecord) -> dict[str, Any]:
-    """What the model reads of a call's result. With charts offered, a query result's
-    receipts are first taken onto the answer's charting (`receipts.query_receipts`), and a
-    `knowledge.query` result shows the digest a chart names it by (`charts.annotate`). The
-    receipt keeps the result as it came, which the citation checks and the ledger read."""
+def _show(state: State, record: CallRecord) -> None:
+    """With charts offered, take a query result's receipts onto the answer's charting
+    (`receipts.query_receipts`), and show a `knowledge.query` result with the digest a
+    chart names it by (`charts.annotate`): `record.result` is what the model reads, and
+    what a repeat of the call carries. The receipt keeps the result as it came, which the
+    citation checks and the ledger read."""
     receipt = record.receipt
     if state.charting is None or receipt is None or receipt.op not in QUERY_OPS:
-        return record.result
+        return
     found = query_receipts(receipt.op, receipt.arguments, receipt.result)
     state.charting.add(found)
-    return charts.annotate(receipt.op, record.result, found)
+    record.result = charts.annotate(receipt.op, record.result, found)
 
 
 def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> CallRecord:
     """A chart declaration: checked as a tool call is (`Tools.prepare`), run by the host
     over the answer's charting (`charts.declare`) unless it repeats an earlier one, then
-    kept with its step, whose words are fixed, never the declared title. It reads nothing,
-    so it leaves no receipt: no support, citation or coverage counts it."""
+    kept with its step, whose words are fixed, never the declared title. A refused one
+    frees its repeat key (`Tools.release`): what it names may be held after a later query,
+    so the same declaration sent again is checked again. It reads nothing, so it leaves
+    no receipt: no support, citation or coverage counts it."""
     assert state.charting is not None, "a declaration is offered only with charts on"
     checked = tools.prepare(call_id, charts.CHART_TOOL, args, origin="model_tool", wrapped=False)
     state.calls_used = tools.calls_used
@@ -701,6 +697,8 @@ def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> 
         record.result = charts.declare(args, state.charting)
         record.duration_ms = int((time.monotonic() - started) * 1000)
         ok = "error" not in record.result
+        if not ok:
+            tools.release(checked)
         state.steps.append(
             declaration_step(charts.CHART_TOOL, ok=ok, duration_ms=record.duration_ms)
         )
@@ -711,19 +709,19 @@ def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> 
 
 
 def _descriptors(
-    tools: Tools, state: State, roster: frozenset[str], options: AskOptions
-) -> list[dict[str, Any]]:
-    """The tools an answer offers: its roster's, `live.query` among them when its set
-    lists live operations (`_mode`); then, with a query op among them and its `charts`
-    option on, `loom_chart` last, so the op tools keep their order, under the chart limits
-    read once for the answer (`state.charting`)."""
+    tools: Tools, roster: frozenset[str], options: AskOptions
+) -> tuple[list[dict[str, Any]], charts.Charting | None]:
+    """The tools an answer offers and its charting. The tools are its roster's,
+    `live.query` among them when its set lists live operations (`_mode`); then, with a
+    query op among them and its `charts` option on, `loom_chart` last, so the op tools
+    keep their order. The charting holds the chart limits read once for the answer; None
+    when it offers no `loom_chart`."""
     descriptors = tools.descriptors(roster)
     limits = charts.ChartLimits.current()
     ops = {tools.operations[d["function"]["name"]].name for d in descriptors}
     if not charts.offered(options.charts, limits, ops):
-        return descriptors
-    state.charting = charts.Charting(limits)
-    return [*descriptors, charts.chart_descriptor()]
+        return descriptors, None
+    return [*descriptors, charts.chart_descriptor()], charts.Charting(limits)
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
@@ -1000,7 +998,7 @@ async def run(
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
-    descriptors = _descriptors(tools, state, roster, options)
+    descriptors, state.charting = _descriptors(tools, roster, options)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, system

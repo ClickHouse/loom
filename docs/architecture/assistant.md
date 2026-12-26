@@ -687,9 +687,12 @@ that no other result shares, compared without a `sha256:` prefix or a `/<length>
 | `knowledge.query` | `loom_receipt`: the result carries no digest, so the host takes the sha256 of the op, its arguments, the statement it ran, its columns and its rows, and shows it to the model beside the result |
 
 The receipt keeps a `knowledge.query` result as the op returned it, without
-`loom_receipt`. The calls of a turn run before its declarations, so a declaration may name
-the result of a query sent beside it. Only the answer's own results count: another
-answer's digest names nothing.
+`loom_receipt`; the model reads it with `loom_receipt`, and so does a [repeat](#repeats)
+that carries the result. The op calls of a turn run before its declarations, so a
+declaration may name the result of a query sent beside it, and the answer's calls, its
+steps and its `loom.tool` events list a turn's declarations after its op calls; the tool
+messages keep call order. Only the answer's own results count: another answer's digest
+names nothing.
 
 The host checks a declaration in this order, and the first check that fails refuses it:
 
@@ -697,39 +700,49 @@ The host checks a declaration in this order, and the first check that fails refu
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `too_many_charts` | comes when the answer already holds `assistant_charts_per_answer` charts                                                  |
 | `unknown_receipt` | names no result of the answer, or a receipt outside its schema                                                            |
-| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, or a live call that left a handle or ended `cut_off`        |
+| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, or a live call that ended `cut_off`                         |
 | `missing_column`  | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                |
 | `non_numeric`     | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0 |
 | `too_many_points` | plots more rows than `assistant_chart_max_points`                                                                         |
 | `too_many_series` | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                          |
+
+A live reduction's reply names the handle of the input it grouped, so a handle alone cuts
+no row: a reduction that returned every group is charted, and one capped at its group
+limit says `truncated`, as a page cut short does.
 
 A refusal is the declaration's result, `{"error": {"code": "VALIDATION_FAILED",
 "reason", "message"}}`, in fixed words that never quote the model or a limit, so the
 model can correct it. A declaration still refused when the answer ends is left out: the
 answer's `charts_dropped` lists its title and reason, the latest refusal of each title,
 case and spacing aside, at the place the title was first declared, and a later accepted
-declaration of the title clears it. A declaration outside the tool's schema on any other
-field is refused as `invalid_declaration` and listed nowhere. The answer's text never
-changes. The same declaration again is one chart.
+declaration of the title clears it; a title an accepted chart holds is never listed. A
+declaration outside the tool's schema on any other field is refused as
+`invalid_declaration` and listed nowhere, except one that carries an address argument
+(`operation`, `spec`, `endpoint` or `url`), which ends the answer as `tool_outside_plan`,
+as such an op call does. The answer's text never changes. The same declaration again is
+one chart.
 
 An accepted chart carries its `title`, with " (lower bound)" added when a document set or
 a dataset read was cut, or a live call answered `partial`, so a count is at least the one
 shown (`lower_bound`), its `mark`, `x`, `y` and `color`, the `receipt` digest as the op
-returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's `data.values` hold one object per row
-of the result, in its order, under the fixed keys `x`, `y` and `color`, so a column name
-with a dot or a bracket is never read as a field path, and each value as the row holds
-it; a `y` written as text, as a decimal or a large integer is, is parsed by the spec
-(`format.parse`). It holds no URL, named dataset or transform, so a chart never adds,
-drops or changes a row. A bar's `x` is ordinal in the result's order; a line's or a
-point's is temporal over dates, quantitative over numbers and ordinal otherwise; an arc
-puts `y` on `theta` and `x` on `color`; bars of one `x` split by `color` stand side by side.
+returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's
+`data.values` hold one object per row of the result, in its order, under the fixed keys
+`x`, `y` and `color`, so a column name with a dot or a bracket is never read as a field
+path, and each value as the row holds it; a `y` written as text, as a decimal or a large
+integer is, is parsed by the spec (`format.parse`). It holds no URL, named dataset or
+transform, so a chart never adds, drops or changes a row. A bar's `x` is ordinal in the
+result's order; a line's or a point's is temporal over dates, quantitative over numbers
+and ordinal otherwise; an arc puts `y` on `theta` and `x` on `color`; bars of one `x`
+split by `color` stand side by side.
 
 A declaration counts as one tool call against `assistant_max_tool_calls` and
-[repeats](#repeats) as a call does: the same arguments again are answered with the first
-call's id and not counted. It spends nothing, so the [wrap-up](#wrap-up) never refuses
-it. It leaves no receipt, so no citation, support, coverage or name check reads it. Its
-step is in the `charting` phase, "Drawing a chart", or "A chart was dropped" for a
-refusal, and never holds its title ([steps](#steps)).
+[repeats](#repeats) as a call does: the same arguments as an accepted declaration are
+answered with the first call's id and not counted. A refused declaration is checked again
+when it is sent again, and counted, because a later query may give it the result it
+names. It spends nothing, so the [wrap-up](#wrap-up) never refuses it. It leaves no
+receipt, so no citation, support, coverage or name check reads it. Its step is in the
+`charting` phase, "Drawing a chart", or "A chart was dropped" for a refusal, and never
+holds its title ([steps](#steps)).
 
 The charts go out once the answer passes its checks, after its text: a streamed answer
 sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
@@ -744,10 +757,11 @@ read once when an answer starts, so a change applies from the next answer.
 
 ### Steps
 
-A streamed answer says what it is doing as steps: one per tool call, in call order, and
-one the host takes itself when the text starts. Each step carries `op` (`""` for a host
-step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
-the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
+A streamed answer says what it is doing as steps: one per tool call, in call order (a
+turn's [chart declarations](#charts) after its op calls), and one the host takes itself
+when the text starts. Each step carries `op` (`""` for a host step), `ok`, `origin`
+(`host_context` for a read the host planned, `model_tool` for a call the model chose,
+`host` for the host's own step), `duration_ms`, `phase` and `label`
 (`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before the
 `loom.context` or `loom.tool` event of the first call that was sent or refused as the
 model can correct among the calls sent together, listing the steps of all of them, and

@@ -274,7 +274,8 @@ class Tools:
             and not (narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
-        # Every call in call order, and the receipts of those that answered.
+        # Every call in the order it ran, a turn's chart declarations after its op calls,
+        # and the receipts of those that answered.
         self.calls: list[CallRecord] = []
         self.receipts: list[Receipt] = []
         # The calls the tool budget counts: those sent, each call of a live request, and a
@@ -532,7 +533,8 @@ class Tools:
         """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
         nothing, so no scope, schema or wrap-up check applies. As an op call, a repeat of
         an identical one is answered with that call's id, uncounted, and past the tool
-        budget the answer ends; any other is counted. The host runs it, never `dispatch`."""
+        budget the answer ends; any other is counted. The host runs it, never `dispatch`,
+        and frees the key of one it refused (`release`)."""
         key = repeat_key(record.op, record.arguments)
         if (first := self.seen.get(key)) is not None:
             record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
@@ -544,6 +546,12 @@ class Tools:
         self.seen[key] = Sent(record.call_id, key)
         self.calls_used += 1
         return Prepared(record, record.op, key, key)
+
+    def release(self, p: Prepared) -> None:
+        """Free a prepared call's repeat key, so the same call sent again is checked again
+        and counted: a refused declaration's, whose refusal turns on the results the answer
+        holds, which a later query may change."""
+        self.seen.pop(p.key, None)
 
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str

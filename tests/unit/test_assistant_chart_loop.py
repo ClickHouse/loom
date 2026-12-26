@@ -29,6 +29,7 @@ from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit._assistant_script import NAMESPACE, ORG, ScriptedModel, Turn, run_answer
+from tests.unit.test_assistant_compaction import ANTHROPIC
 from tests.unit.test_assistant_corpus_answers import FACET_ROWS, PLAN, Declared
 from tests.unit.test_assistant_corpus_answers import _catalogue as catalogue
 from tests.unit.test_assistant_corpus_answers import declared as declared  # the fixture
@@ -151,7 +152,7 @@ def test_streamed_charts_follow_the_text_and_come_before_the_citations(
 
 class _ReadsReceipt(ScriptedModel):
     """A scripted model that names its chart by the `loom_receipt` the last result it
-    read showed, as a model reads it."""
+    read showed, as a model reads it, a repeat's carried result included."""
 
     async def stream(
         self,
@@ -161,7 +162,8 @@ class _ReadsReceipt(ScriptedModel):
         turn: model.Turn,
     ) -> AsyncGenerator[str]:
         shown = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
-        named = [s["loom_receipt"] for s in shown if "loom_receipt" in s]
+        results = [s.get("result", s) for s in shown]
+        named = [r["loom_receipt"] for r in results if "loom_receipt" in r]
         step = self.turns[len(self.requests)]
         if named:
             step.calls = [
@@ -201,6 +203,42 @@ def test_a_facet_count_shows_the_receipt_a_chart_names_it_by(
     assert answer.state is not None
     (receipt,) = [r for r in answer.state.receipts if r.op == "knowledge.query"]
     assert "loom_receipt" not in receipt.result
+
+
+def test_a_repeated_facet_count_carries_the_receipt_a_chart_names_it_by(
+    monkeypatch: pytest.MonkeyPatch, declared: Declared
+) -> None:
+    """Where the provider may clear old tool results, a repeat carries the result it
+    repeats as the model read it, with its `loom_receipt`."""
+    del declared
+    facet = OPERATIONS_BY_NAME["knowledge.query"].mcp_tool_name
+    pie = {"receipt": UNKNOWN, "mark": "arc", "x": "priority", "y": "n", "title": "By priority"}
+    played = _ReadsReceipt(
+        [
+            Turn(calls=[(facet, PLAN)]),
+            Turn(calls=[(facet, PLAN)]),
+            Turn(calls=[(CHART_TOOL, pie)]),
+            "Four are high.",
+        ]
+    )
+
+    def answered(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return FACET_ROWS if name == facet else {"results": []}
+
+    answer, _ = run_answer(
+        monkeypatch,
+        "How many per priority?",
+        agent_model=played,
+        tools_answer=answered,
+        reads=catalogue,
+        **ANTHROPIC,
+        assistant_provider_compaction=True,
+    )
+    first, repeat = _shown(played, "call-1-0"), _shown(played, "call-2-0")
+    assert repeat["repeat_of"] == "call-1-0"
+    assert repeat["result"]["loom_receipt"] == first["loom_receipt"]
+    (chart,) = answer.charts
+    assert chart.receipt == first["loom_receipt"]
 
 
 def _live_call(call_id: str, ticket: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -281,6 +319,34 @@ def test_a_chart_of_a_live_call_plots_that_call_s_rows_and_the_ledger_counts_it(
         assert probe not in caplog.text
         assert probe not in steps
         assert all(probe not in str(value) for value in columns.values())
+
+
+def test_a_chart_of_a_complete_reduction_plots_its_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reduction's reply names the handle of the input it grouped beside every group:
+    the handle alone cuts no row."""
+    groups = [{"label": "open", "value": 4}, {"label": "closed", "value": 9}]
+    reduced = {
+        **_live_call("c1", "T-1", groups),
+        "handle": {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10},
+        "truncated": False,
+    }
+
+    def answered(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"request_id": "r", "calls": [reduced]} if name == LIVE else {"results": []}
+
+    digest = reduced["receipt"]["digest"]
+    bar = {"receipt": digest, "mark": "bar", "x": "label", "y": "value", "title": "States"}
+    calls = {"calls": [{"op": STATUS, "params": {"ticket": "T-1"}}]}
+    answer, _ = run_answer(
+        monkeypatch,
+        "Which states?",
+        turns=[Turn(calls=[(LIVE, calls)]), Turn(calls=[(CHART_TOOL, bar)]), "Nine closed."],
+        tools_answer=answered,
+        live_operations=OFFERED,
+    )
+    (chart,) = answer.charts
+    assert chart.receipt == digest and chart.points == 2
+    assert answer.charts_dropped == []
 
 
 @pytest.mark.parametrize(
@@ -373,6 +439,35 @@ def test_a_declaration_counts_as_a_tool_call_and_a_repeat_does_not(
     assert answer.state is not None and answer.state.calls_used == 4
     assert [c.title for c in answer.state.charting.charts] == [TITLE, "Trend"]
     assert events[-1]["error"]["reason"] == "tool_budget"
+
+
+def test_a_refused_declaration_sent_again_is_checked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal turns on the results the answer holds: once the same statement returns
+    every row, the same declaration draws its chart, and counts as a call again."""
+    sent: list[dict[str, Any]] = []
+
+    def answered(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != QUERY:
+            return {"results": []}
+        sent.append(args)
+        return {**MONTHS, "truncated": len(sent) == 1}
+
+    turns = [
+        Turn(calls=[(QUERY, {"sql": SQL})]),
+        Turn(calls=[(CHART_TOOL, CHART)]),
+        Turn(calls=[(QUERY, {"sql": SQL, "limit": 1000})]),
+        Turn(calls=[(CHART_TOOL, CHART)]),
+        TEXT,
+    ]
+    answer, _, played = _run(monkeypatch, turns, tools_answer=answered)
+    assert _shown(played, "call-2-0")["error"]["reason"] == "rows_cut"
+    assert _shown(played, "call-4-0")["chart"]["title"] == TITLE
+    assert [c.receipt for c in answer.charts] == [SQL_DIGEST]
+    assert answer.charts_dropped == []
+    # The host's own search, two queries and two declarations.
+    assert answer.state is not None and answer.state.calls_used == 5
 
 
 def test_a_declaration_past_the_budget_beside_a_query_ends_the_answer(

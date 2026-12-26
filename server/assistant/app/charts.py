@@ -13,7 +13,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, Self
+from typing import Any, Final, NamedTuple, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -29,6 +29,7 @@ from server.assistant.api.models import (
 )
 from server.assistant.domain import receipts
 from server.assistant.domain.receipts import QUERY_OPS, QueryReceipt
+from server.core.hashing import canonical_json
 from server.settings import settings
 
 CHART_TOOL: Final = "loom_chart"
@@ -80,6 +81,18 @@ class ChartLimits:
         )
 
 
+class DeclarationKey(NamedTuple):
+    """What makes two declarations one chart: the bare digest of the receipt they name,
+    the mark, the columns ('' for no color) and the title's key (`_title_key`)."""
+
+    receipt: str
+    mark: str
+    x: str
+    y: str
+    color: str
+    title: str
+
+
 @dataclass
 class Charting:
     """One answer's charts: the receipts it may chart, one per bare digest, the latest of
@@ -90,7 +103,7 @@ class Charting:
     limits: ChartLimits
     receipts: dict[str, QueryReceipt] = field(default_factory=dict)
     charts: list[AssistantChart] = field(default_factory=list)
-    accepted: dict[tuple[str, ...], AssistantChart] = field(default_factory=dict)
+    accepted: dict[DeclarationKey, AssistantChart] = field(default_factory=dict)
     pending: dict[str, ChartDropped] = field(default_factory=dict)
 
     def add(self, found: Iterable[QueryReceipt]) -> None:
@@ -100,6 +113,19 @@ class Charting:
 
     def held(self) -> list[QueryReceipt]:
         return list(self.receipts.values())
+
+    def refuse(self, drop: ChartDropped) -> None:
+        """Keep `drop` as its title's latest refusal, unless a chart of that title is
+        drawn: no title is both a chart and a drop."""
+        title = _title_key(drop.title)
+        if all(key.title != title for key in self.accepted):
+            self.pending[title] = drop
+
+    def draw(self, key: DeclarationKey, chart: AssistantChart) -> None:
+        """Keep an accepted chart, which clears its title's refusal."""
+        self.pending.pop(key.title, None)
+        self.charts.append(chart)
+        self.accepted[key] = chart
 
     def dropped(self) -> list[ChartDropped]:
         """The declarations still refused, in the order their titles were first declared."""
@@ -164,21 +190,20 @@ def annotate(op: str, result: dict[str, Any], found: Sequence[QueryReceipt]) -> 
 
 
 def check(
-    decl: ChartDeclaration, held: Sequence[QueryReceipt], taken: int, limits: ChartLimits
+    decl: ChartDeclaration, receipt: QueryReceipt | None, taken: int, limits: ChartLimits
 ) -> AssistantChart | ChartDropped:
-    """The chart `decl` declares over one of the receipts `held`, when the answer already
-    holds `taken` charts, or the first reason it is refused, in this order: the answer
-    holds its most charts; no receipt is named; the receipt's rows were cut; a named
-    column is not the receipt's; the y column holds no number, or a value that is not
-    one (an arc's, one below zero); more rows than one chart plots; more series than one
-    chart draws."""
+    """The chart `decl` declares over `receipt`, the one its reference names
+    (`receipts.find_receipt`, None for none), when the answer already holds `taken`
+    charts, or the first reason it is refused, in this order: the answer holds its most
+    charts; no receipt is named; the receipt's rows were cut; a named column is not the
+    receipt's; the y column holds no number, or a value that is not one (an arc's, one
+    below zero); more rows than one chart plots; more series than one chart draws."""
 
     def drop(reason: DropReason) -> ChartDropped:
         return ChartDropped(title=decl.title, reason=reason)
 
     if taken >= limits.per_answer:
         return drop("too_many_charts")
-    receipt = receipts.find_receipt(held, decl.receipt)
     if receipt is None:
         return drop("unknown_receipt")
     if receipt.rows_cut:
@@ -195,7 +220,7 @@ def check(
     split = decl.x if decl.mark == "arc" else decl.color
     if split is not None:
         at = receipt.columns.index(split)
-        if len({receipts.canonical(row[at]) for row in receipt.rows}) > limits.max_series:
+        if len({canonical_json(row[at]) for row in receipt.rows}) > limits.max_series:
             return drop("too_many_series")
     title = decl.title + (LOWER_BOUND_NOTE if receipt.lower_bound else "")
     return AssistantChart(
@@ -215,26 +240,25 @@ def declare(raw: Mapping[str, Any], charting: Charting) -> dict[str, Any]:
     """Apply one `loom_chart` call's arguments to the answer's `charting`, and the result
     the model reads: the chart's title, points and lower bound, or a refusal with its
     reason. A refusal of a title is kept until a declaration of that title is accepted,
-    so a corrected declaration clears it; the same chart declared again is one chart."""
+    so a corrected declaration clears it, and never once a chart holds the title; the
+    same chart declared again is one chart."""
     try:
         decl = ChartDeclaration.model_validate(raw)
     except ValidationError as e:
         reason = _schema_reason(e)
         title = raw.get("title")
         if reason and isinstance(title, str) and 0 < len(title) <= CHART_TITLE_MAX:
-            charting.pending[_title_key(title)] = ChartDropped(title=title, reason=reason)
+            charting.refuse(ChartDropped(title=title, reason=reason))
         return _refusal(reason)
-    held = charting.held()
-    key = _declaration_key(decl, held)
+    receipt = receipts.find_receipt(charting.held(), decl.receipt)
+    key = _declaration_key(decl, receipt)
     if (chart := charting.accepted.get(key)) is not None:
         return _accepted(chart)
-    outcome = check(decl, held, len(charting.charts), charting.limits)
+    outcome = check(decl, receipt, len(charting.charts), charting.limits)
     if isinstance(outcome, ChartDropped):
-        charting.pending[_title_key(decl.title)] = outcome
+        charting.refuse(outcome)
         return _refusal(outcome.reason)
-    charting.pending.pop(_title_key(decl.title), None)
-    charting.charts.append(outcome)
-    charting.accepted[key] = outcome
+    charting.draw(key, outcome)
     return _accepted(outcome)
 
 
@@ -334,12 +358,12 @@ def _title_key(title: str) -> str:
     return " ".join(title.casefold().split())
 
 
-def _declaration_key(decl: ChartDeclaration, held: Sequence[QueryReceipt]) -> tuple[str, ...]:
-    """What makes two declarations one chart: the digest of the receipt they resolve to,
-    the mark, the columns and the title's key."""
-    receipt = receipts.find_receipt(held, decl.receipt)
+def _declaration_key(decl: ChartDeclaration, receipt: QueryReceipt | None) -> DeclarationKey:
+    """`decl`'s key, by the digest of `receipt`, the one it names, else by its reference."""
     digest = receipts.bare(receipt.digest if receipt else decl.receipt)
-    return (digest, decl.mark, decl.x, decl.y, decl.color or "", _title_key(decl.title))
+    return DeclarationKey(
+        digest, decl.mark, decl.x, decl.y, decl.color or "", _title_key(decl.title)
+    )
 
 
 def _accepted(chart: AssistantChart) -> dict[str, Any]:
@@ -395,6 +419,7 @@ __all__ = [
     "ChartDeclaration",
     "ChartLimits",
     "Charting",
+    "DeclarationKey",
     "annotate",
     "chart_descriptor",
     "check",

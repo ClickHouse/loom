@@ -175,10 +175,15 @@ def test_a_live_call_without_a_receipt_digest_is_no_receipt(receipt: Any) -> Non
     assert query_receipts("live.query", {}, {"calls": [call]}) == ()
 
 
+HANDLE = {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10}
+
+
 @pytest.mark.parametrize(
     ("changes", "rows_cut", "lower_bound"),
     [
-        ({"handle": {"id": "h1", "expires_at": "2026-03-02T10:00:00Z", "bytes": 10}}, True, False),
+        # A reduction names the handle of the input it grouped: every group is here.
+        ({"handle": HANDLE}, False, False),
+        ({"handle": HANDLE, "truncated": True, "cut": {"reason": "budget"}}, True, False),
         ({"truncated": True}, True, False),
         ({"cut": {"reason": "budget"}}, True, False),
         ({"status": "partial"}, False, True),
