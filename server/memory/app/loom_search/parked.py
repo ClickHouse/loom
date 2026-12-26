@@ -1028,7 +1028,7 @@ async def _serve_section(
     if section == "memory":
         assert isinstance(asked, SearchInput)
         rows, missed = await _serve_memory(asked, blob, refs)
-        hits = cut_memory(rows, asked, str(blob.get("memory_home") or asked.namespace))
+        hits = await cut_memory(rows, asked, str(blob.get("memory_home") or asked.namespace))
         missed += len(rows) - len(hits)
     elif section == "catalog":
         hits, missed = await _serve_catalog(_knowledge_input(asked, blob), refs)

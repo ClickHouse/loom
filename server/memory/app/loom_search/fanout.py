@@ -1441,12 +1441,19 @@ class _ServedMemory(NamedTuple):
     named: frozenset[int]
 
 
-def cut_memory(
+async def cut_memory(
     served: list[tuple[int, _MemorySearchHit]], asked: SearchInput, home: str
 ) -> list[tuple[int, _MemorySearchHit]]:
-    """Recheck a name's exception to the answer floor after a reply cut.
-    As on page one, explain keeps weak evidence for an active fact. A
-    disputed name must still qualify on similarity alone."""
+    """After a reply cut, apply the current scope and the same floor as on page one.
+    Explain keeps weak evidence for an active fact. A disputed name must
+    still qualify on similarity alone."""
+    if not served:
+        return []
+    hits = [hit for _, hit in served]
+    await drop_off_line_search_hits(asked.org, home, hits, asked.include_scoped)
+    if len(hits) != len(served):
+        visible = {id(hit) for hit in hits}
+        served = [(at, hit) for at, hit in served if id(hit) in visible]
     marked = {
         at: (hit.model_dump(), hit._code_settled)
         for at, hit in served

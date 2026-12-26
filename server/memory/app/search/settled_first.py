@@ -95,9 +95,10 @@ async def rising(
     ctx: SearchContext, run: _SearchRun, window: list[_MemorySearchHit], caller: Caller | None
 ) -> list[_MemorySearchHit]:
     """The rows a marked row of `window` may move below that stand just past it: the next
-    memory rows of the ranked tail that no mark moves, as many as the move counts, [] when
-    the tags the legs read lower no row of the window. The same name and similarity checks
-    apply on both sides of the cut. Replaced rows and repeated rows cannot rise."""
+    memory rows of the ranked tail that no mark moves, up to the movement limit.
+    A named match can also lose its place in the current head read. Check the
+    remaining matches in the same batch to fill any vacancy. Replaced rows and
+    repeated rows cannot rise."""
     places = settings.memory_search_code_changed_places if caller is not None else 0
 
     def lowered(hit: _MemorySearchHit) -> bool:
@@ -140,14 +141,19 @@ async def rising(
         [*window, *ranked], _diversify_session_cap(input, ctx.query_shape)
     )
     tail = [h for h in capped if id(h) not in held]
-    rows = next_rows(tail, window, places, input.namespace)
-    # The head read can reject several mentions of the same name together.
-    # Keep one ordinary alternative per exposed place, within the ranked tail.
+    # A whole run of mentions can fail the same head check. A vacancy
+    # can use any matching row already ranked, even with movement off.
+    candidates = next_rows(tail, window, len(tail) if named_slots else places, input.namespace)
+    rows = candidates[:places]
     if named_slots:
-        ordinary = [h for h in tail if not h.score_components.get("named_match")]
+        # Keep the original rank order and one ordinary fallback per name.
         missing = named_slots - sum(not h.score_components.get("named_match") for h in rows)
-        if missing > 0:
-            rows.extend(next_rows(ordinary, [*window, *rows], missing, input.namespace))
+        for hit in candidates[places:]:
+            if hit.score_components.get("named_match"):
+                rows.append(hit)
+            elif missing > 0:
+                rows.append(hit)
+                missing -= 1
     stale = await pg_validation.stale_flags(input.org, input.namespace, rows)
     rows = [h for h, gone in zip(rows, stale, strict=True) if not gone]
     # The verdict marked only the original window.

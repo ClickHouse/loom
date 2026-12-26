@@ -578,11 +578,17 @@ def test_every_read_op_continued_by_replay_serves_each_item_once(
 # ------------------------------------------------------------------- the named cases
 
 
-def test_a_cut_unified_search_by_relevance_serves_each_hit_once(tenant: Tenant) -> None:
+@pytest.mark.parametrize("explain", [False, True], ids=["default", "explain"])
+def test_a_cut_unified_search_by_relevance_serves_each_hit_once(
+    tenant: Tenant, explain: bool
+) -> None:
     """`search.query` by relevance: fails when its cut names no page of the hits it left
     out, or when following its pages serves a memory or document hit twice or never."""
+    # The default answer withholds weak rows behind a leading fact. Keep
+    # all ten within its margin. The explanation also serves weaker hits.
+    repetitions = 10 if explain else 14
     for i in range(10):
-        said = f"harbor ledger note {i}: " + "harbor ledger " * (10 - i) + FILLER
+        said = f"harbor ledger note {i}: " + "harbor ledger " * (repetitions - i) + FILLER
         tenant.post(
             "memory.set",
             agent="a",
@@ -598,6 +604,8 @@ def test_a_cut_unified_search_by_relevance_serves_each_hit_once(tenant: Tenant) 
         return memory + [("knowledge", h["source_uri"]) for h in docs]
 
     body = {"query": QUERY, "top_k": 20, "namespace_scope": "this"}
+    if explain:
+        body["explain"] = True
     full = _settled(tenant, "search.query", body, hits, 20)
     _, budget = _budget(tenant, "search.query", body, full)
     pages = _walk(tenant, "search.query", body, budget, expired=_page_expired)
