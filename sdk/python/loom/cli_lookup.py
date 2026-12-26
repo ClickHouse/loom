@@ -14,8 +14,9 @@ and exit 4. Check standard error for incomplete results, uncertain matches or
 a failing or stale index. Use `--json` for the search answer and its trace.
 
 `preview QUESTION` asks once for up to three files under the same rules. Each
-`path:start-end` gives the full hit range. Below it are up to three numbered
-opening lines verified against the indexed file. Long lines can be missing.
+path stands alone on a line. The next line gives the full hit range, such as
+`lines 175-340`. Below it are up to three numbered opening lines verified
+against the indexed file. Long lines can be missing.
 Use the file's `code.read expected_commit` hint to read more at that revision.
 One hint at the end applies to all files. A location alone says `[location only]`.
 Tabs and other nonprinting characters in source are escaped. Use `--json` for
@@ -371,12 +372,13 @@ def _preview(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
         lines = _opening(row)
         if lines is None:
             return [], ["loom lookup preview: invalid preview in search answer"], 1
-        location = f"{row['path']}:{row['start_line']}-{row['end_line']}"
+        output.append(row["path"])
+        output.append(f"lines {row['start_line']}-{row['end_line']}")
+        output.extend(lines)
         if not lines:
-            location += "  [location only] code.read"
+            output.append("[location only] code.read")
         elif not shared:
-            location += f"  {row['next']}"
-        output.extend([location, *lines])
+            output.append(row["next"])
     if shared and rows[0]["next"] != "code.read":
         output.append(rows[0]["next"])
     return output if paths else [], notes, code

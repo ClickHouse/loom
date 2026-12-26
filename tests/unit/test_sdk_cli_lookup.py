@@ -810,8 +810,8 @@ def test_preview_asks_once_for_verified_lines_in_rank_order_and_keeps_json(wired
     code, out, err = _run(capsys, "preview", question)
     assert code == 0 and not err
     assert out == (
-        "src/z.py:40-60\n40  def parse(text):\n42      return text\n"
-        "src/a.py:40-60\n40  def parse(text):\n42      return text\n"
+        "src/z.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        "src/a.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
         f"code.read expected_commit={'b' * 40}\n"
     )
     ((op, body),) = server.sent
@@ -843,9 +843,9 @@ def test_preview_keeps_file_pins_locations_warnings_and_escapes_terminal_text(wi
     code, out, err = _run(capsys, "preview", "parser")
     assert code == 0
     assert out == (
-        f"a.py:40-60  {a['next']}\n40  \\tpass\\x1b[2J\\u2028\\u202e\n41  \n"
-        "b.py:40-60  [location only] code.read\n"
-        f"c.py:40-60  {c['next']}\n40  def parse(text):\n42      return text\n"
+        f"a.py\nlines 40-60\n40  \\tpass\\x1b[2J\\u2028\\u202e\n41  \n{a['next']}\n"
+        "b.py\nlines 40-60\n[location only] code.read\n"
+        f"c.py\nlines 40-60\n40  def parse(text):\n42      return text\n{c['next']}\n"
     )
     assert all(s in err for s in ("high", "partial", "deadline", "behind", answer["note"]))
 
