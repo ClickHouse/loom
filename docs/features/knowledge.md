@@ -6590,9 +6590,13 @@ partition's count with its last accepted one, its baseline:
   records stay current as they were, and the catalogue is `held`.
 
 A spec that changes the catalogue's `partition_column` leaves every partition counted under
-the earlier column unreturned, so each is held until it is confirmed and its records retire. A
-partition column whose values change from run to run therefore adds held partitions until a
-run fails as `too_many_partitions`.
+the earlier column unreturned, so each is held until it is confirmed and its records retire.
+The held partitions count toward the bound of 1,000: when the earlier and the new partitions
+together pass it, the run fails as `too_many_partitions` before it holds any, so there is
+nothing to confirm. Restore the earlier column, or remove the catalogue from the spec and
+declare it again once it is `removed`: its records retire, and its first run accepts every
+partition. A partition column whose values change from run to run adds held partitions until a
+run fails the same way.
 
 A later run whose count of a held partition agrees with the held count, within 1% of it or one
 row, counts one more agreeing run; another count replaces the held count. With
@@ -6616,7 +6620,8 @@ In the dashboard, the live source page lists each held partition with its counts
 **Confirm** that shows the preview before it confirms. A partition held for an hour fires the
 `LoomCatalogueHeld` alert ([runbook](../operations/alerts.md#loomcatalogueheld)), and its
 org's `ops.incidents` counts the held partitions under `sources`
-([incidents](../operations/monitoring.md#opsincidents)).
+([incidents](../operations/monitoring.md#opsincidents)). Neither counts a partition of a
+suspended or deleted org or of a namespace that is no longer active.
 
 ### A live binding
 

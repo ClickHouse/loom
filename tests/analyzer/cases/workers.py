@@ -593,11 +593,11 @@ async def _catalogue_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A catalogue's removals of entity records: a key-ordered page of the origin's live
     records a snapshot's write retires from, the whole rows of the keys it retires, the
     keys retired before the history window, their deletes up to each key's retired
-    version, whether any retired record of the origin is left, and the deployment's count
-    of held partitions the storage gauges read."""
+    version, whether any retired record of the origin is left, and the partitions the
+    removal guard holds per namespace, which the held gauge counts."""
+    from server.knowledge.store import entity_catalog_state
     from server.memory.domain.entity_kinds import PUT_ROWS_MAX
     from server.memory.store import entity_records as store
-    from server.observability import otel_probes
 
     origin = "catalog:directory/accounts"
     await store.live_of_origin(ORG, NS, "account", origin, after="a0", limit=PUT_ROWS_MAX, ch=ch)
@@ -605,7 +605,7 @@ async def _catalogue_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.expired(ORG, NS, "account", origin, history_days=180, limit=2_000, ch=ch)
     await store.delete_up_to(ORG, NS, "account", {"a1": 7, "a2": 9}, ch=ch)
     await store.retired_left(ORG, NS, "account", origin, ch=ch)
-    await ch.query_all(otel_probes._HELD_CATALOGUES_SQL)
+    await entity_catalog_state.held_counts(ch=ch)
 
 
 async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -755,12 +755,14 @@ Causes and remedies:
 ## LoomCatalogueHeld
 
 An entity catalogue partition has been held by the removal guard for an hour (gauge
-`loom.knowledge.entity_catalog_held_partitions`, one series for the deployment). A refresh
-returned fewer rows for the partition than `knowledge_entity_catalog_partition_keep_ratio`
-of its last accepted count, or no row at all. Loom does not apply such a refresh to the
-partition: its previous records stay current, so an operation that answers short (an
-upstream outage, a narrowed view, a lost grant) does not retire records that still exist
-upstream. The other partitions of the catalogue apply as usual.
+`loom.knowledge.entity_catalog_held_partitions`, one series for the deployment, set by the
+`entity_catalog` worker; the holds of an org the passes refuse and of a namespace no longer
+active are not counted). A refresh returned fewer rows for the partition than
+`knowledge_entity_catalog_partition_keep_ratio` of its last accepted count, or no row at
+all. Loom does not apply such a refresh to the partition: its previous records stay current,
+so an operation that answers short (an upstream outage, a narrowed view, a lost grant) does
+not retire records that still exist upstream. The other partitions of the catalogue apply as
+usual.
 
 First step: `ops.incidents` lists the held partitions in `sources.catalogues_held_sample`,
 each with its namespace, live source, operation, last accepted count and proposed count.

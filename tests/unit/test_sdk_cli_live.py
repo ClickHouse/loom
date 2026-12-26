@@ -743,7 +743,7 @@ def test_confirm_previews_then_confirms_with_the_printed_hash(
     head, confirm = out.splitlines()
     assert head == (
         "partition eu of accounts: 100 accepted, 30 proposed; the next refresh retires "
-        "about 70 records"
+        "about 70 of its records"
     )
     args = parsed(_command_in(confirm))
     assert (args.live_cmd, args.catalogue_cmd, args.namespace, args.name) == (
@@ -791,7 +791,7 @@ def test_a_changed_preview_prints_the_new_one_and_exits_1(
     code, out, err = _confirm(capsys, "--partition", "eu", "--preview-sha256", HASH)
     assert code == 1
     head, confirm = out.splitlines()
-    assert "20 proposed" in head and "about 80 records" in head
+    assert "20 proposed" in head and "about 80 of its records" in head
     assert parsed(_command_in(confirm)).preview_sha256 == "b" * 64
     assert "refused: preview_changed" in err
     code, out, _ = _confirm(capsys, "--partition", "eu", "--preview-sha256", HASH, "--json")

@@ -260,10 +260,10 @@ until a namespace admin confirms the new count.
 _CONFIRM_HELP: Final = """\
 Confirm a held partition of a live source's entity catalogue (live.catalogue.confirm).
 Without --preview-sha256 it prints the partition's accepted and proposed rows, about how
-many records the next refresh retires, and the command that confirms, and changes nothing;
-with the hash that preview printed it confirms, and the next refresh applies the new count.
-Leave --partition out for a catalogue that declares no partition column. Needs a namespace
-admin.
+many of its records the next refresh retires, and the command that confirms, and changes
+nothing; with the hash that preview printed it confirms, and the next refresh applies the
+new count. Leave --partition out for a catalogue that declares no partition column. Needs a
+namespace admin.
 
   loom live catalogue confirm --namespace analytics --name events --operation services \\
       --partition eu
@@ -911,14 +911,15 @@ def preview_lines(
     args: argparse.Namespace, namespace: str, preview: Mapping[str, Any]
 ) -> list[str]:
     """What confirming a held partition accepts: its accepted and proposed rows, about
-    how many records the next refresh retires, and the command that confirms it."""
+    how many of its records the next refresh retires, other partitions' not counted, and
+    the command that confirms it."""
     digest = str(preview.get(PREVIEW_FIELD) or "")
     command = confirm_command(args, namespace, args.name, args.operation, args.partition, digest)
     return [
         f"partition {partition_label(args.partition)} of {_line(args.operation)}: "
         f"{_count(preview.get('accepted_rows'))} accepted, "
         f"{_count(preview.get('proposed_rows'))} proposed; the next refresh retires about "
-        f"{_count(preview.get('would_retire'))} records",
+        f"{_count(preview.get('would_retire'))} of its records",
         f"confirm with `{command}`",
     ]
 

@@ -167,6 +167,11 @@ _compaction_due_until = 0.0
 # reported.
 _live_probe_failing = 0
 _live_probe_failing_until = 0.0
+# The entity catalogue partitions the removal guard holds that an admin can confirm, from
+# the entity_catalog pass (`server/knowledge/workers/entity_catalog.py`), and the monotonic
+# time that reading stops being reported.
+_entity_catalog_held = 0
+_entity_catalog_held_until = 0.0
 
 # The security canary's newest round as each server process's Health snapshot last read it
 # (`server/insights/app/security_canary.py`): its checks that failed or did not run (None
@@ -356,12 +361,6 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "Affects cost.summary and dashboards, not budgets, which read "
         "loom.agent_spend_hourly",
         "1",
-    ),
-    (
-        "loom.knowledge.entity_catalog_held_partitions",
-        "entity_catalog_held",
-        "Entity catalogue partitions held by the removal guard across the deployment; 0 when none",
-        "{partition}",
     ),
     (
         "loom.budget.rollup_missed_usd",
@@ -1768,8 +1767,8 @@ def _register_erasure_gauges(meter: Any) -> None:
 
 
 def _register_live_and_credential_gauges(meter: Any) -> None:
-    """What the `live_registration_check` and `credential_upkeep` passes in the
-    workers-lease holder last counted."""
+    """What the `live_registration_check`, `entity_catalog` and `credential_upkeep` passes
+    in the workers-lease holder last counted."""
 
     # Set by the live_registration_check pass in the lease holder; an annotation unit, so
     # the series keeps its name.
@@ -1780,6 +1779,17 @@ def _register_live_and_credential_gauges(meter: Any) -> None:
         "golden-parameter probe failed, as the live_registration_check pass last counted "
         "them. Reported for ten minutes after that pass, by the workers-lease holder.",
         unit="{operation}",
+    )
+
+    # Set by the entity_catalog pass in the lease holder; one series for the deployment.
+    meter.create_observable_gauge(
+        name="loom.knowledge.entity_catalog_held_partitions",
+        callbacks=[_entity_catalog_held_reading],
+        description="Entity catalogue partitions held by the removal guard, as the "
+        "entity_catalog pass last counted them; those of an org the passes refuse and of a "
+        "namespace no longer active are not counted. 0 with none. Reported for 30 minutes "
+        "after that pass, by the workers-lease holder.",
+        unit="{partition}",
     )
 
     # Set by the credential_upkeep pass in the lease holder, each hour.
@@ -2773,6 +2783,18 @@ def set_live_probe_failing_operations(count: int, *, fresh_for: float) -> None:
         pass
 
 
+def set_entity_catalog_held(count: int, *, fresh_for: float) -> None:
+    """Record how many entity catalogue partitions the removal guard holds, reported for
+    `fresh_for` seconds. Never raises."""
+    global _entity_catalog_held, _entity_catalog_held_until
+    try:
+        with _worker_failure_lock:
+            _entity_catalog_held = int(count)
+            _entity_catalog_held_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_security_canary(
     failing: int | None, last_pass_at: float | None, *, fresh_for: float
 ) -> None:
@@ -3035,6 +3057,22 @@ def _live_probe_failing_reading(_options: Any) -> Any:
             return []
         failing = _live_probe_failing
     return [Observation(failing)]
+
+
+def _entity_catalog_held_reading(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    from server.workers import leader
+
+    # A process that lost the workers' lease no longer runs the pass.
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    with _worker_failure_lock:
+        if time.monotonic() >= _entity_catalog_held_until:
+            return []
+        held = _entity_catalog_held
+    return [Observation(held)]
 
 
 def _oldest_steps(_options: Any) -> Any:

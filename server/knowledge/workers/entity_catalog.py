@@ -21,6 +21,10 @@ After a run applied, its records retired before the history window are removed
 (`entity_catalog.expire`), outside the state lease and bounded by `REMOVE_S`; a removal
 that fails or runs out of time is logged, and the run stays a success.
 
+A pass publishes how many partitions the removal guard holds
+(`entity_catalog.held_partitions`) as `loom.knowledge.entity_catalog_held_partitions`; a
+count that fails leaves the gauge to go stale, and the pass goes on.
+
 Removals run first in a pass, each step within its own `REMOVE_S` bound: a catalogue two
 complete reads of the declarations missed, `refresh_s` or more apart, is marked removed
 and its records retired (`entity_catalog.mark_removed`), then the records of removed
@@ -55,6 +59,7 @@ from server.knowledge.store import entity_catalog_state
 from server.live.app import broker, catalogues
 from server.memory.domain.entity_kinds import PUT_ROWS_MAX
 from server.memory.domain.provenance import ENTITY_CATALOG_ACTOR, pipeline_actor
+from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
 
@@ -82,6 +87,9 @@ RUN_WORK_S: Final = (
     + RUN_MARGIN_S
 )
 RUN_LEASE_TTL_S: Final = math.ceil(leases.claim_ttl_s(RUN_WORK_S))
+# not a setting: how long the held gauge reports a pass's count, past a pass at its bound
+# and the next one's start
+HELD_GAUGE_FRESH_S: Final = 2 * MAX_PASS_SECONDS
 # (org, namespace, catalogue key) -> the monotonic time before which this process does not
 # run it again: set when a failure could not be recorded, the state lease being busy.
 _BACKOFF: dict[tuple[str, str, str], float] = {}
@@ -160,6 +168,12 @@ async def run_pass() -> None:
     if not whole:
         # The rows written longest ago were left out; each run reads its own state again.
         log.warning("entity catalogue state rows past %d: this pass read the newest", len(states))
+    try:
+        held = await entity_catalog.held_partitions(refused)
+    except Exception as e:  # noqa: BLE001 — telemetry: the gauge goes stale, the pass goes on
+        pass_context.note_failure(e, "entity_catalog.held_gauge")
+    else:
+        metrics_gauges.set_entity_catalog_held(held, fresh_for=HELD_GAUGE_FRESH_S)
     refresh_s = settings.knowledge_entity_catalog_refresh_s
     now = utc_now()
     # Removals first, each within its own bound: runs that fill the pass must not starve

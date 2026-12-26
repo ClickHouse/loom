@@ -163,6 +163,19 @@ async def write_catalog_state(
     await (ch or _default_client()).insert(STATE_TABLE, [_row(org, namespace, key, state)])
 
 
+async def held_counts(*, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
+    """(org, namespace) -> how many partitions the removal guard holds in its catalogues,
+    of each namespace that holds one, at most STATE_SCAN_MAX of them."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, sum(JSONLength(detail, 'held')) AS held "
+        f"FROM {STATE_TABLE} FINAL "
+        "WHERE startsWith(state_key, {prefix:String}) AND JSONLength(detail, 'held') > 0 "
+        "GROUP BY org, namespace LIMIT {limit:UInt32}",
+        params={"prefix": STATE_PREFIX, "limit": STATE_SCAN_MAX},
+    )
+    return {(str(r["org"]), str(r["namespace"])): int(r["held"]) for r in rows}
+
+
 async def held_catalogues(
     org: str,
     *,

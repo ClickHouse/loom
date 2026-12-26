@@ -652,21 +652,6 @@ def _probe_namespace_health() -> _Series:
     }
 
 
-# The entity catalogue partitions the removal guard holds across the deployment: one
-# figure with no label, so no tenant value reaches a series.
-_HELD_CATALOGUES_SQL = """
-        SELECT sum(JSONLength(detail, 'held')) FROM loom.code_index_state FINAL
-        WHERE startsWith(state_key, 'entity_catalog:')
-        LIMIT 1
-"""
-
-
-def _probe_held_catalogues(client: Any) -> list[tuple[float, dict[str, str]]]:
-    """`loom.knowledge.entity_catalog_held_partitions`: always one point, 0 with none."""
-    rows = client.query(_HELD_CATALOGUES_SQL).result_rows
-    return [(float((rows[0][0] if rows else 0) or 0), {})]
-
-
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The storage housekeeping gauges; cached five minutes.
     A refused `system.view_refreshes` (a login without the grant, an engine
@@ -708,10 +693,6 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("spend rollup missed-usd probe failed: %s", e)
     else:
         series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
-    try:
-        series["entity_catalog_held"] = _probe_held_catalogues(client)
-    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
-        log.debug("held catalogue partitions probe failed: %s", e)
     series.update(_probe_namespace_health())
     return series
 

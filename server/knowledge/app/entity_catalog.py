@@ -51,6 +51,7 @@ from server.knowledge.domain.entity_catalog import (
     Projected,
 )
 from server.knowledge.store import entity_catalog_state as store
+from server.knowledge.store import sources as source_store
 from server.memory.app import entity_key
 from server.memory.app.entity_records import (
     LEASE_WAIT_S,
@@ -485,3 +486,16 @@ async def held_catalogues(
             )
     found.sort(key=lambda r: (r["held_since"], r["namespace"], r["source_name"], r["operation"]))
     return len(found), found[:sample]
+
+
+async def held_partitions(refused: Collection[str]) -> int:
+    """How many partitions the removal guard holds across the deployment, leaving out those
+    of an org a pass refuses (`org_registry.takes_work`) and of a namespace no longer
+    active, which `ops.incidents` does not list either, so that they page no one."""
+    held = {
+        pair: n
+        for pair, n in (await store.held_counts()).items()
+        if org_registry.takes_work(pair[0], refused)
+    }
+    inactive = await source_store.inactive_namespaces(sorted(held))
+    return sum(n for pair, n in held.items() if pair not in inactive)
