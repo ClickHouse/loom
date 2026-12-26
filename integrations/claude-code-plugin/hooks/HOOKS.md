@@ -182,7 +182,41 @@ is JSON on stdin.
   lease, and the flusher puts it back only when the server refused the post
   or was never reached: a post whose outcome is unknown (no answer in time, a
   reset, a 5xx that may have kept it) is not sent again, since a resend could
-  extract the window twice.
+  extract the window twice. Two ops are the exception (next bullet).
+- **A write that got no answer is kept and posted again, for two ops.** An
+  `observe.record` or `cost.record_turns` request that gets no answer (the
+  connection is refused or unreachable, or the request bound passes first, or
+  the process exits first, or a proxy in front of a stopped server answers 502,
+  503 or 504 with no Loom error), or a 5xx the server marks retryable, is
+  appended to an owner-only spool file in the temporary directory, one for each
+  server and token (`lib/write-spool.mjs`). The line holds the body as it was
+  sent, already redacted, and the request's headers except the token and any
+  cookie; a token with no `jti` has no spool, and a session off the record
+  writes none. A spool keeps at most 2,000 writes or 8 MiB; the write that
+  passes a limit cuts it to 90% of both, the oldest dropped first, though the
+  newest write stays if it fits alone. A line is never sent once it is 24 hours
+  old, and it leaves the disk at the next replay or session start after that,
+  and usually at the next append; a session start also removes the expired lines
+  of a spool no replay reaches.
+  A write a replay's claim of the spool would catch mid-append is written again
+  to the spool. A request that can be spooled carries an `Idempotency-Key`, and
+  the replay sends the same one, so a write the server kept but did not answer,
+  or that a claim also read, is stored once. A detached `loom-write-replay`
+  process posts the spool, started at most once a minute at a session start, or
+  when a later `observe.record` or `cost.record_turns` is answered 2xx. It
+  stops at the first answer that says to retry (the store is down or busy, a
+  configuration the server has not finished, 401, 429, no answer) and keeps the
+  rest; it reads each line's session just before its post, and again after such
+  an answer, and drops a line of one that went off the record meanwhile and goes
+  on. It also drops a line the server refuses for good (a 403 or 404 included)
+  and a line past 24 hours less two minutes. A line whose cited run the server does
+  not know (422 `derivation_unknown`) is posted once more without the citation.
+  Each post may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that is longer,
+  within the replay's one minute. A line waits for the token that sent it: when a
+  renewed token has another `jti`, the line expires unsent. A server URL with
+  an `@` in it, as one with a user or password has, has no spool.
+  No hook waits for any of it, and no bound above changes.
+  `loom doctor --client` shows what waits and what was dropped.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the
@@ -603,6 +637,7 @@ record: the run, the code it changes and its usage counters.
 | loom-usage             | ledger                                                                                                                                                                                                                                     |
 | loom-validate-gate     | memory                                                                                                                                                                                                                                     |
 | loom-working-memory    | memory                                                                                                                                                                                                                                     |
+| loom-write-replay      | memory (replays observe.record); ledger and `LOOM_USAGE` (replays cost.record_turns)                                                                                                                                                       |
 
 ## What a prompt gets
 
@@ -1883,7 +1918,9 @@ in.
   the list), and so is a shell call that runs `bin/loom-runs.mjs`, whose output
   is the person's runs and questions read back from Loom (`observesCall` in
   lib/after-tool.mjs). A read of the same file repeated within `LOOM_OBSERVE_DEDUPE_S`
-  (60) seconds is posted once. After a `loom_code_*` result it stashes the trace
+  (60) seconds is posted once. An `observe.record` that gets no answer is kept
+  in the write spool and posted again (**A write that got no answer is kept and
+  posted again**, above). After a `loom_code_*` result it stashes the trace
   id and paths, and a later Read of a returned path or a grep reports
   `code.outcome`. After a Loom memory read it stashes the keys served, for the
   run's `recalled_keys`. PreCompact, Stop and SessionEnd post
@@ -3980,8 +4017,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
 - **loom-usage.** Reads the transcript's last MiB, dedupes assistant turns
   by message id (sidechains skipped) and posts their raw usage counters to
   cost.record_turns with the recall's labels (**What a prompt gets**); the
-  server prices them. Not wired for Codex, whose
-  transcript carries no per-turn usage.
+  server prices them. A post that gets no answer is kept in the write spool and
+  posted again, as `observe.record` is. Not wired for Codex, whose transcript
+  carries no per-turn usage.
 - **loom-working-memory.** The session's "where was I" note: one
   working_memory.set per project (block session:<project>) with the goal,
   `git status --short --branch`, the files edited this session, the last

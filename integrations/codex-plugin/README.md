@@ -80,8 +80,11 @@ The plugin runs Node.js, Git and grep locally, keeps credentials and state under
 gate chooses a Python interpreter without starting it. At session start the plugin tries
 to remove most temporary state untouched for a day; it can remain longer, especially
 when no new session starts. A queued write whose process stopped before sending it stays
-until you replay or delete it, and the code hook's record of the reads and searches it
-checked stays until the server has stored it, at most seven days. The `loom-status`
+until you replay or delete it, an `observe.record` or `cost.record_turns` that got no
+answer waits in an owner-only spool file, never sent after 24 hours and removed from
+disk soon after, and is posted again once the server answers (`loom doctor --client`
+shows it), and the code hook's record of the reads and searches it checked stays until
+the server has stored it, at most seven days. The `loom-status`
 skill can install Node.js after you agree, and `improve-loom-for-my-repo` searches
 public issues and asks before filing a report. The full [data-handling
 disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)

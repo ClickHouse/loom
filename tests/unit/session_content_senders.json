@@ -109,10 +109,6 @@
       "category": "scope",
       "reason": "Sends the repository id and name, one default-branch commit and its time, the Loom markers (12 and 8 hex digits) found in its instruction files with each file's repository-relative path and the clients that load it, declined, kept or undeclined markers, and the namespaces to record in; no file text, prompt or transcript."
     },
-    "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:1381032bcfdb58b92b4d:1": {
-      "category": "delivery",
-      "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
-    },
     "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:5a95c067b80fab509ab6:1": {
       "category": "bootstrap",
       "reason": "Reads server health without an operation payload."
@@ -296,10 +292,6 @@
     "integrations/codex-plugin/lib/instructions.mjs:memory.instructions_sync:1829a4c02369ad367f8a:1": {
       "category": "scope",
       "reason": "Sends the repository id and name, one default-branch commit and its time, the Loom markers (12 and 8 hex digits) found in its instruction files with each file's repository-relative path and the clients that load it, declined, kept or undeclined markers, and the namespaces to record in; no file text, prompt or transcript."
-    },
-    "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:1381032bcfdb58b92b4d:1": {
-      "category": "delivery",
-      "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
     },
     "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:5a95c067b80fab509ab6:1": {
       "category": "bootstrap",
@@ -628,6 +620,38 @@
     "sdk/typescript/src/session.ts:conversation.get:972c9a651a04c958355b:1": {
       "category": "reference",
       "reason": "Reads history using the thread identity and fixed limits, without sending transcript text."
+    },
+    "integrations/claude-code-plugin/lib/write-spool.mjs:<dynamic>:d5e4f8f0f00771e1142e:1": {
+      "category": "delivery",
+      "reason": "Posts again the spooled writes it reads back, only observe.record bodies built by hooks/loom-capture.mjs and cost.record_turns bodies built by hooks/loom-usage.mjs, both session_content ops scanned there, under the Idempotency-Key of the first send and never for a session off the record. Each goes through sendCited, which sends the spooled body, at most with derived_from_run or labels removed."
+    },
+    "integrations/claude-code-plugin/lib/write-spool.mjs:<dynamic>:8f0e927fe7345419bae8:1": {
+      "category": "delivery",
+      "reason": "Writes the operation and body of a spooled write (observe.record or cost.record_turns, built by hooks/loom-capture.mjs and hooks/loom-usage.mjs and scanned there) to an owner-only spool file in the temporary directory; it sends nothing."
+    },
+    "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:8ac241263786a610ab08:1": {
+      "category": "delivery",
+      "reason": "Holds the operation and body of a spooled write (observe.record or cost.record_turns, both session_content ops, built by hooks/loom-capture.mjs and hooks/loom-usage.mjs and scanned there) while its request runs, so a write that got no answer is kept for a replay."
+    },
+    "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:597afd443587be7a3b99:1": {
+      "category": "delivery",
+      "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
+    },
+    "integrations/codex-plugin/lib/write-spool.mjs:<dynamic>:8f0e927fe7345419bae8:1": {
+      "category": "delivery",
+      "reason": "Writes the operation and body of a spooled write (observe.record or cost.record_turns, built by hooks/loom-capture.mjs and hooks/loom-usage.mjs and scanned there) to an owner-only spool file in the temporary directory; it sends nothing."
+    },
+    "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:597afd443587be7a3b99:1": {
+      "category": "delivery",
+      "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
+    },
+    "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:8ac241263786a610ab08:1": {
+      "category": "delivery",
+      "reason": "Holds the operation and body of a spooled write (observe.record or cost.record_turns, both session_content ops, built by hooks/loom-capture.mjs and hooks/loom-usage.mjs and scanned there) while its request runs, so a write that got no answer is kept for a replay."
+    },
+    "integrations/codex-plugin/lib/write-spool.mjs:<dynamic>:d5e4f8f0f00771e1142e:1": {
+      "category": "delivery",
+      "reason": "Posts again the spooled writes it reads back, only observe.record bodies built by hooks/loom-capture.mjs and cost.record_turns bodies built by hooks/loom-usage.mjs, both session_content ops scanned there, under the Idempotency-Key of the first send and never for a session off the record. Each goes through sendCited, which sends the spooled body, at most with derived_from_run or labels removed."
     }
   },
   "reviewed_source_sha256": {
@@ -637,7 +661,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "997b97f9e36c8c9a4a108e648e5db2cb3b9d64569acd9e2f8c602a368c73a930",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "71b2f8421bf8108ccecb3b01d996052f43f0ccf020a1de160a73af3078305da7",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "b5d90fec03612f2a6a212a34499ede2b37ffaededb9f9c53ffe54a2ac90249e3",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "ecf9f852b2c85820c3d5e2ffc5295c060c58821c7813d6c985d5abbf7bd6b46b",
     "integrations/claude-code-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/claude-code-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -650,7 +674,7 @@
     "integrations/claude-code-plugin/lib/flush-job.mjs": "c6f218a860e961de737bbd064b5e2549aeb43849c48076643b73acbf162b4b64",
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/claude-code-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
+    "integrations/claude-code-plugin/lib/loom-client.mjs": "0b8825a8e61a72ead548b90f22f61ef25640994d5b5f618a633532355826d9ba",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
     "integrations/claude-code-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
     "integrations/claude-code-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
@@ -667,12 +691,13 @@
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
     "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/codex-plugin/hooks/loom-capture.mjs": "142fe0401b6d09d3901a0a332638fc12d449eecfa43da8b21cc1f8ac4db83797",
+    "integrations/claude-code-plugin/lib/write-spool.mjs": "44d9c0c450cab7f73628005dbf8a60f1d69c3a7278e7c385a9b5c217c8e94ff2",
     "integrations/codex-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
     "integrations/codex-plugin/hooks/loom-file-context.mjs": "e3703bfc3eb9ecd9135b2d087a0c0254ee634510598d31a3cc891a46b615fe53",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "997b97f9e36c8c9a4a108e648e5db2cb3b9d64569acd9e2f8c602a368c73a930",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "71b2f8421bf8108ccecb3b01d996052f43f0ccf020a1de160a73af3078305da7",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "b5d90fec03612f2a6a212a34499ede2b37ffaededb9f9c53ffe54a2ac90249e3",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "ecf9f852b2c85820c3d5e2ffc5295c060c58821c7813d6c985d5abbf7bd6b46b",
     "integrations/codex-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/codex-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/codex-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -685,7 +710,7 @@
     "integrations/codex-plugin/lib/flush-job.mjs": "c6f218a860e961de737bbd064b5e2549aeb43849c48076643b73acbf162b4b64",
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/codex-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
+    "integrations/codex-plugin/lib/loom-client.mjs": "0b8825a8e61a72ead548b90f22f61ef25640994d5b5f618a633532355826d9ba",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
     "integrations/codex-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
     "integrations/codex-plugin/lib/prompt-focus.mjs": "d4627aea0202a251c072a606214657cd09b40cf91735437348019b35beb2526a",
@@ -701,6 +726,7 @@
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/codex-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
     "integrations/codex-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
+    "integrations/codex-plugin/lib/write-spool.mjs": "44d9c0c450cab7f73628005dbf8a60f1d69c3a7278e7c385a9b5c217c8e94ff2",
     "integrations/cursor/cursor-session-hook.sh": "701862345ba7adbfa1ebd9248305ea6475ae5fb12e5d536ac097803bf4725e70",
     "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
     "sdk/python/loom/integrations/agno.py": "ea7b8aacfe45bef704793d7d401e15d10ff54be0adf48b909252a91bdb274fa4",

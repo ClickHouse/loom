@@ -91,6 +91,7 @@ import {
   removeExitedProjects,
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
+import { startReplay, sweepExpiredSpools } from "../lib/write-spool.mjs";
 import { armSendGate } from "../lib/off-record-gate.mjs";
 import { startSession } from "../lib/session-lineage.mjs";
 import { recordRoot } from "../lib/main-root.mjs";
@@ -239,6 +240,8 @@ async function main() {
   // Nor do the sweeps of day-old state files and of old session records.
   sweepStaleStateFiles();
   sweepDurable();
+  // A spool no replay of this server and token reaches is removed after a day.
+  sweepExpiredSpools();
   // The record keeps the main checkout's root, by which an import of Claude
   // Code's auto memory tells the off spans that may have reached a folder.
   const view = startSession(payload, {
@@ -286,6 +289,10 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // Writes the server could not take wait in the write spool: a detached
+  // replayer posts them, and this start does not wait for it. Before the
+  // primer's returns: the replay needs a token, not the primer.
+  startReplay({ orphans: true });
   // The native memory folder as the session found it, and the log of which
   // store each tool call saved to, for the run's close (lib/store-writes.mjs).
   const ledger = planeEnabled("ledger") && runLedgerEnabled();
