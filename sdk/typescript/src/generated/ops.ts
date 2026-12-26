@@ -128,13 +128,13 @@ export interface AssistantCitation {
   anchor?: string;
   /** The cited item's title. */
   title?: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date?: string;
-  /** Which date `date` is: created, modified, or '' for none. */
+  /** Which date `date` is: created, modified (for a decision, its said time), or '' for none. */
   date_kind?: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`. */
   modified_at?: string;
   /** When the item was created at its source, ISO UTC. */
   created_at?: string;
@@ -176,6 +176,8 @@ export interface AssistantCitation {
   fetched_at?: string | null;
   /** For live: how many rows the call's reply carried. */
   row_count?: number | null;
+  /** For a citation of a decision, where it came from, its quote and the line to show; null for any other. */
+  decision?: CitationDecision | null;
 }
 
 export interface CitationDocSet {
@@ -216,6 +218,23 @@ export interface DocSetWindow {
   until?: string;
   /** The date compared: modified or created. */
   date?: "modified" | "created";
+}
+
+export interface CitationDecision {
+  /** Where the decision came from: meeting, chat, document or recorded. */
+  origin: "meeting" | "chat" | "document" | "recorded";
+  /** Who said the decision's quote, as the source labels them. */
+  speaker?: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  said_at?: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offset_ms?: number | null;
+  /** The recording `offset_ms` counts from, 1-based, for a meeting recorded in several files; 0 for one file or none. */
+  recording_file?: number;
+  /** The memory version the citation names, as a decimal string. */
+  version?: string;
+  /** The line every client shows; the speaker's name in it is folded to NFKC, without double quotes or their look-alikes, and cut to 80 characters. */
+  line?: string;
 }
 
 export interface Coverage {

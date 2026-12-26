@@ -10492,6 +10492,7 @@ class AssistantCitation(TypedDict, total=False):
     parameter_digest: NotRequired[str]
     fetched_at: NotRequired[Optional[str]]
     row_count: NotRequired[Optional[int]]
+    decision: NotRequired[Optional["CitationDecision"]]
 
 
 class CitationDocSet(TypedDict, total=False):
@@ -10519,6 +10520,18 @@ class DocSetWindow(TypedDict, total=False):
     since: NotRequired[str]
     until: NotRequired[str]
     date: NotRequired[Literal["modified", "created"]]
+
+
+class CitationDecision(TypedDict, total=False):
+    "The decision a verified memory citation names, as the read it matched served it."
+
+    origin: Required[Literal["meeting", "chat", "document", "recorded"]]
+    speaker: NotRequired[str]
+    said_at: NotRequired[str]
+    offset_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
+    version: NotRequired[str]
+    line: NotRequired[str]
 
 
 class Coverage(TypedDict, total=False):

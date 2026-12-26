@@ -71,8 +71,16 @@ class AssistantCitation:
     operation and its bound parameters (`parameter_digest`), when the rows were read
     (`fetched_at`), how many its reply carried (`row_count`), the live `source` it ran on
     and whether it answered every row (`complete`).
-    Each is empty where the read carried none, and from an older server. A citation stays
-    hashable: the hash leaves out `origin` and `doc_sets`, which hold dicts."""
+    Each is empty where the read carried none, and from an older server.
+
+    A verified citation of a decision carries `decision`, the server's dict: `origin`,
+    `speaker`, `said_at`, `offset_ms`, `recording_file`, `version` and `line`, the one line
+    to show for it; its `link` is the decision's quote's link at the quote's offset, and its
+    `modified_at`, and so its `date` (`date_kind` `modified`), are the decision's
+    `said_at`. None for any other citation, and from an older server.
+
+    A citation stays hashable: the hash leaves out `origin`, `doc_sets` and `decision`,
+    which hold dicts."""
 
     kind: str
     text: str
@@ -105,6 +113,7 @@ class AssistantCitation:
     parameter_digest: str = ""
     fetched_at: str = ""
     row_count: int | None = None
+    decision: dict[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -381,7 +390,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         return str(c.get(key, ""))
 
     origin, tags, doc_sets = c.get("origin"), c.get("tags"), c.get("doc_sets")
-    rows = c.get("row_count")
+    rows, decision = c.get("row_count"), c.get("decision")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -416,6 +425,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         parameter_digest=text("parameter_digest"),
         fetched_at=str(c.get("fetched_at") or ""),
         row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
+        decision=decision if isinstance(decision, dict) else None,
     )
 
 

@@ -690,6 +690,7 @@ type AssistantCitation struct {
 	ParameterDigest *string                              `json:"parameter_digest,omitempty"`
 	FetchedAt       Optional[string]                     `json:"fetched_at,omitempty"`
 	RowCount        Optional[int64]                      `json:"row_count,omitempty"`
+	Decision        Optional[CitationDecision]           `json:"decision,omitempty"`
 }
 
 // AssistantCompletion is a model used by Loom operations.
@@ -2010,6 +2011,17 @@ type CitationAnswer struct {
 	Recheck    *string                 `json:"recheck,omitempty"`
 	TextSHA256 *string                 `json:"text_sha256,omitempty"`
 	Discussion Optional[DiscussionHit] `json:"discussion,omitempty"`
+}
+
+// CitationDecision is a model used by Loom operations.
+type CitationDecision struct {
+	Origin        string          `json:"origin"`
+	Speaker       *string         `json:"speaker,omitempty"`
+	SaidAt        *string         `json:"said_at,omitempty"`
+	OffsetMs      Optional[int64] `json:"offset_ms,omitempty"`
+	RecordingFile *int64          `json:"recording_file,omitempty"`
+	Version       *string         `json:"version,omitempty"`
+	Line          *string         `json:"line,omitempty"`
 }
 
 // CitationDocSet is a model used by Loom operations.

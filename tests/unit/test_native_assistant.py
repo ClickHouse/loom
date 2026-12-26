@@ -30,7 +30,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
-from tests.unit._assistant_script import tool_call, unlabelled
+from tests.unit import _decision_reads as decision_reads
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -2889,3 +2890,74 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     assert [(s["op"], s["origin"], s["phase"], s["label"]) for s in checked[0]["steps"]] == [
         ("namespace.worklist", "host_context", "reading", "Reading the worklist")
     ]
+
+
+DECISION_KEY = "decision:0a1b2c"
+RECORDING = "https://media.example.com/r/planning"
+SAID = "2026-03-04T10:12:34+00:00"
+
+
+def _cited_decision(
+    monkeypatch: pytest.MonkeyPatch, tool: str, result: dict[str, Any], version: int
+) -> dict[str, Any]:
+    """The one checked citation of an answer that reads a decision with `tool`, which
+    answers `result`, and cites its `version`, as the stream's citations event sends it."""
+
+    def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        return result if name == tool else {"results": []}
+
+    _, events = run_answer(
+        monkeypatch,
+        "When does the rollout ship?",
+        turns=[
+            Turn(calls=[(tool, {"memory_key": DECISION_KEY})]),
+            Turn(f"It ships on Monday [memory:{DECISION_KEY}@v{version}]."),
+        ],
+        tools_answer=tools_answer,
+        live=True,
+    )
+    (cited,) = next(
+        e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
+    )["citations"]
+    assert cited["verified"]
+    return cited
+
+
+def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The citation of the decision row read carries the quote's speaker, said time and
+    offset, and its link opens the recording there."""
+    quote = decision_reads.quote(
+        text="We ship the rollout on Monday.",
+        speaker="Ana Diaz",
+        said_at=SAID,
+        offset_start_ms=754_000,
+        link=RECORDING,
+        link_kind="recording",
+        time_precision="turn",
+    )
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=quote
+    )
+    cited = _cited_decision(monkeypatch, "loom_memory_get", row, 7)
+    decision = cited["decision"]
+    assert (cited["link"], cited["date"]) == (f"{RECORDING}#t=754", SAID)
+    assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms")} == {
+        "origin": "meeting",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_ms": 754_000,
+    }
+    assert decision["line"] == 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+
+
+def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=None
+    )
+    cited = _cited_decision(monkeypatch, "loom_memory_get", row, 7)
+    assert (cited["decision"]["speaker"], cited["link"]) == ("", "")
+    assert cited["decision"]["line"] == "Decision, meeting"

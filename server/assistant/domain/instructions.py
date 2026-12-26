@@ -32,6 +32,11 @@ with the returned row's agent, user_id and session_id. Identify historical value
 historical and cite their exact returned versions. Redacted rows are not evidence for
 an earlier value. Use current reads for current-value questions.
 
+A decision row read with loom_memory_get carries its origin and its quote with speaker
+and said time; a loom_memory_search hit of a decision carries its origin and valid_at.
+When you state a decision, cite the version whose quote you state. A decision row names
+no owner or decision maker: never infer either, from the quote's speaker or otherwise.
+
 For who appears in the namespace, read loom_namespace_inventory. Distinguish observed
 agents from members. Report the population's scope, total and top entries; a top list
 is exhaustive only when complete is true and its length equals the total. Preserve

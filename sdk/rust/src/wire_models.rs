@@ -16229,6 +16229,37 @@ pub struct CitationDocSet {
     pub cut: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CitationDecision {
+    pub origin: CitationDecisionOrigin,
+    #[serde(default = "default_citation_decision_speaker")]
+    pub speaker: String,
+    #[serde(default = "default_citation_decision_said_at")]
+    pub said_at: String,
+    #[serde(default = "default_citation_decision_offset_ms")]
+    pub offset_ms: Option<Integer>,
+    #[serde(default = "default_citation_decision_recording_file")]
+    pub recording_file: Integer,
+    #[serde(default = "default_citation_decision_version")]
+    pub version: String,
+    #[serde(default = "default_citation_decision_line")]
+    pub line: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantCitation {
@@ -16292,6 +16323,8 @@ pub struct AssistantCitation {
     pub fetched_at: Option<String>,
     #[serde(default = "default_assistant_citation_row_count")]
     pub row_count: Option<Integer>,
+    #[serde(default = "default_assistant_citation_decision")]
+    pub decision: Option<CitationDecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164124,6 +164157,27 @@ fn default_assistant_citation_fetched_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_citation_row_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_speaker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_said_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_offset_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_citation_decision_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_decision() -> Option<CitationDecision> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {

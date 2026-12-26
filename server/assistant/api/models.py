@@ -33,6 +33,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_trust import Origin
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -262,6 +263,44 @@ class CitationDocSet(BaseModel):
     )
 
 
+class CitationDecision(BaseModel):
+    """The decision a verified memory citation names, as the read it matched served it."""
+
+    origin: Origin = Field(
+        description="Where the decision came from: meeting, chat, document or recorded."
+    )
+    speaker: Annotated[str, CONTENT] = Field(
+        default="", description="Who said the decision's quote, as the source labels them."
+    )
+    said_at: str = Field(
+        default="",
+        description="When the quote was said, else when the decision was made, ISO UTC.",
+    )
+    offset_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description="Milliseconds into the recording where the quote starts; null for none.",
+    )
+    recording_file: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "The recording `offset_ms` counts from, 1-based, for a meeting recorded in "
+            "several files; 0 for one file or none."
+        ),
+    )
+    version: str = Field(
+        default="", description="The memory version the citation names, as a decimal string."
+    )
+    line: Annotated[str, CONTENT] = Field(
+        default="",
+        description=(
+            "The line every client shows; the speaker's name in it is folded to NFKC, without "
+            "double quotes or their look-alikes, and cut to 80 characters."
+        ),
+    )
+
+
 class AssistantCitation(BaseModel):
     """One citation an answer wrote, as Loom checked it when the answer ended."""
 
@@ -285,16 +324,33 @@ class AssistantCitation(BaseModel):
     # each is '', empty or false on an unverified or help citation, and where that read
     # carried none.
     title: str = Field(default="", description="The cited item's title.")
-    link: str = Field(default="", description="The item's https link at its source.")
+    link: str = Field(
+        default="",
+        description=(
+            "The item's https link at its source; for a decision, its quote's link, at the "
+            "quote's offset when the read places the quote on the recording it opens."
+        ),
+    )
     date: str = Field(
         default="",
-        description="The date to show, ISO UTC: the modified date, else the created one.",
+        description=(
+            "The date to show, ISO UTC: the modified date (for a decision, its said time), "
+            "else the created one."
+        ),
     )
     date_kind: DateKind = Field(
-        default="", description="Which date `date` is: created, modified, or '' for none."
+        default="",
+        description=(
+            "Which date `date` is: created, modified (for a decision, its said time), or '' "
+            "for none."
+        ),
     )
     modified_at: str = Field(
-        default="", description="When the item last changed at its source, ISO UTC."
+        default="",
+        description=(
+            "When the item last changed at its source, ISO UTC; for a decision, its "
+            "`decision.said_at`."
+        ),
     )
     created_at: str = Field(
         default="", description="When the item was created at its source, ISO UTC."
@@ -379,6 +435,13 @@ class AssistantCitation(BaseModel):
     )
     row_count: int | None = Field(
         default=None, ge=0, description="For live: how many rows the call's reply carried."
+    )
+    decision: CitationDecision | None = Field(
+        default=None,
+        description=(
+            "For a citation of a decision, where it came from, its quote and the line to show; "
+            "null for any other."
+        ),
     )
 
 

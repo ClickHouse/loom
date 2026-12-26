@@ -58,13 +58,14 @@ export interface AssistantCitation {
   anchor: string;
   /** The cited item's title. */
   title: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's
+   *  offset when the read places the quote on the recording it opens. */
   link: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date: string;
-  /** Which date `date` is: `created`, `modified`, or '' for none. */
+  /** Which date `date` is: `created`, `modified` (for a decision, its said time), or '' for none. */
   dateKind: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.saidAt`. */
   modifiedAt: string;
   /** When the item was created at its source, ISO UTC. */
   createdAt: string;
@@ -107,6 +108,31 @@ export interface AssistantCitation {
   fetchedAt: string;
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
+  /** For a citation of a decision, where it came from, its quote and the line to show; null
+   *  for any other, and from an older server. Its `link` and `date` are then the quote's
+   *  link at the quote's offset and when it was said. */
+  decision: CitationDecision | null;
+}
+
+/** The decision a verified memory citation names, as the read it matched served it. A text
+ *  field the read did not carry is ''. */
+export interface CitationDecision {
+  /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
+  origin: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  saidAt: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offsetMs: number | null;
+  /** The recording `offsetMs` counts from, 1-based, for a meeting recorded in several files;
+   *  0 for one file or none. */
+  recordingFile: number;
+  /** The memory version the citation names, as a decimal string. */
+  version: string;
+  /** The line every client shows; the speaker's name in it is folded to NFKC, without
+   *  double quotes or their look-alikes, and cut to 80 characters. */
+  line: string;
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -682,6 +708,7 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     parameterDigest: text(c.parameter_digest),
     fetchedAt: text(c.fetched_at),
     rowCount: typeof c.row_count === "number" && Number.isInteger(c.row_count) ? c.row_count : null,
+    decision: isObject(c.decision) ? decisionOf(c.decision) : null,
   };
 }
 
@@ -709,6 +736,19 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
     documents: count(d.documents),
     truncated: d.truncated === true,
     cut: text(d.cut),
+  };
+}
+
+/** A citation's decision as the server sent it; a field it leaves out reads as empty. */
+function decisionOf(d: Record<string, unknown>): CitationDecision {
+  return {
+    origin: text(d.origin),
+    speaker: text(d.speaker),
+    saidAt: text(d.said_at),
+    offsetMs: typeof d.offset_ms === "number" ? d.offset_ms : null,
+    recordingFile: count(d.recording_file),
+    version: text(d.version),
+    line: text(d.line),
   };
 }
 
