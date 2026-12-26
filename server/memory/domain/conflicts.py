@@ -285,7 +285,7 @@ _CHANGE_FROM = re.compile(
     r"(?P<motion>moved|went|rose|fell|dropped))"
     r"\s+(?P<subject>(?:the|our|my)\s+\w+(?:\s+\w+){0,2}\s+)?"
     rf"(?:on\s+{_CALENDAR_DAY}\s+)?"
-    rf"from\s+(?P<old>{_OLD_VALUE})\s+to\s+(?=\S)",
+    rf"from\s+(?P<old>{_CALENDAR_DAY}|{_OLD_VALUE})\s+to\s+(?=\S)",
     re.IGNORECASE,
 )
 _WAS_NOW = re.compile(
@@ -334,10 +334,10 @@ _PRESENT_VALUE = re.compile(
     rf"\b(?:is|are)\s+(?:(?:now|currently)\s+)?(?P<current>{_OLD_VALUE})$", re.I
 )
 _TIME = re.compile(r":|(?:am|pm)$", re.I)
-_MEASURE = re.compile(
-    r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?$",
-    re.I,
+_MEASURE_VERB = (
+    r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?"
 )
+_MEASURE = re.compile(_MEASURE_VERB + r"$", re.I)
 _CHANGE_DATE = re.compile(
     rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$)", re.I
 )
@@ -1086,6 +1086,39 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
     return bool(names_old and names_new)
 
 
+_QUALIFIED_MEASURE = re.compile(
+    rf"{_MEASURE_VERB}(?P<value>{_MEASURED_VALUE.pattern})(?P<context>{_QUALIFIER.pattern}.*)",
+    re.I,
+)
+
+
+def _value_context(text: str) -> str:
+    """In “12 for billing” the service identifies which limit changed."""
+    claim = first_statement(text).rstrip(".!?")
+    if change := _CHANGE_FROM.search(claim) or _WAS_NOW.search(claim):
+        old = change["old"]
+        if match := _QUALIFIER.search(old):
+            return " ".join(old[match.start() :].casefold().split())
+    if measure := _QUALIFIED_MEASURE.search(claim):
+        return " ".join(measure["context"].casefold().split())
+    return ""
+
+
+def different_qualified_readings(a: str, b: str, *, old_key: str, new_key: str) -> bool:
+    """A long service name after a limit can put the value outside the object matcher."""
+    a, b = first_statement(a).rstrip(".!?"), first_statement(b).rstrip(".!?")
+    left, right = _QUALIFIED_MEASURE.search(a), _QUALIFIED_MEASURE.search(b)
+    if not left or not right or not _QUANTITY.search(a[: left.start()]):
+        return False
+    return (
+        a[: left.start("value")].casefold() == b[: right.start("value")].casefold()
+        and left["context"].casefold() == right["context"].casefold()
+        and _unit(left["value"]) == _unit(right["value"])
+        and values_differ(left["value"], right["value"])
+        and not _keys_name_their_values(a, b, old_key, new_key)
+    )
+
+
 def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
     """Whether `new`, written under another key, states a new value of the one attribute
     `old` states: what retires `old` under `newest_wins` with no judge. The word shape alone
@@ -1096,14 +1129,17 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
     allergic to peanuts" / "... to shellfish"), and both stay."""
     from server.memory.domain.triples_follow_rows import object_substitution
 
-    return (
+    if not (
         templated_substitution(old, new)
         and object_substitution(old, new) is not None
         and not _keys_name_their_values(old, new, old_key, new_key)
-        and not restates_current(old, new)
-        and not separate_facts_reason(old, new)
-        and compatible_bounds(old, new) is None
-    )
+    ):
+        return False
+    left, right = current_claims(plain_claim(old), plain_claim(new))
+    if left == right or separate_facts_reason(old, new) or compatible_bounds(old, new) is not None:
+        return False
+    a, b = _value_context(left), _value_context(right)
+    return not (a and b and a != b)
 
 
 def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

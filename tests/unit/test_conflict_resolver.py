@@ -1356,6 +1356,21 @@ async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration
             False,
         ),
         (
+            "The timeout is 12 seconds for the billing service.",
+            "The timeout is 40 seconds for the billing service.",
+            True,
+        ),
+        (
+            "The retry limit is 12 for billing. Check the guide.",
+            "The retry limit is 40 for billing. Check the guide.",
+            True,
+        ),
+        (
+            "The retry limit is 12 for billing. Check the guide.",
+            "The retry limit is 40 for shipping. Check the guide.",
+            False,
+        ),
+        (
             "The endpoint for the billing API is /v1/objects.",
             "The endpoint for the billing API is /v1/objects. Use it for invoices.",
             False,
@@ -1870,6 +1885,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
         ("The meeting is at 12:30.", "The meeting changed from 12:30 to 12:45."),
         (
+            "The meeting is March 12, 2025 at 09:00.",
+            "The meeting changed from March 12, 2025 to March 18, 2025 at 09:00.",
+        ),
+        (
+            "The retry limit is 12 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        (
+            "The retry limit is 12 for Billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        (
             "The meeting is March 12 at 09:00.",
             "The meeting changed from March 12 to March 18 at 09:00.",
         ),
@@ -2283,6 +2310,46 @@ async def test_an_independent_predicate_is_not_an_old_value(
         (
             "The maximum retry count for the billing service is 12.",
             "The maximum retry count for the shipping service changed from 12 to 40.",
+        ),
+        (
+            "The retry limit is 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The timeout is 20 seconds for the billing service.",
+            "The timeout changed from 20 to 40 seconds for the shipping service.",
+        ),
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 4.",
+            "The meeting is now at 10:00 instead of 09:00 on March 6.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+        ),
+        (
+            "The meeting is at 09:00 on Friday.",
+            "The meeting is now at 10:00 instead of 09:00 on Monday.",
+        ),
+        (
+            "The release owner changed from Sam in London to Pat.",
+            "The release owner changed from Sam in Berlin to Pat.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
         ),
     ],
 )

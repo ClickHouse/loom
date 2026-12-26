@@ -218,6 +218,10 @@ def test_intervals_and_separate_sentences_keep_both_endpoints(text: str) -> None
         ("The timeout is 20 seconds", "The timeout changed from 20 seconds to 40 seconds"),
         ("The alarm is at 09:00", "The alarm moved from 09:00 to 10:00"),
         (
+            "The meeting is March 12, 2025 at 09:00.",
+            "The meeting changed from March 12, 2025 to March 18, 2025 at 09:00.",
+        ),
+        (
             "The meeting is at 09:00 on March 12.",
             "The meeting is now at 10:00 instead of 09:00 on March 12.",
         ),
@@ -360,6 +364,10 @@ def test_a_change_is_not_a_restatement_of_its_previous_value(old: str, new: str)
     ("old", "new"),
     [
         ("Start the worker.", "Start the worker instead of stopping it."),
+        (
+            "The meeting is March 18, 2025 at 09:00.",
+            "The meeting changed from March 12, 2025 to March 18, 2025 at 09:00.",
+        ),
         ("The retry limit is 40", "The retry limit changed from 12 to 40"),
         ("The contact is Lee.", "The contact is Lee (formerly Sam)."),
         (
@@ -1391,6 +1399,32 @@ _UPDATES = [
     ),
     ("fact-1", "Alice is allergic to peanuts", "fact-2", "Alice is allergic to shellfish"),
 ]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("The retry limit is 12 for billing.", "The retry limit is 40 for shipping."),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 4.",
+            "The meeting is now at 10:00 instead of 09:00 on March 6.",
+        ),
+    ],
+)
+async def test_newest_wins_cannot_replace_the_qualifier_of_a_measurement(
+    env: NS, reverse: bool, old: str, new: str
+) -> None:
+    values = [json.dumps(v) for v in ((new, old) if reverse else (old, new))]
+    keys = ["records/first", "records/second"]
+    env.rows[:] = [_row(_P1, keys[0], values[0], 0.02)]
+    result = await _check(values[1], memory_key=keys[1], resolved_policy="newest_wins")
+    assert result.verdict == "conflict" and result.review and not result.refined_peers
+    assert not conflict_rules.intra_batch_supersessions(values, keys)
 
 
 @pytest.mark.asyncio
