@@ -244,9 +244,9 @@ def test_a_backfill_that_loses_the_lease_while_its_workers_retire_takes_their_ex
 ) -> None:
     """The lease is lost while the run's worker retires, after the run's watermark and
     records are written. A worker that exits 0 has drained its writes too: the run's own
-    exit stands, with a note, and no rerun is asked for. One that exits non-zero fails the
-    run, as it does with the lease kept. Fails while every loss exits 1, or while a loss
-    hides the worker's exit."""
+    exit stands, with a note, and no rerun is asked for. One that exits non-zero for a
+    reason other than a Ctrl-C or SIGTERM fails the run. Fails while every loss exits 1, or
+    while a loss hides the worker's exit."""
     store, _plan = _harness(monkeypatch, tmp_path, _PATHS)
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     lost = threading.Event()
