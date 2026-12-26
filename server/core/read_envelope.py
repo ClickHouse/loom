@@ -1090,7 +1090,7 @@ class ReplyBudget:
     # full output; None for an answer sent with every null (HTTP, `explain`).
     sent_form: Callable[[Any], Any] | None = None
     # What the transport adds to an answer from the request before it sends it (`as_sent`):
-    # MCP's notes beside the answer; None over HTTP, whose page margin holds them.
+    # MCP's notes or HTTP's when the handler counts them outside a page margin.
     sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def as_sent(self, answer: Any) -> Any:
