@@ -1270,8 +1270,9 @@ class _ListedOn(NamedTuple):
     """What a listing's page read past its cursor (`_listed_on`): the note of where the
     listing continues, the knowledge section it listed and that run's coverage (None
     when it did not run), whether the listing changed since its first page (None when
-    that cannot be told), the options the run served otherwise than sent, and the facet
-    counts of the whole filter set: the run's, or read alone when it did not run."""
+    that cannot be told), the options the run or the counts read alone served otherwise
+    than sent, and the facet counts of the whole filter set: the run's, or read alone
+    when it did not run."""
 
     note: RecentNote
     section: dict[str, Any] | None = None
@@ -1293,12 +1294,12 @@ async def _listed_on(
     page's. With `expand`, the documents it lists carry their linked items as on the
     first page (`_expanded_on`); the parked refs carry none. When it does not run the
     listing keeps its cursor, and the facet counts the first call asked for are read
-    alone (`_counted_alone`). When it fails the listing
-    ends there, its coverage naming the leg that failed: a next page from the same cursor
-    would repeat the failure, and the caller searches again. A source the first call
-    named that is gone selects nothing (`build_plan`'s `continued`) and changes the
-    scope's digest. Nothing is read for a first call that searched no documents, whose
-    note holds neither a cursor nor a scope."""
+    alone (`_counted_alone`), a `facet_values` past its ceiling named in `applied` as on
+    the first page. When it fails the listing ends there, its coverage naming the leg that
+    failed: a next page from the same cursor would repeat the failure, and the caller
+    searches again. A source the first call named that is gone selects nothing
+    (`build_plan`'s `continued`) and changes the scope's digest. Nothing is read for a
+    first call that searched no documents, whose note holds neither a cursor nor a scope."""
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
     from server.memory.app.loom_search.handler import expanding_for
@@ -1331,7 +1332,10 @@ async def _listed_on(
         expanded = await _expanded_on(asked, expanding, section)
         applied += tuple(expanding.applied) if expanding is not None else ()
     elif asked.facet_counts and plan.knowledge is not None:
-        counted = await _counted_alone(*plan.knowledge)
+        prepared, read = plan.knowledge
+        counted = await _counted_alone(prepared, read)
+        if isinstance(prepared, RepoSearchRequest):
+            applied = prepared.base.facets.applied
     changed = None
     if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
         changed = await _changed(plan.knowledge[0].base, plan.knowledge[1], note)

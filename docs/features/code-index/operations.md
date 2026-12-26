@@ -934,6 +934,12 @@ can have an older revision than the index head in `as_of`. For an exact
 symbol match, the definition's revision must match the file's revision
 before Loom quotes source.
 
+When every file in a preview of two or more files has the same verified
+revision, the compact MCP reply gives the shared read hint once in
+`defaults.next`. Use a hit's own `next` when present. With different revisions
+or a missing preview, each hit keeps its own hint. HTTP and `explain: true`
+always keep the hint on each hit.
+
 Each `body` shows up to three lines from the start of the hit. A one-based
 file line number and a tab precede the original text. Loom skips lines
 longer than 144 characters. It checks the indexed blob in the local Git

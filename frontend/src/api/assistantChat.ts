@@ -231,19 +231,29 @@ export async function submitAnswerFeedback(
   return post("/v1/assistant.feedback.submit", body, signal);
 }
 
+/** What an answer read of its namespace set: the namespaces, home first, and how many of
+ *  the set it left out, never named. `read` is null from a server that sends neither, a
+ *  release behind, which reads the home namespace only. */
+export interface SetRead {
+  read: string[] | null;
+  unread: number;
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, what it read, what its searches covered, and
-   *  what its reads covered (null from a server that sends none), once its text is complete. */
+   *  the server neither serves nor documents, what it read, what its searches covered,
+   *  what its reads covered (null from a server that sends none), and what it read of its
+   *  namespace set, once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
-    coverage?: ReadCoverage | null,
+    coverage: ReadCoverage | null,
+    set: SetRead,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -277,6 +287,14 @@ function citationOf(raw: unknown): Citation | null {
       complete: raw.complete === true,
     }),
   };
+}
+
+function setReadOf(chunk: Record<string, unknown>): SetRead {
+  const read = Array.isArray(chunk.namespaces_read)
+    ? chunk.namespaces_read.filter((n): n is string => typeof n === "string")
+    : null;
+  const unread = chunk.namespaces_unread_count;
+  return { read, unread: typeof unread === "number" && unread > 0 ? unread : 0 };
 }
 
 /** An error event's payload as an ApiError; `status` 0 says it came inside the stream. */
@@ -318,6 +336,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
         chunk.not_checked,
       ),
       coverageOf(chunk.coverage),
+      setReadOf(chunk),
     );
     return false;
   }
@@ -343,17 +362,20 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 }
 
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
- *  the question). Resolves when the answer ends; an abort of `signal` closes the request
- *  and rejects with the abort. */
+ *  the question). `namespaces`: the namespaces it reads besides `namespace`, sent in the
+ *  body's `loom` object ([] reads `namespace` alone); omitted, the server reads the
+ *  namespace's default set. Resolves when the answer ends; an abort of `signal` closes the
+ *  request and rejects with the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
   on: ChatHandlers,
   signal: AbortSignal,
+  { namespaces }: { namespaces?: string[] } = {},
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages },
+    { stream: true, messages, ...(namespaces && { loom: { namespaces } }) },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

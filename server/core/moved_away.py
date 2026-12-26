@@ -15,6 +15,7 @@ from server.core import org_registry
 from server.core.absorbs_here import ABSORB_PREFIX
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.datetimes import iso_utc_ms
+from server.core.errors import SchemaPendingError
 from server.core.lite_command import lite_flags, lite_move, named
 from server.settings import settings
 
@@ -23,6 +24,13 @@ _MOVED = (
     "WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC LIMIT 1"
 )
 
+# The one migration that creates the table. A store whose ledger lacks it was never moved:
+# a move and an absorb refuse a store that lacks a migration of their build. A later file
+# that created the table again (a sort-key rebuild) would be pending over stores that can
+# hold a `moved` row, whose read the client refuses: the refusal naming it raises, and
+# `test_one_migration_creates_the_moves_table_the_boot_reads` fails until this read
+# reaches those stores.
+CREATED_BY = "436_deployment_moves.sql"
 
 # The command that sets the row `released`; a Lite directory's runs under Lite's settings.
 RELEASE = "`loom deployment move --release-source`"
@@ -84,9 +92,15 @@ def refusal(move_id: str, target: str, moved_at: Any, release: str, *, held: boo
 
 async def moved_refusal(ch: Any) -> str | None:
     """Why a process refuses these stores when they were moved away from, else None. A
-    store before the migration that adds the table was never moved."""
+    store before the migration that adds the table (`CREATED_BY`) was never moved:
+    ClickHouse has no such table, or the client refuses the read first, as a boot reads it
+    before applying its migrations."""
     try:
         row = await ch.query_one(_MOVED)
+    except SchemaPendingError as e:
+        if e.extra.get("migration") == CREATED_BY:
+            return None
+        raise
     except Exception as e:  # only a store without the table is judged here; the rest raise
         if error_code(e) == UNKNOWN_TABLE_CODE:
             return None

@@ -682,11 +682,16 @@ class _CountRead:
         )
 
 
-def _filling(monkeypatch: pytest.MonkeyPatch) -> tuple[_Listing, tuple[str, int, dict[str, Any]]]:
+def _filling(
+    monkeypatch: pytest.MonkeyPatch, applied: tuple[Applied, ...] = ()
+) -> tuple[_Listing, tuple[str, int, dict[str, Any]]]:
     """A listing of the wiki's closed items with their components counted, whose knowledge
-    scope reads mirrors, and a page of it whose three refs fill `top_k`."""
+    scope reads mirrors and whose count options were served otherwise than sent as
+    `applied`, and a page of it whose three refs fill `top_k`."""
     closed = FacetPredicate("state", values=("closed",))
-    ask = facet_reads.FacetAsk(filters=(closed,), count_fields=("component",), count_values=10)
+    ask = facet_reads.FacetAsk(
+        filters=(closed,), count_fields=("component",), count_values=10, applied=applied
+    )
     request = dataclasses.replace(_scoped(facets={"state": "closed"}), facets=ask)
     listing = _Listing(monkeypatch)
     listing.request = RepoSearchRequest(request, None, "", 0.0)
@@ -712,6 +717,22 @@ async def test_a_page_whose_refs_fill_top_k_reads_its_counts_alone(
     assert q.namespaces == (NS,) and q.source_homes == ((NS, "source:team-wiki"),)
     assert (q.top_k, q.list_all, q.docset.facets) == (1, True, ask.filters)
     assert ask is listing.request.base.facets
+
+
+async def test_a_page_whose_counts_are_read_alone_names_facet_values_at_its_ceiling(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """When the refs fill `top_k` and the counts are read alone, a `facet_values` past its
+    ceiling is named in the page's `applied`, as the first page names it. Fails when the
+    page serves the counts at the ceiling and names nothing."""
+    ceiling = Applied(
+        field="facet_values", requested=50, served=10, setting="knowledge_facet_count_max_values"
+    )
+    listing, found = _filling(monkeypatch, applied=(ceiling,))
+    _CountRead(monkeypatch)
+    page = await parked.search_query_recent_page(_call(), found)
+    assert page is not None and listing.searched == 0
+    assert page.applied == [ceiling]
 
 
 def _counts_unavailable(page: SearchOutput | None, code: str) -> None:

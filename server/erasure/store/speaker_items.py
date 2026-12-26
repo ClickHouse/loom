@@ -24,6 +24,7 @@ from server.core.ch_params import one_of
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import IdentifiedHashes
+from server.memory.domain.decision_verdicts import Kept
 from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
@@ -73,6 +74,24 @@ MIRROR_STATE = "mirror"
 # before the first namespace's marker.
 PREVIEW_PERSON = "preview_person"
 PREVIEW_ADDED = "preview_added"
+# Beside the namespaces: one row (namespace and key '') whose `keys` are the sorted person
+# keys of the records the person's upstream ids name, [] when none does, written by every
+# preview: a record without it was written by an earlier build, and no confirmation takes
+# it. A confirmation stores the keys in its scope, since only the preview holds the ids
+# in clear, and no saga copies the row.
+PREVIEW_PERSON_KEYS = "preview_person_keys"
+# A person saga's decision items, each recorded before the writes it guards.
+# `decision_found`: each decision found through its sources or its stored people fields.
+# `decision_quote` (key: the decision key, a tab, a record or proposal id): a version or
+# pending proposal that quotes the person through an item the erasure removes, as a page
+# read it or by the runs recorded of the item, so the decision is judged on all at once.
+# `decision_kept`: each kept decision the erasure changes, its value the earlier versions
+# it scrubs (record id -> the memory versions holding its text), the proposals it deletes
+# and whether its people fields lose the person's keys; a later judgement adds to it and
+# never drops an entry.
+DECISION_FOUND = "decision_found"
+DECISION_QUOTE = "decision_quote"
+DECISION_KEPT = "decision_kept"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -109,6 +128,46 @@ def decision_item(key: MemoryKey) -> Item:
 
 def outside_item(key: MemoryKey) -> Item:
     return (OUTSIDE, key[0], key_text(key), "")
+
+
+def found_item(key: MemoryKey) -> Item:
+    return (DECISION_FOUND, key[0], key_text(key), "")
+
+
+def found_items(key: MemoryKey, quoted: Collection[str]) -> list[Item]:
+    """A found decision's item, and one for each version or proposal of it that quotes the
+    person."""
+    return [
+        found_item(key),
+        *((DECISION_QUOTE, key[0], quote_key(key, i), "") for i in sorted(quoted)),
+    ]
+
+
+def quote_key(key: MemoryKey, version_id: str) -> str:
+    return f"{key_text(key)}\t{version_id}"
+
+
+def kept_value(kept: Kept) -> str:
+    """A kept decision's `decision_kept` item value."""
+    return dumps(
+        {
+            "scrub": {r: sorted(set(v)) for r, v in kept.scrub.items()},
+            "proposals": sorted(set(kept.proposals)),
+            "clear": kept.clear,
+        }
+    )
+
+
+def kept_of(key: MemoryKey, value: str | None) -> Kept:
+    """A kept decision's recorded changes, from its `decision_kept` item value (None:
+    none recorded)."""
+    v = json.loads(value or "{}")
+    return Kept(
+        key,
+        {str(r): tuple(int(n) for n in ns) for r, ns in (v.get("scrub") or {}).items()},
+        tuple(str(p) for p in v.get("proposals") or ()),
+        bool(v.get("clear")),
+    )
 
 
 def dumps(value: Mapping[str, Any]) -> str:
@@ -723,6 +782,9 @@ async def read_preview(
 
 
 __all__ = [
+    "DECISION_FOUND",
+    "DECISION_KEPT",
+    "DECISION_QUOTE",
     "KINDS",
     "MIRROR_STATE",
     "OUTSIDE",
@@ -735,6 +797,7 @@ __all__ = [
     "PREVIEW_IDS",
     "PREVIEW_NAMESPACE",
     "PREVIEW_PERSON",
+    "PREVIEW_PERSON_KEYS",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
@@ -748,9 +811,13 @@ __all__ = [
     "count",
     "decision_item",
     "dumps",
+    "found_item",
+    "found_items",
     "identified_item",
     "insert_items",
     "items_page",
+    "kept_of",
+    "kept_value",
     "key_of",
     "key_text",
     "loads",
@@ -765,6 +832,7 @@ __all__ = [
     "preview_page",
     "preview_person",
     "preview_values",
+    "quote_key",
     "read_identified",
     "read_preview",
     "values",

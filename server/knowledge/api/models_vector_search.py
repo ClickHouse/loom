@@ -186,8 +186,8 @@ class ScopeStatus(BaseModel):
     # Where `configured` comes from: the class default, the scope's override, or an
     # override an upgrade wrote.
     source: Literal["default", "override", "upgrade"]
-    # Why `serving` differs from `configured`, or why the index waits, as a word; ''
-    # when nothing does.
+    # Why `serving` differs from `configured`, why the index waits, or why its newest
+    # build failed while what served before still serves, as a word; '' for none.
     reason: str = ""
     # One sentence on `reason`; the CLI and the dashboard print it as it is.
     detail: str = ""
