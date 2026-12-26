@@ -76,6 +76,7 @@ from server.live.api.models import (
     LiveQueryInput,
     LiveQueryOutput,
     LiveReceipt,
+    ProvenQueryOut,
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
@@ -717,20 +718,16 @@ async def suggestion_rewrite(
     most likely meant, each naming its schema card, within `suggest.REWRITE_MAX_CHARS`.
     Operations and proven queries are best effort: a store that fails while operations are
     read leaves the sentence, which then never says none is open to the caller, and the
-    excerpt."""
+    excerpt. The proven queries and the spec are read together."""
     reg = row.registration()
     refused = refusal is not None or rule is not None
-    offered = (
-        await proven.examples(row, proven_tables(named.tables, row.objects))
-        if refusal is not None and row.engine == "clickhouse"
-        else []
-    )
-    read = True
-    try:
-        spec = await registrations.active_spec(reg)
-    except Exception as e:  # noqa: BLE001 — suggestions are best effort; the refusal stands
-        log.warning("live ad hoc suggestions unread: %s", type(e).__name__)
-        spec, read = None, False
+
+    async def proven_queries() -> list[ProvenQueryOut]:
+        if refusal is None or row.engine != "clickhouse":
+            return []
+        return await proven.examples(row, proven_tables(named.tables, row.objects))
+
+    offered, (spec, read) = await asyncio.gather(proven_queries(), _suggested_spec(reg))
     ops = [
         op
         for op in (spec.operations.values() if spec is not None else ())
@@ -763,6 +760,16 @@ async def suggestion_rewrite(
         {t: schema_cards.card_address(row.source_name, t) for t in tables},
         [q.model_dump(mode="json") for q in offered] if refused else None,
     )
+
+
+async def _suggested_spec(reg: Registration) -> tuple[Spec | None, bool]:
+    """The source's active spec for a refusal's suggestions, and whether it was read: a
+    store that fails is logged and answers (None, False), and the refusal stands."""
+    try:
+        return await registrations.active_spec(reg), True
+    except Exception as e:  # noqa: BLE001 — suggestions are best effort; the refusal stands
+        log.warning("live ad hoc suggestions unread: %s", type(e).__name__)
+        return None, False
 
 
 async def _route(
@@ -1090,14 +1097,17 @@ async def _answer(plan: _Planned, r: LegResult, reach: LiveReach) -> LiveCallRes
 
 def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveCallResult) -> _Done:
     """A call that read rows: its receipt over every row read, and what a cut stores. An
-    ad hoc call's handle stores neither its statement nor its digest, so it names no call
-    that makes it again. An engine's own cut (a series cap) counts rows it never
-    returned: the call answers that total, and its handle stores the rows it holds as its
-    total, so a page counts no row past them."""
+    ad hoc call binds no parameters, so its receipt names the digest of the statement it
+    sent in their place: two statements that answer the same rows have two receipts. Its
+    handle stores neither its statement nor its digest, so it names no call that makes it
+    again. An engine's own cut (a series cap) counts rows it never returned: the call
+    answers that total, and its handle stores the rows it holds as its total, so a page
+    counts no row past them."""
     leg, bound, call = plan.leg, plan.bound, plan.call
     reg = leg.registration
     adhoc = leg.kind in _ADHOC_KINDS
-    digest = receipts.result_digest_of(plan.op, bound.digest, table.columns, table.rows_sha256)
+    receipted = r.digest if adhoc else bound.digest
+    digest = receipts.result_digest_of(plan.op, receipted, table.columns, table.rows_sha256)
     totals = None
     if table.total_exact and table.total > len(table.rows):
         totals = (table.total, True)
@@ -1111,7 +1121,7 @@ def _read(at: int, plan: _Planned, r: LegResult, table: ResultTable, base: LiveC
             digest=digest,
             op=plan.op,
             params=bound.resolved,
-            params_digest=bound.digest,
+            params_digest=receipted,
             rows=len(table.rows),
         ),
         namespace=reg.namespace,

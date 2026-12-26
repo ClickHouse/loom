@@ -194,6 +194,24 @@ async def test_an_ad_hoc_result_is_receipted_and_its_handle_holds_no_statement(
     assert "next" not in expired.value.extra
 
 
+async def test_two_statements_that_answer_the_same_rows_have_two_receipts(
+    caller: ScriptedReach, rows: dict[Any, SourceRow], engine: SqlEngine
+) -> None:
+    """Fails when an ad hoc receipt leaves its statement out: a citation of the result of
+    one statement would then match the result of another that read the same rows."""
+    other = "SELECT count() AS n FROM db.events WHERE day = yesterday()"
+    first = await _ask(source="team/events", sql=COUNT)
+    second = await _ask(source="team/events", sql=other)
+    assert first.rows == second.rows == [{"n": 3}]
+    assert first.receipt is not None and second.receipt is not None
+    assert first.receipt.params_digest == digests.statement_digest(COUNT)
+    assert second.receipt.params_digest == digests.statement_digest(other)
+    assert first.receipt.digest != second.receipt.digest
+    # The same statement again: the same receipt.
+    again = await _ask(source="team/events", sql=COUNT)
+    assert again.receipt is not None and again.receipt.digest == first.receipt.digest
+
+
 @pytest.mark.parametrize("source", ["hidden/events", "team/nothing", "team", "team/composite"])
 async def test_a_source_the_caller_cannot_read_answers_as_a_missing_operation(
     caller: ScriptedReach, rows: dict[Any, SourceRow], engine: SqlEngine, source: str

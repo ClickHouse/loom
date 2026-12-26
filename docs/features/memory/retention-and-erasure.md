@@ -806,14 +806,20 @@ flowchart TD
   shared records of the ad hoc statements their assistant answers cited
   ([proven queries](../live-queries.md#proven-queries)) hold agent, user and session `-`,
   so no step that matches a user id finds them. `memory.proven_query_by_actor` finds
-  them by the principal their `actor` names, under every spelling the directory ties to
-  the user, in `loom.memory` and `loom.memory_versions` and, under the Postgres
-  authority, in the heads and the journal's rows. It runs before `memory.tombstone` and
+  the versions the live plane wrote for the user, by their reserved `source_trace` and
+  the principal their `actor` names, under every spelling the directory ties to the
+  user, in `loom.memory` and `loom.memory_versions` and, under the Postgres authority, in
+  the heads and the journal's rows. It runs before `memory.tombstone` and
   `memory_principals.scrub`, which rewrites that writer, and removes each record with
-  every version, copy and search row, as a mined decision's purge does. A record whose
-  history is still being deleted when the step's 30-second wait ends fails the step, and
-  the saga runs it again, which finds the record by that history. The census counts the
-  rows left (`proven_query:<table>`, and under the Postgres authority
+  every version, copy and search row, as a mined decision's purge does. A record another
+  writer also wrote a version of, by revising, pinning or deleting it, is not removed:
+  no other writer's version is deleted, and `memory_principals.scrub` rewrites the
+  user's name on it as on any memory another principal revised. The step waits for the
+  mutations that delete a record's history, which carry its tag, up to
+  `LOOM_ERASURE_MUTATION_WAIT_S` each. While another writer's mutation runs on those
+  tables the step sends none of its own and fails, and the saga runs it again without
+  counting the attempt. The census counts the rows left of the records the user alone
+  wrote (`proven_query:<table>`, and under the Postgres authority
   `proven_query:pg:<table>`). Another person's records stay.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
@@ -1416,6 +1422,8 @@ its last run ended with: a step that run opened again and did not finish is not 
 them. A person must then escalate. An attempt that found a namespace's credit-retraction
 claim held by another erasure's step is not counted; one that found it held by a credit
 retraction is.
+An attempt whose `memory.proven_query_by_actor` step waited for another writer's mutation
+on the tables it deletes from is not counted either: that mutation ends without the saga.
 With ClickHouse alone, an attempt whose `memory.refusals` drain met a write fence left to
 expire is not counted either: that fence expires within one lease TTL, about 142 s at the
 defaults, and the next run takes it over. The server log's

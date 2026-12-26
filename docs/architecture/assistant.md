@@ -594,7 +594,7 @@ before it is sent, in this order:
 
 | Check                                                                       | A failure                                                                       |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| A call carries an ad hoc PromQL query (`promql`)                            | Shown to the model: `this answer runs named operations only`                    |
+| A call carries an ad hoc PromQL query (`promql`)                            | Shown to the model: `this answer runs operations and SQL, not PromQL`           |
 | A call carries any other key `live.query` does not take, or names no target | The answer ends, `tool_outside_plan`                                            |
 | A call's operation or live source belongs to a namespace outside the set    | The answer ends, `namespace_not_in_set`, naming only the set                    |
 | It holds calls and a page input, or neither calls nor a `handle`            | Shown to the model: `send calls, or a cut result's next arguments as they came` |

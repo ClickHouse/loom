@@ -325,10 +325,12 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # Each count is the user's, but the principals', which find any writer's memories by the
     # user's spellings, and the proven queries', which find the user's records by them.
     for sql, params in ch.query_one_calls:
-        if "verified_by" in sql or "memory_type = 'proven_query'" in sql:
+        if "verified_by" in sql:
             assert params == {"org": "o", "spellings": ["alice"]}
         else:
             assert params["uid"] == "alice"
+    proven = [p for sql, p in ch.read_calls if "memory_type = 'proven_query'" in sql]
+    assert proven == [{"org": "o", "spellings": ["alice"]}] * len(steps_proven.PROVEN_TABLES)
 
 
 def test_census_propagates_a_read_error() -> None:

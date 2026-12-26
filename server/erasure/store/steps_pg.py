@@ -94,7 +94,15 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
@@ -2739,25 +2747,69 @@ _PG_PROVEN: dict[str, str] = {
     _MEMORY_JOURNAL: pg_proven_query_actor("(payload->'row')", "actor", "$2"),
 }
 PG_PROVEN_CENSUS = {f"{PROVEN_PREFIX}pg:{t}": PROVEN_STEP for t in _PG_PROVEN}
+# Of the keys bound as `$3` (namespaces) and `$4` (keys), those whose journal holds a
+# version a writer other than the user wrote: the step leaves them (`steps_proven`).
+_PG_PROVEN_SHARED = (
+    f"SELECT DISTINCT namespace, memory_key FROM {_MEMORY_JOURNAL}"
+    " WHERE org = $1 AND user_id = '-' AND agent = '-' AND session_id = '-'"
+    " AND (namespace, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))"
+    f" AND NOT ({pg_names_user('actor', '$2')})"
+)
 
 
-async def pg_proven_query_keys(org: str, spellings: Sequence[str]) -> dict[str, list[str]]:
-    """The keys of the records the user (`spellings`, lower-cased) wrote that the
-    authority holds, by namespace, each sorted, read on a connection of its own: the
-    org's shared rows, with no statement timeout."""
-    names = [s for s in spellings if not pg.unstorable(s)]
+async def pg_proven_query_keys(org: str, spellings: Sequence[str]) -> set[tuple[str, str]]:
+    """The (namespace, key) of the records the user (`spellings`, lower-cased) wrote that
+    the authority holds, read on a connection of its own: the org's shared rows, with no
+    statement timeout."""
+    names = _storable(spellings)
     if not names or pg.unstorable(org):
-        return {}  # no row holds what Postgres cannot store
-    sql = " UNION ".join(
-        f"SELECT namespace, memory_key FROM {t} WHERE org = $1 AND {pred}"
-        for t, pred in _PG_PROVEN.items()
-    )
+        return set()  # no row holds what Postgres cannot store
     async with pg.dedicated(session_class="long") as conn:
-        rows = await conn.fetch(sql, org, names)
-    found: dict[str, set[str]] = {}
-    for r in rows:
-        found.setdefault(str(r["namespace"]), set()).add(str(r["memory_key"]))
-    return {ns: sorted(keys) for ns, keys in sorted(found.items())}
+        rows = await _pg_proven_rows(conn, org, names)
+    return set().union(*rows.values())
+
+
+async def pg_proven_shared_keys(
+    org: str, spellings: Sequence[str], keys: Collection[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """Of `keys`, those whose journal holds a version a writer other than the user wrote,
+    read on a connection of its own."""
+    names = _storable(spellings)
+    if not names or not keys or pg.unstorable(org):
+        return set()
+    async with pg.dedicated(session_class="long") as conn:
+        return await _pg_proven_shared(conn, org, names, keys)
+
+
+async def _pg_proven_rows(
+    conn: Any, org: str, names: list[str]
+) -> dict[str, dict[tuple[str, str], int]]:
+    """The heads and journal rows of the user's records, counted by key, per table: none
+    for no storable name."""
+    out: dict[str, dict[tuple[str, str], int]] = {t: {} for t in _PG_PROVEN}
+    if not names:
+        return out
+    for table, pred in _PG_PROVEN.items():
+        rows = await conn.fetch(
+            f"SELECT namespace, memory_key, count(*) AS n FROM {table} WHERE org = $1 AND {pred}"
+            " GROUP BY namespace, memory_key",
+            org,
+            names,
+        )
+        out[table] = {(str(r["namespace"]), str(r["memory_key"])): int(r["n"]) for r in rows}
+    return out
+
+
+async def _pg_proven_shared(
+    conn: Any, org: str, names: list[str], keys: Collection[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    bound = sorted(k for k in keys if not any(map(pg.unstorable, k)))
+    if not bound:
+        return set()
+    rows = await conn.fetch(
+        _PG_PROVEN_SHARED, org, names, [ns for ns, _ in bound], [k for _, k in bound]
+    )
+    return {(str(r["namespace"]), str(r["memory_key"])) for r in rows}
 
 
 def _memory_row(table: str) -> str:
@@ -5620,7 +5672,7 @@ async def _residue_no_user_id_finds(
     curator drafts whose report is gone, whatever the user id (a candidate has no user
     column), the rows written by the user (`_BY_ACTOR`) or that name the user
     (`_BY_PERSON`) under any spelling (`_names_held`, over the storable `names`), the
-    shared proven-query records the user wrote (`_PG_PROVEN`), and the
+    shared proven-query records the user alone wrote (`_PG_PROVEN`), and the
     memory rows of any writer that name the user as the principal of an act on the memory
     (`PG_PRINCIPAL_CENSUS`), the writer and the resolver on the memories `named`, read
     here under all the `spellings` when the caller passes None."""
@@ -5632,11 +5684,10 @@ async def _residue_no_user_id_finds(
     for table, (held, bound) in _names_held(org, names).items():
         sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
         out["pg:" + table] = await _count_named(conn, sql, org, bound)
-    for table, pred in _PG_PROVEN.items():
-        n = await conn.fetchval(
-            f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, names
-        )
-        out[f"{PROVEN_PREFIX}pg:{table}"] = int(n or 0)
+    proven = await _pg_proven_rows(conn, org, names)
+    shared = await _pg_proven_shared(conn, org, names, set().union(*proven.values()))
+    for table, by_key in proven.items():
+        out[f"{PROVEN_PREFIX}pg:{table}"] = sum(n for k, n in by_key.items() if k not in shared)
     return out | await _count_principals(conn, org, names, named)
 
 

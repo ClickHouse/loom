@@ -651,13 +651,17 @@ async def send_mutations(
     namespace: str,
     rows: Mapping[KeyInNamespace, Collection[str]],
     *,
+    tag: str = "",
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The mutations of these rows, each with every id it held, of any writers
     (`mutations_due`), never waited for: each only on a table running none, one statement
     a table binding the part of its list that fits one form field. The rest waits for a
-    later call, which finds it still held. Answers the tables sent."""
+    later call, which finds it still held. With `tag`, each statement's predicate carries
+    it (`('<tag>' = '<tag>')`), which `system.mutations` keeps in the command, for the
+    caller to find its own. Answers the tables sent."""
     client = ch or _default_client()
+    tagged = " AND ({tag:String} = {tag:String})" if tag else ""
     running = await unfinished_mutations(ch=client)
     due = await mutations_due(org, namespace, rows, running=running, ch=client)
     lists: list[tuple[str, str, Sequence[Any]]] = [
@@ -669,7 +673,8 @@ async def send_mutations(
         if not values or table in running:
             continue
         part = ch_params.fitting(values)
-        await client.execute(_MUTATE[table], {"org": org, "ns": namespace, name: part})
+        params = {"org": org, "ns": namespace, name: part, **({"tag": tag} if tag else {})}
+        await client.execute(_MUTATE[table] + tagged, params)
         sent.append(table)
     return sent
 

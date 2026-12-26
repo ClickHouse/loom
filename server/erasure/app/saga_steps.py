@@ -81,14 +81,17 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
+    MutationsAhead,
     completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
+    find_pending_mutation,
     namespaces_of,
     recorded,
     recorded_at,
     step_scope,
+    step_tag,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -632,34 +635,34 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
-# not a setting: how long the proven-query step waits on the mutations of its own purge
-# before it fails, for the saga to run it again
-PROVEN_SETTLE_S: Final = 30.0
-# not a setting: the wait between two reads of the mutations
-PROVEN_POLL_S: Final = 0.5
 # The identity of a shared proven-query record: agent, user and session `-`.
 _PROVEN_IDENTITY: Final = ("-", "-", "-")
 
 
 async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
-    """The shared proven-query records the user wrote, found by the principal their actor
-    names under every spelling the directory ties to them, in ClickHouse's rows and
+    """The shared proven-query records the user alone wrote, found by the principal their
+    actor names under every spelling the directory ties to them, in ClickHouse's rows and
     history and in the Postgres authority, purged with every version, copy and search row
-    (`decision_purge.purge_keys`, with no lineage). A key a purge leaves unconfirmed (a
-    mutation of its history still running, a busy fence) is purged again once no purge
-    table runs a mutation, for up to `PROVEN_SETTLE_S`; then the step fails, and the saga
-    runs it again, which finds the key by its history."""
+    (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
+    version at stays (`steps_proven`). A key a purge leaves unconfirmed is purged again
+    once the purge's own mutations, which carry the step's tag, finish, each waited for up
+    to `erasure_mutation_wait_s` (`_own_mutations_waited`). With none of them left, a
+    mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
+    whose attempt the saga gives back); with none of those either, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
     spellings = await folded_spellings(org, user_id)
     found = await proven_steps.proven_query_keys(org, spellings)
     if pg.enabled():
-        for ns, keys in (await pg_steps.pg_proven_query_keys(org, spellings)).items():
-            found[ns] = sorted({*found.get(ns, ()), *keys})
-    every = [(ns, *_PROVEN_IDENTITY, k) for ns, keys in sorted(found.items()) for k in keys]
+        found |= await pg_steps.pg_proven_query_keys(org, spellings)
+    shared = await proven_steps.shared_keys(org, spellings, found)
+    if pg.enabled():
+        shared |= await pg_steps.pg_proven_shared_keys(org, spellings, found)
+    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(found - shared)]
     if not every:
         return 0
     saga, _ = current_saga()
-    left = every
-    deadline = time.monotonic() + PROVEN_SETTLE_S
+    tag = step_tag()
+    left, idle = every, False
     while True:
         done = await decision_purge.purge_keys(
             org,
@@ -670,24 +673,34 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
             pass_id=saga,
             vectors="now",
             saga=saga,
+            tag=tag,
         )
         left = sorted(set(left) - set(done))
         if not left:
             return len(every)
-        if not await _purges_settled(deadline):
-            raise RuntimeError(
-                f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
-            )
+        if await _own_mutations_waited(tag):
+            idle = False
+            continue
+        unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
+        if await decision_purge.mutations_running():
+            raise MutationsAhead(f"{unconfirmed}: another writer's mutation runs first")
+        if idle:
+            raise RuntimeError(unconfirmed)
+        idle = True
 
 
-async def _purges_settled(deadline: float) -> bool:
-    """Wait until no purge table runs a mutation, a poll at a time; False once `deadline`
-    passes first."""
-    while (wait := deadline - time.monotonic()) > 0:
-        await asyncio.sleep(min(PROVEN_POLL_S, wait))
-        if not await decision_purge.mutations_running():
-            return True
-    return False
+async def _own_mutations_waited(tag: str) -> bool:
+    """Whether a mutation carrying the step's `tag` was pending on a purge table; each
+    such table's is waited out (`wait_for_saga_mutations`). Outside a saga a mutation
+    carries no tag, so none is the step's."""
+    if not tag:
+        return False
+    waited = False
+    for table in decision_purge.MUTATION_TABLES:
+        if await find_pending_mutation(table, tag) is not None:
+            await wait_for_saga_mutations(table)
+            waited = True
+    return waited
 
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:

@@ -2,8 +2,8 @@
 primary-key range read over the source's key prefix in its namespace, at the shared
 identity, since `loom.memory` sorts by (org, namespace, agent, user_id, session_id,
 memory_key). Only a record the live plane wrote answers: its type, its reserved trace and
-its key together, which no caller's write carries. The caller reads the rows themselves as
-the request is served them."""
+its key together, which no caller's write carries. A record classed `high` is read by key
+alone, never offered. The caller reads the rows themselves as the request is served them."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ WHERE org = {org:String} AND namespace = {ns:String}
   AND startsWith(memory_key, {prefix:String})
   AND memory_type = {type:String}
   AND startsWith(source_trace, {trace:String})
-  AND tombstoned_at IS NULL AND status = 'active'
+  AND tombstoned_at IS NULL AND status = 'active' AND sensitivity != 'high'
   AND hasAny(tags, {table_tags:Array(String)})
 ORDER BY length(arrayIntersect(tags, {table_tags:Array(String)})) DESC, created_at DESC,
   memory_key

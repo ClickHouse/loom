@@ -80,6 +80,8 @@ MUTATIONS_AHEAD_PER_TABLE: Final = 2
 SENDS_SHARE: Final = 0.5
 # The fence block's mark of ClickHouse sends whose outcome is unknown if the block fails.
 Uncertain = Callable[[bool], None]
+# The tables a purge deletes from by mutation, as a statement names them.
+MUTATION_TABLES: Final = tuple(f"loom.{t}" for t in store.MUTATION_TABLES)
 
 
 class DerivedPurge(NamedTuple):
@@ -169,8 +171,8 @@ async def purge_decisions(
 
 
 async def mutations_running() -> bool:
-    """True while a table of `MUTATION_TABLES` runs a mutation, any writer's: a caller
-    waiting on its purge's own mutations reads the keys again once none runs."""
+    """True while a table of `MUTATION_TABLES` runs a mutation, any writer's: a purge
+    sends none of its own there until it ends."""
     return bool(await store.unfinished_mutations())
 
 
@@ -185,12 +187,15 @@ async def purge_keys(
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
     saga: str = "",
+    tag: str = "",
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges)
     writes a confirmed key's edges `deleted` and queues the pages resting on it; without
     it a key is confirmed once its residue check finds nothing left, as the shared
-    records a user erasure removes by their writer are. Answers the keys confirmed."""
+    records a user erasure removes by their writer are. `tag`: what every mutation the
+    purge sends carries, for its caller to find them by ('' for none). Answers the keys
+    confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -206,6 +211,7 @@ async def purge_keys(
                     vectors=vectors,
                     due_by=due_by,
                     saga=saga,
+                    tag=tag,
                 )
                 if done and lineage:
                     clean = [(namespace, *identity, k) for k in done]
@@ -330,14 +336,15 @@ async def _purge_group(
     due_by: datetime | None,
     mutations: dict[KeyInNamespace, set[str]] | None = None,
     saga: str = "",
+    tag: str = "",
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
     and the tables only a derived row fills. `kept`: the rows at the keys that stay.
     `mutations`: the call's rows, each with every id it held, which the group's join once
     its deletes ran, for the call to send their mutations once (`_send_mutations`); without
-    it the group sends its own inside its fence. `saga`: the erasure whose receipt counts
-    the content keys the deletes take ('' for none)."""
+    it the group sends its own inside its fence, each carrying `tag`. `saga`: the erasure
+    whose receipt counts the content keys the deletes take ('' for none)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -400,7 +407,7 @@ async def _purge_group(
         )
         deleted = {(*identity, k): ids.get(k, set()) for k in group}
         if mutations is None:
-            await store.send_mutations(org, namespace, deleted)
+            await store.send_mutations(org, namespace, deleted, tag=tag)
         else:
             mutations.update(deleted)
         uncertain(False)

@@ -300,7 +300,9 @@ def test_a_call_with_a_promql_query_is_refused_as_named_operations_only(offline:
     for call in ({"source": f"{HOME}/metrics", "promql": "up"}, {"op": STATUS, "promql": "up"}):
         refused = _sent(tool, {"calls": [call]})
         assert refused.result["error"]["code"] == "NAMED_OPERATIONS_ONLY"
-        assert refused.result["error"]["message"] == "this answer runs named operations only"
+        assert (
+            refused.result["error"]["message"] == "this answer runs operations and SQL, not PromQL"
+        )
     assert offline == [] and tool.calls_used == 2
 
 

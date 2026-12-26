@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
 import json
 import math
@@ -229,6 +230,19 @@ class Refusal:
 
 # What a tool answers a request with: its structured result, or its refusal.
 Reply = dict[str, Any] | Refusal
+
+
+@functools.cache
+def _contentless_ops() -> frozenset[str]:
+    """The assistant ops whose answer holds no stored content
+    (`Operation.returns_content`)."""
+    return frozenset(op.name for op in assistant_ops() if not op.returns_content)
+
+
+def reads_content(op: str) -> bool:
+    """Whether a call of `op` may answer stored content: a memory row, a document, a code
+    file, a live result. An op the assistant toolset does not list counts as one."""
+    return op not in _contentless_ops()
 
 
 def _refused_under_audience(op: Operation) -> bool:
@@ -609,7 +623,9 @@ class Tools:
         holds no calls, and counts as one."""
         entries = live_cites.calls(args)
         if any(_PROMQL_KEY in c for c in entries):
-            return Recoverable("NAMED_OPERATIONS_ONLY", "this answer runs named operations only")
+            return Recoverable(
+                "NAMED_OPERATIONS_ONLY", "this answer runs operations and SQL, not PromQL"
+            )
         if any(set(c) - _CALL_KEYS or not _names_a_target(c) for c in entries):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"

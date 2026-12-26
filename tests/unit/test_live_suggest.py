@@ -1,6 +1,7 @@
 """A refused ad hoc statement offers the live source's operations, those reading the
 tables it names first, the proven queries over those tables, and an excerpt of the schema
-of the tables it most likely meant, within fixed bounds; an operation the caller's audience excludes is never offered."""
+of the tables it most likely meant, within fixed bounds; an operation the caller's
+audience excludes is never offered."""
 
 from __future__ import annotations
 

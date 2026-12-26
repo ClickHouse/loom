@@ -3281,8 +3281,10 @@ def record_live_owner_notice(*, kind: str) -> None:
         pass
 
 
+@public_only
 def record_live_proven(*, result: str, n: int = 1) -> None:
-    """`n` ticks of `loom.live.proven`: `kept`, `skipped` or `returned`. Never raises."""
+    """`n` ticks of `loom.live.proven`: `kept`, `skipped` or `returned`, outside private
+    work, such as a refusal inside a mirrored answer. Never raises."""
     if _live_proven is None:
         return
     try:

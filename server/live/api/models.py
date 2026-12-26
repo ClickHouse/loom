@@ -291,7 +291,7 @@ class LiveReceipt(BaseModel):
     op: str
     # The parameters as bound, relative times resolved.
     params: dict[str, Any]
-    # The digest of `params`.
+    # The digest of `params`; an ad hoc call's, which binds none, is its `statement_digest`.
     params_digest: str
     # The rows the digest covers.
     rows: int

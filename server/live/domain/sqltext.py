@@ -1101,12 +1101,15 @@ def parameterize(text: str) -> Parameterized | None:
     for i, t in enumerate(tokens):
         parts.append(_gap(text[end : t.pos]) if parts else "")
         end = t.pos + len(t.text)
-        typed = None if i in kept else _literal(t)
+        try:
+            typed = None if i in kept else _literal(t)
+        except _Uncarried:
+            return None
         if typed is None:
             parts.append(t.text)
             shape.append(t.upper if t.kind == "word" and t.upper in _SHAPE_KEYWORDS else t.text)
             continue
-        if typed is _UNCARRIED or len(params) == PARAMS_MAX:
+        if len(params) == PARAMS_MAX:
             return None
         name, (kind, value) = f"p{len(params) + 1}", typed
         params.append((name, kind))
@@ -1121,16 +1124,17 @@ def parameterize(text: str) -> Parameterized | None:
     )
 
 
-# A literal a parameter cannot carry as written: the statement is not parameterized.
-_UNCARRIED: Final = ("", "")
+class _Uncarried(ValueError):
+    """A literal no parameter carries as written: the statement is not parameterized."""
 
 
 def _literal(t: Token) -> tuple[str, str | int | float] | None:
-    """The (type, value) of a string or number token; None for any other token, and
-    `_UNCARRIED` for a literal no parameter carries as written."""
+    """The (type, value) of a string or number token; None for any other token.
+    `_Uncarried` for a literal no parameter carries as written."""
     if t.kind == "string":
-        value = _string_value(t.text)
-        return _UNCARRIED if value is None else ("String", value)
+        if (value := _string_value(t.text)) is None:
+            raise _Uncarried
+        return ("String", value)
     if t.kind != "number":
         return None
     digits = t.text.replace("_", "")
@@ -1142,9 +1146,11 @@ def _literal(t: Token) -> tuple[str, str | int | float] | None:
         return None  # a leading zero: kept as written
     else:
         f = float(digits)
-        return ("Float64", f) if math.isfinite(f) else _UNCARRIED
+        if not math.isfinite(f):
+            raise _Uncarried
+        return ("Float64", f)
     if n > _UINT64_MAX:
-        return _UNCARRIED
+        raise _Uncarried
     return ("Int64" if n <= _INT64_MAX else "UInt64", n)
 
 

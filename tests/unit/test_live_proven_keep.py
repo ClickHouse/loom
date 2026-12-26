@@ -1,14 +1,16 @@
 """Keeping and offering proven queries: an answer keeps one shared record per statement
 shape of each live source it cited, written through the memory write path as its asker
-with the server's reserved trace, a key already kept counting as kept; nothing is kept
-before every live process runs the migration, from a source that is gone or not
-ClickHouse, or from an answer that read a mirror or more than one namespace; and a
-refusal offers the records of the same registration over the tables it names, the store
-order kept, a record of another value or registration left out."""
+with the server's reserved trace, a key already kept counting as kept, and no statement
+text in a log line; nothing is kept before every live process runs the migration, from a
+source that is gone or not ClickHouse, or from an answer that read a mirror, more than
+one namespace, another namespace's text or stored content; and a refusal offers the
+records of the same registration over the tables it names, the store order kept, a
+record of another value or registration, or classed `high`, left out."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Coroutine
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -18,11 +20,16 @@ import pytest
 from fastapi import HTTPException
 
 from server.assistant.app import runtime
+from server.core.ch import current_query_tag, query_tag
 from server.live.app import proven
 from server.live.domain import digests
 from server.live.domain.model import SourceRow
 from server.live.domain.proven import CitedStatement, record_key, run_tag
 from server.live.domain.sqltext import parameterize
+from server.live.store import proven as proven_store
+from server.memory import store as memory_store
+from server.memory.app import query as memory_query
+from tests.unit.ch_fake import RecordingCH
 
 NS, NAME, RUN = "acme-shop", "orders", "assistant-0123"
 SQL = "SELECT sku, count() AS n FROM shop.orders WHERE status = 'paid' GROUP BY sku"
@@ -196,13 +203,41 @@ def _cited_pair() -> tuple[dict[str, Any], dict[str, Any]]:
     return request, reply
 
 
+def _receipt(op: str) -> Any:
+    return SimpleNamespace(op=op)
+
+
 @pytest.mark.parametrize(
-    ("mirrored", "members", "kept"),
-    [(False, (NS,), True), (True, (NS,), False), (False, (NS, "acme-docs"), False)],
+    ("ticket", "carried", "ops", "kept"),
+    [
+        # One namespace, no mirror, live results alone and an op that holds no content.
+        ({}, set(), ("live.query", "insights.catalog"), True),
+        ({"mirrored": True}, set(), ("live.query",), False),
+        ({"members": (NS, "acme-docs")}, set(), ("live.query",), False),
+        # A result that held another namespace's text, or the text of none.
+        ({}, {("acme", "acme-docs")}, ("live.query",), False),
+        ({}, {("acme", "")}, ("live.query",), False),
+        ({}, {("acme", NS)}, ("live.query",), True),
+        # A read of stored content, which may serve a row of one user or one audience.
+        ({}, set(), ("live.query", "memory.search"), False),
+        ({}, set(), ("live.query", "knowledge.search"), False),
+        ({}, set(), ("live.query", "code.read_file"), False),
+    ],
 )
-def test_an_answer_keeps_records_only_from_one_namespace_and_no_mirror(
-    monkeypatch: pytest.MonkeyPatch, mirrored: bool, members: tuple[str, ...], kept: bool
+def test_an_answer_keeps_records_only_when_it_read_nothing_beyond_its_namespace(
+    ticket: dict[str, Any], carried: set[tuple[str, str]], ops: tuple[str, ...], kept: bool
 ) -> None:
+    """Fails when an answer whose statements could quote text a namespace's readers do not
+    all read keeps a record every reader of the namespace recalls."""
+    held = SimpleNamespace(
+        **({"org": "acme", "namespace": NS, "mirrored": False, "members": (NS,)} | ticket)
+    )
+    state = SimpleNamespace(carried=carried, receipts=[_receipt(op) for op in ops])
+    assert runtime._keeps_proven(held, state) is kept  # type: ignore[arg-type]
+    assert runtime._keeps_proven(held, None) is False  # type: ignore[arg-type]
+
+
+def test_a_kept_answer_keeps_its_cited_statements_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
     started: list[str] = []
 
     async def keep(org: str, run_id: str, statements: Any) -> None:
@@ -214,10 +249,29 @@ def test_an_answer_keeps_records_only_from_one_namespace_and_no_mirror(
 
     monkeypatch.setattr(runtime.live_proven, "keep", keep)
     monkeypatch.setattr(runtime, "create_deferred_task", deferred)
-    ticket = SimpleNamespace(org="acme", mirrored=mirrored, members=members)
+    ticket = SimpleNamespace(org="acme", namespace=NS, mirrored=False, members=(NS,))
     runtime._keep_proven(ticket, RUN, [_cited_pair()])  # type: ignore[arg-type]
+    # No ad hoc statement cited: nothing to keep.
     runtime._keep_proven(ticket, RUN, [])  # type: ignore[arg-type]
-    assert started == (["live.proven.keep"] if kept else [])
+    assert started == ["live.proven.keep"]
+
+
+def test_no_statement_literal_table_or_run_reaches_the_log(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The kept value holds the statement's literals: a log line names only the outcome."""
+    caplog.set_level(logging.DEBUG)
+    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    world.refusal = HTTPException(422, detail={"code": "VALUE_TOO_LARGE"})
+    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    world.refusal = None
+    asyncio.run(proven.keep("acme", RUN, [_cited(name="gone"), _cited("SELECT 1 FROM system.one")]))
+    world.sources[NAME] = _source(deleted=True)
+    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "proven query kept" in text and "VALUE_TOO_LARGE" in text
+    for secret in ("paid", "shop.orders", "status", RUN, run_tag(RUN), "SELECT"):
+        assert secret not in text
 
 
 def _record(key: str, value: dict[str, Any]) -> Any:
@@ -276,3 +330,53 @@ def test_a_store_that_fails_offers_none(world: _World, monkeypatch: pytest.Monke
     monkeypatch.setattr(proven.store, "example_keys", example_keys)
     assert asyncio.run(proven.examples(_source(), ["shop.orders"])) == []
     assert world.counted == []
+
+
+def test_the_examples_read_under_the_request_s_tag_and_their_step_s(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read leaves the request's tag as it found it: a later statement of the request
+    carries the request's alone."""
+    tags: list[str] = []
+
+    async def example_keys(*_: Any, **__: Any) -> list[str]:
+        tags.append(current_query_tag())
+        return ["k1"]
+
+    async def shared_rows(org: str, ns: str, keys: list[str]) -> list[Any]:
+        tags.append(current_query_tag())
+        return [_record("k1", _value())]
+
+    monkeypatch.setattr(proven.store, "example_keys", example_keys)
+    monkeypatch.setattr(proven, "shared_rows", shared_rows)
+    with query_tag("live.query req-1"):
+        assert len(asyncio.run(proven.examples(_source(), ["shop.orders"]))) == 1
+        assert current_query_tag() == "live.query req-1"
+    assert tags == ["live.query req-1 live.proven.examples"] * 2
+
+
+def test_a_record_classed_high_is_never_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an offer reads a `high` record into a model's context: the candidates'
+    read leaves them out, and so does the read of their rows."""
+    ch = RecordingCH().on("FROM loom.memory", [{"memory_key": "k1"}])
+    keys = asyncio.run(
+        proven_store.example_keys("acme", NS, NAME, ["live-table:shop.orders"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert keys == ["k1"]
+    assert "AND sensitivity != 'high'" in ch.calls[0].sql
+    asked: list[dict[str, Any]] = []
+
+    async def get_many_by_keys(identity: Any, keys: list[str], **kw: Any) -> list[Any]:
+        asked.append({"identity": identity, "keys": keys, **kw})
+        return []
+
+    monkeypatch.setattr(memory_store, "get_many_by_keys", get_many_by_keys)
+    monkeypatch.setattr(memory_query, "request_scope", lambda: "scope")
+    assert asyncio.run(memory_query.shared_rows("acme", NS, ["k1"])) == []
+    (read,) = asked
+    assert read["exclude_high_sensitivity"] is True and read["scope"] == "scope"
+    assert (read["identity"].agent, read["identity"].user_id, read["identity"].session_id) == (
+        "-",
+        "-",
+        "-",
+    )

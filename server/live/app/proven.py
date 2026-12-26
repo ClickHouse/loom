@@ -13,14 +13,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from typing import Any
 
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
-from server.core.ch import set_query_tag
-from server.core.errors import LoomServerError
+from server.core.ch import query_step_tag, set_query_tag
+from server.core.errors import LoomServerError, wire_code
 from server.live.api.models import ProvenQueryOut
 from server.live.app import registrations
 from server.live.domain import sqltext
@@ -146,19 +145,14 @@ async def _stored(write: MemorySetInput) -> bool:
     try:
         await handle_memory_set(write)
     except (HTTPException, LoomServerError) as e:
-        code = _code(e)
+        code = wire_code(e, "")
         if code == "PRECONDITION_FAILED":
             return True
         if e.status_code >= 500:
             raise
-        log.warning("proven query not kept: the write was refused (%s)", code or e.status_code)
+        log.warning("proven query not kept: the write was refused (%s)", code)
         return False
     return True
-
-
-def _code(e: HTTPException | LoomServerError) -> str:
-    detail: Any = e.detail if isinstance(e, HTTPException) else e.to_detail()
-    return str(detail.get("code", "")) if isinstance(detail, dict) else ""
 
 
 async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut]:
@@ -166,14 +160,14 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut
     `db.table`), one per shape, the most tables in common first, then the newest, as the
     request is served their records: a record whose value is not a proven query's, or that
     a registration of the same name removed since wrote, is left out. Best effort: a store
-    that fails answers none."""
-    set_query_tag("live.proven.examples")
+    that fails answers none. Its statements carry the request's tag and this step's."""
     tags = table_tags(tables)
     if not tags:
         return []
     try:
-        keys = await store.example_keys(row.org, row.namespace, row.source_name, tags)
-        found = {r.memory_key: r for r in await shared_rows(row.org, row.namespace, keys)}
+        with query_step_tag("live.proven.examples"):
+            keys = await store.example_keys(row.org, row.namespace, row.source_name, tags)
+            found = {r.memory_key: r for r in await shared_rows(row.org, row.namespace, keys)}
         out: list[ProvenQueryOut] = []
         for key in keys:
             if (record := found.get(key)) is None:

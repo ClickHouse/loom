@@ -2219,6 +2219,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["ada"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Of those, the keys another writer also wrote a version at, which the step leaves.
+    "proven query shared keys": lambda c: steps_proven.shared_keys(
+        "acme",
+        ["ada"],
+        {("team", "proven_query:orders:a:1")},
+        ch=c,  # type: ignore[arg-type]
+    ),
     "speaker erasure census": _speaker_census,
     "speaker people-field decisions": _speaker_people_fields,
     "speaker upstream person keys": _speaker_upstream_keys,

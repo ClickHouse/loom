@@ -52,6 +52,7 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
+from server.assistant.app.tools import reads_content
 from server.assistant.domain import trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
@@ -60,6 +61,7 @@ from server.assistant.domain.answer_set import (
     names_to_check,
 )
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
 from server.assistant.domain.support import UNCHECKED, is_abstention
@@ -1050,7 +1052,8 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
     _note_trail(text, answer)
-    _keep_proven(ticket, answer.run_id, evidence.cited_live_calls(receipts, answer.citations))
+    if _keeps_proven(ticket, answer.state):
+        _keep_proven(ticket, answer.run_id, evidence.cited_live_calls(receipts, answer.citations))
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
@@ -1127,16 +1130,27 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     return recorded
 
 
+def _keeps_proven(ticket: Ticket, state: agent.State | None) -> bool:
+    """Whether the answer may keep proven queries. A record is a shared row of its live
+    source's namespace, which every reader of the namespace recalls, so the answer read
+    nothing beyond what they read: one namespace and no mirror, no result that holds the
+    text of another namespace or of none (`State.carried`), and no stored content but its
+    live results. A memory, document or code read may serve a row of one user or one
+    audience, whose values the model could copy into a statement's literals."""
+    if state is None or ticket.mirrored or len(ticket.members) != 1:
+        return False
+    if state.carried - {(ticket.org, ticket.namespace)}:
+        return False
+    return not any(r.op != LIVE_OP and reads_content(r.op) for r in state.receipts)
+
+
 def _keep_proven(
     ticket: Ticket, run_id: str, cited: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]
 ) -> None:
     """Keep the ad hoc statements among the `cited` live calls as proven queries, after
     the answer, in the request's context so their records are the asker's
-    (`live_proven.keep`). An answer that read mirrors, or more than one namespace, keeps
-    none: a record lives in its live source's namespace, so it may hold only what that
-    namespace's readers read."""
-    statements = cited_statements(cited)
-    if statements and not ticket.mirrored and len(ticket.members) == 1:
+    (`live_proven.keep`)."""
+    if statements := cited_statements(cited):
         create_deferred_task(
             live_proven.keep(ticket.org, run_id, statements), name="live.proven.keep"
         )

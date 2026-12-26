@@ -23,7 +23,7 @@ from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
-from server.memory.domain.delete_marks import MOVE_MARK
+from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -359,10 +359,12 @@ PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
 # The principal a memory row's actor names, as the `actor_subject_bloom` index holds it:
 # the migration's expression, byte for byte (tests/unit/test_proven_query_migration.py).
 ACTOR_SUBJECT = f"lowerUTF8(replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', ''))"
-# A shared proven-query record (`server.live.domain.proven`) the user wrote, under one of
-# their spellings: `IN`, the form the bloom index serves.
+# A version of a shared proven-query record (`server.live.domain.proven`) the live plane
+# wrote for the user, under one of their spellings: its reserved trace, which no caller's
+# write carries and a revision drops. `IN`, the form the bloom index serves.
 PROVEN_QUERY_ACTOR = (
     f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
+    f" AND startsWith(source_trace, '{PROVEN_TRACE}')"
     f" AND {ACTOR_SUBJECT} IN {{spellings:Array(String)}})"
 )
 
@@ -443,7 +445,9 @@ def pg_proven_query_actor(row: str, actor: str, param: str) -> str:
     bound as `param`."""
     return (
         f"(agent = '-' AND user_id = '-' AND session_id = '-'"
-        f" AND {row}->>'memory_type' = '{PROVEN_QUERY}' AND {pg_names_user(actor, param)})"
+        f" AND {row}->>'memory_type' = '{PROVEN_QUERY}'"
+        f" AND starts_with({row}->>'source_trace', '{PROVEN_TRACE}')"
+        f" AND {pg_names_user(actor, param)})"
     )
 
 

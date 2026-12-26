@@ -27,7 +27,7 @@ from typing import Any
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import authority_copy, ch_params, object_store, pg
-from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
+from server.core.ch import decision_reads, sequential_reads
 from server.core.errors import BACKEND_NOT_NOW, EgressRefused
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import HeldScope
@@ -43,6 +43,7 @@ from server.erasure.domain.scopes import (
 from server.erasure.store import memory_names, steps_held
 from server.erasure.store.mutations import (
     DOC_FILTER_KINDS,
+    count_deadline,
     doc_filter_scope,
     doc_filter_sql,
     namespaces_of,
@@ -2546,7 +2547,7 @@ async def table_residue(
         out[sub.table] = 0
         for pred in preds:
             with (
-                _count_deadline(scope_type),
+                count_deadline(scope_type),
                 sequential_reads() if sub.sequential else contextlib.nullcontext(),
             ):
                 row = await ch.query_one(
@@ -2658,7 +2659,7 @@ async def _erased_message_residue(
     counts; nothing when it recorded none, or outside a saga."""
     out: dict[str, int] = {}
     for table, pred, extra in erased_message_terms(await erased_messages(org)):
-        with _count_deadline("user_id"):
+        with count_deadline("user_id"):
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {pred} "
                 "AND user_id != {uid:String}",
@@ -2666,19 +2667,6 @@ async def _erased_message_residue(
             )
         out[table] = out.get(table, 0) + int((row or {}).get("n") or 0)
     return out
-
-
-def _count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
-    """The deadline one table's count runs under. Few sort keys order a user's rows, so a
-    user-scope count can read every row the org has in a table, and `loom.read_receipts`
-    has one for each item a read served: it takes the DDL class's deadline, as a step's
-    delete does, where the read deadline would fail the census of a large org. With
-    `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
-    namespace's or a session's count keeps the read deadline: it reads the granules of
-    its key range."""
-    if scope_type in ("namespace", "session"):
-        return contextlib.nullcontext()
-    return statement_timeout(class_timeout_s("ddl"))
 
 
 async def evidence_census(
