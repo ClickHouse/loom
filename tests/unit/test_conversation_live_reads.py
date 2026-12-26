@@ -259,8 +259,8 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 }
 
 
-# What ClickHouse-only sent before conversation tombstones became Postgres heads, by
-# builder: the SHA-256 of its statements (`_digest`), cut to 16 hex digits.
+# What ClickHouse-only sends, by builder: the SHA-256 of its statements (`_digest`), cut to
+# 16 hex digits. A change of a builder's ClickHouse-only text pins its new digest here.
 DIGESTS = {
     "batch_page": "6f8c72770c4de3a3",
     "batch_size": "b23e6ce0b41cabbc",
