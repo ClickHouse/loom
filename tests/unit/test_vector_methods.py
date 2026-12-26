@@ -327,7 +327,7 @@ def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None
         kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
         admin["detail"] = "{}"
         build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
-    read = state._State([kept, admin, build], frozenset({NS, "other"}), 0)
+    read = state._State(DOCUMENT_INDEX, [kept, admin, build], frozenset({NS, "other"}), 0)
     assert read.values.by_upgrade == {(NS, vi.METHOD)}
 
     found = methods.method_from(read.values, NS, "documents")
