@@ -69,7 +69,8 @@ served ahead of a nearer one the refill returned; still short, or with no such r
 its namespaces take their scan, named `filtered` (`permission` when only label removals
 filter it). Fewer rows than asked for, and fewer than the builds counted when they
 vouched for the indexes, are no page: the index table loses rows only by a partition
-drop, so such an index is empty or being filled again, and the scan answers.
+drop or by a TTL merge of rows past their expiry, so such an index is empty, being
+filled again, or lost rows the next pass records, and the scan answers.
 
 Each graph candidate statement has `vector_index_read_timeout_ms`. A read past it is
 answered by the scan in the same request, with no second wait, and names its namespaces
@@ -172,8 +173,9 @@ _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_fir
 # How long a filter count of a namespace plans the searches that send the same filters.
 # not a setting: a stale count costs a filtered read its refill or its scan, never a row.
 _SHARE_SECONDS: Final = 60.0
-# not a setting: the namespaces a plan counts at once, and the keyed statements one
-# group's read has in flight
+# not a setting: the namespaces a plan counts at once, and the keyed statements each of a
+# group's reads has in flight (the rewrite leg runs its row and distance reads side by
+# side, each at this bound)
 _READS_AT_ONCE: Final = 8
 # The setting a clamped probe set names, and what the answer's `applied` names: the
 # clustered read's probes, which no input field sets.
@@ -556,9 +558,9 @@ async def plan(
     legs: dict[str, LegPlan] = {}
     graph: list[str] = []
     clusters: list[str] = []
-    # The namespaces served by a scan, each with whether it reads full precision: those
-    # whose copy read may serve in place of their scan.
-    scans: dict[str, bool] = {}
+    # The namespaces served by a scan, each with whether that scan reads full precision:
+    # those whose copy read may serve in place of their scan.
+    exact_scan: dict[str, bool] = {}
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         full = state.serving == "exact" or class_exact
@@ -573,18 +575,18 @@ async def plan(
             # A deployment that turned its graphs off serves every namespace whose method
             # is `hnsw` its scan; any scan but `exact` is the class's, named as it reads now.
             legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
-            scans[ns] = full
+            exact_scan[ns] = full
         elif state.serving != "hnsw":
             legs[ns] = LegPlan(ns, scan, _not_served(state))
-            scans[ns] = full
+            exact_scan[ns] = full
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)
         else:
             graph.append(ns)
     # The state read above: an unreadable one serves no copy, and is not read again.
     copied = (
-        await copy_totals(q.org, scans, model=q.embedding_model)
-        if copies and scans and values and not _copy_refused(q)
+        await copy_totals(q.org, exact_scan, model=q.embedding_model)
+        if copies and exact_scan and values and not _copy_refused(q)
         else {}
     )
     if graph or clusters or copied:
@@ -612,7 +614,7 @@ async def plan(
             legs.update((leg.namespace, leg) for leg in _clustered(q, clusters, out, scan))
         if copied:
             ready = {ns: rows for ns, rows in copied.items() if ns not in held}
-            legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, scans))
+            legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
     return Plan(tuple(legs[ns] for ns in names))
 
 
@@ -837,10 +839,10 @@ def _through_copy(
     q: search.HybridSearchQuery,
     legs: Mapping[str, LegPlan],
     copied: Mapping[str, int],
-    scans: Mapping[str, bool],
+    exact_scan: Mapping[str, bool],
 ) -> list[LegPlan]:
     """The legs of `copied` (each with its copy's `total`): read through their copy at
-    full precision where the namespace's scan reads so (`scans`) or the codes do not
+    full precision where the namespace's scan reads so (`exact_scan`) or the codes do not
     apply to the copy, else codes first, each keeping its namespace's scan for a copy
     read that gives no page; or, for one whose copy read this
     process skips since one failed, left to that scan for `failed`. The copies read hold no
@@ -856,7 +858,7 @@ def _through_copy(
             out.append(dataclasses.replace(leg, skipped=vi.SKIP_FAILED))
         elif rows <= room:
             room -= rows
-            method: Method = "codes_first" if coded and not scans[ns] else "exact"
+            method: Method = "codes_first" if coded and not exact_scan[ns] else "exact"
             out.append(dataclasses.replace(leg, method=method, copy=True, own_scan=leg.method))
     return out
 
@@ -1029,7 +1031,7 @@ async def _whole_page(
         return _Read(None, False, timed_out=True)
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
-        return _Read(None, full)  # a partition was dropped since the builds counted the rows
+        return _Read(None, full)  # a drop or a TTL merge removed rows since the builds counted
     # A read under filters reads as many keys as the share it expects them to keep
     # needs; a refill reads every one.
     share = min(leg.share for leg in legs)
@@ -1072,9 +1074,9 @@ async def _hit_rows(
     """The hit columns of each of `keys` the leg's scope holds (`source_candidates.rows_at`,
     `_READS_AT_ONCE` statements at a time) and, in the rewrite leg, each one's distance
     from the query (`q.measured_from`). That distance is read from the key's copy row,
-    beside the rows (`vector_copy.distances`): the keys are those of namespaces read
-    through their index, clusters or copy, which the copy holds, and a key the copy holds
-    no row of is left out, as the copy ranks none."""
+    beside the rows and as many statements at a time (`vector_copy.distances`): the keys
+    are those of namespaces read through their index, clusters or copy, which the copy
+    holds, and a key the copy holds no row of is left out, as the copy ranks none."""
     fields = source_candidates.HIT_FIELDS
     at_once = _READS_AT_ONCE
     if not q.measured_from:
@@ -1082,7 +1084,9 @@ async def _hit_rows(
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Awaitable[Any], ...] = (
         source_candidates.rows_at(keys, fields, where, params, ch=ch, at_once=at_once),
-        copy_repo.distances(q.org, q.embedding_model, q.measured_from, keys, ch=ch),
+        copy_repo.distances(
+            q.org, q.embedding_model, q.measured_from, keys, ch=ch, at_once=at_once
+        ),
     )
     rows: dict[ChunkKey, dict[str, Any]]
     distances: dict[ChunkKey, float]

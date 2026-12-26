@@ -2365,6 +2365,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure release free waits": _sequential(
         lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
     ),
+    # The count after a release's rebuild: an address with no vector left finishes its row.
+    "erasure release vectors left": _sequential(
+        lambda c: hold_waits.released_vectors_left(
+            "org-a",
+            "a",
+            ["doc://held"],
+            user_id="ada",
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
     # The hold store's reads every deleting path asks, each a decision statement in the
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,

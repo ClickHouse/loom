@@ -304,7 +304,15 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`SpeakerQuotingDecision`, `SpeakerNamingDecision`) serve less of it, under entries of
 # their own.
 _DECISION_TEXT: Final = frozenset(
-    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
+    {
+        "scenario",
+        "reasoning",
+        "outcome",
+        "alternatives",
+        "realized_outcome",
+        "decision_maker",
+        "owner",
+    }
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
@@ -374,6 +382,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
         {
             "scenario",
             "outcome",
+            # and the people a review queue's row names (`QueueRow`)
+            "decision_maker",
+            "owner",
             "excerpt",
             "group",
             "source_ref",
@@ -413,12 +424,13 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # an answer that names its class, held by no key: one built from many records, which
     # names the strictest class of them (`MemoryAskOutput`, `MemoryBriefOutput`), its
     # answer, the notes of its consistency and premise checks and the entity names it
-    # followed; and one that serves a procedure's text beside the class of its row, its
+    # followed; one that serves a procedure's text beside the class of its row, its
     # name (`ProcedureLocateOutput.name`, `ProcedureForkOutput.name`), the text of where
     # the agent stands (`ProcedureLocateOutput.rendered`), the step list
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
-    # of its two nodes (`ProcedureEvolveOutput`)
+    # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
+    # a read of its row serves (`DecisionPeopleOptional`)
     "": frozenset(
         {
             "answer",
@@ -431,6 +443,8 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
             "dead_end_steps",
             "fail_prone_steps",
             "fail_prone_transitions",
+            "decision_maker",
+            "owner",
         }
     ),
     # a merge's summary, written by a model over its members' text

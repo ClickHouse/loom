@@ -105,8 +105,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the first precedents again.
     "decision.precedents": {"namespaces": "", "page": ""},
     # A server a release behind writes the decision without its depends_on edges, and
-    # supersedes none of the decisions `supersedes` names.
-    "decision.record": {"depends_on": "", "supersedes": ""},
+    # supersedes none of the decisions `supersedes` names. It stores no owner or due date
+    # and checks no evidence; a server that applies them answers the stored fields in
+    # `people`.
+    "decision.record": {
+        "depends_on": "",
+        "due": "people",
+        "evidence": "",
+        "owner": "people",
+        "supersedes": "",
+    },
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},
@@ -459,10 +467,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # and answers no `valid_to_written`; it drops the entries' label fields without naming
     # them, stores the entries unlabelled and answers no `labels_applied`.
     "memory.import": {**_ENTRY_LABEL_FIELDS, "entries[].valid_to": "valid_to_written"},
-    # A server a release behind answers every hit, whatever its date, any one of `tags`
-    # enough and no tag left out, and names the date window and the tag fields in
-    # `ignored_args`.
-    "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
+    # A server a release behind answers every hit, whatever its date or the types of its
+    # entities, any one of `tags` enough and no tag left out, and names the date window,
+    # the entity type and the tag fields in `ignored_args`.
+    "memory.search": {
+        "entity_type": "",
+        "exclude_tags": "",
+        "since": "",
+        "tags_every": "",
+        "until": "",
+    },
     # The tag fields, as for memory.search: a server a release behind scores candidates
     # carrying any one of `tags` and leaves no tag out.
     "memory.search_trace": {"exclude_tags": "", "tags_every": ""},
@@ -516,9 +530,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind opens the run without linking it to the run it continues,
     # and names `parent_run` in `ignored_args`; one that links it echoes it.
     "run.begin": {"parent_run": "parent_run"},
-    # A window and the tag fields, as for memory.search; `include_turns` as for
-    # knowledge.search. A server a release behind gives the live sources its own deadline
-    # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
+    # A window, the entity type and the tag fields, as for memory.search; `include_turns`
+    # as for knowledge.search. A server a release behind gives the live sources its own
+    # deadline and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
     # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
     # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
@@ -533,6 +547,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "entity_type": "",
         "exclude": "",
         "exclude_tags": "",
         "expand": "",

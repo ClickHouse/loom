@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
@@ -30,6 +31,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, ch_stream, label_scope
+from server.core.background import bounded_gather
 from server.core.ch import (
     CHClient,
     decision_reads,
@@ -75,11 +77,12 @@ from server.knowledge.store.source_candidates import (
 COPY_TABLE: Final = "loom.chunk_ivf"
 
 
-# Every row it writes carries the stamps of its target, which the caller reads. The table
-# is spelled out: tests/unit/test_retention_stamp_census.py reads an INSERT's target from
-# its text, and a computed one escapes its check of the stamps.
+# Every row it writes carries the time and the stamps of its target's chunk copies, which
+# the caller gives, so the copy row expires with its chunk. The table is spelled out:
+# tests/unit/test_retention_stamp_census.py reads an INSERT's target from its text, and a
+# computed one escapes its check of the stamps.
 _INSERT = f"INSERT INTO loom.chunk_ivf ({', '.join((*COPY_COLUMNS, *STAMP_COLUMNS))}) "
-_STAMPS = "now(), {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
+_STAMPS = "{created_at:DateTime}, {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
 # The chunk columns the pick of a revision copy reads; `flag` is the copied row's hidden
 # flag, named apart from the stored one its condition may read.
 _PICKED = (
@@ -154,13 +157,15 @@ async def copy_revision_rows(
     to_namespace: str,
     to_version: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None = None,
     labels: tuple[int, Sequence[str]] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The copy rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
-    `to_version`, with the target's retention `stamp`: re-flagged with `flags`, or
-    relabelled with `labels` (a label set id and removal entries), as the chunks are."""
+    `to_version`, with the target's retention `stamp` and the copies' `created_at`:
+    re-flagged with `flags`, or relabelled with `labels` (a label set id and removal
+    entries), as the chunks are."""
     if flags is not None and labels is not None:
         raise ValueError("a revision copy re-flags or relabels, not both")
     params = revision_params(
@@ -172,6 +177,7 @@ async def copy_revision_rows(
         to_namespace=to_namespace,
         to_version=to_version,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
     )
     statement = COPY_REVISION if flags is None else COPY_REVISION_FLAGGED
@@ -189,15 +195,16 @@ async def copy_revisions_rows(
     moves: Sequence[RevisionMove],
     *,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     ch: _CHClient | None = None,
 ) -> None:
-    """The copy rows of the chunks `chunks.copy_revisions` copies: one statement for
-    every list of moves one set of parameters carries."""
+    """The copy rows of the chunks `chunks.copy_revisions` copies, with its `stamp` and
+    `created_at`: one statement for every list of moves one set of parameters carries."""
     client = ch or _default_client()
     for part in moves_parts(moves):
         await client.execute(
             COPY_REVISIONS,
-            params=moves_revision_params(org, namespace, part, stamp),
+            params=moves_revision_params(org, namespace, part, stamp, created_at),
             settings=committed_insert_settings(),
         )
 
@@ -332,17 +339,18 @@ async def distances(
     keys: Sequence[VersionKey],
     *,
     ch: _Reads | None = None,
+    at_once: int,
 ) -> dict[VersionKey, float]:
     """The exact cosine distance from `query` of each of `keys` the copy holds, read from
-    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds. A
-    key with no copy row has no entry. The caller reads the keys under its own scope: this
-    reads only their vectors."""
+    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds, the
+    statements `at_once` at a time, as the caller's own row read sends its. A key with no
+    copy row has no entry. The caller reads the keys under its own scope: this reads only
+    their vectors."""
     client = ch or _default_client()
     wanted = sorted(set(keys))
-    found: dict[VersionKey, float] = {}
-    for at in range(0, len(wanted), KEYED_BATCH):
-        batch = wanted[at : at + KEYED_BATCH]
-        rows = await client.query_all(
+    batches = [wanted[at : at + KEYED_BATCH] for at in range(0, len(wanted), KEYED_BATCH)]
+    reads = [
+        client.query_all(
             _DISTANCES,
             params={
                 "org": org,
@@ -353,6 +361,10 @@ async def distances(
                 "keys": batch,
             },
         )
+        for batch in batches
+    ]
+    found: dict[VersionKey, float] = {}
+    for rows in await bounded_gather(at_once, reads):
         found.update((version_key(r), float(r["distance"])) for r in rows)
     return found
 

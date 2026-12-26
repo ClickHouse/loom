@@ -78,9 +78,10 @@ from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, classes, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.build import read_ttl_grace_s
 from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
 from server.embedding import get_embedder
-from server.identity.app.registration import namespace_retention_days
+from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
     ClassStatus,
     DryRun,
@@ -96,6 +97,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusOutput,
 )
 from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
@@ -174,15 +176,11 @@ async def _weigh(org: str, namespace: str, cls: VectorClass) -> budget.Weight | 
 
 async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
     """The deployment states that decide whether a graph or clusters may be set."""
-    retention = settings.retention_chunks_days > 0 or (
-        await namespace_retention_days(org, namespace) > 0
-    )
     version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
         clickhouse_version=version,
         clickhouse_refusal="" if version is None else preflight.floor_refusal(version),
-        retention=retention,
         budget_read=budget_read,
     )
 
@@ -190,24 +188,32 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 @dataclass(frozen=True)
 class _Documents:
     """What the documents class reads beyond its state rows: the namespace's state, the
-    serving model and its query width, the width the graph table declares, and the live
-    chunk rows."""
+    serving model and its query width, the width the graph table declares, the live
+    chunk rows an index holds (`rows`: under a retention, those not past their expiry,
+    `days` after their time) and those the coded copy holds (`live`: every one until a
+    TTL merge removes it)."""
 
     index: vi.IndexState
     model: str
     width: int
     dims: int
     rows: int
+    live: int
+    days: int
 
 
 async def _documents(org: str, namespace: str) -> _Documents:
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    rows = await repo.live_chunks(org, namespace, model=model)
+    # A build copies no chunk past its expiry (`server/knowledge/store/vector_index.py`).
+    scope = (org, namespace)
+    days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
+    live = await repo.live_chunks(org, namespace, model=model)
+    rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
     with own_write_reads():
         index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows)
+    return _Documents(index, model, embedder.dim, dims, rows, live, days)
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -397,11 +403,13 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     served = row["detail"] if generation else {}
     upkeep = rows.get(methods.MAINTENANCE_SLOT) or {}
     counted = (upkeep.get("detail") or {}) if generation else {}
+    # The rows of no cluster, under one key on two rows: the `generation` row's count
+    # from its build, or the `maintenance` row's once it counted since that training.
     fresh = served.get("fresh_rows")
-    if "fresh_rows" in counted and (vi.stamp_ms(counted.get("counted_at")) or 0) >= (
+    if FRESH_ROWS in counted and (vi.stamp_ms(counted.get(COUNTED_AT)) or 0) >= (
         vi.stamp_ms(served.get("trained_at")) or 0
     ):
-        fresh = counted["fresh_rows"]
+        fresh = counted[FRESH_ROWS]
     oldest = (
         (await vector_centroids.generation_span(org, namespace, "documents", ""))[0]
         if generation
@@ -431,7 +439,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
         "generation": generation,
         "fresh_rows": int(fresh or 0),
         "recentre_due": bool(upkeep.get("value"))
-        or int(counted.get("oversized") or 0) > 0
+        or int(counted.get(OVERSIZED) or 0) > 0
         or bool(generation and (rows.get(methods.RECENTRE_SLOT) or {}).get("value"))
         or 0 < oldest < generation,
         "partitions": ivf.BAND_PARTITIONS if int(band.get("band") or 0) else None,
@@ -582,7 +590,7 @@ async def _class(
         out.embedding_dim = (
             int(docs.index.detail.get("width") or docs.dims) if indexed else docs.dims
         )
-        out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.rows)
+        out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
     if not (listed or held):
         return out
     refused: dict[str, str] = {}
@@ -723,23 +731,26 @@ async def _dry_run(
     docs: _Documents | None,
 ) -> reference.DryRun:
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
-    graph, its rows written in the last 7 days, and its own graph's parts when the
-    graph is built again in their place; a class that serves no graph or clusters here
-    reads none, as its scan costs nothing more. A cleared override whose class default
-    is a graph or clusters costs the class's scan: no build reads the word `default`
-    as either yet (`reference.unbuilt_default`)."""
+    graph, its rows written in the last 7 days, its own graph's parts when the graph is
+    built again in their place, and the graph table's TTL merge grace when its rows
+    expire; a class that serves no graph or clusters here reads none, as its scan costs
+    nothing more. A cleared override whose class default is a graph or clusters costs
+    the class's scan: no build reads the word `default` as either yet
+    (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
     unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
         method = methods.class_scan(cls)
     dims = docs.dims if docs is not None else get_embedder().dim
-    written = own_parts = table_parts = 0
+    written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
         if docs is not None:
             written = await repo.written_7d(org, namespace, model=docs.model)
             if change.current.configured == vi.HNSW:
                 own_parts = int((await repo.parts(org, namespace, model=docs.model))["parts"])
+            if docs.days:
+                grace_s = await read_ttl_grace_s(DOCUMENT_INDEX.index_table)
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         table_parts = await budget.parts_used(copy.removeprefix("loom."))
     memory = cls == "memory"
@@ -755,6 +766,8 @@ async def _dry_run(
         table_parts=table_parts,
         dead_rows_share=memory_index.DEAD_ROWS_SHARE if memory else document_index.DEAD_ROWS_SHARE,
         dead_rows_seconds=None if memory else document_index.DEAD_ROWS_SECONDS,
+        expiry_days=docs.days if docs is not None else 0,
+        ttl_grace_s=grace_s,
     )
     held = None
     if weight is not None:

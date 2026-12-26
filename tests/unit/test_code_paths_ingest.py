@@ -399,8 +399,8 @@ def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:
     refused = _refused("INDEXER_MISMATCH", header=theirs)
     assert refused.message == (
         "index shipment refused: the indexer's format_version is 1 and this deployment's "
-        "is 2; ship from an indexer whose format version this deployment reads and whose "
-        "entry matches this one (code.paths_status shows this entry's shape)"
+        f"is {fmt.FORMAT_VERSION}; ship from an indexer whose format version this deployment "
+        "reads and whose entry matches this one (code.paths_status shows this entry's shape)"
     )
     assert not repo.stored()
     # the one refusal that writes a row: the entry's ingest tier says why the index stopped

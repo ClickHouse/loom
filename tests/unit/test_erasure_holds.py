@@ -1714,7 +1714,7 @@ def test_a_released_documents_residue_counts_its_versions_and_its_originals() ->
             "namespace",
             "legal",
             keys,
-            skip=("loom.chunk_vectors",),
+            skip=("loom.chunk_vectors", "loom.chunk_vectors_staging"),
             ch=ch,  # type: ignore[arg-type]
         )
     )

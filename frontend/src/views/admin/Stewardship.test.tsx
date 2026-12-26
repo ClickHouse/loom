@@ -19,6 +19,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { assignRefusal, PROBLEM_LABEL, STATE_LABEL, stateTone } from "../../lib/stewardship";
 import { axeViolations } from "../../test/axe";
+import { phoneLayout } from "../../test/phone";
 import { generatedOpsText } from "../../test/opNames";
 import { StewardshipPanel } from "./Stewardship";
 
@@ -281,6 +282,85 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it.each(["key", "history", "review", "menu"])(
+    "keeps focus on the same row's %s across layout changes",
+    async (action) => {
+      const resize = phoneLayout(false);
+      try {
+        seed("writer");
+        render(<StewardshipPanel />);
+        const table = await screen.findByRole("table", { name: "Owners & review dates" });
+        const row = () => within(within(table).getAllByRole("row")[2]);
+        const key = () => row().getByRole("button", { name: "on-call-rota" });
+        const control = () =>
+          action === "key"
+            ? key()
+            : row().getByRole("button", {
+                name:
+                  action === "history"
+                    ? "Review history"
+                    : action === "menu"
+                      ? /Actions for on-call-rota/
+                      : /Review memory on-call-rota/,
+              });
+        control().focus();
+        expect(control()).toHaveFocus();
+        for (const phone of [true, false]) {
+          await resize(phone);
+          expect(row().getAllByRole("cell")).toHaveLength(phone ? 2 : 7);
+          await waitFor(() => expect(control()).toHaveFocus());
+          expect(key().tabIndex).toBe(0);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("leaves focus with the person when it moves off a row during a layout change", async () => {
+    const resize = phoneLayout(false);
+    try {
+      seed("writer");
+      render(
+        <>
+          <StewardshipPanel />
+          <button type="button">Next panel</button>
+        </>,
+      );
+      const next = screen.getByRole("button", { name: "Next panel" });
+      (await screen.findByRole("button", { name: "on-call-rota" })).focus();
+      await resize(true);
+      next.focus();
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      expect(next).toHaveFocus();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps each owner, review action and history under the item on a phone", async () => {
+    phoneLayout();
+    try {
+      seed("writer");
+      const { container } = render(<StewardshipPanel />);
+      const table = await screen.findByRole("table", { name: "Owners & review dates" });
+      const rows = within(table).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(4);
+      const cells = within(rows[1]).getAllByRole("cell");
+      expect(cells).toHaveLength(2);
+      expect(cells[0]).toHaveTextContent("on-call-rota");
+      expect(cells[0]).toHaveTextContent("Only lead@example.com sees this under Mine.");
+      expect(within(cells[0]).getByRole("button", { name: /Review memory on-call-rota/ })).toBeVisible();
+      expect(within(cells[0]).getByRole("button", { name: "Review history" })).toBeVisible();
+      expect(within(rows[0]).getByText("No steward")).toBeVisible();
+      expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
+      expect(within(rows[2]).queryByRole("button", { name: /Review memory/ })).toBeNull();
+      expect(await axeViolations(container)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Fails when the tab draws from anything but its own read, or drops a column of it.
   it("reads on open", async () => {
     seed("admin");
@@ -291,7 +371,7 @@ describe("the Stewardship tab", () => {
     expect(vi.mocked(listStewardship).mock.calls[0][1]).toMatchObject({ mine: false, problemsOnly: false, limit: 500 });
     // The counts cover the namespace, whatever is listed.
     expect(
-      screen.getByText("4 items tracked for review. No review recorded 3 · Item unavailable 1 · No steward 1"),
+      screen.getByText("4 items tracked for review. 3 unreviewed · 1 unavailable · 1 without an owner"),
     ).toBeVisible();
     expect(screen.getByText("Backup owner: lead@example.com")).toBeVisible();
     const rows = within(table).getAllByRole("row").slice(1);
@@ -301,6 +381,7 @@ describe("the Stewardship tab", () => {
     expect(within(rows[0]).getByText("falls to lead@example.com")).toBeVisible();
     // A group by its id, and the agent when the row has one.
     expect(within(rows[1]).getByText("group ops")).toBeVisible();
+    expect(within(rows[1]).getByText("Only lead@example.com sees this under Mine.")).toBeVisible();
     expect(within(rows[1]).getByText("support")).toBeVisible();
     // A missing item says so in place of a state.
     expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
@@ -346,6 +427,18 @@ describe("the Stewardship tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows when a group has no personal review assignment", async () => {
+    seed("writer");
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      fallback_steward: "",
+      items: [item("roster", { steward: "group:ops", responsible: "" })],
+    });
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
+    expect(within(table).getByText("No one sees this under Mine.")).toBeVisible();
+  });
+
   // Fails when a filter runs in the browser over the listed rows instead of on the server.
   it("sends Mine and Problems only to the server, and says when nothing matches", async () => {
     seed("writer");
@@ -358,6 +451,7 @@ describe("the Stewardship tab", () => {
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
     expect(vi.mocked(listStewardship).mock.calls[1][1]).toMatchObject({ mine: true, problemsOnly: false });
     expect(mine).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Group membership alone/)).toHaveTextContent("backup owner");
     // Items exist, none match: not the empty state.
     expect(await screen.findByRole("button", { name: "Clear filters" })).toBeVisible();
     expect(screen.queryByText("No review owners yet")).toBeNull();
@@ -432,7 +526,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(
       await screen.findByText(
-        "4 items tracked for review. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
+        "4 items tracked for review. 4 overdue · 2 where the owner lacks write access · 2 without an owner who can act",
       ),
     ).toBeVisible();
     cleanup();
@@ -443,7 +537,7 @@ describe("the Stewardship tab", () => {
     });
     seed("admin");
     render(<StewardshipPanel />);
-    expect(await screen.findByText("4 items tracked for review. Overdue 4")).toBeVisible();
+    expect(await screen.findByText("4 items tracked for review. 4 overdue")).toBeVisible();
   });
 
   // Fails when a write made from the memory drawer over the tab leaves the register as it

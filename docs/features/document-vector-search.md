@@ -89,7 +89,7 @@ chunks and does not serve below the floor.
 | `reason`              | A search that sets only its query is ranked by a scan because                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` or `ivf` begins the build                                                                                                                                                                                                                                                                                                                                      |
-| `not_built`           | no build has begun: the build has not started                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `not_built`           | no build has begun                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                                                                                                                                                                                                                                                                                                                   |
 | `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                                                                                                                                                                                                                      |
 | `page_size`           | the deployment's default reranker takes a head of 42 hits or more (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`), which asks for more candidates than an index read returns                                                                                                                                                                                                                                                                                                |
@@ -159,7 +159,6 @@ A set is refused, and writes nothing, with one sentence:
 | -------------------------------------------------------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------- |
 | 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread       | `hnsw`          | ClickHouse is upgraded                                                                        |
 | 409 `not_eligible`: the namespace is an access mirror or a code store                                                                  | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
-| 409 `not_eligible`: chunks expire by a retention on the deployment or the namespace                                                    | `hnsw`          | the retention is removed                                                                      |
 | 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                           | `hnsw`, `ivf`   | it does                                                                                       |
 | 409 `not_eligible`: the namespace may still hold a graph, which nothing drops once the method is `ivf`                                 | `ivf`           | a scan is set and the index build has dropped the graph, a few minutes later                  |
 | 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
@@ -237,6 +236,30 @@ replica has not loaded, and every one under `replica="unread"` when the build co
 read the replica list.
 [`LoomVectorIndexCold`](../operations/alerts.md#loomvectorindexcold) fires when one
 stays above zero for 15 minutes.
+
+## Retention
+
+A namespace whose chunks expire, by `LOOM_RETENTION_CHUNKS_DAYS` or its own
+`retention_days`, takes the index like any other. Each index row carries its chunk's
+`created_at`, and the index table takes the TTL of `chunks` without its warm tier, so a
+row expires at the same instant as its chunk and leaves at the table's next TTL merge.
+ClickHouse picks one per partition at most every `merge_with_ttl_timeout` (4 hours by
+default), and on the index table the merge builds the merged part's graph, which can
+take as long again. A search never returns a chunk its TTL removed: every row a search
+returns is read from `chunks`. An expired chunk is returned, by the scan as through the
+index, until the TTL merge of `chunks` removes it. A build copies no chunk past its
+expiry, and the hourly audit builds the index again when it finds rows more than twice
+`merge_with_ttl_timeout` past their expiry; the index serves until the new one moves in.
+Rows that expired while a build ran wait for the TTL merge of the parts it moved in: the
+audit builds again for them no sooner than twice that period and an hour after the build
+ends. A dry run of `hnsw` in such a namespace warns `index_rows_expire` with the window,
+twice `merge_with_ttl_timeout` and the audit period. Under the Postgres authority a
+namespace's `retention_days` leaves its chunks and their index rows alone, as it leaves
+the documents; `LOOM_RETENTION_CHUNKS_DAYS` still applies to both.
+
+A build that began while a server that writes index rows without their chunk's time was
+live is built again once none is, in a namespace whose chunks expire: until then its
+rows may hold the time of their copy.
 
 ## The vector index memory budget
 
@@ -355,10 +378,10 @@ the scan, and so is each search of that namespace in the next 30 seconds; each n
 in `vector_index_skipped` with `failed`.
 
 The documents class's `vector_copy` block holds the copy's `state`, `ready`, the
-namespace's live chunk rows of the serving model as `copied` and `total`, `progress`
-100, and `started_at` and `ready_at` from the namespace's copy row. A derived shadow and
-a namespace with no live chunk have no block. The command and the dashboard print it as
-`Vector copy: ready`.
+namespace's live chunk rows of the serving model as `copied` and `total` (a chunk past
+its expiry among them until its TTL merge), `progress` 100, and `started_at` and
+`ready_at` from the namespace's copy row. A derived shadow and a namespace with no live
+chunk have no block. The command and the dashboard print it as `Vector copy: ready`.
 
 ## Namespaces read through clusters
 

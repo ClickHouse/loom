@@ -834,7 +834,7 @@ async def _drain_slice_bindings(
     """Until the last slice writes git_head, the regular drain cannot run.
     Free space before source rounds can exhaust the pass deadline."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.dependents import drain_pending
+    from server.code.app.index.dependents import drain_staged
     from server.code.app.index.ingest import ingest_file
 
     if not settings.code_ingest_dependents_enabled:
@@ -847,24 +847,20 @@ async def _drain_slice_bindings(
         return denylist
 
     # One batch of providers can add an import lookup and a reader lookup.
-    budget = max(1, settings.code_reconcile_heal_per_pass)
-    for _ in range(2):
-        result = await drain_pending(
-            repo,
-            cfg.org,
-            cfg.namespace,
-            head=head,
-            git_dir=cfg.git_dir,
-            budget=budget,
-            show_file=gitrepo.show_file,
-            ingest_file=ingest_file,
-            embedding_model=embedding_model,
-            load_rules=rules,
-            stop_after=stop_after,
-        )
-        budget -= result.files + result.skipped + result.errors
-        if not result.scans or result.remaining or budget <= 0:
-            break
+    await drain_staged(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        head=head,
+        git_dir=cfg.git_dir,
+        budget=max(1, settings.code_reconcile_heal_per_pass),
+        show_file=gitrepo.show_file,
+        ingest_file=ingest_file,
+        embedding_model=embedding_model,
+        load_rules=rules,
+        stop_after=stop_after,
+        rounds=2,
+    )
 
 
 async def _repair_slice_bindings(

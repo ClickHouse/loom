@@ -21,7 +21,7 @@ import json
 import sys
 from typing import Any, Final
 
-from server.cli._client import not_applied_line, print_notes, unapplied
+from server.cli._client import print_notes, refuse_unapplied, unapplied
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import duration_text, size
@@ -347,13 +347,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
         shown = scope_line(scope) if scope else _scope_label(args.vector_class, args.scope)
         _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
         print_notes(applied)
-    if not missed:
-        return 0
     cls = "documents" if "vector_class" in missed else args.vector_class
-    # A script reads standard output alone, and reads it whole before this line.
-    sys.stdout.flush()
-    print(not_applied_line(missed, _SET_ELSEWHERE.format(cls=cls)), file=sys.stderr)
-    return 1
+    return refuse_unapplied(applied, sent, then=_SET_ELSEWHERE.format(cls=cls)) or 0
 
 
 def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str, Any]) -> list[str]:

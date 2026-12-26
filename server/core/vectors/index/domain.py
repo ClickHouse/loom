@@ -76,6 +76,11 @@ class IndexSpec:
     # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
     # of `state_table`: the document index's is.
     state_in_postgres: bool = False
+    # The migration from which every index row carries its source row's `created_at`,
+    # which the index table's TTL reads: a build of a namespace whose rows expire, begun
+    # before every live process ran it, is built again once (`BEGAN_UNSTAMPED`). 0: the
+    # rows always carried it.
+    stamped_migration: int = 0
 
     @property
     def index_name(self) -> str:
@@ -214,11 +219,19 @@ RESET_RESTORE: Final = "restore"
 # Why a build began again without a reset, as the build counts it: its dead rows
 # passed the plane's bound, a purge request came after its start, the build row it
 # found names another model or width or is older than a process below the migration,
-# or a release before the staging table wrote it in the middle of a build.
+# or a release before the staging table wrote it in the middle of a build; its rows
+# outlived their expiry by the time a TTL merge of the index table may take, or its rows
+# expire and it began before they carried their source row's time
+# (`IndexSpec.stamped_migration`).
 BEGAN_WORN: Final = "worn"
 BEGAN_PURGE: Final = "purge"
 BEGAN_STALE: Final = "stale"
 BEGAN_STAGING: Final = "staging"
+BEGAN_EXPIRED: Final = "expired"
+BEGAN_UNSTAMPED: Final = "unstamped"
+# The key of a `build` row's `detail` that says the build began once every live process
+# gave its index rows their source row's time.
+STAMPED: Final = "stamped"
 # An erasure's reset says whether its partition drop is still to come, so a saga that
 # stopped between the drop and its second reset writes that reset when it resumes.
 DROP_PENDING: Final = "pending"
@@ -391,9 +404,9 @@ NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
 # each with its rows: every namespace but a derived shadow (which the copy never holds,
 # `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
-# that carry a vector. The daily count of the copies reads these namespaces, and a check
-# of the upgrade lists the same ones, so the statement is one constant. It reads narrow
-# columns only: no vector.
+# that carry a vector. The daily count of the copies reads these namespaces, and the
+# upgrade's fill copies the same ones (`prechecks.copy_backfill_complete`), so the
+# statement is one constant. It reads narrow columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
@@ -406,9 +419,38 @@ COPY_NAMESPACES: Final = (
 # not a setting: a bound on the clock difference between hosts
 _DUE_SKEW_MS: Final = 60_000
 
-# What a walk counts of the index rows of a range: how many, their distinct keys, and
-# the dead rows among them, whose source row is no longer live.
-COUNT_NAMES: Final = ("n", "keys", "dead")
+# What a walk counts of the index rows of a range: how many, their distinct keys, the
+# dead rows among them, whose source row is no longer live, and in a namespace whose rows
+# expire the rows past their expiry by longer than a TTL merge of the index table may
+# take to remove them. A row past its expiry is never dead: it leaves by that merge, or
+# by the build its count begins.
+COUNT_NAMES: Final = ("n", "keys", "dead", "expired")
+# A row's expiry, `{days}` after its `created_at`, widened to DateTime64: DateTime ends
+# in 2106, so a window of a century computed on it wraps. `{days}` is a UInt32: the
+# deployment's windows have no upper bound, and a UInt16 parameter wraps past 65,535.
+_EXPIRY_SQL: Final = "toDateTime64(created_at, 0) + toIntervalDay({days:UInt32})"
+# UNEXPIRED_SQL: the row has not reached its expiry. OVERDUE_SQL: the row is `{grace}`
+# seconds past it.
+UNEXPIRED_SQL: Final = f"{_EXPIRY_SQL} > now()"
+OVERDUE_SQL: Final = f"{_EXPIRY_SQL} + toIntervalSecond({{grace:UInt32}}) <= now()"
+
+
+def count_columns(dead: str, expiring: bool) -> str:
+    """The `dead` and `expired` columns of a walk's count (`COUNT_NAMES`), where `dead`
+    is the store's test of a dead row. With `expiring` a row past its expiry is never
+    dead, and `expired` counts the rows `{grace}` seconds past it; else it is 0."""
+    if expiring:
+        return f"countIf({UNEXPIRED_SQL} AND {dead}) AS dead, countIf({OVERDUE_SQL}) AS expired"
+    return f"countIf({dead}) AS dead, 0 AS expired"
+
+
+def expiry_params(days: int, grace_s: int | None = None) -> dict[str, int]:
+    """The parameters of the expiry terms in a namespace whose rows expire `days` after
+    their `created_at`, with `OVERDUE_SQL`'s `grace_s` when given; none when they never
+    expire (0), whose statements hold no such term."""
+    if not days:
+        return {}
+    return {"days": days} if grace_s is None else {"days": days, "grace": grace_s}
 
 
 def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -563,8 +605,9 @@ class IndexState(NamedTuple):
     def counted_rows(self) -> int:
         """The index rows the build counted of the graph a search reads (`graph_facts`)
         when it last wrote the row; 0 where the row holds no count. The index table
-        loses rows only by a partition drop, so an index that returns fewer is not the
-        one the row vouches for."""
+        loses rows by a partition drop, or by a TTL merge of expired rows, so an index
+        that returns fewer is not the one the row vouches for, or its retention emptied
+        it."""
         rows = self.graph_facts().get("rows")
         return rows if isinstance(rows, int) and not isinstance(rows, bool) and rows > 0 else 0
 

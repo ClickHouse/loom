@@ -46,7 +46,7 @@ from server.core.background import create_deferred_task, gather_or_cancel
 from server.core.ch import pool_has_room, query_step_tag, stops_when_cut
 from server.knowledge.app import coverage_tally
 from server.memory.app import retrieval
-from server.memory.app.search import vector_legs
+from server.memory.app.search import type_check, vector_legs
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.domain.temporal_sql import served_statuses
@@ -83,7 +83,7 @@ def launch(
     beside the home legs over `searched`; `ctx.audience_count` keeps them for `count`.
     None when nothing is sent: the request has no audience or no open tally, the search
     reads no fan-out (`cut` None), the pass is not its first, or the pool has no room for
-    them."""
+    them; nor under `entity_type`, which leaves the cut namespaces uncounted."""
     input = ctx.input
     if (
         cut is None
@@ -95,6 +95,10 @@ def launch(
         return None
     if cut.uncounted:
         coverage_tally.note_audience_uncounted()
+    if type_check.asked(input):
+        # The cut namespaces' types are not resolved: an unfiltered count would overstate.
+        _uncounted("entity_type")
+        return None
     planes = _side_planes(ctx.search_plan.planes)
     if not pool_has_room(1 + _statements(planes, input.search_mode) * len(cut.names)):
         _uncounted("no free ClickHouse pool slots")

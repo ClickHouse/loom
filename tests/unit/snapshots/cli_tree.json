@@ -30772,7 +30772,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS[,NS ...]] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --namespace docs,docs-internal\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n  loom docs search 'token validation' snippet_chars=300 fields=title fields=content format=table\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker, or the server's sentence for a reranker it skipped (`Rerank\nskipped: timed out.`), when the fused order was served instead. `--rerank` names the\nreranker (a builtin or an endpoint an admin configured; `none` turns the default off).\n`brute_force=true` ranks by the exact scan where a namespace has an index. A page\nordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n`snippet_chars=N` cuts each passage around the match, `fields=<name>` keeps those fields\nof each hit, and `format=table` has the server send the hits as a table, which prints as\nthe hits it holds; `--json` prints the answer as it came.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it. A comma-separated\n`--namespace docs,docs-internal` searches those namespaces alone: the search acts in the\nfirst and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so a\n`namespaces=` token beside it is refused. Beside one `--namespace`, `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS[,NS ...]] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --namespace docs,docs-internal\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n  loom docs search 'token validation' snippet_chars=300 fields=title fields=content format=table\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or a\nscan (brute force) with why a namespace was scanned rather than read by its method, what\nranked the words, and the reranker, or the server's sentence for a reranker it skipped\n(`Rerank skipped: timed out.`), when the fused order was served instead. `--rerank`\nnames the reranker (a builtin or an endpoint an admin configured; `none` turns the\ndefault off). `brute_force=true` ranks every namespace by the exact scan, whatever its\nmethod. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n`snippet_chars=N` cuts each passage around the match, `fields=<name>` keeps those fields\nof each hit, and `format=table` has the server send the hits as a table, which prints as\nthe hits it holds; `--json` prints the answer as it came.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it. A comma-separated\n`--namespace docs,docs-internal` searches those namespaces alone: the search acts in the\nfirst and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so a\n`namespaces=` token beside it is refused. Beside one `--namespace`, `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -56767,7 +56767,7 @@
                "type": null,
                "required": false,
                "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -56783,7 +56783,7 @@
                "required": false,
                "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
                "metavar": [
-                "ADDRESS",
+                "MAILBOX",
                 "PURPOSE",
                 "OWNER"
                ]
@@ -56801,7 +56801,7 @@
                "type": null,
                "required": false,
                "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -57975,7 +57975,7 @@
                "type": null,
                "required": false,
                "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -57991,7 +57991,7 @@
                "required": false,
                "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
                "metavar": [
-                "ADDRESS",
+                "MAILBOX",
                 "PURPOSE",
                 "OWNER"
                ]
@@ -58009,7 +58009,7 @@
                "type": null,
                "required": false,
                "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
-               "metavar": "ADDRESS"
+               "metavar": "MAILBOX"
               },
               {
                "option_strings": [
@@ -83894,6 +83894,7 @@
         "reviewed_only",
         "since",
         "until",
+        "entity_type",
         "tags",
         "memory_type",
         "explain",
@@ -84145,6 +84146,21 @@
       },
       {
        "option_strings": [
+        "--entity-type"
+       ],
+       "dest": "entity_type",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only rows naming an entity of this accepted entity type or one of its subtypes.",
+       "metavar": "TYPE"
+      },
+      {
+       "option_strings": [
         "--tag"
        ],
        "dest": "tags",
@@ -84215,7 +84231,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries `private_results`, `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has them.",
+       "help": "Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries `private_results`, `namespaces_skipped`, `abstain`, `degraded`, `ignored_args` and `type_check` when the answer has them.",
        "metavar": null
       }
      ]
