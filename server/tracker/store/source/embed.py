@@ -230,7 +230,9 @@ class EmbedReads(SourceBase):
         directory row), then `TrackerEmbedRepo.nearest` on THIS
         namespace's rows only — (kind, number, distance), no text; the hits
         that reach the answer are hydrated by key from this source after
-        fusion (`server/tracker/app/similar.py`, `_hydrate`)."""
+        fusion (`server/tracker/app/similar.py`, `_hydrate`). Its one caller,
+        `_similar_vector_leg`, never reaches it for a binding on Loom's
+        store."""
         await self._admit()
         return await (repo or TrackerEmbedRepo()).nearest(
             org,
