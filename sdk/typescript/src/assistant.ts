@@ -128,8 +128,8 @@ export interface CitationDecision {
   saidAt: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offsetMs: number | null;
-  /** The recording `offsetMs` counts from, 1-based, for a meeting recorded in several files;
-   *  0 for one file or none. */
+  /** The recording file `offsetMs` counts from, 1-based, when there are several; 0 for one
+   *  file or none, and for file 1 when only a search hit gives the quote. */
   recordingFile: number;
   /** Who made the decision, as its row names them. */
   decisionMaker: string;
@@ -149,8 +149,8 @@ export interface CitationDecision {
   ownerResolved: boolean;
   /** The memory version the citation names, as a decimal string. */
   version: string;
-  /** The line every client shows; each name and the source title in it is folded to NFKC,
-   *  without double quotes or their look-alikes, and cut to 80 characters. */
+  /** The line every client shows; each name and title in it is folded to NFKC, without
+   *  double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line: string;
 }
 

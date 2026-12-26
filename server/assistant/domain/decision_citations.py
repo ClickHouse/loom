@@ -49,6 +49,12 @@ _DOUBLE_QUOTES: Final = re.compile(
     "\u301d-\u301f\U0001f676-\U0001f678]"
     f"|[{re.escape(''.join(sorted(_SINGLE_MARKS)))}]{{2,}}"
 )
+# What the line turns into a space in a name or title folded to NFKC, so it cannot open a
+# part of its own, such as `; decided by`: `;` (NFKC writes the Greek question mark and the
+# small, full width and vertical semicolons as `;`) and each mark Unicode names a semicolon.
+_SEMICOLONS: Final = str.maketrans(
+    dict.fromkeys(";\u061b\u1364\u204f\u236e\u2e35\ua6f6\U0001da89", " ")
+)
 
 
 class CitedDecision(NamedTuple):
@@ -158,7 +164,9 @@ def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:
 
 def _recording_file(quote: Mapping[str, Any]) -> int:
     """The recording file the quote's offset counts from (1-based) when its meeting was
-    recorded in several files; 0 for one file or none."""
+    recorded in several files; 0 for one file or none, and for the first file of a quote
+    that names no file count, as a `search.query` hit's does: file 1 alone does not say
+    the meeting had several."""
     file, files = _count(quote.get("recording_file")), _count(quote.get("recording_files"))
     return file if file >= 2 or (file and files >= 2) else 0
 
@@ -208,12 +216,13 @@ def _one_line(value: object) -> str:
 
 def _unquoted(text: str) -> str:
     """`text`, a name or a source title, as the line shows it, so it cannot close the
-    quotes around a name or open its own: folded to NFKC, which makes a full width `"`
-    ASCII; without the marks and the characters drawn as nothing that follow a single mark
-    (`_bare_singles`); each look-alike of a double quote a space (`_DOUBLE_QUOTES`), then
-    each blank and each combining mark on no character a space (`_unmarked`); white space
-    collapsed; and cut (`_shown`)."""
-    folded = _bare_singles(unicodedata.normalize("NFKC", text))
+    quotes around a name, open its own or open a part of the line: folded to NFKC, which
+    makes a full width `"` ASCII; without the marks and the characters drawn as nothing
+    that follow a single mark (`_bare_singles`); each semicolon (`_SEMICOLONS`) and each
+    look-alike of a double quote (`_DOUBLE_QUOTES`) a space, then each blank and each
+    combining mark on no character a space (`_unmarked`); white space collapsed; and cut
+    (`_shown`)."""
+    folded = _bare_singles(unicodedata.normalize("NFKC", text)).translate(_SEMICOLONS)
     return _shown(" ".join(_unmarked(_DOUBLE_QUOTES.sub(" ", folded)).split()))
 
 

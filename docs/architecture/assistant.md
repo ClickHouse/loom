@@ -386,8 +386,9 @@ every read the answer made that holds the cited version
 - `source_title`: the title of the source the quote is from, from the first
   `search.query` hit that names one.
 - `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
-  for a meeting recorded in several files. With no quote time, `said_at` is the row's
-  `valid_at`: when the decision was made.
+  for a meeting recorded in several files. A `search.query` hit serves no file count, so
+  a quote only such a hit gives reads 0 for the first file. With no quote time,
+  `said_at` is the row's `valid_at`: when the decision was made.
 - `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
@@ -423,8 +424,9 @@ decision maker or owner shows in double quotes unless it resolved to a person, a
 
 The `speaker`, `decision_maker`, `owner` and `source_title` fields hold their text on one
 line. The line folds each to NFKC and turns every double quote look-alike, every run of
-single quote marks and every combining mark on no letter into a space, so a name cannot
-close its quotes and a title cannot open any; the exact sets are in
+single quote marks, every semicolon and every combining mark on no letter into a space,
+so a name cannot close its quotes, and neither a name nor a title can open quotes or a
+part of its own, such as `; decided by`; the exact sets are in
 `server/assistant/domain/decision_citations.py`. A single quote alone stays, as in
 O'Brien, and the line cuts each to 80 characters.
 

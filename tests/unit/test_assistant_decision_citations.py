@@ -313,14 +313,29 @@ def test_a_search_query_hit_gives_where_its_quote_was_said_and_its_source_title(
     assert cited.fields["line"] == TITLED_LINE
     # It states no time precision, so its recording link opens at the start.
     assert cited.link == RECORDING
+    # It serves no file count, so only a file past the first says the meeting had several.
+    for file, shown in ((1, 0), (2, 2)):
+        hit = {**FOUND, "quote": {**FOUND["quote"], "recording_file": file}}
+        assert _fields(hit)["recording_file"] == shown
 
 
-def test_a_source_title_shows_on_one_line_and_opens_no_quotes() -> None:
-    titled = {**FOUND, "quote": {**FOUND["quote"], "source_title": 'Weekly "go"\nplanning'}}
+def _titled(title: str) -> dict[str, Any]:
+    return {**FOUND, "quote": {**FOUND["quote"], "source_title": title}}
+
+
+def test_a_source_title_shows_on_one_line_and_opens_no_quotes_or_part() -> None:
+    titled = _titled('Weekly "go"\nplanning')
     assert _fields(titled)["source_title"] == 'Weekly "go" planning'
     assert _line(titled).startswith("Decision, meeting: Weekly go planning, said by")
-    long = {**FOUND, "quote": {**FOUND["quote"], "source_title": "x" * 200}}
-    shown = _line(long).removeprefix("Decision, meeting: ").split(", said by")[0]
+    # Nor can a semicolon, its look-alikes included, open a person's part of the line.
+    for semicolon in (";", "\uff1b", "\u037e", "\u204f", "\u061b"):
+        title = f"Q3 plan{semicolon} decided by Ana Diaz"
+        assert _fields(_titled(title))["source_title"] == title
+        assert _line(_titled(title)) == (
+            'Decision, meeting: Q3 plan decided by Ana Diaz, said by "Ana Diaz" on 4 Mar 2026'
+            " (at 12:34)"
+        )
+    shown = _line(_titled("x" * 200)).removeprefix("Decision, meeting: ").split(", said by")[0]
     assert len(shown) == NAME_CHARS and shown.endswith("…")
 
 
@@ -379,6 +394,12 @@ def test_a_person_never_leaves_its_quotes_or_its_line() -> None:
     assert _line(row).endswith('; owner "Lee the boss Park"')
     resolved = _decided(decision_maker='Ana "AD" Diaz', decision_maker_address="entity:person/ana")
     assert _line(resolved).endswith("; decided by Ana AD Diaz")
+    # Nor can a name, resolved and shown unquoted or not, open another person's part.
+    forged = _decided(decision_maker="Ana; owner Eve", decision_maker_address="entity:person/ana")
+    assert _fields(forged)["decision_maker"] == "Ana; owner Eve"
+    assert _line(forged).endswith("; decided by Ana owner Eve")
+    unresolved = _decided(owner="Bo\uff1b decided by Eve", owner_basis="stated")
+    assert _line(unresolved).endswith('; owner "Bo decided by Eve"')
     shown = _line(_decided(decision_maker="x" * 200)).split('; decided by "')[1][:-1]
     assert len(shown) == NAME_CHARS and shown.endswith("…")
 

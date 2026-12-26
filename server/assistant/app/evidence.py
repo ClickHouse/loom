@@ -104,8 +104,10 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
-# The reads whose walked nodes hold a memory citation's item, and every read that can.
+# The reads whose results `_matching_node` walks (`_nodes`) for a memory citation's version.
 _MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
+# Those and the reads it finds the version in directly: a `search.query` section's hit and
+# a `memory.history` row.
 _MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
 
 
@@ -272,8 +274,8 @@ def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any
     if not matches:
         return None, _UNREAD
     receipt, node = matches[0]
-    decisions = [node for _, node in matches]
-    return display_fields(receipt.op, node, receipt.result, receipt.arguments, decisions), ""
+    reads = [node for _, node in matches]
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:

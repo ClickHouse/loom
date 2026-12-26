@@ -290,8 +290,8 @@ class CitationDecision(BaseModel):
         default=0,
         ge=0,
         description=(
-            "The recording `offset_ms` counts from, 1-based, for a meeting recorded in "
-            "several files; 0 for one file or none."
+            "The recording file `offset_ms` counts from, 1-based, when there are several; "
+            "0 for one file or none, and for file 1 when only a search hit gives the quote."
         ),
     )
     decision_maker: Annotated[str, CONTENT] = Field(
@@ -334,8 +334,8 @@ class CitationDecision(BaseModel):
     line: Annotated[str, CONTENT] = Field(
         default="",
         description=(
-            "The line every client shows; each name and the source title in it is folded to "
-            "NFKC, without double quotes or their look-alikes, and cut to 80 characters."
+            "The line every client shows; each name and title in it is folded to NFKC, "
+            "without double quotes, semicolons or their look-alikes, and cut to 80 characters."
         ),
     )
 
