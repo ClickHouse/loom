@@ -567,6 +567,23 @@ def _fleet_gated_changes_apply_once_the_roll_ends(journey: Journey) -> None:
     assert "Applied: whole namespace: configured ivf; serving codes_first; clustering" in out
 
 
+def _labelled_writes_are_refused_while_pending(journey: Journey) -> None:
+    """`write_labels` reads `pending` while the label release rolls, and a labelled write
+    is refused with the fleet gate's refusal."""
+    journey.queue(
+        _newer(access_lists="enforced", **{SETTING: "bots"}),
+        refused("knowledge.upsert", machines.rollout_refusal()),
+    )
+    assert write_labels_of(_capabilities_read(journey)) == "pending"
+    err = journey.loom(
+        "call", "knowledge.upsert", f"namespace={NAMESPACE}", "source_uri=notes://release-plan",
+        "content=The release plan.", "labels=finance", exits=1,
+    ).err  # fmt: skip
+    assert "rollout_incomplete" in err, err
+    [write] = journey.bodies("knowledge.upsert")
+    assert write["labels"] == ["finance"]
+
+
 def _upgrade_check(
     journey: Journey,
     monkeypatch: pytest.MonkeyPatch,
@@ -629,15 +646,16 @@ def _clickhouse_upgrades_once_backed_up_and_soaked(
     replicas run the release, Deployment settings shows it."""
     journey.queue(_deployment_settings(CH_FLOOR), _deployment_settings(CH_TARGET))
     _deployment_settings_show(journey, CH_FLOOR)
+    backed_up = timedelta(days=3)
     stale = _upgrade_check(
-        journey, monkeypatch, tmp_path,
-        backed_up=timedelta(days=3), soaked=timedelta(days=2), exits=1,
-    )  # fmt: skip
+        journey, monkeypatch, tmp_path, backed_up=backed_up, soaked=timedelta(days=2), exits=1
+    )
+    point = (CHECKED_AT - backed_up).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert [line for line in stale if not line.startswith("ok ")] == [
         "soak period: 7 days",
         *(
             f"FAILED  no restorable backup of {g} in the last 24 hours (restorable set at "
-            f"migration head {BACKUP_HEAD}: 2026-05-30T09:30:00Z): run loom backup run --group {g}"
+            f"migration head {BACKUP_HEAD}: {point}): run loom backup run --group {g}"
             for g in GROUPS
         ),
         f"FAILED  the soak record shows {CH_TARGET} for 2d, less than the soak period of 7 days",
@@ -658,27 +676,9 @@ def _clickhouse_upgrades_once_backed_up_and_soaked(
     _deployment_settings_show(journey, CH_TARGET)
 
 
-def _labelled_writes_wait_for_the_label_release(
-    journey: Journey, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """`write_labels` reads `pending` while the label release rolls, and a labelled write
-    is refused with the fleet gate's refusal; ClickHouse is upgraded meanwhile, past its
-    check; then `write_labels` reads `enforced`."""
-    rolled = {"access_lists": "enforced", SETTING: "bots"}
-    journey.queue(
-        _newer(**rolled),
-        refused("knowledge.upsert", machines.rollout_refusal()),
-        _newer(**rolled, write_labels="enforced"),
-    )
-    assert write_labels_of(_capabilities_read(journey)) == "pending"
-    err = journey.loom(
-        "call", "knowledge.upsert", f"namespace={NAMESPACE}", "source_uri=notes://release-plan",
-        "content=The release plan.", "labels=finance", exits=1,
-    ).err  # fmt: skip
-    assert "rollout_incomplete" in err, err
-    [write] = journey.bodies("knowledge.upsert")
-    assert write["labels"] == ["finance"]
-    _clickhouse_upgrades_once_backed_up_and_soaked(journey, monkeypatch, tmp_path)
+def _labelled_writes_are_enforced_once_the_release_rolls(journey: Journey) -> None:
+    """Every process runs the label release: `write_labels` reads `enforced`."""
+    journey.queue(_newer(access_lists="enforced", write_labels="enforced", **{SETTING: "bots"}))
     assert write_labels_of(_capabilities_read(journey)) == "enforced"
 
 
@@ -765,7 +765,9 @@ def test_a_rolling_upgrade_withholds_permissioned_rows_and_rollback_keeps_source
     _fleet_gated_changes_are_refused(journey, monkeypatch)
     _backfill_and_builds_show_their_progress(journey)
     _fleet_gated_changes_apply_once_the_roll_ends(journey)
-    _labelled_writes_wait_for_the_label_release(journey, monkeypatch, tmp_path)
+    _labelled_writes_are_refused_while_pending(journey)
+    _clickhouse_upgrades_once_backed_up_and_soaked(journey, monkeypatch, tmp_path)
+    _labelled_writes_are_enforced_once_the_release_rolls(journey)
     _person_erasure_waits_for_the_fleet(journey, tmp_path)
     _rollback_keeps_sources_syncing(journey)
 
