@@ -92,7 +92,7 @@ def records(monkeypatch: pytest.MonkeyPatch, strict_guard: None) -> Records:
     async def no_read(*_: Any) -> Any:
         raise AssertionError("the stored row is the one the caller read")
 
-    monkeypatch.setattr(governance_journal, "_stored", no_read)
+    monkeypatch.setattr(governance_journal, "stored_rows", no_read)
     return fake
 
 

@@ -1821,8 +1821,9 @@ handler refuses, each with 422 and in this order:
 2. after the entry's read (unknown: 404; removed: `removed: false`), a link that resolves
    to no address (`link_not_recognised`, in Check a link's words). The link is resolved
    as `knowledge.source.locate` answers it to the caller (`source_locate.resolve_entry`),
-   from its link forms and stored links, never from a stored head, since a document kept
-   out whole has none; a match answered by its listing state alone carries no address.
+   from its link forms, its sources' approved link patterns and stored links, never from
+   a stored head, since a document kept out whole has none; a match answered by its
+   listing state alone carries no address.
    The resolution reads what that op reads, the keep-out entries holding the link's
    addresses included, so a read that fails, or more holders than
    `erasure_keep_out_max_entries`, answers 503 `BACKEND_UNAVAILABLE` instead and removes
