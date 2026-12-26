@@ -32,6 +32,7 @@ from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import conflicts as conflicts_store
 from server.memory.store import lifecycle
 from server.memory.store.pg_memory import SourceDeletedError
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl_less_vector_codec
 from tests.unit.test_delete_version_sql import _ID, _row, ch  # noqa: F401 — fixture reuse
 from tests.unit.test_label_columns_carried import _Embedder
@@ -42,7 +43,8 @@ pytestmark = [
     pytest.mark.usefixtures("no_blacklisted_values"),
 ]
 
-_ENFORCE_ROWS = blacklist_guard.enforce_rows  # `no_blacklisted_values` replaces it
+# `no_blacklisted_values` replaces these.
+_GUARD = {n: getattr(blacklist_guard, n) for n in ("capture_policy", "enforce_rows", "find_match")}
 
 _IDS = {
     key: f"00000000-0000-0000-0000-0000000000{i:02d}"
@@ -294,29 +296,72 @@ async def test_a_rollback_reinstates_a_row_deleted_after_it_read_it(world: _Worl
     assert (head.tombstoned_at, head.value_text) == (None, then.value_text)
 
 
-async def test_a_rollback_checks_the_blacklist_again_after_a_sweep(world: _World) -> None:
-    """Fails when the rollback stores the text again whose pattern a sweep brought in after
-    the check before the first write."""
-    checked: list[str] = []
+async def _sweep(world: _World) -> None:
+    head = (await world.heads())["gone"]
+    now = datetime.now(UTC).replace(tzinfo=None)
+    reason = f"{SWEEP_REASON_PREFIX}p"
+    deleted = {"tombstoned_at": now, "status": "tombstoned", "expire_reason": reason}
+    row = memory_repo.build_memory_version_row(head, version=time.time_ns(), **deleted)
+    await world.ch.insert("loom.memory", [row])
 
-    async def match_the_swept(*, value: str, **_: Any) -> Any:
-        checked.append(value)
-        pattern = blacklist_guard.BlacklistPattern("p", "o", "n", "a", "substring", "namespace", "")
-        return pattern if len(checked) > 1 else None
 
-    async def sweep() -> None:
-        head = (await world.heads())["gone"]
-        now = datetime.now(UTC).replace(tzinfo=None)
-        reason = f"{SWEEP_REASON_PREFIX}p"
-        deleted = {"tombstoned_at": now, "status": "tombstoned", "expire_reason": reason}
-        row = memory_repo.build_memory_version_row(head, version=time.time_ns(), **deleted)
-        await world.ch.insert("loom.memory", [row])
+def _stored_patterns(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The guard's own check over the patterns of the list returned, (text, type) each. Its
+    cache holds what the list had at the first check, within the interval that throttles a
+    read of the version: only a write that asks for it reads the list again."""
+    stored: list[tuple[str, str]] = []
 
-    world.delete = sweep
-    world.monkeypatch.setattr(blacklist_guard, "enforce_rows", _ENFORCE_ROWS)
-    world.monkeypatch.setattr(blacklist_guard, "find_match", match_the_swept)
-    world.monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
+    async def watermark(**_: Any) -> tuple[int, int]:
+        return len(stored), len(stored)
+
+    async def active(**_: Any) -> list[dict[str, Any]]:
+        scope = {"org": "o", "namespace": "n", "scope": "namespace", "reason": ""}
+        return [
+            scope | {"pattern_id": f"p{at}", "pattern": text, "pattern_type": kind}
+            for at, (text, kind) in enumerate(stored)
+        ]
+
+    for name, real in _GUARD.items():
+        monkeypatch.setattr(blacklist_guard, name, real)
+    monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
+    monkeypatch.setattr(blacklist_guard._repo, "version_watermark", watermark)
+    monkeypatch.setattr(blacklist_guard._repo, "active_patterns", active)
+    monkeypatch.setattr(blacklist_guard, "_dirty", True)
+    monkeypatch.setattr(blacklist_guard, "_cache", {})
+    monkeypatch.setattr(blacklist_guard, "_read_again_at", 0.0)
+    monkeypatch.setattr(settings, "blacklist_version_check_interval_seconds", 3600.0)
+    monkeypatch.setattr(settings, "blacklist_cache_ttl_seconds", 3600)
+    return stored
+
+
+async def test_a_rollback_checks_the_patterns_of_a_sweep_that_ran_since(world: _World) -> None:
+    """Fails when the rollback stores the text again of a pattern another server added, and
+    swept for, after the check before the first write."""
+    stored = _stored_patterns(world.monkeypatch)
+
+    async def add_and_sweep() -> None:
+        stored.append(("gone", "substring"))
+        await _sweep(world)
+
+    world.delete = add_and_sweep
     with pytest.raises(HTTPException) as refused:
         await _roll_back(world)
     assert refused.value.detail["code"] == "BLACKLISTED"
-    assert len(checked) == 2 and (await world.heads())["gone"].tombstoned_at is not None
+    assert [r["memory_key"] for r in refused.value.detail["refused_rows"]] == ["gone"]
+    assert (await world.heads())["gone"].tombstoned_at is not None
+
+
+async def test_a_rollback_pays_for_its_regex_checks_once(world: _World) -> None:
+    """Fails when the second check of a swept row is charged beside the first: a rollback
+    that passed the first check is refused as too long to check, after batches landed. The
+    pattern the sweep ran for is gone, so the text comes back."""
+    _stored_patterns(world.monkeypatch).append(("never [a-z]+ matched", "regex"))
+    world.delete = functools.partial(_sweep, world)
+    work = [0]
+    token = blacklist_guard._request_work.set(work)
+    try:
+        then, applied = await _roll_back(world)
+    finally:
+        blacklist_guard._request_work.reset(token)
+    program = blacklist_guard.compile_regex("never [a-z]+ matched").programsize
+    assert (applied.reinstated, work[0]) == (1, program * len(then.value_text))

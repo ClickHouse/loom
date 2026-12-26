@@ -8,7 +8,7 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -158,15 +158,17 @@ def _reinstate_row(
 
 
 async def _refuse_swept(
-    reinstated: Iterable[tuple[dict[str, Any], store.MemoryRow]], policy: dict[tuple[str, str], int]
+    batch: Sequence[_Planned], policy: Mapping[tuple[str, str], int], *, spent: int
 ) -> None:
     """Check again the rows a rollback writes over a head a blacklist sweep deleted: the
     sweep's pattern can be newer than the check before the first write, or than the patterns
-    this process holds."""
+    this process holds. `spent`, the request's regex work before that check, which charged
+    these rows already."""
     from server.memory.app import blacklist_guard
 
-    if swept := [row for row, head in reinstated if is_sweep_tombstone(head)]:
+    if swept := [p.row for p in batch if is_sweep_tombstone(p.head)]:
         blacklist_guard.read_again()
+        blacklist_guard.rewind_regex_work(spent)
         refused = blacklist_guard.Blacklisted()
         await blacklist_guard.enforce_rows(swept, policy=policy, refused=refused)
         refused.refuse()
@@ -225,10 +227,12 @@ async def apply_rollback(
     removed again but is reinstated, unless the deletion refuses the text, and one protected
     since stays (`protection_gate.rejudged`)."""
     from server.embedding import get_embedder
+    from server.memory.app import blacklist_guard
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
     from server.memory.domain.trust import attests
 
+    spent = blacklist_guard.regex_work_spent()
     policy = await _refuse_before_writes(org, namespace, plan, applied_at=applied_at, ch=ch)
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
@@ -291,8 +295,8 @@ async def apply_rollback(
         batch: list[_Planned] = []
         found = [
             (h, head)
-            for h, head in await _reinstated(org, namespace, part, ch=ch)
-            if head is not None  # erased since the plan: a rollback never brings it back
+            # Without the keys erased since the plan: a rollback never brings one back.
+            for h, head in await _reinstated_in_plan_order(org, namespace, part, ch=ch)
         ]
         reinstated = [
             (h, head)
@@ -325,7 +329,7 @@ async def apply_rollback(
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
-        await _refuse_swept([(p.row, p.head) for p in batch], policy)
+        await _refuse_swept(batch, policy, spent=spent)
         await _write(batch, ch=ch, landed=applied.add_reinstated, policy=policy)
         applied.reinstate_protected += len(found) - len(reinstated)
 
