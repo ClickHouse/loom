@@ -293,7 +293,8 @@ def _speaker_export(
 ) -> Answer:
     """`erasure.export` of the person scope the saved preview builds: one page, each
     section in `sections_` and the read receipts of the namespaces in `reach`."""
-    scope = speaker_request_from_preview(json.loads(saved.read_text()), requester=requester)
+    preview = json.loads(saved.read_text())
+    scope = speaker_request_from_preview(preview, requester=requester)
     rows = {"read_receipts": [_receipt_row(ns, i) for i, ns in enumerate(reach)], **sections_}
     return served(
         "erasure.export",
@@ -308,7 +309,7 @@ def _speaker_export(
             **{name: {"rows": r, "count": len(r)} for name, r in rows.items()},
             "matched_ids": [
                 {"kind": m["kind"], "id_sha256": m["id_sha256"], "step": m["step"]}
-                for b in json.loads(saved.read_text())["answer"]["namespaces"]
+                for b in preview["answer"]["namespaces"]
                 for m in b.get("matched_ids") or []
             ],
             "scope": {"namespaces": reach, "user_ids": [EMAIL] if view == "org_admin" else []},
@@ -529,7 +530,8 @@ def _scoped_admins_preview_and_export_their_reach(
 def _receipt_lines(receipt: dict[str, Any], out: str) -> None:
     """The receipt as `loom erasure status` prints it: the namespaces reached, the view's
     fixed sentence, the accounts matched by kind, nothing left, and the three stores it
-    reached (`_stores()`), each with nothing left, folded onto one line."""
+    reached (`_stores()`: document chunks, document versions and entity records), each
+    with nothing left, folded onto one line."""
     kinds = sorted(m["kind"] for m in receipt["matched_ids"])
     assert f"Namespaces reached: {', '.join(receipt['reached_namespaces'])}" in out, out
     assert receipt["scope_sentence"] in out.splitlines()

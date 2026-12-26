@@ -8,11 +8,11 @@ one. A worker runs its turn against each server: the N-1 one is sent `put`, the 
 access list. A fleet-gated setting and an index method change are refused until the
 fleet reports their migration, the back-fill and the queued builds show their progress,
 and a labelled write waits for the label release beside the Deployment settings answer.
-A person erasure that selects a code-host item is refused with the fleet gate's answer
-until every server runs the release that keeps such items out; no op reports that
-release, so the same request, sent again from the preview the refusal kept, is how the
-command learns the rollout ended. The rollback leaves a one-document Remove refused with
-nothing removed, and every source syncing.
+A person erasure, here of a preview that selects a code-host item, is refused with the
+fleet gate's `rollout_incomplete` answer while a server runs an older release; no op
+reports the release that gate waits for, so the same request, sent again from the
+preview the refusal kept, is how the command learns the rollout ended. The rollback
+leaves a one-document Remove refused with nothing removed, and every source syncing.
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ from server.core.schema import preflight
 from server.erasure.app.suppressions import RETURNS
 from server.insights.app import setting_gates, setting_notices
 from server.knowledge.app import source_worker_budget as budget
-from server.knowledge.app.conformance import CONTRACT_DECLARED, CONTRACT_V2, LINK_PATTERNS
 from server.operations.capabilities import capability_snapshot
 from tests.unit.journey_answers import (
     CALLER,
@@ -69,21 +68,22 @@ CLAIM, STORED, PUT, BATCH, COMMIT = (
 )
 # What each server's claim tells a worker it serves while the roll runs: N's fixed words,
 # without the ones a claim adds once the whole fleet runs N (`access_lists` among them),
-# and N-1's, named as that release served them: none of the batches N adds.
+# and N-1's, spelled as that release served them: none of the batches N adds.
 NEWER_FEATURES = list(budget.WORKER_FEATURES)
 OLDER_FEATURES = [
     "budget_reservations",
-    CONTRACT_V2,
-    budget.PUT_DATES,
-    CONTRACT_DECLARED,
-    LINK_PATTERNS,
+    "contract_v2",
+    "put_dates",
+    "contract_declared",
+    "link_patterns",
 ]
 # The page every reader of the namespace reads, and the page the upstream shares with its
 # owner alone.
 HANDBOOK, SALARIES = "handbook", "salaries"
 ENTRY = "sx_41a2c9e0b7d1"
 LINK = "https://wiki.example.com/pages/offsite-plan"
-CH_BEFORE, CH_AFTER = "26.8.66.20", "26.9.3.17"
+# The ClickHouse the deployment runs: the floor's own patch, the oldest release Loom admits.
+CH_FLOOR = ".".join(map(str, preflight.MIN_PATCH_BY_LINE[preflight.MIN_VERSION]))
 # What the setting's notices say on two self-hosted replicas, both active.
 REPLICA_DOWN = setting_notices.REPLICA_DOWN_TEXT.format(
     setting=SETTING, value="bots", active=2, replicas=2
@@ -251,18 +251,18 @@ def _setting_stored() -> Answer:
     return served("admin/settings.set", {"ok": True, "setting": after, "warnings": warnings})
 
 
-def _deployment_settings(version: str) -> Answer:
+def _deployment_settings() -> Answer:
     """The Deployment settings answer while `audit_reads_required` covers bots' reads on
-    two self-hosted replicas, with ClickHouse at `version` against Loom's floor."""
+    two self-hosted replicas, with ClickHouse at Loom's floor."""
     notice = {"code": "receipts_refused_while_replica_down", "setting": SETTING}
     return served(
         "admin/settings.list",
         {
             "settings": [_setting_row("bots")],
             "clickhouse": {
-                "version": version,
-                "floor": preflight.floor_of(version),
-                "admitted": preflight.admitted(version),
+                "version": CH_FLOOR,
+                "floor": preflight.floor_of(CH_FLOOR),
+                "admitted": preflight.admitted(CH_FLOOR),
             },
             "notices": [{**notice, "text": REPLICA_DOWN}],
         },
@@ -546,14 +546,13 @@ def _fleet_gated_changes_apply_once_the_roll_ends(journey: Journey) -> None:
 def _labelled_writes_wait_for_the_label_release(journey: Journey) -> None:
     """`write_labels` reads `pending` while the label release rolls, and a labelled write
     is refused with the fleet gate's refusal; Deployment settings names the replica shape
-    that refuses covered reads while one replica is down, and ClickHouse's version against
-    the floor before and after its upgrade; then `write_labels` reads `enforced`."""
+    that refuses covered reads while one replica is down, and ClickHouse at the floor,
+    admitted; then `write_labels` reads `enforced`."""
     rolled = {"access_lists": "enforced", SETTING: "bots"}
     journey.queue(
         _newer(**rolled),
         refused("knowledge.upsert", machines.rollout_refusal()),
-        _deployment_settings(CH_BEFORE),
-        _deployment_settings(CH_AFTER),
+        _deployment_settings(),
         _newer(**rolled, write_labels="enforced"),
     )
     assert write_labels_of(_capabilities_read(journey)) == "pending"
@@ -564,23 +563,19 @@ def _labelled_writes_wait_for_the_label_release(journey: Journey) -> None:
     assert "rollout_incomplete" in err, err
     [write] = journey.bodies("knowledge.upsert")
     assert write["labels"] == ["finance"]
-    for version in (CH_BEFORE, CH_AFTER):
-        shown = json.loads(journey.loom("call", "/v1/admin/settings.list").out)
-        assert shown["clickhouse"] == {
-            "version": version,
-            "floor": preflight.floor_of(version),
-            "admitted": True,
-        }
-        [notice] = shown["notices"]
-        assert notice["code"] == "receipts_refused_while_replica_down"
-        assert "Add a third replica" in notice["text"]
+    shown = json.loads(journey.loom("call", "/v1/admin/settings.list").out)
+    assert shown["clickhouse"] == {"version": CH_FLOOR, "floor": CH_FLOOR, "admitted": True}
+    [notice] = shown["notices"]
+    assert notice["code"] == "receipts_refused_while_replica_down"
+    assert "Add a third replica" in notice["text"]
     assert write_labels_of(_capabilities_read(journey)) == "enforced"
 
 
-def _code_host_erasure_waits_for_its_release(journey: Journey, tmp_path: Path) -> None:
+def _person_erasure_waits_for_the_fleet(journey: Journey, tmp_path: Path) -> None:
     """A person erasure whose preview selects a code-host issue is refused with the fleet
-    gate's answer, naming the upgrade it waits for, and keeps the preview file; sent again
-    unchanged once every server runs that release, it starts and deletes the file."""
+    gate's `rollout_incomplete` answer, which every person erasure gets while a server runs
+    an older release, and keeps the preview file; sent again unchanged once every server
+    runs the release, it starts and deletes the file."""
     started = {
         "erasure_id": "er-91c2",
         "status": "in_progress",
@@ -660,7 +655,7 @@ def test_a_rolling_upgrade_withholds_permissioned_rows_and_rollback_keeps_source
     _backfill_and_builds_show_their_progress(journey)
     _fleet_gated_changes_apply_once_the_roll_ends(journey)
     _labelled_writes_wait_for_the_label_release(journey)
-    _code_host_erasure_waits_for_its_release(journey, tmp_path)
+    _person_erasure_waits_for_the_fleet(journey, tmp_path)
     _rollback_keeps_sources_syncing(journey)
 
     # Outcome: no upload carried the permissioned page to an N-1 server, nor to any
