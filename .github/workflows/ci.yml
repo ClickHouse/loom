@@ -1539,6 +1539,7 @@ jobs:
           tests/integration/test_assistant_history.py
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
+          tests/integration/test_assistant_chat_contract.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_assistant_answer_set.py
           tests/integration/test_assistant_sink.py

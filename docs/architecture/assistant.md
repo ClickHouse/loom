@@ -109,6 +109,13 @@ Go SDKs skip a `loom.*` event they do not know.
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
 event order, the error fields, one stream per outcome and the outcomes table.
+`assistant.ask`, `assistant.feedback.submit` and the chat route are
+[stable at contract 1](../reference/operations.md#stable-contracts): the route's body, its
+whole answer, the `{"mirrored": true}` head frame and its `loom.step`, `loom.text_done`,
+`loom.chart`, `loom.citations` and `loom.done` events are pinned
+(`server/assistant/api/models_chat.py`), and the route builds its whole answer and the
+head frame through those models. A unit test holds the two snapshots to the same
+`assistant.ask`, and each example stream's events to the pinned event models.
 
 ```mermaid
 flowchart LR
