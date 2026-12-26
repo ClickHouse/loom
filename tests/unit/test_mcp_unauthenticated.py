@@ -6,7 +6,8 @@ POST /mcp (and DELETE /mcp) answers HTTP 401 with an RFC 6750
 JSON-RPC error frame in the body echoes the request's id and is never
 `id: null` (MCP's `JSONRPCError.id` is string | number; the reference
 TypeScript SDK rejects null with a zod union error). Notifications answer
-202 with an empty body. Auth-off / `open` mode is unchanged.
+202 with an empty body. Auth-off / `open` mode serves a failed bearer as no
+token, except the ones the cases below refuse.
 """
 
 from __future__ import annotations
@@ -399,18 +400,14 @@ def test_auth_off_still_serves_another_failed_bearer_as_no_token(monkeypatch) ->
 
 def test_auth_off_refuses_a_bot_whose_flags_this_server_does_not_enforce(monkeypatch) -> None:
     """Served as no token, a narrowed bot's call would run as no bot at all. It is told
-    to retry, as on HTTP, until a replica that enforces its flags answers."""
-    import server.auth.revocation as rev
-
-    monkeypatch.setattr(rev, "_loaded", True)
+    to retry, as on HTTP, until a replica that enforces its flags answers: a request and
+    the end of its session alike."""
     c = _client(monkeypatch, auth_required=False)
     pending = mint_token("sa:bot", "dev", ["n"], ["viewer"], bot_flags={"later": True})
-    r = c.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "id": 9, "method": "ping"},
-        headers={"Authorization": f"Bearer {pending}"},
-    )
-    assert r.status_code == 503, r.text
-    assert r.headers.get("Retry-After") == "30"
-    assert r.json()["error"]["data"]["reason"] == "bot_flags_pending"
+    bearer = {"Authorization": f"Bearer {pending}"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "ping"}, headers=bearer)
     assert r.json()["id"] == 9
+    for refused in (r, c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})):
+        assert refused.status_code == 503, refused.text
+        assert refused.headers.get("Retry-After") == "30"
+        assert refused.json()["error"]["data"]["reason"] == "bot_flags_pending"

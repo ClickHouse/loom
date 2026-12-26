@@ -297,14 +297,15 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         detail = r.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
         assert "launch moved" not in r.text
-        m = _mcp(signed_in, token, op, {**at, **body})
-        assert m.status_code == 503 and m.headers["Retry-After"] == "30", m.text[:300]
-        data = m.json()["error"]["data"]
-        assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
-        # The suite's server, which may admit a call without a bearer, serves it no wider.
-        open_mcp = _mcp(base, token, op, {**at, **body})
-        assert open_mcp.status_code == 503, open_mcp.text[:300]
-        assert open_mcp.json()["error"]["data"]["reason"] == "bot_flags_pending"
+        # On MCP too: the server the bot signed in to, and the suite's, which may admit a call
+        # without a bearer.
+        for m in (
+            _mcp(signed_in, token, op, {**at, **body}),
+            _mcp(base, token, op, {**at, **body}),
+        ):
+            assert m.status_code == 503 and m.headers["Retry-After"] == "30", m.text[:300]
+            data = m.json()["error"]["data"]
+            assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
     who = _whoami(signed_in, token)
     assert who.status_code == 503 and who.headers["Retry-After"] == "30"
 
