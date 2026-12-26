@@ -262,6 +262,7 @@ async def _write(
         input,
         cluster,
         canonical_key=canonical_key,
+        canonical_sha256=str(canonical_row.get("content_sha256") or ""),
         now_naive=now,
         namespace=canonical_row["namespace"],
     )
@@ -342,7 +343,13 @@ async def _finish(
             }
         )
     retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now, namespace=summary.namespace
+        ch,
+        input,
+        cluster,
+        canonical_key=canonical_key,
+        canonical_sha256=str(summary.content_sha256 or ""),
+        now_naive=now,
+        namespace=summary.namespace,
     )
     await _record(
         ch,

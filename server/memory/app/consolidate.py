@@ -424,7 +424,9 @@ WHERE m.org = {org:String}
   AND m.user_id = {uid:String}
   AND m.tombstoned_at IS NULL
   AND m.redacted_at IS NULL
-  AND m.status IN ('active', 'duplicate', 'conflicted')
+  -- Exclude conflicted rows until their conflict is resolved so automatic
+  -- consolidation never clears an open conflict or leaves peer pointers dangling.
+  AND m.status IN ('active', 'duplicate')
   AND m.requires_review = 0
   AND m.created_at <= {age_cutoff:DateTime}
   -- an apply reads its cluster's members only; a preview names none and reads them all
@@ -874,6 +876,7 @@ def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
     keeps the hash too)."""
     return (
         hash_text(row.content_sha256) != read_sha
+        or row.status == "conflicted"
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -1153,6 +1156,7 @@ async def _retire_merged(
     cluster: list[dict[str, Any]],
     *,
     canonical_key: str,
+    canonical_sha256: str = "",
     now_naive: datetime,
     namespace: str,
 ) -> _Retired:
@@ -1285,9 +1289,124 @@ async def _retire_merged(
             ch=ch,
         )
     left = contended | held_ids
+    retired_ids = set(versions)
+    await _carry_forward_allowlist(
+        ch,
+        input,
+        cluster,
+        retired_ids=retired_ids,
+        kept=kept,
+        canonical_key=canonical_key,
+        canonical_sha256=canonical_sha256,
+        now_naive=now_naive,
+        namespace=namespace,
+    )
     return _Retired(
         list(versions), [str(r["memory_key"]) for r in merged_rows if str(r["memory_id"]) in left]
     )
+
+
+async def _carry_forward_allowlist(
+    ch: Any,
+    input: _Identity,
+    cluster: list[dict[str, Any]],
+    *,
+    retired_ids: set[str],
+    kept: dict[str, Any] | None = None,
+    canonical_key: str,
+    canonical_sha256: str,
+    now_naive: datetime,
+    namespace: str,
+) -> None:
+    """Carry forward live conflict-allowlist entries from retired cluster keys (and refresh
+    hash-bound entries on an overwritten `kept` canonical key) onto `canonical_key` so
+    earlier human approvals survive consolidation.
+
+    Skips self-pairs (peers merged into the same cluster or `canonical_key` itself).
+    Key-level exemptions (`('', '')`) stay key-level; hash-bound pairs are carried only
+    when both hashes are present and the retiring/overwritten member still matches
+    `old_sha` (preventing revival of approvals invalidated by an edit before merge). When
+    multiple cluster members carry divergent peer hashes for the same external peer, the
+    carried pair widens to a key-level exemption rather than dropping an approval.
+    Fail-open: the canonical write and retirement already stand."""
+    sources = [r for r in cluster if str(r["memory_id"]) in retired_ids]
+    if kept is not None:
+        sources.append(kept)
+    if not sources:
+        return
+    from server.memory.store import conflicts as conflicts_repo
+
+    cluster_keys = {str(r["memory_key"]) for r in cluster} | {canonical_key}
+    carried: dict[tuple[str, str], tuple[str, str]] = {}
+    try:
+        for r in sources:
+            old_key = str(r["memory_key"])
+            is_kept = r is kept
+            member_sha = hash_text(r.get("content_sha256"))
+            source_ns = str(r.get("namespace") or namespace)
+            peers = await conflicts_repo.allowlisted_peers(input.org, source_ns, old_key, ch=ch)
+            for peer_key, (old_sha, peer_sha) in peers.items():
+                if peer_key in cluster_keys:
+                    continue
+                if not old_sha and not peer_sha:
+                    # Key-level exemption already lives on `canonical_key` when `is_kept`.
+                    if is_kept:
+                        continue
+                    hashes: tuple[str, str] = ("", "")
+                elif not old_sha or not peer_sha:
+                    # Incomplete hash pair: skip rather than manufacturing a binding.
+                    continue
+                elif old_sha != member_sha:
+                    # Approval was invalidated by an edit before the merge; do not revive.
+                    continue
+                elif not canonical_sha256:
+                    continue
+                else:
+                    hashes = (
+                        (canonical_sha256, peer_sha)
+                        if canonical_key < peer_key
+                        else (peer_sha, canonical_sha256)
+                    )
+                pair = (
+                    (canonical_key, peer_key)
+                    if canonical_key < peer_key
+                    else (peer_key, canonical_key)
+                )
+                if conflicts_repo.allowlist_unstorable(input.org, namespace, *pair):
+                    continue
+                prev = carried.get(pair)
+                if prev is None:
+                    carried[pair] = hashes
+                elif prev != hashes:
+                    # Divergent peer hashes or key-level + hash-bound -> widen to key-level.
+                    carried[pair] = ("", "")
+        if not carried:
+            return
+        actor = writer_actor(fallback="process:consolidation")
+        rows = [
+            {
+                "org": input.org,
+                "namespace": namespace,
+                "memory_key_a": a,
+                "memory_key_b": b,
+                "allowed_at": now_naive,
+                "allowed_by": actor,
+                "reason": "carried forward from memory.consolidate",
+                "tombstoned_at": None,
+                "content_sha256_a": sha_a,
+                "content_sha256_b": sha_b,
+            }
+            for (a, b), (sha_a, sha_b) in sorted(carried.items())
+        ]
+        await conflicts_repo.allowlist_insert(rows, ch=ch)
+    except Exception as e:  # noqa: BLE001 — fail-open; consolidation already committed
+        log.warning(
+            "memory.consolidate: allowlist carry-forward failed for %s/%s -> %s: %s",
+            input.org,
+            namespace,
+            canonical_key,
+            error_summary(e),
+        )
 
 
 async def _left_alone(
@@ -1520,6 +1639,7 @@ async def handle_memory_consolidate(
                     input,
                     cluster,
                     canonical_key=canonical_key,
+                    canonical_sha256=str(canonical_row.get("content_sha256") or ""),
                     now_naive=now_naive,
                     namespace=canonical_row["namespace"],
                 )
