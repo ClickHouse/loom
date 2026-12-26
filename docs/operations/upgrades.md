@@ -403,6 +403,39 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
 
+## Class graph indexes
+
+Migration 454 creates a graph table, a staging table and a state table for each of the
+vector classes `code`, `conversations`, `entities`, `tracker` and `other`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
+start empty, and every search of those classes reads the scan it read before. No
+class build begins while a process below migration 454 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 913).
+
+A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
+as for documents, here the code class of the namespace that indexes the branch `main` of
+`acme/webapp`. A dry run prints what the graph costs, and `--apply` writes the
+namespace's `hnsw` row in the class's state table; the worker `code_vector_index` then
+builds the graph, and searches read it once the build is ready:
+
+```bash
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main --apply
+```
+
+A class default of `hnsw` builds no graph. A set to `codes_first` or `exact` turns the
+namespace back to the scan, and the build then drops its partitions. A conversation's
+graph holds a partition for each agent and serves the reads of one agent; a read across
+agents scans, and an agent's scope takes a scan alone.
+
+A build below migration 454 kept these classes' `method` and `build` rows in
+`loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
+and no step copies them into the class state tables. A scan override set there is not
+read once the upgrade is done: the scope reads its class default until an admin sets it
+again. List the overrides with `loom knowledge vector-search status` before the upgrade,
+and set each again with `loom knowledge vector-search set` once every process runs the
+new build.
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with
@@ -3543,7 +3576,7 @@ needs no step: that build reads its own namespace caps, ignores the budget's set
 and begins every `queued` or `held` build again under its cache check (rule 507). A
 build held under the budget may then be built, or fail for the cache, there.
 
-Before rolling back below migration 454, set `vector_index_tables_per_class` to `1`.
+Before rolling back below migration 457, set `vector_index_tables_per_class` to `1`.
 Then set to `brute_force` every document namespace whose
 `loom knowledge vector-search status` names an index table other than `chunk_vectors`,
 one configured `hnsw` or one whose move off its graph keeps that graph serving, and
@@ -3556,7 +3589,7 @@ alone, and reads a build held before it was placed as one that holds partitions:
 would begin every such build at once, past `vector_index_builds_in_flight`, on tables
 already at the part budget. `vector_index_tables_per_class` at `1` releases no held
 build: the build still counts the parts of the one table offered, which held it already
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 913).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 917).
 
 ```sql
 SELECT org, namespace FROM loom.chunk_vector_state FINAL

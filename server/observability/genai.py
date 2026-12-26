@@ -233,6 +233,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "observe_extract.event",
         "observe_extract.notes",
         "period_digest",
+        # The outbound screen's classifier: an answer bound for a group, after its matchers.
+        "outbound_screen_classify",
         "other",
     }
 )
@@ -454,6 +456,17 @@ def set_capture_level(level: str) -> None:
     ident = dict(_identity.get() or {})
     ident["capture_level"] = level if level in LEVELS else "off"
     _identity.set(ident)
+
+
+@contextmanager
+def uncaptured() -> Iterator[None]:
+    """Calls made inside record no prompt or completion text on their span, whatever the
+    request's capture level: the span keeps its timing, tokens and cost."""
+    token = _identity.set({**(_identity.get() or {}), "capture_level": "off"})
+    try:
+        yield
+    finally:
+        _identity.reset(token)
 
 
 def current_capture_level() -> str:
@@ -1262,4 +1275,5 @@ __all__ = [
     "provider_call",
     "llm_stage",
     "staged",
+    "uncaptured",
 ]

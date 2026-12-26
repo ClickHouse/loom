@@ -26,7 +26,9 @@ from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.core.schema.vector_index_ddl import INDEX_TABLES
 from server.core.vectors.index import arena, budget
 from server.core.vectors.index import domain as vi
-from server.memory.domain.vector_index import INDEX_SPECS
+from server.core.vectors.index.classes import CLASS_INDEXES
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.settings import settings
 from tests.unit import clickhouse_local
 
@@ -265,7 +267,7 @@ async def test_a_refusal_weighs_the_sums_of_the_ready_graphs(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1000)
     build = budget.BuildRequest("a", "docs", "documents", rows=650, dim=4)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
-    assert read == [("loom.chunk_vectors", "a", "docs"), ("loom.memory_vectors", "a", "docs")]
+    assert read == [(spec.index_table, "a", "docs") for spec in INDEX_SPECS]
     bigger = budget.BuildRequest("a", "docs", "documents", rows=651, dim=4)
     assert await budget.refusal(bigger, specs=INDEX_SPECS) == "vector_index_memory_budget_bytes"
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 0.5)
@@ -323,7 +325,7 @@ async def test_an_admission_weighs_the_room_then_the_builds_in_flight(
         budget.BuildRequest("a", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
     )
     assert queued == budget.Admission(False, True, "vector_index_builds_in_flight_per_org")
-    assert read == ["loom.chunk_vectors", "loom.memory_vectors"]
+    assert read == [spec.index_table for spec in INDEX_SPECS]
     admitted = await budget.admit(
         budget.BuildRequest("b", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
     )
@@ -485,24 +487,30 @@ def test_an_orgs_parts_are_those_of_its_own_partitions_whatever_its_name(
 
 def test_every_index_spec_is_counted_by_the_budget() -> None:
     """Every `IndexSpec(...)` constructed under server/ is in `INDEX_SPECS`, whose
-    graphs the budget sums, and its graph tables and its staging table are ones the
-    schema declares an index on."""
-    built = []
+    graphs the budget sums: the document and memory indexes, and the one constructor of
+    the class indexes (`classes.CLASS_INDEXES`). Its graph tables and its staging table
+    are ones the schema declares an index on."""
+    built = Counter()
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "IndexSpec":
-                built.append(path.relative_to(ROOT))
-    assert len(built) == len(INDEX_SPECS)
+                built[str(path.relative_to(ROOT))] += 1
+    assert built == {
+        "server/knowledge/domain/vector_index.py": 1,
+        "server/memory/domain/vector_index.py": 1,
+        "server/core/vectors/index/classes.py": 1,
+    }
+    assert INDEX_SPECS == (DOCUMENT_INDEX, MEMORY_INDEX, *CLASS_INDEXES.values())
     names = (
         *(s.index_name for s in INDEX_SPECS),
         *(s.staging_name for s in INDEX_SPECS),
         *(t.removeprefix("loom.") for s in INDEX_SPECS for t in s.tables[1:]),
     )
-    assert names == INDEX_TABLES
+    assert sorted(names) == sorted(INDEX_TABLES)
 
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:
     build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4)
     assert build.graph == ("loom.chunk_vectors", "acme", "docs")
-    with pytest.raises(ValueError, match="no graph table"):
-        _ = budget.BuildRequest("acme", "docs", "code", rows=10, dim=4).graph
+    code = budget.BuildRequest("acme", "webapp", "code", rows=10, dim=4)
+    assert code.graph == ("loom.code_hnsw", "acme", "webapp")

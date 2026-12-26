@@ -7,7 +7,8 @@ word `default`, which clears the scope's override so it follows a later change o
 default too. Every refusal comes before any write, and a dry run meets the same ones:
 
 - 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
-  method this release does not serve for the class (`methods.SERVED`);
+  method this release does not serve for the class (`methods.SERVED`) and for `hnsw` on
+  an agent's conversations scope, whose graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included, and for a graph
   whose build would place the namespace's index anew (`_kept_table`: an index not
@@ -34,7 +35,8 @@ Setting the configured method again writes nothing, except on a failed build, wh
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
 budget shares, with a warning for each figure worth reading first; a memory graph's
-figures are those of the rows its build copies. A cleared override
+figures, and those of a graph of the classes code, conversations, entities, tracker and
+other, are those of the rows its build copies. A cleared override
 whose class default is a graph or clusters costs the class's scan, and says so: no
 build reads it yet.
 
@@ -67,7 +69,10 @@ while its class default is a graph or clusters. The class also carries its coded
 A namespace admin's status carries the org's use of the memory budget and, once the
 namespace's index is placed, of its part allowance in that index table (`org_budget`),
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
-class's whole-namespace scope alone, and reads each agent scope as `agent#<n>`.
+class's whole-namespace scope alone, and reads each agent scope as `agent#<n>`. The code
+class's whole-namespace scope of a namespace that indexes a repository's branch is
+labelled `<repository>@<branch>`, the name both ops take for it
+(`server/transport/namespace_resolve.py`).
 """
 
 from __future__ import annotations
@@ -84,6 +89,7 @@ from typing import Any, Final
 from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
+from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
@@ -96,7 +102,13 @@ from server.core.vectors.index import budget, classes, ivf, methods, placement, 
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.build import read_ttl_grace_s
-from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
+from server.core.vectors.index.classes import (
+    CLASS_INDEXES,
+    CLASS_TABLES,
+    VECTOR_CLASSES,
+    Method,
+    VectorClass,
+)
 from server.embedding import get_embedder
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
@@ -124,6 +136,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
@@ -672,6 +685,7 @@ async def _scope(
     )
     return ScopeStatus(
         scope=scope,
+        label=_branch_label(org, namespace) if cls == "code" and not scope else "",
         configured=state.configured,
         serving=serving,
         phase=phase,
@@ -681,6 +695,17 @@ async def _scope(
         warnings=_kept(state, docs),
         **fields,
     )
+
+
+def _branch_label(org: str, namespace: str) -> str:
+    """`<repository>@<branch>` of the repository branch the namespace indexes, the name a
+    caller addresses it by; '' for a namespace that indexes none, and while the
+    repository registry is unread."""
+    try:
+        cfg = repo_for_namespace(org, namespace)
+    except RegistryUnread:
+        return ""
+    return f"{cfg.repo}@{cfg.git_branch}" if cfg and cfg.git_branch else ""
 
 
 def _kept(state: methods.MethodState, docs: _Documents | None) -> list[ScopeWarning]:
@@ -941,10 +966,11 @@ async def _dry_run(
     it in or would place it in (`_kept_table`, `_budget_table`) when its rows expire; the
     parts of a table the placement counted are not read again. A memory graph is priced
     by the rows its build copies, a value row of each head and a key row of each key
-    vector of the build's width (`vector_index_build.graph_rows`); a class that serves
-    no graph or clusters here reads none, as its scan costs nothing more. A cleared
-    override whose class default is a graph or clusters costs the class's scan: no build
-    reads the word `default` as either yet (`reference.unbuilt_default`)."""
+    vector of the build's width (`vector_index_build.graph_rows`), and a graph of another
+    class by the live rows of the build's width of its base tables, every agent's of a
+    conversation (`class_index_build.graph_rows`); a scan reads none, as it costs nothing
+    more. A cleared override whose class default is a graph or clusters costs the class's
+    scan: no build reads the word `default` as either yet (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
     unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
@@ -954,6 +980,8 @@ async def _dry_run(
     written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(org, namespace)
+    elif method == vi.HNSW and cls in CLASS_INDEXES:
+        rows = await class_index_build.graph_rows(cls, org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
         counted = None
         if docs is not None:
@@ -1056,18 +1084,22 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     )
     if method not in methods.SERVED[cls]:
         raise ValidationError(rules.unavailable(cls, method), reason="method_unavailable")
+    if text := rules.agent_graph(scope, input.method):
+        raise ValidationError(text, reason="method_unavailable")
     spec = state_spec(cls)
     change = await methods.plan(
         org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
     )
     reads = await _admin_reads(org, namespace, cls)
+    # A cleared override is never refused: no build reads the word `default`. The
+    # deployment states refuse before the documents class's reads, which the part
+    # budget's refusal then needs: where the index is or would be placed.
+    indexed = change.value in _INDEXED
+    if indexed and (refusal := rules.refusal(await reads.facts(None), method)):
+        raise PreconditionFailedError(refusal, reason="not_eligible")
     docs = await _documents(org, namespace) if cls == "documents" else None
-    # A cleared override is never refused: no build reads the word `default`.
-    if change.value in _INDEXED:
-        facts = await reads.facts(docs)
-        refusal = rules.refusal(facts, method)
-        if refusal:
-            raise PreconditionFailedError(refusal, reason="not_eligible")
+    if indexed and docs is not None and (refusal := rules.refusal(await reads.facts(docs), method)):
+        raise PreconditionFailedError(refusal, reason="not_eligible")
     dry = await _dry_run(org, namespace, change, reads, docs)
     if refused := _budget_refusal(change, dry, reads.weight):
         raise refused

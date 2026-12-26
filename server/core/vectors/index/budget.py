@@ -321,10 +321,7 @@ class BuildRequest:
     @property
     def graph(self) -> GraphKey:
         """The graph's place in the budget: the class's graph table."""
-        tables = CLASS_TABLES[self.cls][0].graph
-        if not tables:
-            raise ValueError(f"the {self.cls} class has no graph table")
-        return (tables[0], self.org, self.namespace)
+        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace)
 
 
 @dataclass(frozen=True)

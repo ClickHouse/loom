@@ -32,6 +32,7 @@ from server.core import leases
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
@@ -57,8 +58,11 @@ class _StubCH:
         self.reads: list[tuple[str, dict[str, Any]]] = []
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
         self.reads.append((sql, params or {}))
+        assert settings == {"use_query_condition_cache": 0}  # it decides the drop
         return [{"partition_id": pid, "n": n} for pid, n in self.partitions]
 
     async def execute(self, sql: str, params: Any = None) -> None:
@@ -123,8 +127,11 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     namespace's index leaves, not only the user's rows."""
 
     class _Namespaces(_StubCH):
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
             self.reads.append((sql, params or {}))
+            assert settings == {"use_query_condition_cache": 0}  # it decides the drop
             if "chunk_vectors_staging" in sql:
                 return [{"namespace": "building"}, {"namespace": "shared"}]
             return [{"namespace": "shared"}, {"namespace": "alices"}]
@@ -149,7 +156,12 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
 def test_every_graph_table_of_each_index_has_its_own_drop() -> None:
     """The step drops in every graph table the vector class names, each by its own
     statement, the inventory's literals; an index is named by its first graph table."""
-    assert set(steps.GRAPH_TABLES_OF) == {DOCUMENT_INDEX.index_table, MEMORY_INDEX.index_table}
+    assert set(steps.GRAPH_TABLES_OF) == {
+        DOCUMENT_INDEX.index_table,
+        MEMORY_INDEX.index_table,
+        *(spec.index_table for spec in CLASS_INDEXES.values()),
+    }
+    assert steps.GRAPH_TABLES_OF[DOCUMENT_INDEX.index_table] == DOCUMENT_INDEX.tables
     for first, graphs in steps.GRAPH_TABLES_OF.items():
         assert graphs[0] == first
         for table in graphs:
@@ -161,7 +173,9 @@ def test_a_namespace_erasure_reads_and_drops_in_every_graph_table() -> None:
     staging table's first, then each graph table's, each read under the scope."""
 
     class _Placed(_StubCH):
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
             self.reads.append((sql, params or {}))
             held = "FROM loom.chunk_vectors_3 " in sql or "FROM loom.chunk_vectors " in sql
             return [{"partition_id": _A, "n": 2}] if held else []

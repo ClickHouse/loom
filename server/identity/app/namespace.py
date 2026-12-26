@@ -612,9 +612,10 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     """Refuse turning `existing` restricted unless it is a registered namespace whose
     classification this op writes (not a repository's or a tracker's), a person on a server that
     requires sign-in sends it, and that person would pass the restricted gate at admin
-    once it is restricted: a token that names the namespace and a live direct admin grant
-    of their own. Answers the person's actor, which the change's audit row names. The
-    caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
+    once it is restricted: a live direct admin grant of their own, and a token that names
+    the namespace or their own sign-in. Answers the person's actor, which the change's
+    audit row names. The caller has passed `require_admin_of_existing`. Nothing is written
+    on a refusal."""
     from server.auth.authz import (
         UnwieldedRefusal,
         note_admitted,
@@ -653,8 +654,9 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
     if refused is not None:
         refusal = (
-            f"restricting {quoted_name(input.namespace)} needs a token that names it and a "
-            "direct admin grant of your own there; with this token you would lose access"
+            f"restricting {quoted_name(input.namespace)} needs a direct admin grant of your "
+            "own there, and your sign-in or a token that names it; with this token you would "
+            "lose access"
         )
         # Where wielding a held platform_admin would pass, the gate says so.
         noted = isinstance(refused, UnwieldedRefusal)
@@ -2337,8 +2339,8 @@ def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> boo
     """Whether a directory row shows its guide's summary: a public row's to the
     org, a private code row's (listed to everyone) to a caller listed with a role
     there (`my_role`, a delegated token's as its gate admits it), and never a
-    restricted row's, whose reads take a token naming it. Unknown restrictions
-    (`hidden` None) show none."""
+    restricted row's, whose reads take a live grant and a token naming it or the
+    person's own sign-in. Unknown restrictions (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
     return row.get("visibility") == "public" or bool(role)

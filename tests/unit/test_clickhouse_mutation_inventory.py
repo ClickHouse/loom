@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import pytest
 
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
 from tests.unit.schema_ddl import ddl, tables
 from tests.unit.sql_strings import Literal, literals
@@ -243,6 +244,12 @@ _EXPECTED_MUTATIONS = Counter(
             "memory_vectors_staging",
             "DROP PARTITION",
         ): 1,
+        # And for each class graph table and its staging table.
+        **{
+            ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION"): 1
+            for cls in ("code", "conversations", "entities", "tracker", "other")
+            for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
+        },
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
@@ -1157,6 +1164,14 @@ _UNREAD_HELPER_CALLS = Counter(
             "delete_memory_vector_build_row",
             "delete_index_build_row",
         ): 1,
+        # A vector class's state table, an attribute of its index spec
+        # (`classes.CLASS_INDEXES`): `loom.<class>_vector_state`.
+        ("server/erasure/app/saga_steps.py", "_drop_and_rebuild", "delete_index_build_row"): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_class_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
         # Each table of the tuple its caller passes: the alias, facet, derivation and
         # audit tables.
         ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
@@ -1668,6 +1683,11 @@ def test_governance_adds_no_in_place_path() -> None:
                         "memory_vectors",
                         "chunk_vectors_staging",
                         "memory_vectors_staging",
+                        *(
+                            name.removeprefix("loom.")
+                            for spec in CLASS_INDEXES.values()
+                            for name in (spec.index_table, spec.staging_table)
+                        ),
                     )
                 ),
                 1,

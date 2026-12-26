@@ -64,7 +64,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import instances, naming, pg
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.listed_names import quoted_name
@@ -1131,8 +1131,9 @@ async def request_reset(
 
 async def pending_drops(spec: IndexSpec, org: str) -> list[str]:
     """The org's namespaces whose newest reset is an erasure's with its drop to come:
-    what a saga that stopped before its second reset left."""
-    with own_write_reads():
+    what a saga that stopped before its second reset left. An erasure drops the index
+    of each, so the read is a decision read: a short answer would keep a graph."""
+    with own_write_reads(), decision_reads():
         return await read_pending_drops(spec, org)
 
 

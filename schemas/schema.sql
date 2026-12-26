@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 336 tables + 8 views + 29 materialized views.
+-- Counts: 353 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (336)
+-- Tables (353)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1319,6 +1319,48 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, number)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
+-- loom.code_hnsw
+CREATE TABLE IF NOT EXISTS loom.code_hnsw
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.code_hnsw_staging
+CREATE TABLE IF NOT EXISTS loom.code_hnsw_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+
 -- loom.code_hook_events
 CREATE TABLE IF NOT EXISTS loom.code_hook_events
 (
@@ -2017,6 +2059,21 @@ ENGINE = SummingMergeTree((positive, negative))
 ORDER BY (org, namespace, unit_id)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.code_vector_state
+CREATE TABLE IF NOT EXISTS loom.code_vector_state
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `slot` LowCardinality(String),
+    `value` String DEFAULT '',
+    `detail` String DEFAULT '{}',
+    `actor` String DEFAULT '',
+    `written_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(written_at)
+ORDER BY (org, namespace, slot)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
 -- loom.collections
 CREATE TABLE IF NOT EXISTS loom.collections
 (
@@ -2124,6 +2181,22 @@ PARTITION BY toYYYYMM(ran_at)
 ORDER BY (org, namespace, ran_at, run_id)
 TTL ran_at + toIntervalDay(180)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.content_screen_terms
+CREATE TABLE IF NOT EXISTS loom.content_screen_terms
+(
+    `org` LowCardinality(String),
+    `term_id` String,
+    `term` String,
+    `action` LowCardinality(String),
+    `author` String,
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `removed` UInt8 DEFAULT 0,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, term_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.context_blobs
 CREATE TABLE IF NOT EXISTS loom.context_blobs
@@ -2274,6 +2347,63 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY (org, namespace, thread_id, ts, msg_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+
+-- loom.conversations_hnsw
+CREATE TABLE IF NOT EXISTS loom.conversations_hnsw
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.conversations_hnsw_staging
+CREATE TABLE IF NOT EXISTS loom.conversations_hnsw_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.conversations_vector_state
+CREATE TABLE IF NOT EXISTS loom.conversations_vector_state
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `slot` LowCardinality(String),
+    `value` String DEFAULT '',
+    `detail` String DEFAULT '{}',
+    `actor` String DEFAULT '',
+    `written_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(written_at)
+ORDER BY (org, namespace, slot)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.corrections
 CREATE TABLE IF NOT EXISTS loom.corrections
@@ -3327,6 +3457,63 @@ ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (model, key)
 TTL created_at + toIntervalDay(30)
 SETTINGS index_granularity = 32, non_replicated_deduplication_window = 1000;
+
+-- loom.entities_hnsw
+CREATE TABLE IF NOT EXISTS loom.entities_hnsw
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.entities_hnsw_staging
+CREATE TABLE IF NOT EXISTS loom.entities_hnsw_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.entities_vector_state
+CREATE TABLE IF NOT EXISTS loom.entities_vector_state
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `slot` LowCardinality(String),
+    `value` String DEFAULT '',
+    `detail` String DEFAULT '{}',
+    `actor` String DEFAULT '',
+    `written_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(written_at)
+ORDER BY (org, namespace, slot)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.entity_canonical_map
 CREATE TABLE IF NOT EXISTS loom.entity_canonical_map
@@ -7229,6 +7416,63 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY org
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.other_hnsw
+CREATE TABLE IF NOT EXISTS loom.other_hnsw
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.other_hnsw_staging
+CREATE TABLE IF NOT EXISTS loom.other_hnsw_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.other_vector_state
+CREATE TABLE IF NOT EXISTS loom.other_vector_state
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `slot` LowCardinality(String),
+    `value` String DEFAULT '',
+    `detail` String DEFAULT '{}',
+    `actor` String DEFAULT '',
+    `written_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(written_at)
+ORDER BY (org, namespace, slot)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
 -- loom.person_address_history
 CREATE TABLE IF NOT EXISTS loom.person_address_history
 (
@@ -8431,6 +8675,22 @@ ENGINE = ReplacingMergeTree(epoch)
 ORDER BY tuple()
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.stored_advice
+CREATE TABLE IF NOT EXISTS loom.stored_advice
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `kind` LowCardinality(String),
+    `agent` String,
+    `window_seconds` UInt32,
+    `computed_at` DateTime64(3),
+    `body` String
+)
+ENGINE = ReplacingMergeTree(computed_at)
+ORDER BY (org, namespace, kind, agent, window_seconds)
+TTL toDateTime(computed_at) + toIntervalDay(7)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
+
 -- loom.subject_last_seen
 CREATE TABLE IF NOT EXISTS loom.subject_last_seen
 (
@@ -8593,6 +8853,63 @@ CREATE TABLE IF NOT EXISTS loom.tasks
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, inbox, task_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.tracker_hnsw
+CREATE TABLE IF NOT EXISTS loom.tracker_hnsw
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.tracker_hnsw_staging
+CREATE TABLE IF NOT EXISTS loom.tracker_hnsw_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `embedding_model` LowCardinality(String),
+    `base` LowCardinality(String),
+    `scope` String DEFAULT '',
+    `item_key` String,
+    `version` UInt64,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, base, scope)
+ORDER BY (org, namespace, embedding_model, base, scope, item_key, version)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.tracker_vector_state
+CREATE TABLE IF NOT EXISTS loom.tracker_vector_state
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `slot` LowCardinality(String),
+    `value` String DEFAULT '',
+    `detail` String DEFAULT '{}',
+    `actor` String DEFAULT '',
+    `written_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(written_at)
+ORDER BY (org, namespace, slot)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.upstream_budgets_km
 CREATE TABLE IF NOT EXISTS loom.upstream_budgets_km

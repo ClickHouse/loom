@@ -1441,12 +1441,15 @@ of the newest round, with the answer's status and refusal code or why it did not
   and its lookup refused it.
 - `secret_document`: a document holding a secret was stored and served with the secret.
   Each round writes the document again, so the check reads the screen as it is now.
+- `outbound_screen`: the outbound screen let a synthetic address through to `everyone`:
+  its email detector did not find it, or `content.screen` was refused another way.
 - A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
   the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
   namespace name holds another principal's data or namespace; set
   `security_canary_namespaces`), `principal_in_other_org`, `principal_taken`, `no_roles`,
   `token_roles_unread` (`namespace.list_mine` could not read the probe token's roles, so
-  `canary_reach` had none to judge), `request_cap`, `timeout`, `seed_pending` (the memory
+  `canary_reach` had none to judge), `rollout_pending` (a live replica does not serve
+  `content.screen` yet), `request_cap`, `timeout`, `seed_pending` (the memory
   or document the round wrote could not be read yet; the next round writes it again),
   `error` (the round stopped on a failure of its own, such as a store read; the server log
   names it), a 5xx status, a 408 or 429 status (the request timed out or was rate limited

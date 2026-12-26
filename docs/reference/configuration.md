@@ -1001,7 +1001,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_SESSION_BRIEF_LLM` | `bool` | `True` | live | session.brief_save. `session_brief_llm` off = every brief comes from the deterministic builder (goal, status, files, errors, rules, pointers; no decisions or dead ends), except under an operator's extraction policy, where a save of events alone with no model to call writes nothing. The model is the deployment's LLM when `session_brief_llm_model` has no key. A save condenses its events into windows of `session_brief_window_chars` (≈6k tokens each) and revises the brief once per window, at most `session_brief_max_windows` calls per save (the last window takes the remainder, condensed harder). |
 | `LOOM_SESSION_BRIEF_WINDOW_CHARS` | `int` | `24000` | live | Condensed size, characters, of one brief window (floor 2000); a window holds about three times this much raw event text before it is condensed. |
 | `LOOM_SESSION_BRIEF_MAX_WINDOWS` | `int` | `4` | live | Most windows (and model revision calls) per brief save; the last window takes the rest. |
-| `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process mentor profile of one (org, namespace, agent) under one label scope is cached; the profile as each token is told it for one audience is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
+| `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read under a plain label scope is made once for the deployment and stored, and the old one serves meanwhile, up to twice that age; one under another scope is cached per process. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
 | `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off. |
 | `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past it is not delivered, and the pack's meta and namespace.list_ontology count it. |
@@ -1177,11 +1177,11 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`. |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS` | `'exact' \| 'codes_first' \| 'hnsw' \| 'ivf'` | `'hnsw'` | live | The default vector search method of documents: `exact`, `codes_first`, `hnsw` or `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec) or `hnsw` (`hnsw` once every live process serves it). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. The main fact leg reads codes first unless it is `exact`. |
-| `LOOM_VECTOR_METHOD_DEFAULT_CODE` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of a code branch's chunks, summaries and answers: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
-| `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
-| `LOOM_VECTOR_METHOD_DEFAULT_ENTITIES` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
-| `LOOM_VECTOR_METHOD_DEFAULT_TRACKER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
-| `LOOM_VECTOR_METHOD_DEFAULT_OTHER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
+| `LOOM_VECTOR_METHOD_DEFAULT_CODE` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of a code branch's chunks and file cards: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. |
+| `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of conversation turns and session summaries: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is. |
+| `LOOM_VECTOR_METHOD_DEFAULT_ENTITIES` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of entity vectors: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is; entity summaries are always scanned. |
+| `LOOM_VECTOR_METHOD_DEFAULT_TRACKER` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of tracker items: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is. |
+| `LOOM_VECTOR_METHOD_DEFAULT_OTHER` | `'exact' \| 'codes_first' \| 'hnsw'` | `'codes_first'` | live | The default vector search method of categories and query nodes: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default is; query nodes are always scanned. |
 | `LOOM_VECTOR_IVF_PROBES` | `int` | `64` | live | Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
@@ -1264,6 +1264,15 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE` | `float` | `0.82` | live | Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%. |
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
 | `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
+
+### Outbound screen (answers bound for an audience wider than the asker)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_OUTBOUND_SCREEN_ENABLED` | `bool` | `False` | live | Screen assistant answers bound for an audience wider than the asker, with the email, phone and card detectors and the org's terms, before their first byte leaves. Off: answers are not screened; content.screen still answers. Turn it on once every replica runs this release: an older one serves shared answers unscreened. |
+| `LOOM_OUTBOUND_SCREEN_TERMS_MAX` | `int` | `10000` | live | Most terms one org's outbound screen list may hold; a set that grows the list past it is refused 422, and a stored list past it (the limit lowered) withholds every screened answer until removes bring it under. |
+| `LOOM_OUTBOUND_SCREEN_MAX_CHARS` | `int` | `200000` | live | Most characters one screen reads, what an answer's citations show included; past it content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing is screened in part. |
+| `LOOM_OUTBOUND_SCREEN_TIMEOUT_MS` | `int` | `2000` | live | Milliseconds a screen may take, its term read and classifier included; one that has not finished withholds the answer (content.screen answers 503). |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)
 
@@ -1759,7 +1768,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_NAMESPACE_HEALTH_TTL_SECONDS` | `int` | `3600` |  | Seconds after which a namespace's health summary is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section. |
+| `LOOM_NAMESPACE_HEALTH_TTL_SECONDS` | `int` | `3600` |  | Seconds after which a namespace's health summary, audited once for the deployment and stored, is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section. |
 | `LOOM_NAMESPACE_SCAN_CEILING_ROWS` | `int` | `1000000` | live | Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on `degraded` and namespace.audit flags it; 0 = off. |
 | `LOOM_SEARCH_SCOPE_CEILING_ROWS` | `int` | `1000000` | live | Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE and a search with namespace_scope taken_up that reads its namespaces whole leaves a taken-up namespace unread; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower. |
 | `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` | `int` | `300` | live | Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read before counting again. |
@@ -2163,6 +2172,12 @@ Models: which model does each job.
 | --- | --- | --- | --- | --- |
 | `LOOM_RETRIEVAL_JUDGE_MODEL` | `str` | `'gpt-6.1-sol'` |  | The sampled retrieval judge (retrieval_judge_sample_rate). Deliberately a different model from the ones answering: a same-model judge measures agreement, not quality. |
 | `LOOM_ANSWER_JUDGE_MODEL` | `str` | `''` | live | The online answer judge's model, which its fingerprint names; "" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement. |
+
+### Outbound screen
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_OUTBOUND_SCREEN_CLASSIFIER_MODEL` | `str` | `''` | live | The model that may also block an answer bound for an audience wider than its asker (outbound_screen_enabled); "" = none: detectors and terms only. It can only block: a failure or a reply that is not a clear verdict withholds the answer. |
 
 ## Namespace
 

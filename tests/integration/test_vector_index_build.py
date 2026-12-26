@@ -291,7 +291,7 @@ class _Namespace:
         params.update(first=first, versions=versions, shift=shift)
         await _write_chunks(_INSERT_HOT_CHUNKS, params)
         await get_client().execute(
-            _INSERT_HOT_INDEX_ROWS, params, settings=repo.INDEX_INSERT_SETTINGS
+            _INSERT_HOT_INDEX_ROWS, params, settings=vi.INDEX_INSERT_SETTINGS
         )
 
     async def found_stale(self) -> None:

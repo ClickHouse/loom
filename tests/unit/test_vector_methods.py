@@ -68,16 +68,21 @@ async def _method(cls: classes.VectorClass = "documents", scope: str = "") -> me
     return await methods.method_for(ORG, NS, cls, scope, spec=state_spec(cls))
 
 
-def test_namespace_wide_documents_and_memory_keep_the_bare_names() -> None:
+def test_the_namespace_wide_scope_of_every_class_keeps_the_bare_names() -> None:
+    """Each class's slots are rows of its own state table, so no two share a name."""
     assert methods.slot("method", "documents") == "method"
     assert methods.slot("build", "memory") == "build"
     assert methods.slot("reset", "documents") == vi.RESET
     assert methods.slot("purge_due", "memory") == vi.PURGE_DUE
+    assert methods.slot("method", "code") == "method"
+    assert methods.slot("build", "conversations") == "build"
 
 
-def test_other_scopes_and_classes_are_qualified() -> None:
+def test_other_scopes_are_qualified() -> None:
     assert methods.slot("method", "code", "repo@main") == "method/code/repo@main"
-    assert methods.slot("method", "code") == "method/code/"
+    assert methods.slot("method", "conversations", "agent:helper") == (
+        "method/conversations/agent:helper"
+    )
     assert methods.slot("build", "memory", "private") == "build/memory/private"
     assert methods.slot("method", "documents", "feature/x") == "method/documents/feature/x"
     assert methods.slot("table", "documents") == "table/documents"
@@ -165,17 +170,10 @@ async def test_ivf_serves_documents_at_its_generation(rows: dict[tuple[str, str]
 async def test_a_method_another_class_does_not_serve_reads_as_the_scan(
     rows: dict[tuple[str, str], str],
 ) -> None:
-    rows[(NS, "method/code/")] = "ivf"
+    rows[(NS, "method")] = "ivf"
     code = await _method("code")
     assert (code.configured, code.serving, code.reason) == (
         "ivf",
-        "codes_first",
-        "method_not_served",
-    )
-    rows[(NS, "method/code/")] = "hnsw"
-    code = await _method("code")
-    assert (code.configured, code.serving, code.reason) == (
-        "hnsw",
         "codes_first",
         "method_not_served",
     )
@@ -528,9 +526,9 @@ async def test_a_cleared_override_reads_the_class_default_without_the_namespace_
 
 def test_each_class_reads_its_slots_from_its_own_state_table() -> None:
     assert state_spec("memory") is MEMORY_INDEX
-    for cls in classes.VECTOR_CLASSES:
-        if cls != "memory":
-            assert state_spec(cls) is DOCUMENT_INDEX, cls
+    assert state_spec("documents") is DOCUMENT_INDEX
+    for cls in classes.SHARED_GRAPH_CLASSES:
+        assert state_spec(cls) is classes.CLASS_INDEXES[cls], cls
 
 
 def test_the_migration_constant_names_the_file() -> None:

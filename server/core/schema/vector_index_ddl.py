@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES
+
 # Every table that holds a copy of a source table's vectors under the index, in the order
 # the migrations create them: the graph tables a search reads (each of the four document
 # tables holds the graphs of the namespaces placed in it), and the staging table of each
@@ -27,6 +29,7 @@ INDEX_TABLES: tuple[str, ...] = (
     "memory_vectors",
     "chunk_vectors_staging",
     "memory_vectors_staging",
+    *(table for cls in SHARED_GRAPH_CLASSES for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")),
     "chunk_vectors_2",
     "chunk_vectors_3",
     "chunk_vectors_4",

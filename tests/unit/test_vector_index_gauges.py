@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.core.vectors.index import budget as index_budget
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES
 from server.observability import otel_probes
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -386,6 +387,7 @@ def test_the_parts_probe_exports_every_graph_table_and_the_budget(
         (12.0, {"table": "chunk_vectors_3"}),
         (0.0, {"table": "chunk_vectors_4"}),
         (0.0, {"table": "memory_vectors"}),
+        *((0.0, {"table": f"{cls}_hnsw"}) for cls in SHARED_GRAPH_CLASSES),
     ]
     assert got["vector_part_budget"] == [(2_500.0, {})]
     assert got["vector_service_parts"] == []

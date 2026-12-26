@@ -78,6 +78,12 @@ _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
 # Refusals of a set, raised before any write.
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
+# An agent's conversations are a partition of the namespace's conversation graph, which
+# one build fills for every agent at once: the graph is set for the whole namespace.
+AGENT_GRAPH: Final = (
+    "An agent's conversations are read from the namespace's HNSW graph, which holds every "
+    "agent's. Set HNSW for the whole namespace (scope ''); an agent's scope takes a scan."
+)
 BUDGET_EXCEEDED: Final = (
     "This build needs {size} of loaded memory, past the deployment's index memory "
     f"budget ({VECTOR_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
@@ -327,6 +333,13 @@ def invalid_scope(cls: VectorClass, scope: str) -> str:
 
 def unavailable(cls: VectorClass, method: Method) -> str:
     return METHOD_UNAVAILABLE.format(cls=cls, method=words(method))
+
+
+def agent_graph(scope: str, requested: str) -> str:
+    """The refusal of `hnsw` asked for an agent's scope (`AGENT_GRAPH`): no build fills
+    one agent's partition alone, so the scope would wait for a graph forever; '' for any
+    other scope or method."""
+    return AGENT_GRAPH if requested == vi.HNSW and scope.startswith(_AGENT_PREFIX) else ""
 
 
 def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Method:

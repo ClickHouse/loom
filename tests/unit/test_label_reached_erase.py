@@ -36,6 +36,7 @@ from server.erasure.app import handlers, hold_waits, label_reach, saga_steps
 from server.erasure.store import steps_labels
 from server.erasure.store.steps_labels import ReachedDocument
 from server.knowledge.app import legal_holds
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import labels
 from server.memory.app.labels import Reached
 from server.memory.store import label_sets
@@ -833,7 +834,10 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
         clickhouse_local.ddl("chunk_terms"),
         clickhouse_local.view("chunk_terms_mv"),
         clickhouse_local.ddl_less_vector_codec("chunk_ivf"),
-        clickhouse_local.ddl_less_vector_codec("chunk_vectors"),
+        *(
+            clickhouse_local.ddl_less_vector_codec(t.removeprefix("loom."))
+            for t in DOCUMENT_INDEX.tables
+        ),
         clickhouse_local.ddl("document_parses"),
         *(clickhouse_local.ddl(t) for t in _PURGED),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, revision, "
@@ -1234,7 +1238,6 @@ async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_r
     since a rerun no longer finds the documents erased before it, where a refused request
     leaves the page's own error raised."""
     from server.erasure.domain.held_scope import FilterOverflow
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
     runs: list[list[str]] = []
     purges: list[str] = []

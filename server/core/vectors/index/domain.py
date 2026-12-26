@@ -62,11 +62,13 @@ import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.core import naming
 from server.core.datetimes import to_naive_utc
-from server.core.vectors.index import classes
+
+if TYPE_CHECKING:
+    from server.core.vectors.index.classes import VectorClass
 
 
 @dataclass(frozen=True)
@@ -106,14 +108,18 @@ class IndexSpec:
     tables_migration: int = 0
 
     @functools.cached_property
-    def vector_class(self) -> classes.VectorClass:
+    def vector_class(self) -> VectorClass:
         """The class whose graph tables `index_table` leads."""
+        from server.core.vectors.index import classes  # it imports this module
+
         return classes.graph_class(self.index_table)
 
     @functools.cached_property
     def tables(self) -> tuple[str, ...]:
         """Every graph table a namespace's index may be placed in, `index_table` first
         (`classes.graph_tables`), each `loom.`-qualified."""
+        from server.core.vectors.index import classes  # it imports this module
+
         return classes.graph_tables(self.vector_class)
 
     @functools.cached_property
@@ -123,8 +129,9 @@ class IndexSpec:
 
     def table_of(self, placed: str) -> str:
         """The graph table a namespace's index is in, from its `graph_slot` value
-        (`placed`, '' with no row): `classes.placed_table`."""
-        return classes.placed_table(self.vector_class, placed)
+        (`placed`, '' with no row), as `classes.placed_table` reads it: that table when
+        it is one of `tables`, else the first, where an index with no slot row is."""
+        return placed if placed in self.tables else self.tables[0]
 
     def checked_table(self, table: str) -> str:
         """`table` when it is one of the spec's graph tables; raises ValueError before
@@ -595,6 +602,35 @@ def move_row(
     return {"method": target, SERVING: serving, **kept}, stamps
 
 
+# Every insert into an index table or its staging table: the write waits for its rows,
+# and the graph is left to a merge.
+INDEX_INSERT_SETTINGS: Final[dict[str, Any]] = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "materialize_skip_indexes_on_insert": 0,
+}
+# Every read of a source table under `FINAL`: the row predicate stays after the collapse.
+SOURCE_SETTINGS: Final[dict[str, Any]] = {
+    "optimize_move_to_prewhere_if_final": 0,
+    "use_skip_indexes_if_final": 0,
+}
+
+
+def graph_read_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
+    """What a read through an index's graph of `count` candidates, its `LIMIT`, is sent
+    with: the candidates rescored from the table's own column, and ClickHouse's time
+    limit, past which it throws. ClickHouse reads no graph for a `LIMIT` above
+    `max_limit_for_vector_search_queries` and scans instead, without saying so: each
+    read allows its own."""
+    return {
+        "vector_search_with_rescoring": 1,
+        "hnsw_candidate_list_size_for_search": candidate_list,
+        "max_limit_for_vector_search_queries": count,
+        "max_execution_time": seconds,
+        "timeout_overflow_mode": "throw",
+    }
+
+
 def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The figures of the graph that keeps serving while the namespace's build, `build`
     with `detail`, is not ready (`SERVING`, `GRAPH`); None when the scan serves
@@ -1010,7 +1046,7 @@ def build_targets(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, int
 _GRAPH_SLOTS: Final = "graph/"
 
 
-def graph_slot(cls: classes.VectorClass) -> str:
+def graph_slot(cls: VectorClass) -> str:
     """The slot whose row names the graph table a namespace's index of `cls` is in:
     `graph/<class>`, apart from the `table/<class>` row of the class's coded copy."""
     return f"{_GRAPH_SLOTS}{cls}"

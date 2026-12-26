@@ -341,8 +341,9 @@ async def _reads_hnsw() -> None:
 async def test_the_admission_counts_the_graphs_of_both_stores(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The document index's ready graphs are summed by Postgres, the memory index's by
-    ClickHouse, and the asking namespace's own graph is replaced, not added. The
+    """The document index's ready graphs are summed by Postgres, the memory index's and
+    the class indexes' by ClickHouse, and the asking namespace's own graph is replaced,
+    not added. The
     refusal reads three sums of the ready graphs, of the deployment, the org and the
     namespace, and no row."""
     for ns, size in (("a", 5), ("b", 7)):
@@ -358,7 +359,7 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}]
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 1)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"

@@ -1146,8 +1146,8 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
 def test_only_the_memory_index_reads_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
     state leaves out: only `index_targets` calls it on the org's rows, and only for the
-    memory index, whose state stays in ClickHouse. A document caller would find no
-    target, so no document write would get an index row."""
+    memory index and the class indexes, whose state stays in ClickHouse. A document
+    caller would find no target, so no document write would get an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
     calls = {
         (path, m.group(1), m.group(2))
@@ -1159,6 +1159,7 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
     assert calls == {
         ("server/core/vectors/index/state.py", "build_targets", "state"),
         ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+        ("server/core/vectors/index/class_index.py", "index_targets", "index"),
     }
     index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
     assert "build_targets(state.rows)" in index_targets.split("\nasync def ")[0]

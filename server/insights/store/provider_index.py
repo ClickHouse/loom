@@ -5,7 +5,8 @@ along with the old vectors, so the next governance pass rebuilds it from the car
 
 The document graph tables (`loom.chunk_vectors` and the three beside it) and
 `loom.memory_vectors` hold copies of `loom.chunks` and `loom.memory_embeddings`
-vectors under a vector index of one width, and so do the staging tables a build fills
+vectors under a vector index of one width, each vector class's `loom.<class>_hnsw`
+holds copies of its base tables' vectors, and so do the staging tables a build fills
 before it moves the parts into them, so they get no rebuild twin. At publication their
 rows, which are the old model's, are removed, and each index is declared for the new
 width (`server/core/schema/vector_index_ddl.py`): ClickHouse refuses every insert of

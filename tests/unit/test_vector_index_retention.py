@@ -314,12 +314,19 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     )
     expiry = {"days": 7, "grace": 3600}
     memory_upto = ("~", "", "", "", "")
+    tails = (False, True)
     for spec, walks, counts, after, upto in (
-        (DOCUMENT_INDEX, repo.WALK_READS, repo.COUNTS, "doc://", "doc://z"),
+        (
+            DOCUMENT_INDEX,
+            repo.WALK_READS,
+            [repo.COUNTS[DOCUMENT_INDEX.index_table, tail, True] for tail in tails],
+            "doc://",
+            "doc://z",
+        ),
         (
             MEMORY_INDEX,
             memory_repo._WALK_READS,
-            memory_repo._COUNTS,
+            [memory_repo._COUNTS[tail, True] for tail in tails],
             memory_repo._cursor(""),
             memory_upto,
         ),
@@ -329,8 +336,8 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
             reads = walks.of(table, 7)
             run(["USE loom"], reads.missing, span, path=tmp_path)
             run(["USE loom"], reads.fill, {**span, "rows": 1}, path=tmp_path)
-        for tail in (False, True):
-            counted = run(["USE loom"], counts[spec.index_table, tail, True], span, path=tmp_path)
+        for sql in counts:
+            counted = run(["USE loom"], sql, span, path=tmp_path)
             assert [int(counted[0]["expired"])] == [0]
 
 
@@ -463,7 +470,7 @@ def test_a_part_the_swap_moves_in_keeps_its_expiry_for_the_index_tables_ttl_merg
         run(["USE loom"], _CHUNK, {"uri": uri, "age": age}, path=tmp_path)
     (built,) = run(["USE loom", _graphed(staged), _graphed(bare)], _part(staged), path=tmp_path)
     swaps = [
-        staging.replace_sql(DOCUMENT_INDEX),
+        staging.replace_sql(DOCUMENT_INDEX, DOCUMENT_INDEX.index_table),
         f"ALTER TABLE loom.{control} REPLACE PARTITION ID {{pid:String}} FROM loom.{bare}",
     ]
     moved = run(["USE loom", *swaps], _part(index), {"pid": built["partition_id"]}, path=tmp_path)
