@@ -368,6 +368,7 @@ APPLIES = frozenset(
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_profile._readable",
         "knowledge.app.source_profile.preview",
+        "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
@@ -826,6 +827,9 @@ TABLE_MODULES: dict[str, str] = {
     # A source's retention plan reads its own copies, a withheld one too, to delete those
     # past it.
     "server/knowledge/store/source_governance.py": "retirement and sync",
+    # A source's sync, retirement and worker turns read its copies, a withheld one too;
+    # inspect drops the documents a read leaves out before it names them
+    # (`knowledge.app.sources._served_documents`).
     "server/knowledge/store/sources.py": "worker, retirement and sync, count",
     # A speaker preview's statements find one person's words wherever the erasure that
     # follows it reaches, a withheld copy too.

@@ -672,7 +672,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:documents_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
-            "server.knowledge.store.sources:source_documents",
             "server.knowledge.store.sources:summaries_moved",
             "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
@@ -681,6 +680,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.store_check:transcripts_at",
         ),
         _SOURCE,
+    ),
+    "server.knowledge.store.sources:source_documents": (
+        "a source's sync and retirement read every copy the source wrote, which they keep or "
+        "delete whatever a reader may see; inspect, which names them to every reader of the "
+        "namespace, applies the label test (`documents.label_hidden`) to the rows it returns"
     ),
     **dict.fromkeys(
         (
