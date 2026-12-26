@@ -22,11 +22,32 @@ a labelled row's content into an unlabelled one. Each row of the worker registry
 
 `tests/unit/test_label_derivation_census.py` holds the table to the registry: a worker
 added without a row, or a row left for a worker that is gone, fails it.
+
+A derivation leg is a function that writes rows built from stored rows for no request:
+each `union` and `skips_shadow` worker's, a copy rule's copy, a consolidation's summary and
+a decision mined from a document. `DERIVATION_LEGS` names each one and how it labels what
+it writes:
+
+- `labels`: it computes each row's label through the label computation
+  (`labels.derive_label`, the form for a leg with no request) before it writes;
+- `skips_mirror_documents`: as `labels`, and it first leaves out a document of an access
+  mirror (`naming.is_mirror_name`), for the reason it names;
+- `carries`: it writes each row with the label columns or removals of the rows it was built
+  from as they are stored (`labels.removals_of`), and computes no label of its own;
+- `skips_shadow`: it leaves out every source row that carries a label or a removal before
+  it reads their text (`labels.derive_from`), so what it writes carries neither;
+- `no_content`: it writes no row of a labelled or dependent table.
+
+`tests/unit/test_derivation_legs.py` walks each leg's call graph and fails on a leg that
+writes rows before it reaches what its rule names, on a `union` or `skips_shadow` worker
+with no leg or a leg its census rule does not allow, and on a `no_content` worker whose
+pass reaches a write of a labelled or dependent row.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Literal
 
@@ -147,8 +168,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "of the turns it read",
         ),
         "query_history": (
-            "skips_shadow",
-            "drafts definitions from grouped queries, which no derived shadow holds",
+            "no_content",
+            "drafts definitions from an upstream query log into the review queue, no labelled "
+            "table",
         ),
         "knowledge_gaps": ("no_content", "groups unanswered queries into gap rows"),
         "profile_consolidation": (
@@ -171,7 +193,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "stores extracted entities on a memory's new version, keeping its label columns; "
             "a labelled row is never sent to the model",
         ),
-        "memory_code_links": ("no_content", _GRAPH),
+        "memory_code_links": (
+            "carries",
+            "links memories to code in graph side tables, and revises a memory's text for the "
+            "renames its links followed in a version that keeps its label columns",
+        ),
         "code_doc_anchors": ("no_content", _MARKS),
         "code_doc_anchors_reconcile": ("no_content", _MARKS),
         "ontology_code_refs": ("no_content", _MARKS),
@@ -205,7 +231,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "code_scip_full": ("no_content", _CODE),
         "code_crossref": ("no_content", _CODE),
         "code_pr_history": ("no_content", _CODE),
-        "code_pr_decisions": ("no_content", _CODE),
+        "code_pr_decisions": (
+            "ingest",
+            "writes the decisions a merged pull request's description states on its trunk: "
+            "text the forge carries in, which no run read",
+        ),
         "knowledge_source_sync": (
             "ingest",
             "stores a registered source's changed files as its documents",
@@ -215,14 +245,22 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "writes the turn maps of stored transcripts, beside their documents",
         ),
         "knowledge_store_check": ("no_content", "checks a recording source's stored transcripts"),
-        "knowledge_source_requests": ("no_content", "starts the sync turns requests wait on"),
+        "knowledge_source_requests": (
+            "ingest",
+            "runs the sync turn a request waits on, which stores a source's changed files as "
+            "its documents",
+        ),
         "knowledge_source_retire": (
             "carries",
             "retires a removed source's copies in versions that keep their label columns",
         ),
         "worker_account_link_sweep": ("no_content", _SWEEP),
         "knowledge_retired_purge": ("no_content", _SWEEP),
-        "knowledge_document_purge": ("no_content", _SWEEP),
+        "knowledge_document_purge": (
+            "carries",
+            "tombstones a removed document still live, keeping its label columns, then "
+            "deletes its versions",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "
@@ -262,7 +300,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "task_lease_sweep": ("no_content", _TASKS),
         "task_event_send": ("no_content", _TASKS),
         "oauth_signin_state_sweep": ("no_content", _SWEEP),
-        "mcp_session_run_sweep": ("no_content", _TASKS),
+        "mcp_session_run_sweep": (
+            "carries",
+            "closes idle runs and applies their retention to the rows they wrote, in versions "
+            "that keep their label columns",
+        ),
         "task_webhook_deliver": ("no_content", _TASKS),
         "memory_webhook_deliver": ("no_content", _TASKS),
         "tracker_links": ("no_content", "writes tracker links"),
@@ -302,4 +344,73 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "link_target_check": ("no_content", _GRAPH),
         "knowledge_source_probes": ("no_content", "probes failed sources and stores their state"),
     }
+)
+
+LegRule = Literal["labels", "skips_mirror_documents", "carries", "skips_shadow", "no_content"]
+
+
+@dataclass(frozen=True, slots=True)
+class DerivationLeg:
+    """A function that writes rows derived from stored rows (`function` of `module`), its
+    name (the worker's, for a worker's leg), how it labels them and why."""
+
+    name: str
+    module: str
+    function: str
+    rule: LegRule
+    reason: str
+
+
+DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
+    DerivationLeg(
+        "decision_extract",
+        "server.memory.app.decision_extract",
+        "extract_document",
+        "skips_mirror_documents",
+        "a decision mined from a mirrored document would be served to every reader of its "
+        "namespace, past the document's own access list, so no mirror's document is mined",
+    ),
+    DerivationLeg(
+        "copy_rule_runs",
+        "server.memory.app.copy_ops",
+        "copy_one",
+        "labels",
+        "labels each copy from the source row it copies (`labels.label_for_copy`)",
+    ),
+    DerivationLeg(
+        "memory.consolidate",
+        "server.memory.app.consolidate",
+        "_write_canonical",
+        "carries",
+        "stores a summary with the union of the merged rows' labels and removals",
+    ),
+    DerivationLeg(
+        "conversation_titler",
+        "server.knowledge.workers.conversation_titler",
+        "run_pass",
+        "carries",
+        "titles a thread from its plain turns and stores their removals on the thread",
+    ),
+    DerivationLeg(
+        "profile_consolidation",
+        "server.memory.workers.profile_consolidation",
+        "_consolidate_identity",
+        "skips_shadow",
+        "folds a user's plain memories into a profile section, which profile.set stores with "
+        "no label",
+    ),
+    DerivationLeg(
+        "structured_profile",
+        "server.memory.workers.structured_profile",
+        "build_profile",
+        "skips_shadow",
+        "fills a user's structured profile from plain memories, stored with no label",
+    ),
+    DerivationLeg(
+        "reflection_distill",
+        "server.memory.app.session_outcomes",
+        "run_distillation",
+        "skips_shadow",
+        "distils reflections from session digests whose every source is a plain row",
+    ),
 )

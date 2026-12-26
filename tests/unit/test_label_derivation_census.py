@@ -25,116 +25,19 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
-from server.core import label_scope
 from server.operations.base import Operation, Role
 from server.operations.content import content_fields, unclassified
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.workers import registry
 from server.workers.derivation_census import DERIVATION_CENSUS
 from tests.integration.label_store_cases import INGEST_CASES, STORE_CASES
-from tests.unit._insert_sites import UNRESOLVED, server_sites, sites
-
-CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
-
-# (file, function) of each insert into a content table -> what labels or carries its rows:
-# `op:<name>` for one op's write, `worker:<name>` for one worker's, `carry:<why>` for a
-# rewrite or copy whose rows keep the label columns of the rows they replace, and
-# `store:<why>` for the one insert of a table that ops and workers reach, whose rows
-# take the label columns their caller computed. A statement at module level is listed
-# under the name it is assigned to.
-SITES: dict[tuple[str, str], str] = {
-    ("server/core/schema/prechecks.py", "FILL_COPY"): (
-        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
-        "copy holds, selected from those rows with their label columns"
-    ),
-    ("server/identity/store/skills.py", "insert_rows"): (
-        "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
-        "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
-        "its columns"
-    ),
-    ("server/knowledge/store/chunks.py", "insert_chunks"): (
-        "store:the chunks of a document write, each with its document row's label set"
-    ),
-    ("server/knowledge/store/chunks.py", "copy_revision"): (
-        "carry:a move or a revision copy inserts a document's chunks again, columns kept"
-    ),
-    ("server/knowledge/store/chunks.py", "copy_revisions"): (
-        "carry:a tag rewrite copies chunks to their document's new version, columns kept"
-    ),
-    ("server/knowledge/store/conversations.py", "append"): "op:conversation.append",
-    ("server/knowledge/store/vector_copy.py", "_INSERT"): (
-        "carry:the copy rows of chunk rows, written from those rows with their label columns"
-    ),
-    ("server/knowledge/store/vector_copy.py", "insert_copy_rows"): (
-        "store:the copy rows of a chunk batch, each with its chunk row's label columns"
-    ),
-    ("server/knowledge/store/conversations.py", "insert_embedding"): (
-        "store:the vector row of a stored turn, with the turn's label columns"
-    ),
-    ("server/knowledge/store/conversations.py", "_embedding_versions"): (
-        "carry:a turn's vector rows again, with the turn's label columns"
-    ),
-    ("server/knowledge/store/conversations.py", "_reconcile_sql"): (
-        "carry:the vector rows a turn lacks, built from the turn's row and its columns"
-    ),
-    ("server/knowledge/store/documents.py", "publish"): (
-        "store:the document rows of every knowledge write: knowledge.upsert and "
-        "knowledge.bulk_add label theirs, the ingest ops declare theirs, the others are "
-        "listed in UNLABELLED"
-    ),
-    ("server/knowledge/store/reports.py", "insert_version"): "op:knowledge.reports.update",
-    ("server/memory/app/reembed.py", "_rewrite_page"): (
-        "carry:a re-embed rewrites a turn's vector rows with every other column, label "
-        "columns included"
-    ),
-    ("server/workers/pg_publish_jobs.py", "insert"): (
-        "carry:publishes the record rows a request committed to the Postgres authority, with "
-        "the label columns it stored"
-    ),
-    ("server/memory/app/consolidate.py", "_vector"): (
-        "carry:the vector row of a merged summary, with the summary row's label, the union "
-        "of the merged rows' labels"
-    ),
-    ("server/memory/app/records.py", "restamp_records"): (
-        "carry:a record's fields rewritten in place, with the record's label columns"
-    ),
-    ("server/memory/app/records.py", "_write_in_clickhouse"): "op:memory.record.write",
-    ("server/memory/app/records.py", "write_closed_record"): "op:memory.record.write",
-    ("server/memory/app/working_memory.py", "_insert"): "op:working_memory.set",
-    ("server/memory/store/inserts.py", "insert_memory_versions"): (
-        "store:the memory rows of every memory write, each with the label its op computed "
-        "or carried"
-    ),
-    ("server/memory/store/inserts.py", "insert_embedding_rows"): (
-        "store:the vector rows of stored memories, each with its memory row's label set"
-    ),
-    ("server/memory/store/pg_shared.py", "insert_vectors"): (
-        "carry:the shared tier's vector rows of a promoted memory, with its row's columns"
-    ),
-    ("server/memory/store/shared.py", "insert_shared_embedding"): (
-        "carry:the shared tier's vector row of a promoted memory, with its row's columns"
-    ),
-    ("server/memory/store/pg_working_memory.py", "_LOCK"): (
-        "store:a placeholder row that locks a new block's key, holding no content"
-    ),
-    ("server/memory/store/pg_working_memory.py", "_PUT"): (
-        "store:a block's row under the authority, with the label its op computed"
-    ),
-    ("server/memory/store/pg_working_memory.py", "_COPY"): (
-        "carry:the boot copy of every block, label columns included"
-    ),
-    ("server/memory/store/record_rewrites.py", "_RESTAMP"): (
-        "carry:a record rewritten in place, with its label columns"
-    ),
-    ("server/memory/store/records.py", "_COPY_ACTIVE_RECORDS"): (
-        "carry:active records copied with every column, label columns included"
-    ),
-    ("server/memory/store/refusals.py", "insert_content_rows"): (
-        "store:the raw chunks of a memory write, with the memory row's label set"
-    ),
-    ("server/memory/store/session_briefs.py", "insert"): "op:session.brief_save",
-    ("server/memory/store/session_briefs.py", "insert_committed"): "op:session.brief_save",
-}
+from tests.unit._insert_sites import (
+    CONTENT_SITES,
+    CONTENT_TABLES,
+    UNRESOLVED,
+    server_sites,
+    sites,
+)
 
 # The reasons several ops share below.
 _READS = "reads and answers; stores no row of a labelled table"
@@ -602,9 +505,9 @@ def _census_gaps(workers: Collection[str], census: Mapping[str, tuple[str, str]]
 
 def test_every_insert_into_a_content_table_is_listed() -> None:
     found = _server_sites()
-    assert _unlisted(found, SITES) == []
-    assert sorted(set(SITES) - found) == [], "a listed site no longer inserts"
-    for where, why in SITES.items():
+    assert _unlisted(found, CONTENT_SITES) == []
+    assert sorted(set(CONTENT_SITES) - found) == [], "a listed site no longer inserts"
+    for where, why in CONTENT_SITES.items():
         kind, _, rest = why.partition(":")
         assert kind in {"op", "worker", "carry", "store"} and rest.strip(), where
 
@@ -617,7 +520,7 @@ def test_an_unlisted_insert_fails_with_its_file_and_function() -> None:
         "SQL = f'INSERT INTO {TABLE} (org) VALUES (1)'\n"
     )
     found, _ = sites(source, "server/memory/app/new_write.py", CONTENT_TABLES)
-    assert _unlisted(found, SITES) == [
+    assert _unlisted(found, CONTENT_SITES) == [
         "server/memory/app/new_write.py: SQL inserts into a content table",
         "server/memory/app/new_write.py: handle_new_write inserts into a content table",
     ]
@@ -636,7 +539,7 @@ def test_an_insert_whose_table_is_not_named_is_listed_with_its_tables() -> None:
 
 
 def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
-    for where, why in SITES.items():
+    for where, why in CONTENT_SITES.items():
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
