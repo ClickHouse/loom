@@ -378,10 +378,11 @@ export function resolveBriefKey({ env = process.env, view, scope, branch }) {
 }
 
 /** The session.brief_save body, saved to `key`. `runId`: the session's run,
- *  whose change summary takes what the save adds to the brief; "" names none. */
+ *  whose change summary takes what the save adds to the brief; "" names none.
+ *  `derivedFromRun`: the run the brief cites for its label (runCitation); "" for none. */
 export function briefBody(
   scope,
-  { key, sessionId, runId = "", branch, head, checkout, trigger, events, cursor, repo },
+  { key, sessionId, runId = "", derivedFromRun = "", branch, head, checkout, trigger, events, cursor, repo },
 ) {
   return {
     org: scope.org,
@@ -390,6 +391,7 @@ export function briefBody(
     brief_key: key,
     session_id: sessionId,
     ...(runId ? { run_id: runId } : {}),
+    ...(derivedFromRun ? { derived_from_run: derivedFromRun } : {}),
     project: String(scope.project || "").slice(0, 120),
     repo: String(repo || (scope.repo && scope.repo.slug) || "").slice(0, 300),
     branch: String(branch || "").slice(0, 200),

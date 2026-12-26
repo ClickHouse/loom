@@ -127,7 +127,7 @@ def test_whoami_with_a_bad_token_is_a_200_with_the_reason() -> None:
     "wait",
     [
         RevocationUnavailable("revocation list not loaded"),
-        AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+        AuthUnavailable("provisioning cannot be checked yet"),
     ],
     ids=["revocation", "provisioning"],
 )
