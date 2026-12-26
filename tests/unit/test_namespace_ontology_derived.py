@@ -20,6 +20,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
 )
 from server.identity.app import namespace_ontology as onto
+from server.identity.app import ontology_lease
 from server.identity.domain.relations import Refusal, normalise
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
@@ -175,10 +176,13 @@ async def test_a_rule_is_no_memory_verb(table: Ontology, fleet: list[int]) -> No
     # fact under it is not one of the namespace's verbs.
     await _register(name="closes", inverse="closed_by")
     await _register(name="affects", derived=PATH)
+    # Nor does a pending rule make a fact's verb pending.
+    await _register(name="reaches", derived=PATH, status="pending")
     snap = await onto.load_snapshot("acme", "eng")
     assert [e.name for e in snap.entries] == ["closes"]
     assert list(snap.relation_map.defs) == ["closes"]
     assert snap.relations.relations["affects"].derived == STORED
+    assert snap.states_by_key == {}
 
 
 async def test_before_the_fleet_runs_the_migration_a_rule_waits_and_nothing_is_written(
@@ -208,10 +212,14 @@ async def test_a_live_relation_and_a_live_rule_never_change_kind(
         "Not registered: closes is a stored relation and cannot become a derived rule; "
         "tombstone it first."
     )
-    # A seed relation the namespace never stored is a stored relation too.
+    # A seed relation is a stored relation too, which a hide never frees.
     with pytest.raises(ValidationError) as refused:
         await _register(name="blocks", derived=PATH)
     assert _reason(refused) == ("relation_kind_change", "derived")
+    assert refused.value.message == (
+        "Not registered: blocks is a seed relation and cannot become a derived rule; "
+        "choose another name."
+    )
     await _register(name="affects", derived=PATH)
     with pytest.raises(ValidationError) as refused:
         await _register(name="affects", inverse="affected_by")
@@ -335,10 +343,32 @@ async def test_the_list_names_the_path_limit_and_keeps_a_rule_longer_than_it(
     assert entry.name == "affects" and len(entry.derived.path) == 2
 
 
-async def test_a_rule_this_build_cannot_read_lists_no_path(
+async def test_a_rule_this_build_cannot_read_lists_as_a_rule_with_no_path(
     table: Ontology, fleet: list[int]
 ) -> None:
+    """Fails when the rule lists as a plain relation, which a client then offers as a
+    step that the register refuses as `derived_of_derived`."""
     await _register(name="affects", derived=PATH)
     table.ch.inserted("namespace_ontology")[0]["derived_json"] = '{"path":[],"next":1}'
     [entry] = (await _list(origin="namespace")).entries
-    assert entry.name == "affects" and entry.derived is None
+    assert entry.name == "affects" and entry.derived is not None
+    assert (entry.derived.path, entry.derived.project) == ([], "")
+
+
+async def test_the_facets_a_rule_projects_are_read_before_the_vocabulary_claim(
+    table: Ontology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the facet read runs under the scope's claim, which holds every other
+    register of the namespace behind it."""
+    claims = memory_claims(monkeypatch)
+    held: list[bool] = []
+
+    async def read(org: str, namespaces: list[str]) -> dict[str, Any]:
+        held.append(ontology_lease.lease_name(org, namespaces[0]) in claims.held)
+        return {"team": object()}
+
+    monkeypatch.setattr(facet_reads, "declared", read)
+    await _register(name="affects", derived=PATH)
+    # A rule that projects nothing reads no facet.
+    await _register(name="reaches", derived=PATH | {"project": ""})
+    assert held == [False] and len(table.final()) == 2

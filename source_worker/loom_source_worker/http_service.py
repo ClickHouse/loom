@@ -1,6 +1,6 @@
 """Private HTTP callbacks for Loom's transient reads, an account's listing, search and
-capability report, a source's watch, connection enrollment and a person's own
-authorization."""
+capability report, a source's watch, a mapped live operation, connection enrollment and
+a person's own authorization."""
 
 from __future__ import annotations
 
@@ -18,13 +18,15 @@ from starlette.types import Message, Receive, Scope, Send
 
 from .authorization import AuthorizationService
 from .enrollment import AuthorizationOperation, EnrollmentGrant, EnrollmentService
+from .live_ops import MAX_LIVE_OP_BODY_BYTES, LiveOpService
 from .read_service import MAX_WATCH_BODY_BYTES, InvalidBody, ReadFailure, ReadService
 
 _CACHE_HEADERS = {"Cache-Control": "no-store"}
 # Loom sends exactly this body to the enrollment route, and nothing else.
 _ENROLL_BODY = b"{}"
 _ENROLL_BODY_SECONDS = 5
-_WATCH_BODY_SECONDS = 5
+# How long a request whose body carries data takes to send it.
+_BODY_SECONDS = 5
 _STATUSES = {
     "denied": 403,
     "reconnect": 409,
@@ -240,22 +242,49 @@ class _EnrollRoute:
             await asyncio.gather(result, disconnect, return_exceptions=True)
 
 
-def _watch_length(headers: list[str]) -> bool:
-    """Whether a request states one content length a watch body can have."""
+def _body_length(headers: list[str], minimum: int, maximum: int) -> bool:
+    """Whether a request states one content length from `minimum` to `maximum`."""
     return (
         len(headers) == 1
         and headers[0].isascii()
         and headers[0].isdecimal()
-        and len(headers[0]) <= 6
-        and 2 <= int(headers[0]) <= MAX_WATCH_BODY_BYTES
+        and len(headers[0]) <= len(str(maximum))
+        and minimum <= int(headers[0]) <= maximum
     )
+
+
+async def _signed_body(
+    request: Request, receive: Receive, minimum: int, maximum: int
+) -> tuple[str, bytes] | JSONResponse | None:
+    """The grant and the JSON body of a request whose body carries data the grant signs
+    by its digest, or the refusal of a request of another shape: a query string,
+    another content length, type or encoding, no single bearer grant, or a body not sent
+    within `_BODY_SECONDS`. None when the caller leaves before its body is read."""
+    headers = request.headers
+    if (
+        request.url.query
+        or not _body_length(headers.getlist("content-length"), minimum, maximum)
+        or headers.getlist("content-type") != ["application/json"]
+        or "transfer-encoding" in headers
+        or "content-encoding" in headers
+    ):
+        return _error("invalid", 400)
+    auth = headers.getlist("authorization")
+    if len(auth) != 1 or not auth[0].startswith("Bearer "):
+        return _error("denied", 403)
+    try:
+        async with asyncio.timeout(_BODY_SECONDS):
+            body = await _body(receive, maximum)
+    except TimeoutError:
+        return _error("invalid", 400)
+    return None if body is None else (auth[0][7:], body)
 
 
 class _WatchRoute:
     """Watch the resources one source names and answer what its server said changed.
-    It is the one route whose body carries data: the ids, whose digest the grant
-    signs. The call runs to its own deadline when the caller leaves, because the
-    upstream session it uses is shared by every source of the connection."""
+    Its body carries data: the ids, whose digest the grant signs. The call runs to its
+    own deadline when the caller leaves, because the upstream session it uses is shared
+    by every source of the connection."""
 
     def __init__(self, service: ReadService) -> None:
         self.service = service
@@ -266,27 +295,12 @@ class _WatchRoute:
             await response(scope, receive, send)
 
     async def _answer(self, request: Request, receive: Receive) -> JSONResponse | None:
-        headers = request.headers
-        if (
-            request.url.query
-            or not _watch_length(headers.getlist("content-length"))
-            or headers.getlist("content-type") != ["application/json"]
-            or "transfer-encoding" in headers
-            or "content-encoding" in headers
-        ):
-            return _error("invalid", 400)
-        auth = headers.getlist("authorization")
-        if len(auth) != 1 or not auth[0].startswith("Bearer "):
-            return _error("denied", 403)
+        signed = await _signed_body(request, receive, 2, MAX_WATCH_BODY_BYTES)
+        if not isinstance(signed, tuple):
+            return signed
+        token, body = signed
         try:
-            async with asyncio.timeout(_WATCH_BODY_SECONDS):
-                body = await _body(receive, MAX_WATCH_BODY_BYTES)
-        except TimeoutError:
-            return _error("invalid", 400)
-        if body is None:
-            return None
-        try:
-            result = await self.service.admitted_watch(auth[0][7:], body)
+            result = await self.service.admitted_watch(token, body)
         except InvalidBody:
             return _error("invalid", 400)
         except ReadFailure as error:
@@ -303,6 +317,39 @@ class _WatchRoute:
             "list_changed": watched.list_changed,
         }
         return JSONResponse(answer, headers=_CACHE_HEADERS)
+
+
+class _LiveOpRoute:
+    """Run one mapped live operation of a live profile for its grant. The body carries
+    the operation's parameters, whose digest the grant signs. The 200 body holds the
+    rows, or why there are none: a changed operation, a refused parameter, an answer
+    past its bytes, a rate limit, or an upstream that failed or redirected. The
+    worker's own refusals keep the route's statuses, and so do the upstream's 403 and
+    401 to the account, as 403 `denied` and 409 `reconnect`, and the call's deadline,
+    which the grant's life bounds, as 504 `timeout`."""
+
+    def __init__(self, service: LiveOpService) -> None:
+        self.service = service
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response = await self._answer(Request(scope, receive), receive)
+        if response is not None:
+            await response(scope, receive, send)
+
+    async def _answer(self, request: Request, receive: Receive) -> JSONResponse | None:
+        signed = await _signed_body(request, receive, 1, MAX_LIVE_OP_BODY_BYTES)
+        if not isinstance(signed, tuple):
+            return signed
+        token, body = signed
+        try:
+            answer = await self.service.answer(token, body)
+            return JSONResponse(answer.wire(), headers=_CACHE_HEADERS)
+        except InvalidBody:
+            return _error("invalid", 400)
+        except ReadFailure as error:
+            return _read_error(error)
+        except Exception:  # noqa: BLE001 — adapter failure text can expose credential data
+            return _error("unavailable", 503)
 
 
 class _AuthorizeRoute:
@@ -344,10 +391,12 @@ def create_app(
     service: ReadService,
     enrollment: EnrollmentService | None = None,
     authorization: AuthorizationService | None = None,
+    live: LiveOpService | None = None,
 ) -> Starlette:
     """Serve the read routes, the listing route, the capabilities route and the watch
-    route, the enrollment route only with an enrollment key, and the three
-    authorization routes only when a profile carries an authorization block."""
+    route, the enrollment route only with an enrollment key, the three authorization
+    routes only when a profile carries an authorization block, and the live operation
+    route only for a worker that runs live profiles."""
     routes = [
         Route("/v1/live", _ReadRoute(_read_answer(service, "live")), methods=["POST"], name="live"),
         Route(
@@ -380,4 +429,6 @@ def create_app(
             Route(path, _AuthorizeRoute(authorization, operation), methods=["POST"], name=operation)
             for path, operation in operations
         )
+    if live is not None:
+        routes.append(Route("/v1/live-op", _LiveOpRoute(live), methods=["POST"], name="live_op"))
     return Starlette(routes=routes)

@@ -434,8 +434,12 @@ def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
     async def fill(*a: Any, **k: Any) -> None:
         calls.append("registrations")
 
+    async def purge(*a: Any, **k: Any) -> None:
+        calls.append("twin_purge")
+
     monkeypatch.setattr(w, "_retire_refused", retire)
     monkeypatch.setattr(w, "_maybe_reconcile", reconcile_)
+    monkeypatch.setattr(w.twin_purge, "maybe_purge", purge)
     monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
     monkeypatch.setattr(w, "fill_registrations", fill)
     result = ingest_budget.CodeIngestResult()
@@ -447,7 +451,7 @@ def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
     asyncio.run(
         w._steady_state(object(), _cfg(), "h", ingest_budget.CodeIngestResult(), budget=left)
     )
-    assert calls == ["retire", "reconcile", "rechunk", "registrations"]
+    assert calls == ["retire", "reconcile", "twin_purge", "rechunk", "registrations"]
 
 
 # ---------------------------------------------------------------------------

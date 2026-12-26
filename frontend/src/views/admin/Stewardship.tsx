@@ -12,7 +12,7 @@ import {
   type StewardshipList,
 } from "../../api/stewardship";
 import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
-import { StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
+import { ReviewHistory, StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
 import { AgentBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { RewrittenSinceMark } from "../../components/RewrittenSinceMark";
@@ -29,14 +29,16 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { isSingleUser } from "../../api";
-import { reviewDecided, STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
+import { reviewDecided, setViewParam, STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
   DOCUMENT_UNAVAILABLE_WHY,
   FILTER_STATES,
+  memoryReviewIssue,
   NEEDS_PERSON,
   problemLabel,
   resultLabel,
+  reviewWriter,
   stateLabel,
   stateTone,
   stewardName,
@@ -52,13 +54,16 @@ import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 const StewardshipDialog = lazy(() =>
   import("../../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
+const ReviewItemPicker = lazy(() =>
+  import("../../flows/ReviewItemPicker").then((m) => ({ default: m.ReviewItemPicker })),
+);
 
 /** The most items one read lists, which is also the most a namespace holds. */
 const LISTED = 500;
 
 const HEADERS = [
   { label: "Item" },
-  { label: "Steward" },
+  { label: "Review owner" },
   { label: "State" },
   { label: "Last review" },
   { label: "Next review" },
@@ -70,7 +75,7 @@ const HEADERS = [
 const NONE: StewardshipItem[] = [];
 
 // A memory key and a document address can be spelled alike: the kind is part of the key.
-const rowKey = (i: StewardshipItem) => `${i.target_kind}/${i.agent ?? "-"}/${i.target_key}`;
+const rowKey = (i: StewardshipItem) => targetKey(targetOf(i));
 const isDocument = (i: StewardshipItem) => i.target_kind === "document";
 /** What an item is, in a sentence about it. */
 const noun = (i: StewardshipItem) => (isDocument(i) ? "document" : "memory");
@@ -88,7 +93,7 @@ const targetOf = (i: StewardshipItem): ItemTarget =>
  *  key differ by their agent. */
 function targetKey(t: StewardTarget): string {
   if (t.kind === "namespace") return "namespace";
-  return t.kind === "memory" ? `memory/${t.agent}/${t.key}` : `document/${t.uri}`;
+  return JSON.stringify(t.kind === "memory" ? [t.kind, t.agent, t.key] : [t.kind, t.uri]);
 }
 
 const NONE_YET = <span className="text-text-muted">—</span>;
@@ -106,7 +111,7 @@ function countsLine(list: StewardshipList): string {
     ...(nobody > 0 ? [`Nobody to act ${fmtInt(nobody)}`] : []),
   ];
   const total = counts.total ?? 0;
-  const lead = `In this namespace: ${fmtInt(total)} ${total === 1 ? "item" : "items"} under stewardship`;
+  const lead = `${fmtInt(total)} ${total === 1 ? "item" : "items"} tracked for review`;
   return parts.length ? `${lead}. ${parts.join(" · ")}` : lead;
 }
 
@@ -116,12 +121,10 @@ function countsLine(list: StewardshipList): string {
  * steward, whether its review is current, its last and next review and what keeps the
  * steward from acting. A document whose text was stored again since its review under the
  * same content hash carries a mark beside its state, with a link to the document.
- * A writer who is signed in as a person records a review from
- * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
- * review needs a person. An admin changes or removes a steward and ends stewardship there, and
- * names the fallback steward; a first assignment is made from the memory's own menu or the
- * document's row in the Library. Every other role sees the rows, and each control says the
- * role it needs. Under the fallback steward, the weekly reminder's inbox is named
+ * A signed-in writer can review an item from its row. An admin can start tracking
+ * an item here or from the item itself, change its owner, stop tracking it and
+ * name a backup owner. Every other role sees the rows, and each control says the
+ * role it needs. Under the backup owner, the weekly reminder's inbox is named
  * (`NamespaceReminderInbox`, which makes its own two reads).
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
@@ -146,7 +149,8 @@ export function StewardshipPanel() {
   const noPerson = useStore(
     (s) => (s.whoami?.authenticated === false && !isSingleUser()) || s.whoami?.is_service_account === true,
   );
-  const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
+  const reviewReason = (item: StewardshipItem) =>
+    reviewRole ?? (noPerson ? NEEDS_PERSON : isDocument(item) ? null : memoryReviewIssue(item.target_key, item.agent));
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The states listed; none lists every state.
@@ -158,6 +162,8 @@ export function StewardshipPanel() {
   const asked = `${mine}/${problemsOnly}/${states.join()}/${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const [editing, setEditing] = useState<StewardTarget | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [history, setHistory] = useState<ItemTarget | null>(null);
   const [reviewing, setReviewing] = useState<ItemTarget | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
 
@@ -180,11 +186,14 @@ export function StewardshipPanel() {
   const listed = list?.items ?? NONE;
   const namedKind = useUrlParam(STEWARDSHIP_ITEM_KEYS[0]);
   const namedKey = useUrlParam(STEWARDSHIP_ITEM_KEYS[1]);
-  const namedAgent = useUrlParam(STEWARDSHIP_ITEM_KEYS[2]) || "-";
+  const namedAgent = useUrlParam(STEWARDSHIP_ITEM_KEYS[2]) ?? "-";
   const named = namedKind !== null && namedKey !== null;
   const selected = named
     ? (listed.find(
-        (i) => i.target_kind === namedKind && i.target_key === namedKey && (i.agent || "-") === namedAgent,
+        (i) =>
+          i.target_kind === namedKind &&
+          i.target_key === namedKey &&
+          (isDocument(i) || (i.agent ?? "-") === namedAgent),
       ) ?? null)
     : null;
   const selectedKey = selected ? rowKey(selected) : null;
@@ -212,7 +221,8 @@ export function StewardshipPanel() {
   }, [selectedKey, box]);
   // The keys are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({
-    enabled: !inspectedMemoryKey && editing === null && reviewing === null && shown.length > 0,
+    enabled:
+      !adding && !inspectedMemoryKey && editing === null && history === null && reviewing === null && shown.length > 0,
   });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
@@ -235,13 +245,14 @@ export function StewardshipPanel() {
   };
   const end = async (item: StewardshipItem) => {
     const sure = await confirmAction({
-      title: `End stewardship of ${item.target_key}?`,
-      message: `The ${noun(item)} stays as it is. It leaves this list, and its steward and review interval are removed.`,
-      confirmLabel: "End stewardship",
+      title: `Stop tracking reviews of ${item.target_key}?`,
+      message: `The ${noun(item)} stays as it is. It leaves this list, and its owner and review interval are removed.`,
+      confirmLabel: "Stop tracking reviews",
       danger: true,
     });
     // Both fields: an interval of 0 alone keeps the stored steward on the ended item.
-    if (sure) await change(item, { steward: "", review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
+    if (sure)
+      await change(item, { steward: "", review_every_days: 0 }, `Stopped tracking reviews for ${item.target_key}`);
   };
   const filtered = mine || problemsOnly || states.length > 0;
   // A filter or a cut list may hide the item: only the whole list says that it is gone.
@@ -249,35 +260,85 @@ export function StewardshipPanel() {
   const toggleState = (state: string) =>
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
+  const empty = !filtered && items.length === 0;
+  const showSavedItem = (target: ItemTarget, changed: boolean) => {
+    // A filter or a link to a different item could hide the first review.
+    setMine(false);
+    setProblemsOnly(false);
+    setStates([]);
+    setViewParam(STEWARDSHIP_ITEM_KEYS[0], target.kind);
+    setViewParam(STEWARDSHIP_ITEM_KEYS[1], target.kind === "memory" ? target.key : target.uri);
+    setViewParam(STEWARDSHIP_ITEM_KEYS[2], target.kind === "memory" ? target.agent : null);
+    setReload((n) => n + 1);
+    if (changed) reviewDecided();
+  };
 
+  const add = (
+    <Unavailable reason={assignReason}>
+      <Button type="primary" htmlType="button" onClick={() => setAdding(true)}>
+        Add for review
+      </Button>
+    </Unavailable>
+  );
   return (
-    <div className="space-y-3">
-      <p className="m-0 text-sm text-text-muted">{countsLine(list)}</p>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span>Fallback steward: {fallback ? stewardName(fallback) : "none"}</span>
-        {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
-        <Unavailable reason={assignReason}>
-          <Button type="secondary" htmlType="button" onClick={() => setEditing({ kind: "namespace" })}>
-            Change
-          </Button>
-        </Unavailable>
+    <div className="flex flex-col gap-3">
+      {empty ? (
+        <ListState
+          kind="empty"
+          icon="users"
+          title={fallback ? "No items assigned for review" : "No review owners yet"}
+          actions={
+            <>
+              {add}
+              {!assignReason && <ReviewItemLinks />}
+            </>
+          }
+          description={
+            assignReason
+              ? "A namespace admin adds a shared memory or document and sets a review interval. The first review is due immediately."
+              : "Choose a shared memory or document, a review owner and an interval. The first review is due immediately. A backup owner alone does not add items here."
+          }
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm">
+            <p className="m-0">{countsLine(list)}</p>
+            <p className="m-0 text-text-muted">
+              The first review is due immediately. Confirmation starts the interval. An edit calls for another review.
+            </p>
+          </div>
+          {add}
+        </div>
+      )}
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>Backup owner: {fallback ? stewardName(fallback) : "none"}</span>
+          {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
+          <Unavailable reason={assignReason}>
+            <Button type="secondary" htmlType="button" onClick={() => setEditing({ kind: "namespace" })}>
+              Change
+            </Button>
+          </Unavailable>
+        </div>
+        <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
       </div>
-      <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
-        <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
-        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
-        <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
-          {FILTER_STATES.map((state) => (
-            <Chip
-              key={state}
-              label={stateLabel(state)}
-              selected={states.includes(state)}
-              onClick={() => toggleState(state)}
-            />
-          ))}
-        </span>
-      </div>
+      {!empty && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
+          <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
+          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+          <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
+            {FILTER_STATES.map((state) => (
+              <Chip
+                key={state}
+                label={stateLabel(state)}
+                selected={states.includes(state)}
+                onClick={() => toggleState(state)}
+              />
+            ))}
+          </span>
+        </div>
+      )}
       {gone && (
         <p className="m-0 text-sm text-text-muted" role="status">
           {GONE}
@@ -293,24 +354,12 @@ export function StewardshipPanel() {
             setStates([]);
           }}
         />
-      ) : items.length === 0 ? (
-        <ListState
-          kind="empty"
-          icon="users"
-          title={fallback ? "No items assigned for review" : "No stewards yet"}
-          actions={!assignReason && <ReviewItemLinks />}
-          description={
-            assignReason
-              ? "A namespace admin names a steward for a shared memory or a document."
-              : "Choose Stewardship from a shared memory or document’s menu. Assign a writer, admin or group and set a review interval. A fallback steward alone does not add items here."
-          }
-        />
-      ) : (
+      ) : empty ? null : (
         <>
           <div ref={nav}>
             <div ref={box}>
               <Table
-                aria-label="Stewardship"
+                aria-label="Owners & review dates"
                 aria-busy={answered !== asked || undefined}
                 size="sm"
                 headers={HEADERS}
@@ -334,7 +383,7 @@ export function StewardshipPanel() {
                             {item.target_key}
                           </Link>
                           {item === selected && <Badge text="Selected" state="neutral" size="sm" />}
-                          {isDocument(item) && <Badge text="Document" state="neutral" size="sm" />}
+                          <Badge text={isDocument(item) ? "Document" : "Memory"} state="neutral" size="sm" />
                           {!!item.open_marks && (
                             <Badge
                               text={docsText("ui.stewardship.open_marks", { n: fmtInt(item.open_marks) })}
@@ -350,6 +399,13 @@ export function StewardshipPanel() {
                             />
                           )}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
+                          {!isDocument(item) && (item.agent === "" || item.agent === "-") && (
+                            <Badge
+                              text={item.agent === "-" ? "Default writer" : "Unnamed writer"}
+                              state="neutral"
+                              size="sm"
+                            />
+                          )}
                           {item.state === "missing" && (
                             <TipTarget tip={isDocument(item) ? DOCUMENT_UNAVAILABLE_WHY : UNAVAILABLE_WHY}>
                               <Badge text={stateLabel("missing")} state="neutral" size="sm" />
@@ -385,23 +441,54 @@ export function StewardshipPanel() {
                       overflowMode: "wrap",
                     },
                     {
-                      label: item.last_review ? (
-                        <div className="min-w-0">
-                          <div>
-                            {resultLabel(item.last_review.result)},{" "}
-                            <ListTime time={item.last_review.reviewed_at} quiet />
-                          </div>
-                          <div className="break-all text-xs text-text-muted">
-                            by {stewardName(item.last_review.reviewed_by.replace(/^(human|process):/, ""))}
-                          </div>
+                      label: (
+                        <div>
+                          {" "}
+                          {item.last_review ? (
+                            <div className="min-w-0">
+                              <div>
+                                {resultLabel(item.last_review.result)},{" "}
+                                <ListTime time={item.last_review.reviewed_at} quiet />
+                              </div>
+                              <div className="break-all text-xs text-text-muted">
+                                by {stewardName(item.last_review.reviewed_by.replace(/^(human|process):/, ""))}
+                              </div>
+                            </div>
+                          ) : (
+                            <div>None yet</div>
+                          )}
+                          <Link component="button" type="button" onClick={() => setHistory(targetOf(item))}>
+                            Review history
+                          </Link>
                         </div>
-                      ) : (
-                        NONE_YET
                       ),
                       overflowMode: "wrap",
                     },
                     {
-                      label: item.next_review_at ? <ListTime time={item.next_review_at} quiet /> : NONE_YET,
+                      label: (
+                        <div className="flex flex-col items-start gap-1">
+                          {item.next_review_at ? (
+                            <ListTime time={item.next_review_at} quiet />
+                          ) : item.state === "never_reviewed" && (item.review_every_days ?? 0) > 0 ? (
+                            <span>First review due</span>
+                          ) : (
+                            NONE_YET
+                          )}
+                          {item.state !== "missing" && (
+                            <Unavailable reason={reviewReason(item)}>
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) ? ` by ${reviewWriter(item.agent ?? "-")}` : ""}`}
+                                onClick={() => setReviewing(targetOf(item))}
+                              >
+                                Review
+                              </Button>
+                            </Unavailable>
+                          )}
+                        </div>
+                      ),
+                      overflowMode: "wrap",
                     },
                     {
                       label: item.problem ? (
@@ -421,19 +508,19 @@ export function StewardshipPanel() {
                               : [
                                   {
                                     label: "Review…",
-                                    reason: reviewReason,
+                                    reason: reviewReason(item),
                                     onSelect: () => setReviewing(targetOf(item)),
                                   },
                                 ]),
                             {
-                              label: "Change steward…",
+                              label: "Change owner…",
                               reason: assignReason,
                               onSelect: () => setEditing(targetOf(item)),
                             },
                             ...(item.steward
                               ? [
                                   {
-                                    label: "Remove steward",
+                                    label: "Remove owner",
                                     reason: assignReason,
                                     onSelect: () =>
                                       void change(item, { steward: "" }, `Removed the steward of ${item.target_key}`),
@@ -441,7 +528,7 @@ export function StewardshipPanel() {
                                 ]
                               : []),
                             {
-                              label: "End stewardship",
+                              label: "Stop tracking reviews",
                               danger: true,
                               reason: assignReason,
                               onSelect: () => void end(item),
@@ -463,6 +550,15 @@ export function StewardshipPanel() {
           {list.truncated && <p className="m-0 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>}
         </>
       )}
+      {history && (
+        <ReviewHistory
+          key={targetKey(history)}
+          org={identity.org}
+          namespace={identity.namespace}
+          target={history}
+          onClose={() => setHistory(null)}
+        />
+      )}
       {reviewing && (
         <StewardshipReviewDialog
           key={targetKey(reviewing)}
@@ -476,6 +572,16 @@ export function StewardshipPanel() {
             reviewDecided();
           }}
         />
+      )}
+      {adding && !assignReason && (
+        <Suspense fallback={null}>
+          <ReviewItemPicker
+            key={identity.namespace}
+            identity={identity}
+            onClose={() => setAdding(false)}
+            onSaved={showSavedItem}
+          />
+        </Suspense>
       )}
       {editing && (
         <Suspense fallback={null}>

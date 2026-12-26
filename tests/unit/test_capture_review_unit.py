@@ -247,7 +247,7 @@ async def test_a_capture_without_review_reads_no_ownership(monkeypatch: pytest.M
 
     seen: list[Any] = []
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         seen.append(input)
         return MemorySetFromMessagesOutput()
 

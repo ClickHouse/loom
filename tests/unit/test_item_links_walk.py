@@ -19,7 +19,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.ops_knowledge import knowledge_get
 from server.knowledge.app import document_reads, item_links_read, links_read, source_access
@@ -468,7 +468,7 @@ async def test_the_read_s_time_is_taken_when_the_walk_ends(
         return now[0]
 
     def measure(graph: Any) -> int:
-        return item_links_read.graph_chars(graph, "", fenced=False)
+        return item_links_read.graph_chars(graph, "", ReplyBudget())
 
     def slow_measure(graph: Any) -> int:
         now[0] += 1.0
@@ -668,6 +668,147 @@ async def test_a_page_of_a_long_document_leaves_its_graph_room_and_keeps_both_cu
     assert graph["cut"]["reason"] == "reply_budget" and graph["nodes"][0]["address"] == ISSUE
 
 
+async def test_over_mcp_a_meeting_page_leaves_its_graph_the_room_the_reply_sends(
+    world: LinkWorld,
+) -> None:
+    """Over MCP the graph's room is what the budget leaves once the rest of the answer is
+    measured as the reply sends it (`ReplyBudget.as_sent`): a page of a meeting whose 450
+    participants each hold an empty `person` and `email`, which MCP leaves out, is served
+    with its graph and both cuts under a budget it would not fit measured with every null,
+    and fits it as sent."""
+    from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionParticipant
+    from server.transport.lean_results import answer_as_sent, sent_form
+    from server.transport.reply_budget import reply_budget
+
+    chain(world)
+    for i in range(30):
+        world.doc(f"x/{i:02d}.md")
+        world.link(FIX, FIX, f"x/{i:02d}.md", relation="mentions")
+    text = "".join(f"Line {n} of the release notes.\n" for n in range(2000))
+    chars = 30_000
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", source_uri=ISSUE, links={"depth": 2}, reply_chars=chars
+    )
+    people = [DiscussionParticipant(name=f"Participant {n}") for n in range(450)]
+    out = KnowledgeGetOutput(
+        found=True,
+        source_uri=ISSUE,
+        doc_id="d-1",
+        body_total=len(text),
+        line_count=2000,
+        discussion=DiscussionDocument(kind="meeting", time_precision="turn", participants=people),
+    )
+    out._served = hidden_text.Served(text, 0, (), False)
+    budget = reply_budget(chars, None, mcp=True, sent_form=sent_form(KnowledgeGetOutput, {}))
+
+    with bind_budget(budget):
+        await document_reads._fit_answer(inp, world.seed_row(ISSUE), out)
+
+    payload = out.model_dump(mode="json")
+    assert payload["graph"]["nodes"][0]["address"] == ISSUE
+    assert payload["cut"]["next"]["arguments"]["reply_offset"] == len(payload["content"])
+    sent = units.reply_chars(answer_as_sent(KnowledgeGetOutput, payload))
+    assert sent <= chars < units.reply_chars(payload)
+
+
+async def test_over_mcp_a_graph_s_continuations_are_measured_as_loom_op_names_them(
+    world: LinkWorld,
+) -> None:
+    """Fails when the graph room measures a continuation in the graph as dumped: through
+    `loom_op` the reply writes each one 34 characters longer (`render_nexts`), so a graph
+    of 30 node cuts whose edges keep their attributes and validity leaves its page less
+    than the least page and the read is refused. The page is served with the graph, and
+    the answer as sent fits the budget with the room a page keeps."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_outcome
+    from server.transport.lean_results import sent_form
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME
+    from server.transport.next_render import Listing
+    from server.transport.reply_budget import reply_budget
+    from tests.fixtures.links.link_world import AT
+
+    held: dict[str, Any] = {"attributes": {"why": "named in the notes"}, "valid_from": AT}
+    world.doc(ISSUE)
+    for i in range(30):
+        mid = f"m/{i:02d}.md"
+        world.doc(mid)
+        world.link(ISSUE, ISSUE, mid, **held)
+        for j in range(31):
+            world.doc(f"t/{i:02d}-{j:02d}.md")
+            world.link(mid, mid, f"t/{i:02d}-{j:02d}.md", **held)
+    text = "".join(f"Line {n} of the release notes.\n" for n in range(2000))
+    chars = 40_000
+    links = {"depth": 2, "limit": 30}
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", source_uri=ISSUE, links=links, reply_chars=chars
+    )
+    out = KnowledgeGetOutput(
+        found=True, source_uri=ISSUE, doc_id="d-1", body_total=len(text), line_count=2000
+    )
+    out._served = hidden_text.Served(text, 0, (), False)
+    listing = Listing("mcp", frozenset({LOOM_OP_TOOL_NAME}), writes=False)
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["knowledge.get"],
+        arguments={"source_uri": ISSUE, "links": links},
+        listing=lambda: listing,
+        source=None,
+    )
+    budget = reply_budget(
+        chars,
+        None,
+        mcp=True,
+        sent_form=sent_form(KnowledgeGetOutput, {}),
+        sent_adds=mcp_outcome.reply_adds(call),
+    )
+
+    with bind_budget(budget):
+        await document_reads._fit_answer(inp, world.seed_row(ISSUE), out)
+
+    payload = out.model_dump(mode="json")
+    sent = budget.as_sent(payload)
+    cuts = [n["cut"] for n in sent["graph"]["nodes"] if "cut" in n]
+    assert len(cuts) == 30 and cuts[0]["next"]["tool"] == LOOM_OP_TOOL_NAME
+    assert payload["cut"]["next"]["arguments"]["reply_offset"] == len(payload["content"])
+    assert units.reply_chars(sent) + PAGE_MARGIN_CHARS <= chars
+
+
+@pytest.mark.parametrize("mcp", [False, True], ids=["http", "mcp"])
+def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the_rest(
+    mcp: bool,
+) -> None:
+    """The graph of a read without text (the graph alone, or `fields` without `content`)
+    gets what the budget leaves beside the rest of the answer. Over HTTP that is the rest
+    as dumped, every null with it, and no more: HTTP adds no hint. Over MCP the rest is
+    measured as the reply sends it, and the room a page leaves is kept besides
+    (`read_envelope.PAGE_MARGIN_CHARS`)."""
+    from server.knowledge.api.models_links import Graph
+    from server.transport.lean_results import answer_as_sent, sent_form
+    from server.transport.reply_budget import reply_budget
+
+    out = KnowledgeGetOutput(found=True, source_uri=ISSUE, namespace="pub")
+    out._projection = None
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ISSUE, links={"depth": 2})
+    chars = 8000
+    if mcp:
+        budget = reply_budget(
+            chars, None, mcp=True, sent_form=sent_form(KnowledgeGetOutput, {}), sent_adds=dict
+        )
+    else:
+        budget = ReplyBudget(chars, "call")
+    with bind_budget(budget):
+        room = document_reads.graph_room(out, inp)
+
+    assert room is not None
+    empty = Graph(nodes=[], edges=[]).model_dump(mode="json")
+    dumped = {**out.model_dump(mode="json"), "graph": empty}
+    if mcp:
+        sent = answer_as_sent(KnowledgeGetOutput, out.model_dump(mode="json"))
+        least = units.reply_chars({**sent, "graph": empty}) - units.reply_chars(empty)
+        assert room.chars == chars - least - PAGE_MARGIN_CHARS
+    else:  # as a build that measures every answer as dumped leaves it
+        assert room.chars == chars - units.reply_chars(dumped) + units.reply_chars(empty)
+
+
 @pytest.mark.parametrize("links", [{"depth": 2}, None], ids=["with links", "an item's read"])
 async def test_a_page_of_the_text_reads_on_without_the_graph(
     world: LinkWorld, links: dict[str, Any] | None
@@ -734,10 +875,10 @@ async def test_a_graph_alone_reads_no_document(
     be left out."""
     chain(world)
 
-    async def fetched(input: KnowledgeGetInput, plan: Any) -> Any:
+    async def own(input: KnowledgeGetInput) -> Any:
         raise AssertionError("a graph alone reads no document")
 
-    monkeypatch.setattr(document_reads, "_fetched", fetched)
+    monkeypatch.setattr(document_reads, "_ordinary_get_row", own)
 
     out = (await document_reads.handle_knowledge_get(graph_alone(ISSUE))).model_dump(mode="json")
 
@@ -841,9 +982,43 @@ async def test_a_graph_alone_that_fits_no_link_is_refused(world: LinkWorld) -> N
     out._projection = frozenset({"source_uri"}) | FETCH_ALWAYS
 
     with bind_budget(ReplyBudget(400, "call")):
-        room = document_reads._graph_room(out, inp)
+        room = document_reads.graph_room(out, inp)
         with pytest.raises(ReplyBudgetTooSmallError):
             item_links_read.answer_graph(walk, room, graph_only=True)
+
+
+async def test_the_least_budget_a_graph_refusal_names_serves_the_call_sent_back(
+    world: LinkWorld,
+) -> None:
+    """Fails when a graph's refusal measures the least graph with its continuations as the
+    call names them: a call under its connection's budget sends no `reply_chars`, so the
+    retry that sends the least budget named, which the graph's cut then names too, is
+    refused again. The retry serves the least graph and its cut."""
+    world.doc(ISSUE)
+    for i in range(30):
+        world.doc(f"x/{i:02d}.md")
+        world.link(ISSUE, ISSUE, f"x/{i:02d}.md")
+    out = KnowledgeGetOutput(found=True, source_uri=ISSUE)
+    out._projection = frozenset({"source_uri"}) | FETCH_ALWAYS
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ISSUE, links={})
+    walk = await item_links_read.read_links(inp, world.seed_row(ISSUE), call={})
+    with bind_budget(ReplyBudget(400, "connection")):
+        room = document_reads.graph_room(out, inp)
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            item_links_read.answer_graph(walk, room, graph_only=True)
+    least = refused.value.extra["min_reply_chars"]
+
+    retry = inp.model_copy(update={"reply_chars": least})
+    walk = await item_links_read.read_links(
+        retry, world.seed_row(ISSUE), call={"reply_chars": least}
+    )
+    with bind_budget(ReplyBudget(least, "call")):
+        graph = item_links_read.answer_graph(
+            walk, document_reads.graph_room(out, retry), graph_only=True
+        )
+
+    assert graph.edges and graph.cut is not None
+    assert graph.cut.next.arguments["reply_chars"] == least
 
 
 async def test_a_reply_cursor_at_the_start_replays_the_whole_walk(world: LinkWorld) -> None:

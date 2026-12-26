@@ -9,7 +9,8 @@ parameters as they need, in one statement a page; a list that fits one parameter
 term. A caller the gate admits lists the row with every field, its classification
 included. A call repeated with one
 idempotency key runs the handler again. With the restricted set unread the answer lists
-no namespace and `degraded` says so."""
+no namespace and `degraded` says so. A namespace with a default label the caller does not
+hold is left out as a restricted one is."""
 
 from __future__ import annotations
 
@@ -22,8 +23,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.auth.bearer as bearer_mod
-from server.auth import authz, context, fail_closed, sharing
-from server.auth.directory import ClassificationUnavailable
+from server.auth import authz, context, fail_closed, namespace_labels, sharing
+from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.ch_params import fits
@@ -42,7 +43,8 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 # ann, boss, gil, lister, mem and vic each own a standard namespace of their name. Three
 # namespaces are restricted: `vault`, which ann and gil hold a viewer grant on and vic
 # an admin grant; `crypt`, soft-deleted; and `repo`, a repository whose rule resolves to
-# approval. Nobody holds a grant on the last two.
+# approval. Nobody holds a grant on the last two. `vault` alone sets memory protection and
+# the daily clean-up.
 _ROWS = (
     ddl("namespaces"),
     "INSERT INTO loom.namespaces (org, namespace, owner_email, classification, active,"
@@ -55,10 +57,10 @@ _ROWS = (
     " ('o', 'vic', 'vic', 'standard', 1, now(), now()),"
     " ('o', 'crypt', 'vic', 'restricted', 0, now(), now())",
     "INSERT INTO loom.namespaces (org, namespace, owner_email, description, tags,"
-    " budget_alert_inbox, retention_days, daily_cost_cap_usd, classification, active,"
-    " created_at, updated_at) VALUES"
+    " budget_alert_inbox, retention_days, daily_cost_cap_usd, memory_protection,"
+    " clean_up_auto, classification, active, created_at, updated_at) VALUES"
     " ('o', 'vault', 'vic', 'merger plan', ['legal'], 'vault-alerts', 30, 12.5,"
-    " 'restricted', 1, now(), now())",
+    " 'people', 'misleading', 'restricted', 1, now(), now())",
     "INSERT INTO loom.namespaces (org, namespace, owner_email, kind, visibility,"
     " join_policy, tags, classification, active, created_at, updated_at) VALUES"
     " ('o', 'repo', 'vic', 'code', 'private', 'approval', ['code'], 'restricted', 1,"
@@ -218,8 +220,9 @@ _ONE_PARAMETER_TEXT = (
     " conversation_logging_enabled, capture_generation_io, coverage_sweep,"
     " consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,"
     " budget_alert_inbox, reminder_inbox, conflict_threshold, retention_days, warm_days,"
-    " toString(visibility) AS visibility, curator_mode, review_policy, user_corrections,"
-    " link_suggestions, toString(classification) AS classification, created_at, updated_at"
+    " toString(visibility) AS visibility, curator_mode, review_policy, writer_proposals, memory_protection,"
+    " clean_up_auto, user_corrections, link_suggestions,"
+    " toString(classification) AS classification, created_at, updated_at"
     " FROM loom.namespaces FINAL"
     " WHERE org = {org:String}"
     " AND (NOT startsWith(namespace, {col_prefix:String})"
@@ -264,6 +267,56 @@ async def test_a_tag_only_such_a_namespace_carries_answers_as_a_tag_no_namespace
     assert [p["tags"] for _, p in handler_client.sent] == [["legal"], ["code"], ["nosuchtag"]]
 
 
+@needs_clickhouse
+async def test_a_namespace_whose_default_label_the_caller_does_not_hold_is_not_listed(
+    handler_client: _Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mem`'s default label names `vault`. boss, an org admin whose `*` claim the
+    restricted gate refuses on `vault`, is not listed `mem`: the gate answers it to him as
+    missing, and the statement leaves it out with the restricted names. ann, who reads
+    `vault`, is listed it, and so is every caller with auth off."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "mem", "default_label": ["vault"]}])
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    assert _names(await _list(_caller("boss", "*"))) == ["ann", "boss", "gil", "lister", "vic"]
+    assert [params["ns_hidden"] for _, params in handler_client.sent] == [
+        ["crypt", "mem", "repo", "vault"]
+    ]
+    assert "mem" in _names(await _list(_caller("ann", "ann", "vault")))
+    assert "mem" in _names(await _list(None))
+
+
+def test_an_unread_label_state_refuses_the_list_before_any_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the label state unreadable no namespace is told apart by its default label,
+    so the list is refused 503, never answered as if none had one. Nothing is read:
+    neither the caller's collection grants nor the directory rows."""
+
+    async def _nothing_restricted(org: str) -> list[str]:
+        return []
+
+    async def _down(org: str) -> None:
+        raise namespace_labels.LabelStateUnavailable()
+
+    class _NoStatement:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            raise AssertionError(f"a statement was sent: {sql}")
+
+    async def _no_grant_read(auth: Any, org: str) -> list[str]:
+        raise AssertionError("the caller's collection grants were read")
+
+    monkeypatch.setattr(context, "restricted_namespaces_hidden_from", _nothing_restricted)
+    monkeypatch.setattr(namespace_labels, "_load", _down)
+    monkeypatch.setattr(namespace, "get_client", lambda: _NoStatement())
+    monkeypatch.setattr(sharing, "readable", _no_grant_read)
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+        asyncio.run(_list(_caller("boss", "*")))
+    assert refused.value.status_code == 503
+
+
 class _ConfigRestricts:
     """The wired directory, whose repository configuration restricts `names` of org `o`."""
 
@@ -285,7 +338,7 @@ async def test_a_namespace_restricted_by_the_repository_configuration_alone_is_n
     `standard`. The listing asks the gate, not the row's own column: a caller whose claim
     is every name is not listed `mem`, and the statement leaves it out with the three
     restricted rows."""
-    wired = context.directory()
+    wired = directory()
     monkeypatch.setattr(context, "directory", lambda: _ConfigRestricts(wired, "mem"))
     out = await _list(_caller("boss", "*"), active_only=False)
     assert _names(out) == ["ann", "boss", "gil", "lister", "vic"]
@@ -321,10 +374,16 @@ async def test_a_caller_the_gate_admits_lists_it_whole(handler_client: _Recordin
         "visibility": "private",
         "curator_mode": "off",
         "review_policy": "off",
+        "writer_proposals": "off",
+        "memory_protection": "people",
+        "clean_up_auto": "misleading",
         "user_corrections": None,
         "link_suggestions": None,
         "classification": "restricted",
     }
+    # A row that never set them serves memory protection off and no daily clean-up.
+    own = next(row for row in out.rows if row.namespace == "ann")
+    assert (own.memory_protection, own.clean_up_auto) == ("off", "")
     # The dashboard leaves a restricted row out of what an org admin's reach manages.
     assert {r.classification for r in out.rows if r.namespace != "vault"} == {"standard"}
     assert _names(await _list(ann, tags=["legal"])) == ["vault"]

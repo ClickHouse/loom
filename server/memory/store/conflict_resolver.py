@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import pg_registry
-from server.core.naming import SENTINEL, is_anonymous_user, session_spellings
+from server.core.naming import SENTINEL, is_anonymous_user, session_spellings, shadow_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.transcript_rows import (
@@ -70,11 +70,16 @@ ERASING_ORGS_SQL = f"""
 # soft-deleted by namespace.delete (its data stays in place; an unregistered namespace
 # has no directory row and is live), an org with an erasure queued, running or failed
 # and due a retry (its saga deletes what the resolver would write a new version of),
-# and the namespaces in `capped` (over their daily cost cap, read by the worker).
+# the namespaces in `capped` (over their daily cost cap, read by the worker), and a
+# derived shadow's rows: it holds rows of several label sets, whose readers differ, and a
+# cluster is read with no label set, so a row would be judged against another set's. No
+# row there is flagged (`conflicts.mark_peers_conflicted`) or left owed
+# (`conflicts.same_key_mark`).
 _NOT_SKIPPED = f"""(org, namespace) NOT IN (
               SELECT org, namespace FROM loom.namespaces FINAL WHERE NOT active)
           AND org NOT IN ({ERASING_ORGS_SQL})
-          AND (org, namespace) NOT IN {{capped:Array(Tuple(String, String))}}"""
+          AND (org, namespace) NOT IN {{capped:Array(Tuple(String, String))}}
+          AND NOT {shadow_name_sql()}"""
 
 # An owed row older than `max_age` days is no longer read: it stays as it was written.
 # The table is partitioned by month of created_at, so older months are pruned.
@@ -261,8 +266,9 @@ async def stamp_judged(
     mark: datetime = JUDGED_MARK,
     ch: _CHClient | None = None,
 ) -> int:
-    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, or `RELEASED_MARK` for a
-    released event; `judged`: a queue row); with `keep_owed`, a row still owed its own
+    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, `RELEASED_MARK` for a
+    released event, or `OWED_MARK` for a write checked after its search document went in;
+    `judged`: a queue row or the write's row); with `keep_owed`, a row still owed its own
     turn keeps its mark. Nothing under erasure."""
     ch = ch or _default_client()
     if await under_erasure(str(judged["org"]), ch=ch):

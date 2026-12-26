@@ -2,8 +2,12 @@
 against them and inserts its row under it, so two writes of one scope never build their
 rows from the same read and one never drops what the other stored.
 
-One claim per (org, namespace), never two in one request: a write of one scope holds
-nothing of another, and the code-ref rows a register owes are written after the release.
+One ontology claim per (org, namespace), never two scopes' claims in one request: a write
+of one scope holds nothing of another, and the code-ref rows a register owes are written
+after the release. The one other claim a register takes: one that sets or changes an
+entity kind's live binding takes the namespace's live sources claim inside this one, for
+the binding's check and the insert; no live source write takes this claim, so the two are
+always taken in that order.
 """
 
 from __future__ import annotations
@@ -19,8 +23,9 @@ from server.core.errors import OverloadedError
 from server.observability import metrics
 
 LEASE_PREFIX: Final = "namespace-ontology:"
-# not a setting: a register is two reads, the code-ref resolution and one insert, and the
-# TTL is margin for a slow statement of them
+# not a setting: a register is two reads, the code-ref resolution and one insert, a live
+# binding's check three reads and a claim more, and the TTL is margin for a slow statement
+# of them
 REGISTER_TTL_S: Final = 30.0
 # not a setting: long enough for a register of usual speed to end; one that meets a slower
 # register retries

@@ -548,9 +548,13 @@ async def test_a_failed_abandonment_write_does_not_stop_the_next_sagas_recovery(
     async def none_exhausted(**kw):
         return []
 
+    async def no_notice_waits(*a, **kw):
+        return []
+
     monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", fake_stuck)
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none_exhausted)
     monkeypatch.setattr(erasure_ledger, "saga_states", none_exhausted)
+    monkeypatch.setattr(erasure_ledger, "completed_detail_with", no_notice_waits)
     monkeypatch.setattr(h, "run_saga", fake_run_saga)
     monkeypatch.setattr(h, "checkpoint", failing_checkpoint)
     monkeypatch.setattr(w.audit, "emit", fake_emit)
@@ -2812,14 +2816,14 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
     failed = {"erasure_id": "e1", "error": f"memory.tombstone: ValueError: {_DRIVER_TEXT}"}
     other = {"key": "k", "note": _DRIVER_TEXT}
 
-    async def _rows(org, namespaces, *, limit, shown) -> list[dict[str, Any]]:
+    async def _rows(org, namespaces, *, limit, shown, **_k) -> list[dict[str, Any]]:
         return [
             {"event_type": "erasure.failed", "subject": json.dumps(failed)},
             {"event_type": "memory.set", "subject": json.dumps(other)},
         ]
 
     monkeypatch.setattr(erasure_exports, "export_audit_namespaces", _rows)
-    read, _n, _more = await handlers._export_audit_log(
+    read, _after = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )
     _events, rows = await handlers._as_the_caller_reads("o", [], read)

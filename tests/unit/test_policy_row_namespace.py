@@ -131,11 +131,12 @@ class _Rules:
     async def query_all(self, _sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         bound = dict(params or {})
         self.leaves.append(bound)
+        # No call here touched a labelled row, so none has its arguments withheld.
         if self.trace is None:
-            return [{"protected_history": self.protected, "n": 0}]
+            return [{"protected_history": self.protected, "n": 0, "withheld": 0}]
         if "p_agent" not in bound:  # no leaf over the event trace
             return []
-        return [{"protected_history": self.protected, "n": self._count(bound)}]
+        return [{"protected_history": self.protected, "n": self._count(bound), "withheld": 0}]
 
     def _count(self, bound: dict[str, Any]) -> int:
         """The rows of `trace` inside the slice a leaf's bound parameters pin."""
@@ -256,7 +257,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
             return None
         row = out.held
         inside = row is not None and row_in_read_scope(scope, row.user_id, row.session_id)
-        return row if memory_id == _MID and inside else None
+        return row if namespace == out.holder and memory_id == _MID and inside else None
 
     async def _source(*_a: Any, **_k: Any) -> None:
         out.reached.append("source read")
@@ -381,7 +382,9 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(
         repo_scope, "namespace_repo_tag", lambda _o, ns: "repo:r1" if ns == out.holder else ""
     )
-    monkeypatch.setattr(repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace())
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace(repo=_REPO)
+    )
     monkeypatch.setattr(why, "_traced", _answers)
     monkeypatch.setattr(catch_up, "_traced", _answers)
     monkeypatch.setattr(catch_up, "_now", lambda: _NOW)
@@ -1560,14 +1563,14 @@ def test_a_sweep_that_fails_in_the_namespace_it_names_keeps_the_message_of_its_e
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
-def test_a_removal_request_for_a_decision_of_another_namespace_keeps_no_message_on_its_row(
+def test_a_removal_request_for_a_decision_of_another_namespace_keeps_the_missing_id_message(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the ledger row of `knowledge.reports.request_removal` that names a
-    namespace and a decision held by another namespace the caller reads, answered as for
-    an unknown id once the handler's read by id has noted the decision's namespace, is
-    filed outside the namespace the call names, loses the error's code or class, or
-    holds its message: the handler's check noted another namespace than the row's."""
+    namespace and a decision held by another namespace, answered as for an unknown id
+    since the handler reads the decision only in the namespace the call names, is filed
+    outside that namespace, loses the error's code or class, or does not hold the redacted
+    missing-id message, `memory '…' was not found`."""
 
     async def _person(_org: str) -> str:
         return "alice"
@@ -1585,7 +1588,8 @@ def test_a_removal_request_for_a_decision_of_another_namespace_keeps_no_message_
     row = served.row()
     assert (row.operation, row.org, row.namespace) == (op, "o", "mine")
     assert (row.success, row.error_code) == (False, "RESOURCE_NOT_FOUND")
-    assert row.args["error_class"] == "NotFoundError" and "error" not in row.args
+    assert row.args["error_class"] == "NotFoundError"
+    assert row.args["error"] == "memory '…' was not found"
 
 
 def test_a_sweep_a_rule_denies_under_shadow_runs_and_its_decision_is_recorded(

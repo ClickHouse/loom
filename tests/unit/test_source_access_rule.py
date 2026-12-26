@@ -47,7 +47,8 @@ from tests.unit.principals import acting_as, principal
 
 _MIRROR = "acl-" + "a" * 24
 _SOURCE_ID = "11111111-2222-4333-8444-555555555555"
-# Every kind and mode whose copies the sync writes into a mirror (`mirror_synced`).
+# Mirrored kinds and modes judged against the list a turn writes: the file and page stores'
+# and a connected tracker's. `_SYNCED` below holds every one `mirror_synced` covers.
 _MIRRORED = [
     ("gdrive", "shared"),
     ("gdrive", "connected"),
@@ -80,6 +81,16 @@ def _source(
 
 def _mirrored(kind: str, mode: str) -> KnowledgeSource:
     return _source(kind, mode, domain.MIRRORED_ACCESS)
+
+
+# Every kind and mode `mirror_synced` holds for, read from it so a row it gains is judged:
+# the shared chat, tracker and recording mirrors besides the rows above.
+_SYNCED = [
+    (kind, mode)
+    for kind in domain.KINDS
+    for mode in ("shared", "connected", "crawl")
+    if domain.mirror_synced(_mirrored(kind, mode))
+]
 
 
 @pytest.mark.parametrize("kind", domain.KINDS)
@@ -172,11 +183,11 @@ def test_a_kind_the_sync_gains_states_no_rule_until_a_row_names_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(domain, "mirror_synced", lambda _src: True)
-    src = _source("recording", "connected", domain.MIRRORED_ACCESS)
+    src = _source("github", "connected", domain.MIRRORED_ACCESS)
     assert access_rule(src, **_ON) == AccessRule(domain.POLICY_NOT_STATED)
 
 
-@pytest.mark.parametrize(("kind", "mode"), _MIRRORED)
+@pytest.mark.parametrize(("kind", "mode"), _SYNCED)
 async def test_a_mirrored_source_is_unavailable_with_sign_in_off(
     monkeypatch: pytest.MonkeyPatch, kind: str, mode: str
 ) -> None:
@@ -203,11 +214,14 @@ async def test_a_mirrored_source_is_unavailable_with_sign_in_off(
 def test_mirrored_sources_off_stops_a_connected_or_crawl_rule_and_not_a_shared_mirrored_one() -> (
     None
 ):
-    for kind, mode in _MIRRORED:
+    assert {("slack", "shared"), ("linear", "shared"), ("recording", "shared")} <= set(_SYNCED)
+    for kind, mode in _SYNCED:
         rule = access_rule(_mirrored(kind, mode), **{**_ON, "mirrors_on": False})
         if mode == "shared":
-            # The switch gates the connected and crawl authorities, not a shared mirror.
-            assert rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
+            # The switch gates the connected and crawl authorities, not a shared mirror,
+            # whose copies `source_access.prepare` reads with it off.
+            assert rule == access_rule(_mirrored(kind, mode), **_ON), kind
+            assert rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED, kind
         else:
             assert rule == AccessRule(
                 domain.POLICY_UNAVAILABLE, domain.REASON_MIRRORED_SOURCES_OFF, stores_copy=True

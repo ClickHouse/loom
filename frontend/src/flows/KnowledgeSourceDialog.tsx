@@ -32,6 +32,7 @@ import {
 import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { tierRefusal } from "../lib/environmentTiers";
 import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
@@ -40,8 +41,9 @@ import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
 import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
-import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { RecordingAttestation, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -70,6 +72,7 @@ import {
   KIND_OPTIONS,
   linearTeams,
   missingScopeLine,
+  missingScopesLines,
   normalisedName,
   NOTHING_CHANGED,
   notionWorkspace,
@@ -85,7 +88,12 @@ import {
   rotateCredentialLabel,
   sharedOnlyKind,
   slackFollowOnly,
-  slackFormChange,
+  ATTENDEES_READ,
+  attendeesOnly,
+  needsParticipantsNotice,
+  noticeFormChange,
+  recordingAbout,
+  recordingRefusal,
   SOURCE_ADD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
@@ -98,6 +106,7 @@ import {
   sourceLinks,
   sourceNameProblem,
   syncRequestWords,
+  transcriptionLines,
   WORKER_CONTROL_UNSERVED,
   type AccessRule,
   type AssignmentDraft,
@@ -106,6 +115,7 @@ import {
   type KnowledgeSourceCheckLine,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
+  type KnowledgeSourceTranscription,
   type PendingChange,
   type PlaceNoun,
   type RemovalAsk,
@@ -137,6 +147,7 @@ function ProbeResult({
   subject,
   connected = false,
   slack = false,
+  transcribe = false,
   before,
   children,
 }: {
@@ -146,6 +157,8 @@ function ProbeResult({
   connected?: boolean;
   /** A slack source's probe: its channels, never documents. */
   slack?: boolean;
+  /** A recording source that transcribes a meeting with no transcript from its audio. */
+  transcribe?: boolean;
   /** What the review says ahead of the probe: where the copies go and through which account. */
   before?: ReactNode;
   children?: ReactNode;
@@ -182,8 +195,32 @@ function ProbeResult({
         </ul>
       )}
       {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
+      {!connected &&
+        missingScopesLines(probe, transcribe).map((line) => (
+          <p key={line} className="text-xs text-text-muted">
+            {line}
+          </p>
+        ))}
       {children}
     </div>
+  );
+}
+
+/** What transcribing the source's audio and video would take, as the probe's answer
+ *  projects it, or that it could not be read (`unread`): its lines, a warning as an alert. */
+function TranscriptionProjection({
+  transcription,
+  unread,
+}: {
+  transcription?: KnowledgeSourceTranscription | null;
+  unread?: boolean;
+}) {
+  return (
+    <>
+      {transcriptionLines(transcription, unread).map((line) =>
+        line.warning ? <Alert key={line.text} state="warning" text={line.text} /> : <p key={line.text}>{line.text}</p>,
+      )}
+    </>
   );
 }
 
@@ -248,8 +285,10 @@ export type AudienceConfirmed = { kind: "same" } | { kind: "changed" } | { kind:
  *  dialog owns the pick and its reads; the dialog sends every call to the pick and adds
  *  only to the one its check answered for. */
 export interface SourceDestination {
-  /** The select and the lines under it. */
-  field: ReactNode;
+  /** The select and the lines under it. `readers`, when the form decides who reads the
+   *  copies (a recording source kept for each meeting's attendees), is said under the select
+   *  in place of a namespace's readers. */
+  field: (readers?: string) => ReactNode;
   /** The collection or namespace picked; null for none. */
   namespace: string | null;
   title: string;
@@ -266,6 +305,9 @@ export interface SourceDestination {
   hint: string;
   /** Reads the audience again and compares it with `stamp`. */
   confirm: () => Promise<AudienceConfirmed>;
+  /** Moves the focus to the first Retry under the select, else to the select: the line
+   *  there says why the pick is not ready. */
+  focus: () => void;
   /** The pick an add was sent to and has not answered, which the dialog sets for that long:
    *  whether it holds a source is not known. Null with none. */
   adding: { current: string | null };
@@ -297,6 +339,9 @@ type AddSourceProps = DialogProps & {
   /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
+  /** `knowledge.source.list`'s `slack_private_channel_members`: such a source may keep its
+   *  private channels for each channel's members. */
+  slackPrivateChannelMembers?: boolean;
   /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
    *  keep its private teams for each team's members. With a `destination`, the answer of the
    *  list of the place picked. */
@@ -322,6 +367,7 @@ function SourceRegistration({
   allowShared: fixedShared = true,
   destination,
   slackPrivateChannels = false,
+  slackPrivateChannelMembers = false,
   linearPrivateTeamMembers = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
@@ -375,6 +421,9 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
+    /** A source with media: what transcribing it would take, or that it could not be read. */
+    transcription: KnowledgeSourceTranscription | null;
+    transcriptionUnread: boolean;
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -382,8 +431,11 @@ function SourceRegistration({
   const [refusedChecks, setRefusedChecks] = useState<KnowledgeSourceCheckLine[] | null>(null);
   // A Check whose form or account changed before it answered is dropped, and says so.
   const [dropped, setDropped] = useState(false);
-  // Add found another audience on the destination than the check saw: nothing was added.
-  const [audienceChanged, setAudienceChanged] = useState(false);
+  // Add could not confirm the audience the check saw on the destination, and added nothing:
+  // it found another (`changed`), said under the form, or could not read it (`failed`),
+  // said as the dialog's error.
+  const [unconfirmed, setUnconfirmed] = useState<"changed" | "failed" | null>(null);
+  const audienceChanged = unconfirmed === "changed";
   // The pick, by title, that took the shared credential or the worker subject's connection
   // back: the caller does not administer it. `recording`: the kind went with it. `worker`:
   // the account was the worker subject's connection.
@@ -402,6 +454,9 @@ function SourceRegistration({
   const [error, setError] = useState<string | null>(null);
   // A database's id pasted as an excluded data source: its data sources, to put in its place.
   const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
+  // The deployment's tier, as a check's answer or a tier refusal named it: a tier of the
+  // source's own that differs from it shows the override reason field.
+  const [deploymentTier, setDeploymentTier] = useState("");
   // An add an older server stored without some of the fields it was sent: the source
   // exists, so the dialog says what it lacks and offers Close, never Add again.
   const [addedWithout, setAddedWithout] = useState<NotAppliedError | null>(null);
@@ -415,8 +470,8 @@ function SourceRegistration({
       setWithdrawn(null);
       setDatabase(null);
     }
-    // A slack or github statement never outlives what it was given for: the channels,
-    // window or notice, or the repositories and the installation.
+    // A slack, recording or github statement never outlives what it was given for: the
+    // channels, window or notice, or the repositories and the installation.
     setForm((f) => {
       const next = {
         ...f,
@@ -424,7 +479,7 @@ function SourceRegistration({
         ...(switched ? CLEARED_CREDENTIAL : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" as const } : {}),
       };
-      return githubFormChange(f, slackFormChange(f, next));
+      return githubFormChange(f, noticeFormChange(f, next));
     });
   };
   // A pick the caller does not administer withdraws the shared credential, and with it a
@@ -456,7 +511,7 @@ function SourceRegistration({
   }, [saveSaid]);
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
-    setAudienceChanged(false);
+    setUnconfirmed(null);
     // Each statement is given for the place picked: the tracker's and the github source's
     // name its readers, and the notice the slack members were told names its title.
     setForm((f) =>
@@ -465,10 +520,18 @@ function SourceRegistration({
         : f,
     );
   }, [picked]);
-  // Once the failed Add has let go of the buttons, Check is where the person goes next.
+  // Once an Add that could not confirm the audience has let go of the buttons, the person
+  // goes next to the tracker's statement it cleared, which keeps Check off while the form
+  // shows it, else to Check, else to the destination, whose line says why Check is off.
+  const focusDestination = destination?.focus;
   useEffect(() => {
-    if (audienceChanged && busy === null) checkButton.current?.querySelector("button")?.focus();
-  }, [audienceChanged, busy]);
+    if (unconfirmed === null || busy !== null) return;
+    const statement = document.getElementById(PRIVATE_TEAMS_ATTESTED_ID);
+    const check = checkButton.current?.querySelector("button");
+    if (statement) statement.focus();
+    else if (check && !check.disabled) check.focus();
+    else focusDestination?.();
+  }, [unconfirmed, busy, focusDestination]);
   // A worker subject's connection has no kind and no credential: only the name is the
   // add form's to check, once it holds text.
   const problems = worker ? [sourceNameProblem(form.name)].filter(Boolean) : sourceFormProblems(form);
@@ -516,14 +579,23 @@ function SourceRegistration({
   }, [restricted, form.linearInclude]);
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
-      setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
+      setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
-  // Member access to a tracker's private teams goes with the list that offered it.
+  // Member access to a tracker's private teams, or to a chat source's private channels, goes
+  // with the list that offered it.
   useEffect(() => {
     if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
   }, [linearPrivateTeamMembers, form.privateTeams]);
+  useEffect(() => {
+    if (!slackPrivateChannelMembers && form.privateChannels === "members")
+      setForm((f) => noticeFormChange(f, { ...f, privateChannels: "" }));
+  }, [slackPrivateChannelMembers, form.privateChannels]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
-  const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
+  // A recording source read by scope needs the statement that its notice was given.
+  const participantsNotice = needsParticipantsNotice(form);
+  const attested =
+    (!slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience)) &&
+    (!participantsNotice || (form.participantsNotified && !!checked?.notice));
   // A github source: the checklist this check answered, and the person's statement for the
   // private repositories it found, which Add waits for.
   const github = form.kind === "github";
@@ -555,7 +627,7 @@ function SourceRegistration({
     setDatabase(null);
     setRefusedChecks(null);
     setDropped(false);
-    setAudienceChanged(false);
+    setUnconfirmed(null);
     const controller = new AbortController();
     if (dryRun) {
       setChecked(null);
@@ -570,8 +642,16 @@ function SourceRegistration({
         if (!current()) return;
         if (audience.kind !== "same") {
           setChecked(null);
-          if (audience.kind === "changed") setAudienceChanged(true);
-          else setError(audience.words);
+          // The tracker's and the github source's statements were given for the readers the
+          // check listed, which this read did not confirm: they are given again. The slack
+          // notice names the title, which did not change.
+          setForm((f) =>
+            f.privateTeamsAttested || f.privateAttested
+              ? { ...f, privateTeamsAttested: false, privateAttested: false }
+              : f,
+          );
+          setUnconfirmed(audience.kind);
+          if (audience.kind === "failed") setError(audience.words);
           return;
         }
       }
@@ -595,6 +675,7 @@ function SourceRegistration({
       if (!dryRun && destination) destination.adding.current = namespace;
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
       if (!current()) return;
+      if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
         setDropped(true);
         return;
@@ -606,6 +687,8 @@ function SourceRegistration({
           rule: out.access_rule ?? null,
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
+          transcription: out.transcription ?? null,
+          transcriptionUnread: out.transcription_unread ?? false,
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
@@ -639,11 +722,16 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      const lines = slack ? slackRefusalLines(e) : null;
+      const channelLines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
-      if (lines) setRefusal(lines);
+      const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
+      // A tier that differs from the deployment's: the alert names both tiers, and the
+      // override reason field, or the line for a person who is no admin, shows.
+      const tiers = tierRefusal(e);
+      if (tiers) setDeploymentTier(tiers.deploymentTier);
+      if (channelLines) setRefusal(channelLines);
       else if (pasted) setDatabase(pasted);
-      else setError(humanizeError(e));
+      else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
     } finally {
       running.current = false;
@@ -701,7 +789,9 @@ function SourceRegistration({
             ? "Choose your account and the content to keep in this destination."
             : slack && form.privateChannels
               ? SLACK_PRIVATE_ABOUT
-              : KIND_FORM[form.kind].about
+              : form.kind === "recording"
+                ? recordingAbout(form.recordingScope)
+                : KIND_FORM[form.kind].about
       }
       footer={
         worker ? (
@@ -750,6 +840,7 @@ function SourceRegistration({
         repos={repos}
         restricted={restricted}
         teamMembers={linearPrivateTeamMembers}
+        deploymentTier={deploymentTier}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
@@ -757,6 +848,7 @@ function SourceRegistration({
             namespace={namespace}
             title={label}
             classification={classification}
+            members={slackPrivateChannelMembers}
           />
         }
       />
@@ -810,6 +902,7 @@ function SourceRegistration({
         <ProbeResult
           connected={connected}
           slack={slack}
+          transcribe={form.kind === "recording" && form.recordingTranscribe}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
           subject={
             slack
@@ -822,7 +915,7 @@ function SourceRegistration({
                 <p>
                   Destination: <strong>{destination.title}</strong>
                 </p>
-                <p>{destination.who}</p>
+                <p>{attendeesOnly(form) ? ATTENDEES_READ : destination.who}</p>
                 <p>
                   Account: {connected ? account.entry?.account_email || "My connected account" : "Shared credential"}
                 </p>
@@ -834,9 +927,11 @@ function SourceRegistration({
           {rule.stated && destination && <p>Of the people who can see {destination.title}:</p>}
           {rule.stated &&
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
+          <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {!worker && lines && <SourceChecklist lines={lines} />}
+      {/* A refused add's checklist replaces the one of the check before it. */}
+      {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}
       {/* The statement a github source's private repositories need, for this check's. */}
       {!worker && privateAsked && checked && (
         <Checkbox
@@ -855,6 +950,14 @@ function SourceRegistration({
           days={Number(form.backfillDays)}
           checked={form.membersNotified}
           onChange={(v) => set("membersNotified", v)}
+          disabled={busy !== null}
+        />
+      )}
+      {!worker && participantsNotice && checked && answered && rule.stated && (
+        <RecordingAttestation
+          notice={checked.notice}
+          checked={form.participantsNotified}
+          onChange={(v) => set("participantsNotified", v)}
           disabled={busy !== null}
         />
       )}
@@ -896,7 +999,6 @@ function SourceRegistration({
           }}
         />
       )}
-      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -950,11 +1052,13 @@ export function CheckSourceDialog({
         (kind === "slack" ? (
           <SlackCheck result={result} />
         ) : (
-          <ProbeResult connected={connected} probe={result} subject="Reachable: it" />
+          <ProbeResult connected={connected} probe={result} subject="Reachable: it">
+            <TranscriptionProjection transcription={result.transcription} unread={result.transcription_unread} />
+          </ProbeResult>
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {lines && <SourceChecklist lines={lines} />}
+      <SourceChecklist lines={lines} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

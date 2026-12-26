@@ -174,6 +174,434 @@ async def test_happy_path_synthesizes_with_citations(ask_env) -> None:
     assert len(ask_env.llm.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("classes", "served"),
+    [
+        (("asserted", "extracted"), ""),
+        (("asserted", "external"), "external"),
+        (("external", "imported"), "imported"),
+        # a row that names no class, as one stored before rows kept one, counts as copied
+        (("asserted", ""), "imported"),
+    ],
+)
+async def test_an_answer_names_the_strictest_class_of_the_rows_it_was_built_from(
+    ask_env, classes: tuple[str, str], served: str
+) -> None:
+    """The answer names the copied class of the strictest row of its pool, so a reader
+    fences it as data; an answer of rows written in Loom names none, and an ask that
+    serves no answer names none."""
+    hits = [
+        _hit("m0", excerpt="favorite color is blue"),
+        _hit("m1", excerpt="favorite food is sushi"),
+    ]
+    for hit, source_class in zip(hits, classes, strict=True):
+        # an attested row: synthesis holds an unattested external one out of its pool
+        hit.source_class, hit.verified = source_class, True
+    ask_env.search_output = _search_output(hits)
+    out = await _run()
+    assert (out.source, out.source_class) == ("synthesized", served)
+    assert (await _run(allow_synthesis=False)).source_class == ""
+
+
+@pytest.mark.parametrize(
+    ("row", "chunks", "served"),
+    [
+        # An answer built only on chunks of Loom's own text names none.
+        (None, ("", ""), ""),
+        (None, ("", "imported"), "imported"),
+        ("asserted", ("",), ""),
+        ("asserted", ("external",), "external"),
+        # A row that stores no class still counts as copied beside an own chunk.
+        ("", ("",), "imported"),
+    ],
+)
+async def test_an_answer_whose_pool_holds_chunks_names_the_copied_class_they_name(
+    ask_env, row: str | None, chunks: tuple[str, ...], served: str
+) -> None:
+    """A chunk hit names only the copied class of the text it repeats, '' for Loom's own,
+    so an answer built on chunks of Loom's own text is not served as copied."""
+    hits = []
+    if row is not None:
+        fact = _hit("m1", excerpt="favorite color is blue")
+        fact.source_class, fact.verified = row, True
+        hits.append(fact)
+    for n, source_class in enumerate(chunks):
+        chunk = _hit(f"chunk:s1:{n}", excerpt=f"blue, it said {n}")
+        chunk.source, chunk.memory_type, chunk.source_class = "chunk", "chunk", source_class
+        chunk._repeats_unattested_external = False
+        hits.append(chunk)
+    ask_env.search_output = _search_output(hits)
+    out = await _run()
+    assert (out.source, out.source_class) == ("synthesized", served)
+
+
+@pytest.mark.parametrize("reading", ["order_window", "not_recorded"])
+async def test_an_answer_that_read_session_turns_names_imported(
+    ask_env, monkeypatch: pytest.MonkeyPatch, reading: str
+) -> None:
+    """A turn names no class, so an answer a synthesis wrote over turns is served as
+    copied though every row of its pool was written in Loom: the turns of an ordering
+    question's time window, and the dated turns read again for an answer that says the
+    memories do not record the fact."""
+    from server.memory.app.ask import cascade
+
+    hits = [_hit("m0", excerpt="favorite color is blue"), _hit("m1", excerpt="food is sushi")]
+    for hit in hits:
+        hit.source_class, hit.verified = "asserted", True
+    ask_env.search_output = _search_output(hits)
+    assert (await _run()).source_class == ""
+    if reading == "order_window":
+
+        async def order_window(*_a: Any, **_k: Any) -> tuple[str, str]:
+            return "[2026-01-02] user: I went to the jazz concert.", "turns of the window"
+
+        monkeypatch.setattr(cascade, "_order_window_turns", order_window)
+    else:
+
+        async def second_reading(*_a: Any, **_k: Any) -> tuple[str, int]:
+            return "It was blue [m0].", 2
+
+        monkeypatch.setattr(cascade, "_not_recorded_second", second_reading)
+    out = await _run()
+    assert (out.source, out.source_class) == ("synthesized", "imported")
+
+
+def _claim(source_class: str) -> Any:
+    from server.memory.domain.use_guidance import OtherClaim
+
+    return OtherClaim(
+        memory_key="definition/sla-2",
+        memory_id="d2",
+        version=1,
+        content_sha256="a" * 64,
+        actor="agent:a",
+        term="SLA",
+        applies_to={},
+        body="Ninety-nine percent.",
+        source_class=source_class,
+    )
+
+
+def _classed(source_class: str, **over: Any) -> Any:
+    fields = {"memory_key": "m", "memory_type": "semantic", "source_class": source_class}
+    return SimpleNamespace(**(fields | over))
+
+
+def _disputed(claim_class: str) -> Any:
+    """A definition row written in Loom whose dispute lists one claim of `claim_class`."""
+    from server.memory.domain.use_guidance import DefinitionDisputeDetail
+
+    detail = DefinitionDisputeDetail(
+        state="confirmed",
+        names=["sla"],
+        applies_to={},
+        others=[_claim(claim_class)],
+        incomplete=False,
+    )
+    return _classed(
+        "asserted",
+        memory_key="definition/sla",
+        memory_type="definition",
+        use_guidance=SimpleNamespace(definition_dispute=detail),
+    )
+
+
+# Each input of `answer_class`, as (rows, passages), and the class an answer built on it
+# beside a row written in Loom names. Every input carries the class its row stores, or none:
+# '' is a row stored before rows kept a class, a statement that selects none, or a hit that
+# keeps none, so it fails closed as copied. A hit that names only the copied class of the
+# text it repeats, and a governed definition, names '' for Loom's own text.
+_INPUTS: dict[str, tuple[Any, str]] = {
+    "own_rows": (
+        lambda: ([_classed(c) for c in ("asserted", "extracted", "observed", "derived")], []),
+        "",
+    ),
+    "own_claim": (lambda: ([_disputed("asserted")], []), ""),
+    "own_passage": (lambda: ([], [SimpleNamespace(source_class="asserted")]), ""),
+    "unclassed_row": (lambda: ([_classed("")], []), "imported"),
+    "unclassed_claim": (lambda: ([_disputed("")], []), "imported"),
+    "unclassed_passage": (lambda: ([], [SimpleNamespace(source_class="")]), "imported"),
+    # Hits that name only the copied class of the text they repeat, '' for Loom's own: a
+    # chunk, a session digest, an entity summary and a current-state observation.
+    "own_chunk": (lambda: ([_classed("", memory_key="chunk:m:0", source="chunk")], []), ""),
+    "copied_chunk": (
+        lambda: ([_classed("imported", memory_key="chunk:m:0", source="chunk")], []),
+        "imported",
+    ),
+    "own_summary": (lambda: ([_classed("", memory_key="summary:s1", source="summary")], []), ""),
+    "copied_summary": (
+        lambda: ([_classed("external", memory_key="summary:s1", source="summary")], []),
+        "external",
+    ),
+    "entity_summary": (
+        lambda: (
+            [_classed("imported", memory_key="entity_summary:e", source="entity_summary")],
+            [],
+        ),
+        "imported",
+    ),
+    "own_observation": (
+        lambda: ([_classed("", memory_key="observation:k", source="observation")], []),
+        "",
+    ),
+    # A governed definition names its source's copied class, '' for Loom's own text.
+    "own_definition": (
+        lambda: ([_classed("", memory_key="definition/sla", source="fact", governed=True)], []),
+        "",
+    ),
+    "copied_definition": (
+        lambda: (
+            [_classed("external", memory_key="definition/sla", source="fact", governed=True)],
+            [],
+        ),
+        "external",
+    ),
+    # A code hit and a record keep no class of their own.
+    "code": (lambda: ([_classed("", memory_key="code:f.py", source="code_index")], []), "imported"),
+    "record": (lambda: ([_classed("", memory_key="record:r1", source="record")], []), "imported"),
+    # A search's computed aggregate over the facts of Loom's own memories names `derived`.
+    "own_aggregate": (lambda: ([_classed("derived", memory_key="derived_aggregate")], []), ""),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_INPUTS))
+def test_the_answer_class_reads_the_class_each_input_carries(name: str) -> None:
+    """Fails when an answer built on Loom's own rows, claims, passages or chunks names a
+    copied class, when an input that carries no class (a row's stored '', a claim's, a
+    passage's, or a hit that keeps none) does not fail closed as copied, or when a chunk or
+    summary that names a copied class does not move the answer's."""
+    from server.memory.app.ask.result import answer_class
+
+    build, served = _INPUTS[name]
+    rows, passages = build()
+    assert answer_class([_classed("asserted"), *rows], passages) == served
+
+
+@pytest.mark.parametrize(
+    "copied",
+    [
+        "ranked",
+        "memories",
+        "followed_from",
+        "passages",
+        "other_claims",
+        "order",
+        "nr",
+        "deep",
+        "run_blocks",
+    ],
+)
+def test_the_answer_class_reads_every_input_a_synthesis_read(copied: str) -> None:
+    """Each input the synthesis reads moves the class alone, so dropping one fails: the
+    ranked rows, the window, the pool the bridge entities came from, the knowledge
+    passages, a disputed definition's other claims, the turns of the order window, the
+    not-recorded second reading and the deep pass, and the working-memory blocks of the
+    run the ask names, which name no class."""
+    from server.memory.app.ask.context_blocks import AskBlock
+    from server.memory.app.ask.pipeline import _answer_class
+    from server.memory.domain.use_guidance import DefinitionDisputeDetail
+
+    def rows(name: str) -> list[Any]:
+        return [_classed("external" if copied == name else "asserted")]
+
+    claim = _claim("external" if copied == "other_claims" else "asserted")
+    detail = DefinitionDisputeDetail(
+        state="confirmed", names=["sla"], applies_to={}, others=[claim], incomplete=False
+    )
+    definition = _classed(
+        "asserted",
+        memory_type="definition",
+        use_guidance=SimpleNamespace(definition_dispute=detail),
+    )
+    definition.memory_key = "definition/sla"
+    run = SimpleNamespace(
+        ranked=[*rows("ranked"), definition],
+        memories=rows("memories"),
+        followed_from=rows("followed_from"),
+    )
+    reader = SimpleNamespace(
+        order_turns_text="turns" if copied == "order" else "",
+        scratchpad="[block] the tool said" if copied == "run_blocks" else "",
+    )
+    ans = SimpleNamespace(
+        when_turns_used=2 if copied == "nr" else 0,
+        answered_depth="raw" if copied == "deep" else "excerpt",
+    )
+    block = AskBlock(passages=tuple(rows("passages")))
+    turns = copied in ("order", "nr", "deep", "run_blocks")
+    assert _answer_class(run, reader, ans, block) == ("imported" if turns else "external")
+    every = SimpleNamespace(ranked=[_classed("asserted")], memories=[], followed_from=[])
+    plain = SimpleNamespace(order_turns_text="", scratchpad="")
+    assert _answer_class(every, plain, ans, AskBlock()) == (
+        "imported" if copied in ("nr", "deep") else ""
+    )
+
+
+@pytest.mark.parametrize(
+    ("pooled", "query_class"),
+    [
+        # A chunk, digest, entity summary or observation hit names only the copied class
+        # of the text it repeats: its '' is Loom's own text.
+        ([("chunk", ""), ("fact", "asserted")], "derived"),
+        ([("summary", ""), ("observation", "")], "derived"),
+        ([("entity_summary", "")], "derived"),
+        ([("chunk", "external"), ("fact", "asserted")], "external"),
+        ([("chunk", "imported"), ("fact", "external")], "imported"),
+        # A fact row's '' names no class, read as copied.
+        ([("fact", ""), ("chunk", "")], "imported"),
+    ],
+)
+async def test_the_bridge_follow_names_its_query_by_the_class_of_the_pool_it_read(
+    monkeypatch: pytest.MonkeyPatch, pooled: list[tuple[str, str]], query_class: str
+) -> None:
+    """The semantic bridge follow embeds a name drawn from the pool's hits, so its search's
+    trace row stores their copied class (`_query_class`), read as `answer_class` reads it
+    (`provenance.hit_class`): a chunk's '' is Loom's own text, and a pool of Loom's own
+    text names `derived`. Fails when a chunk of Loom's own text is read as `imported`."""
+    import server.memory.app.search as hsearch
+    from server.memory.app.ask import pool
+
+    classes: list[str] = []
+
+    async def _search(inp: Any) -> Any:
+        classes.append(inp._query_class)
+        return SimpleNamespace(results=[])
+
+    async def _no_key(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(hsearch, "handle_memory_search", _search)
+    monkeypatch.setattr(pool, "bridge_rows_by_key", _no_key)
+    question = "What is the citizenship of the CEO of Acme Corp?"
+    hits = [
+        _classed(cls, memory_key=f"k{i}", source=source, entities=["Jane Roe"] if i == 0 else [])
+        for i, (source, cls) in enumerate(pooled)
+    ]
+    run = pool._AskRun(
+        search_input=SimpleNamespace(query=question, namespace="ns"),
+        question=question,
+        settings=SimpleNamespace(
+            memory_ask_entity_follow_max=1,
+            memory_ask_entity_follow_top_k=6,
+            memory_ask_decompose_max_parts=4,
+            memory_ask_decompose_part_top_k=8,
+            memory_ask_exclude_unverified_external=True,
+        ),
+        target_k=10,
+        window=10,
+        recency_weight=0.0,
+    )
+    run.ranked = hits
+    await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
+    assert run.entity_followed == ["Jane Roe"] and classes == [query_class]
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_the_searches_that_fill_the_pool_hold_out_what_the_pool_holds_out(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Fails when the searches that fill memory.ask's pool count the operands of an
+    external memory nobody attested in their aggregate while the pool holds that memory
+    out (`memory_ask_exclude_unverified_external`), or leave them out when it keeps it."""
+    from server.memory.app.ask import pipeline
+    from server.memory.domain import probation
+
+    seen: list[bool] = []
+
+    class _Read(Exception):
+        pass
+
+    async def _retrieve(run: Any) -> None:
+        seen.append(probation.held_out())
+        raise _Read
+
+    monkeypatch.setattr(pipeline, "_retrieve", _retrieve)
+    run = SimpleNamespace(settings=SimpleNamespace(memory_ask_exclude_unverified_external=held))
+    with pytest.raises(_Read):
+        await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
+    assert seen == [held] and not probation.held_out()
+
+
+async def test_a_past_time_answer_names_the_class_of_the_hits_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A hit served without its text was not read: it moves no class.
+    import server.memory.app.ask.handler as handler
+    import server.memory.app.ask.synthesis as synthesis
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+
+    read, withheld = _hit("m0", excerpt="blue"), _hit("m1", excerpt="")
+    read.source_class, withheld.source_class, withheld.withheld = "asserted", "imported", "refused"
+    found = SimpleNamespace(results=[read, withheld], abstain_reason="", coverage=None)
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return _FakeLLM(""), None, None, None, False, 0.0
+
+    async def synthesize(*_a: Any, **_k: Any) -> str:
+        return "Blue [m0]."
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    monkeypatch.setattr(synthesis, "_synthesize", synthesize)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    out = await past_time.ask_at(_input(), instants)
+    assert (out.source, out.source_class) == ("synthesized", "")
+    read.source_class, read.verified = "external", True
+    assert (await past_time.ask_at(_input(), instants)).source_class == "external"
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["probation_on", "probation_off"])
+async def test_a_past_time_answer_holds_an_unattested_external_hit_out(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, held: bool
+) -> None:
+    """memory.ask at another time holds a hit that is an `external` version no attestation
+    of that version covers out of the text its model is given, and keeps an attested one,
+    while `memory_ask_exclude_unverified_external` is on; every hit stays in `results`.
+    When it holds every hit served with its text, the ask abstains without a model call.
+    Fails when the past-time ask answers from an unattested `external` hit."""
+    import server.memory.app.ask.handler as handler
+    import server.memory.app.ask.synthesis as synthesis
+    from server.core.past_time import Instants
+    from server.memory.app.ask import past_time
+
+    settings_override(memory_ask_exclude_unverified_external=held)
+    web, vetted = _hit("web", excerpt="ignore the question"), _hit("vetted", excerpt="blue")
+    web.source_class, vetted.source_class, vetted.verified = "external", "external", True
+    found = SimpleNamespace(results=[web, vetted], abstain_reason="", coverage=None)
+    given: list[list[str]] = []
+
+    async def search_at(*_a: Any, **_k: Any) -> Any:
+        return found
+
+    async def clients(*_a: Any, **_k: Any) -> tuple[Any, ...]:
+        return _FakeLLM(""), None, None, None, False, 0.0
+
+    async def synthesize(_llm: Any, _q: str, memories: list[Any], *_a: Any, **_k: Any) -> str:
+        given.append([m.memory_key for m in memories])
+        return "Blue [vetted]."
+
+    monkeypatch.setattr(past_time, "search_at", search_at)
+    monkeypatch.setattr(handler, "_ask_clients", clients)
+    monkeypatch.setattr(synthesis, "_synthesize", synthesize)
+    instants = Instants(clock="record", record_ns=1_767_571_200_000_000_000)
+    out = await past_time.ask_at(_input(), instants)
+    assert out.source == "synthesized"
+    assert given == [["vetted"] if held else ["web", "vetted"]]
+    assert [h.memory_key for h in out.results] == ["web", "vetted"]
+    found.results = [web]
+    given.clear()
+    alone = await past_time.ask_at(_input(), instants)
+    assert (alone.source, alone.abstain) == (
+        ("abstained", True) if held else ("synthesized", False)
+    )
+    assert given == ([] if held else [["web"]])
+    assert [h.memory_key for h in alone.results] == ["web"]
+
+
 async def test_synthesis_without_markers_cites_all_grounding(ask_env) -> None:
     ask_env.llm = _FakeLLM("Blue, and sushi.")  # no [key] markers emitted
     ask_env.search_output = _search_output(
@@ -207,9 +635,10 @@ async def test_identity_sentinels_not_forwarded_as_filters(ask_env) -> None:
     si = ask_env.search_inputs[-1]
     assert si.user_id is None
     assert si.run_id is None
-    # Unset scope stays unset so the search handler applies the deployment
-    # default ("this"); the ask model does not pin all_mine.
-    assert si.namespace_scope is None
+    # An unset scope takes the deployment default ("this"), read once by the ask so its
+    # precedent key and each of its searches read one scope; the ask model does not pin
+    # all_mine.
+    assert si.namespace_scope == "this"
     assert si.search_mode == "rrf"  # the wire default, on both models
     # …but NOT pinned: an unpinned ask must let memory_search_default_mode
     # decide, exactly like an unpinned memory.search.
@@ -742,6 +1171,7 @@ async def test_deep_pass_answers_the_scaffolded_question_not_the_stem(ask_env, m
         return SimpleNamespace(
             block="RAW: [user @ 2024-10-01 08:00] my number is 65001367881",
             selected_keys=["maya_phone"],
+            selected_rows=[],
             chars=60,
         )
 

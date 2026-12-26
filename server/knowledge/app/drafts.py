@@ -63,6 +63,7 @@ from server.knowledge.app import (
     code_readers,
     copy_freshness,
     document_rules,
+    field_masking,
     frontmatter_reads,
     link_targets,
     links_read,
@@ -70,7 +71,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.mark_refs import ref
-from server.knowledge.domain import drafts, mark_notes, write_outcome
+from server.knowledge.domain import document_review, drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
 from server.knowledge.domain.marks import Mark, actor_kind, open_parts
 from server.knowledge.domain.sections import SectionLookup, from_record
@@ -1304,7 +1305,9 @@ async def handle_knowledge_draft_decide(
     """Publish or reject a document draft: a person's act over HTTP. A publish stores the
     draft text through the normal write path as its author, recorded as published by the
     person, with the decision's audit row written first; a reject stores the draft
-    `rejected` with the note. A repeat of a decision that landed answers it again."""
+    `rejected` with the note. A repeat of a decision that landed answers it again. The
+    answer is masked for the person's field classes, as a fetch of the draft's address
+    masks the draft, and whole where they cannot be read (`field_masking.mask_decision`)."""
     _refuse_fields(input)
     publisher = provenance.deciding_actor()
     document_rules.require_person("draft", actor=publisher)
@@ -1314,8 +1317,11 @@ async def handle_knowledge_draft_decide(
     if draft is None:
         raise NotFoundError("no such draft")
     if input.decision == "reject":
-        return await _reject(input, publisher, channel)
-    return await _publish(input, draft, publisher, channel)
+        out = await _reject(input, publisher, channel)
+    else:
+        out = await _publish(input, draft, publisher, channel)
+    await field_masking.mask_decision(input.org, out)
+    return out
 
 
 def _decided(state: str) -> PreconditionFailedError:
@@ -1521,10 +1527,15 @@ async def _publish(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
-    it, after the audit row."""
+    it, after the audit row. A draft at an address where a caller's write stores no
+    document, which an earlier build held, is refused 422 first
+    (`document_review.refuse_reserved_address`) and stays open for a reject."""
     # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    document_review.refuse_reserved_address(
+        "knowledge.draft_decide", input.source_uri, exists=live_of(prior).exists
     )
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):

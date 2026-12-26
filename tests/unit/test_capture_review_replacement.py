@@ -300,7 +300,7 @@ async def test_the_extraction_writes_the_moved_entries_with_what_they_replace(
     monkeypatch.setattr(pipeline, "drop_deleted_values", keep_all)
     for propose in (True, False):
         state = WorkflowState(org="o", namespace="n", agent="a", session_id="s2", propose=propose)
-        await pipeline._write_entries(state, [_entry("deploy_day", NEW)], {})
+        await pipeline._write_entries(state, [_entry("deploy_day", NEW)])
 
     held_batch, served_batch = sent
     assert [e.memory_key for e in held_batch.entries] == [SIBLING]
@@ -670,6 +670,8 @@ def _stored(mid: str, *, user_id: str = "-", **more: Any) -> SimpleNamespace:
         "content_sha256": sha256_value(f"text of {mid}"),
         "tags": ["source:claude-code", "topic:deploys", "decision:proposed"],
         "session_id": "s1",
+        # Written in Loom: a replaced row names no copied class.
+        "source_class": "asserted",
         **more,
     }
     return _head(mid, user_id=user_id, **fields)

@@ -296,19 +296,23 @@ async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts
 # A port of more digits than the interpreter converts to a number in one call.
 LONG_PORT = "https://git.example:" + "1" * 4301 + "/acme/api.git"
 
-# Network remotes `code.repo.add` does not take. One has a port written with a digit
-# outside ASCII, one a port of 4,301 digits, and two read as the name of an entry added
-# by path. The last eighteen hold user info: three `https://` URLs the parser refuses
-# for a user name, or a user name and a token, alone (the user name of the third holds a
-# percent-encoded percent sign before `2F`), three it also refuses for a query, for
-# their path or for the name of an entry added by path, nine whose user info holds,
-# written or percent-encoded, a `/`, an `@`, a second `@`, a space, a `?`, a `#`, a
-# square bracket, a backslash or a control character, two whose scheme is written in
-# upper case or stands after white space, and an SSH URL with a password.
+# Network remotes `code.repo.add` does not take. Two are an SSH URL whose user info
+# ends with a `:`, one has a port written with a digit outside ASCII, one a port of
+# 4,301 digits, two read as the name of an entry added by path, two name port 0, and
+# two are a `login@host:path` whose path starts with `//` or whose login starts with
+# `-`. The last nineteen hold user info: three `https://` URLs the parser refuses for a
+# user name, or a user name and a token, alone (the user name of the third holds a
+# percent-encoded percent sign before `2F`), four it also refuses for a query, for
+# their path, for the name of an entry added by path or for port 0, nine whose user
+# info holds, written or percent-encoded, a `/`, an `@`, a second `@`, a space, a `?`,
+# a `#`, a square bracket, a backslash or a control character, two whose scheme is
+# written in upper case or stands after white space, and an SSH URL with a password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
     "ssh://[git.example]@v1.made-up:2222/acme/api.git",
     "ssh://git%3Aci@git.example:2222/acme/api.git",
+    "ssh://git:@git.example:2222/acme/api.git",
+    "ssh://:@git.example/acme/api.git",
     "git@git.example:acme/[team].git",
     "https://git.example/acme/[team]/api.git",
     "git+ssh://git@git.example/acme/api.git",
@@ -317,12 +321,17 @@ NOT_TAKEN = [
     pytest.param(LONG_PORT, id="a port of 4,301 digits"),
     "https://local/0123456789/api.git",
     "git@local:0123456789/api.git",
+    "https://git.example:0/acme/api.git",
+    "ssh://git@[2001:db8::1]:00/acme/api.git",
+    "git@git.example://acme/api.git",
+    "-git@git.example:acme/api.git",
     "https://ci@git.example/acme/api.git",
     "https://ci:made-up@git.example:8443/acme/api.git",
     "https://ci%252Fteam@git.example/acme/api.git",
     "https://ci@git.example/acme/api.git?ref=main",
     "https://ci@git.example/acme/[team]/api.git",
     "https://ci@local/0123456789/api.git",
+    "https://ci:made-up@git.example:0/acme/api.git",
     "https://ci%2Fteam@git.example/acme/api.git",
     "https://ci%40v1.made-up@git.example/acme/api.git",
     "https://ci@v1.made-up@git.example/acme/api.git",
@@ -357,11 +366,14 @@ NOT_PRINTING = [
     pytest.param("https://git.example/acme/api.git\u2028", id="a line separator at the end"),
 ]
 # Network remotes of printing characters alone that a job starts for: an ASCII space in
-# the path, a letter outside ASCII, a port written with leading zeros.
+# the path, a letter outside ASCII, a port written with leading zeros, a `:` with no
+# port, port 65535.
 PRINTING = [
     "ssh://git@git.example/acme/my repo.git",
     "git@git.example:acme/caf\u00e9.git",
     "https://git.example:008443/acme/api.git",
+    "ssh://git@git.example:/acme/api.git",
+    "https://git.example:65535/acme/api.git",
 ]
 
 
@@ -420,10 +432,10 @@ async def test_a_job_starts_for_a_network_remote_of_printing_characters(
     remote: str, spawned: list[list[str]]
 ) -> None:
     """Fails when no job starts for a network remote `code.repo.add` takes that holds an
-    ASCII space, a letter outside ASCII or a port written with leading zeros, or when git
-    is handed another text than the entry's own: a remote is refused for a character
-    that does not print, not for every white space character or every character outside
-    ASCII."""
+    ASCII space, a letter outside ASCII, a port written with leading zeros, a `:` with
+    no port or port 65535, or when git is handed another text than the entry's own: a
+    remote is refused for a character that does not print or for port 0, not for every
+    white space character, every character outside ASCII or every port."""
     await _git_job(remote)
     assert [argv[-1] for argv in spawned] == [remote]
 

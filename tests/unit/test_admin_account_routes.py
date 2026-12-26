@@ -358,7 +358,9 @@ def test_a_replace_whose_cutoff_waits_on_another_revocation_hands_back_its_key(
     async def get(name: str, *, active_only: bool = True) -> Any:
         return bots.get(name)
 
-    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def save(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         bots[m["name"]] = dict(m)
 
     async def busy(subject: str, **kw: Any) -> None:
@@ -959,7 +961,7 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         cut == {"hidden": [f"hidden-{org}"], "scope": "", "scope_params": {}}
         for _, org, cut in seen
     )
-    monkeypatch.setattr(admin_account_routes, "_ORG_READS_AT_ONCE", 1)
+    monkeypatch.setattr(account_admin, "_ORG_READS_AT_ONCE", 1)
     flying["most"] = 0
     assert await admin_account_routes.bots_list(body, None) == answer
     assert flying["most"] == 1
@@ -974,3 +976,22 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         await admin_account_routes.bots_list(body, None)
     # The reads still running when the view failed have stopped: none outlives the request.
     assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+def test_only_a_person_registers_a_bot_that_keeps_contexts_apart(calls, monkeypatch) -> None:
+    """The flag narrows which reads label the bot's writes, so more readers read them: a
+    bot's own token is refused it, as it is refused a platform-admin bot."""
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    token = mint_token("sa:cp", "acme", ["*"], ["platform_admin"], is_service_account=True)
+    body = {"name": "helper", "org": "acme", "namespace_roles": [], "generate_key": True}
+    r = _client().post(
+        "/v1/admin/bots.create",
+        json={**body, "isolates_contexts": True},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "keeps contexts apart" in r.json()["detail"]["message"]
+    assert calls == []

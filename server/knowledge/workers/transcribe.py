@@ -21,7 +21,9 @@ audio and video each the age of the lane's oldest open job of the format that a 
 take and whether a route declares the format, which the queue-age gauge reports
 (`LoomTranscriberQueueOld` fires on an old job of a format no route declares): jobs queued
 before their route was removed wait, and page. A job its namespace's quota or spend share
-holds back, or of an org the passes refuse, waits whatever the route, and is left out.
+holds back, one waiting `source_busy` (its source paused or held by its environment tier,
+or its credential checkout unanswered), or one of an org the passes refuse, waits whatever
+the route, and is left out while it waits.
 """
 
 from __future__ import annotations
@@ -101,12 +103,12 @@ def _may_fill(running: int, began: float) -> bool:
 async def _read_queue_age() -> None:
     """The queue-age gauge's reading, at most once an AGE_EVERY_S: for audio and video each,
     the age of the lane's oldest open job of the format that a run could take
-    (`ingest_jobs.oldest_open`: mirrors, quota and spend waits in force and the jobs of the
-    orgs the passes refuse left out), and whether a service the format can go to declares
-    it (`extractors.available_formats`: its own route, else each media type's that names
-    it, each read within CAPABILITIES_READ_S; one not read is down). A reading that fails,
-    or finds the orgs a pass refuses unknown, sets nothing: the gauge goes stale rather
-    than wrong."""
+    (`ingest_jobs.oldest_open`: mirrors, quota, spend and `source_busy` waits in force and
+    the jobs of the orgs the passes refuse left out), and whether a service the format can
+    go to declares it (`extractors.available_formats`: its own route, else each media type's
+    that names it, each read within CAPABILITIES_READ_S; one not read is down). A reading
+    that fails, or finds the orgs a pass refuses unknown, sets nothing: the gauge goes stale
+    rather than wrong."""
     global _aged_at
     now = time.monotonic()
     if _aged_at is not None and now - _aged_at < AGE_EVERY_S:
@@ -166,11 +168,7 @@ async def _fill(
             probing={ingest_run.route_of(j) for j in running.values()},
         )
         passed.update(offer.passed)
-        jobs = [
-            j
-            for j in offer.jobs
-            if j["ingestion_id"] not in taken and org_registry.takes_work(j["org"], refused)
-        ][:free]
+        jobs = [j for j in offer.jobs if j["ingestion_id"] not in taken][:free]
         if not jobs:
             return 0
         slots = await app_media.take_slots(len(jobs), ttl_s=ingest_run.JOB_LEASE_S)

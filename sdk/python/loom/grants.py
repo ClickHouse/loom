@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
@@ -36,6 +37,11 @@ class GrantsClient:
         *,
         granted_by: str = "admin",
         replace: bool = False,
+        field_classes: Sequence[str] | None = None,
+        expires_at: datetime | None = None,
+        reason: str = "",
+        dry_run: bool = False,
+        preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Grant `subject` `role` on this client's bound namespace.
 
@@ -45,19 +51,37 @@ class GrantsClient:
         on (org, namespace, subject), so the default protects an admin from
         being lowered by an onboarding script that meant to add a viewer.
         `granted_by` is honoured only with auth off; under auth the server
-        stamps the caller.
+        stamps the caller. `field_classes` lists the field classes the subject
+        reads unmasked (``[]`` clears them); None keeps those of its live grant.
+
+        `expires_at` (in the future and before 2100; a naive time is UTC) ends the grant
+        then, and `reason` (at most 500 characters) says why it is given. Over a live grant
+        a create that sends no expiry or no reason keeps the grant's, so a rerun never makes
+        a grant that ends last for good; ``replace=True`` writes them as sent.
+
+        A grant of a collection to ``public`` (viewer only, with no field classes) takes
+        two calls: ``dry_run=True`` answers what it opens as ``preview``, and the same
+        call with ``preview_sha256=preview["preview_sha256"]`` grants it.
         """
-        return await self._agent.transport.post(
-            "/v1/grants.create",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-                "role": role,
-                "granted_by": granted_by,
-                "replace": replace,
-            },
-        )
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+            "role": role,
+            "granted_by": granted_by,
+            "replace": replace,
+        }
+        if field_classes is not None:
+            body["field_classes"] = list(field_classes)
+        if expires_at is not None:
+            body["expires_at"] = expires_at.isoformat()
+        if reason:
+            body["reason"] = reason
+        if dry_run:
+            body["dry_run"] = True
+        if preview_sha256:
+            body["preview_sha256"] = preview_sha256
+        return await self._agent.transport.post("/v1/grants.create", body)
 
     async def list(self, *, limit: int = 100, max_pages: int = 100) -> list[dict[str, Any]]:
         """Read every live grant, one person per row and `limit` people per page.
@@ -101,14 +125,16 @@ class GrantsClient:
         )
         return builtins.list(page["rows"])
 
-    async def revoke(self, subject: str) -> dict[str, Any]:
+    async def revoke(self, subject: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Revoke `subject`'s grant on this namespace. Idempotent: returns
-        `revoked=False` if there was nothing to revoke."""
-        return await self._agent.transport.post(
-            "/v1/grants.revoke",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-            },
-        )
+        `revoked=False` if there was nothing to revoke. `dry_run` changes nothing and,
+        for `everyone` or `public`, lists each place the caller reads whose rows the
+        revoke would withhold (`withheld`)."""
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+        }
+        if dry_run:
+            body["dry_run"] = True
+        return await self._agent.transport.post("/v1/grants.revoke", body)

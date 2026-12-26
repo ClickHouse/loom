@@ -70,6 +70,10 @@ _Value = Annotated[str, StringConstraints(min_length=1, max_length=FACET_VALUE_C
 
 
 class IdentitySet(_Model):
+    """What the identity reader reads in one pass: user ids, group ids, and (member,
+    group) memberships, the member named by its verified email, as an identity page
+    names a group's members."""
+
     users: tuple[_Id, ...] = Field((), max_length=10_000)
     groups: tuple[_Id, ...] = Field((), max_length=10_000)
     memberships: tuple[tuple[_Id, _Id], ...] = Field((), max_length=10_000)

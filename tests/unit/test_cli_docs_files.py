@@ -827,6 +827,25 @@ def test_multi_namespace_paths_use_the_knowledge_address_and_cat_reads_it(
     assert (sent["namespace"], sent["source_uri"]) == ("zeta", "a.md")
 
 
+def test_a_namespace_list_acts_in_its_first_name_and_reads_the_others_with_those_of_in(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `ls` or `grep` sends `--namespace a,b` as one name, or drops the names
+    `--in` gives beside it."""
+    server = wired(
+        ScriptedServer(
+            knowledge_grep=[_page(_line(1, "hit"))],
+            knowledge_list=[{"prefixes": [], "rows": [_row("a.md")], "next_cursor": None}],
+        )
+    )
+    listed = ("--namespace", "team, docs,team", "--in", "zeta", "docs")
+    assert docs(capsys, "grep", "hit", *listed)[0] == 0
+    assert docs(capsys, "ls", *listed)[0] == 0
+    for op in ("knowledge.grep", "knowledge.list"):
+        (body,) = server.sent(op)
+        assert (body["namespace"], body["namespaces"]) == ("team", ["docs", "zeta"])
+
+
 def test_control_characters_are_escaped_only_on_a_terminal(
     wired: Wire,
     capsys: pytest.CaptureFixture[str],
@@ -1333,6 +1352,39 @@ def test_cat_fresh_names_each_documents_outcome_in_order(
         "b.md: fresh unavailable: no_binding",
         f"c.md: fresh: read {READ_AT}, gone",
     ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "cut", "said"),
+    [
+        ([{"id": "abc", "status": "running"}, {"id": "abc", "status": "draining"}], False, "2"),
+        ([{"id": "abc", "status": "running"}], True, "1, more left out"),
+        ([], False, "0"),
+    ],
+)
+def test_cat_fresh_of_an_entity_says_how_many_rows_its_live_operation_read(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    rows: list[dict[str, Any]],
+    cut: bool,
+    said: str,
+) -> None:
+    """Fails when the line of an entity's fresh read claims a comparison with a copy, which
+    an entity does not have, or hides that rows were left out; --json prints the rows."""
+    address = "entity:instance/abc"
+    live = {"read_at": READ_AT, "changed": False, "state": "present" if rows else "unknown"}
+    answer = {
+        "found": True,
+        "source_uri": address,
+        "entity_record": {"address": address, "kind": "instance", "key": "abc"},
+        "fresh": {**live, "rows": rows, "rows_cut": cut},
+    }
+    wired(ScriptedServer(knowledge_get=[answer]))
+    _, out, err = _docs(capsys, "cat", address, "--fresh")
+    assert (out, err) == ("", f"{address}: fresh: read {READ_AT}, rows: {said}\n")
+    wired(ScriptedServer(knowledge_get=[answer]))
+    _, out, _ = _docs(capsys, "cat", address, "--fresh", "--json")
+    assert json.loads(out)["fresh"]["rows"] == rows
 
 
 def test_cat_turns_takes_no_fresh(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

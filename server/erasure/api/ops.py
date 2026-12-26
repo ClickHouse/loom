@@ -35,6 +35,7 @@ from server.erasure.app.speaker_saga import request_audit_subject
 from server.erasure.app.suppressions import (
     handle_erasure_suppressions_list,
     handle_erasure_suppressions_remove,
+    remove_audit_subject,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 from server.operations.reply_shape import ReplyShape
@@ -82,17 +83,29 @@ erasure_status = Operation(
 )
 
 
+def _export_person_fields(input: ErasureExportInput) -> tuple[str, ...]:
+    # A person exports a person's words and items from the preview they read; MCP serves
+    # the other scopes.
+    return ("scope_type",) if input.scope_type == "speaker" else ()
+
+
 erasure_export = Operation(
     name="erasure.export",
     input_model=ErasureExportInput,
     output_model=ErasureExportOutput,
     handler=handle_erasure_export,
     idempotent=True,
+    # A page holds the subject's rows (a person's passages and identifiers): a replay kept
+    # in loom.idempotency would outlive their erasure. A retry reads the page again from
+    # its cursor.
+    replays=False,
     required_role=Role.ADMIN,
     audit=True,
-    # One answer runs seven section reads in turn, each within `ch_timeout_read_s` (30 s
-    # by default), after the reads that authorize it.
+    # A first page reads each section of its scope in turn, seven or for a person up to
+    # eleven, each statement within `ch_timeout_read_s` (30 s by default), after the reads
+    # that authorize it; a continuation reads one section.
     client_timeout_s=300,
+    person_fields=_export_person_fields,
 )
 
 
@@ -162,7 +175,7 @@ erasure_suppressions_remove = Operation(
     audit=True,
     # Later syncs store the person's turns again: a client asks before it runs one.
     destructive=True,
-    audit_subject=lambda i, r: {"entry_id": i.entry_id, "removed": r["removed"]},
+    audit_subject=remove_audit_subject,
 )
 
 

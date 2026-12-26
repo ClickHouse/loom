@@ -16,10 +16,12 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
-namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
-sync test seeding an org no server has read. `grant_row` builds a live grant row for
-`grant_rows` to write. `in_postgres` runs a Postgres call from a sync helper.
+sensitivity. `auth_on` tells whether the server checks bearers, and
+`require_mirrored_sources` skips a case on a server that takes no new mirrored source.
+`register_rows` writes namespace registry rows where the server keeps them, and
+`seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
+builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
+a sync helper.
 """
 
 from __future__ import annotations
@@ -144,6 +146,22 @@ def auth_on_sync(url: str) -> bool:
     return httpx.get(f"{url}{_AUTH_PROBE}", timeout=10.0, trust_env=False).status_code == 401
 
 
+def require_mirrored_sources(url: str, token: str) -> None:
+    """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off refuses a new mirrored assignment
+    with `mirrored_sources_off`. CI runs the cases that make one on servers with the
+    setting on; `make test` runs against one with it off (docs/development/testing.md)."""
+    caps = httpx.post(
+        f"{url}/v1/ops.capabilities",
+        json={},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    assert caps.status_code == 200, caps.text[:300]
+    if caps.json().get("mirrored_sources") is not True:
+        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+
+
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
     """Raw source registry rows that carry the worker marker, counted by org and read
     without FINAL, as `loom reconcile` reads them after a ClickHouse restore; `orgs`
@@ -222,6 +240,14 @@ def ch_client_from_env(**kwargs: Any) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(**{**ch_target(), **kwargs})
+
+
+def vector_copy_settings(ch_client: Any) -> dict[str, int]:
+    """CREATE TABLE AS checks the inherited Quantized codec on the copy too."""
+    from server.core.schema.vector_codec_ddl import CODEC_SETTING, CODEC_SETTINGS_SQL, CodecSettings
+
+    codec = CodecSettings.from_rows(ch_client.query(CODEC_SETTINGS_SQL).result_rows)
+    return {CODEC_SETTING: 1} if codec.settable(CODEC_SETTING) else {}
 
 
 async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
@@ -309,6 +335,8 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "role": role,
         "granted_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
         "granted_by": "it",
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
     }
 
@@ -316,9 +344,11 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Grant rows as a server stores them: under the Postgres authority in the head, in a
     transaction that moves each org's grants generation; else in `loom.namespace_grants`
-    through `ch`, a `server.core.ch` client."""
+    through `ch`, a `server.core.ch` client. A seed that names no expiry or no reason is
+    written with none: the head's write refuses a row that leaves either out."""
     from server.core import pg, pg_grants
 
+    rows = [{"expires_at": None, "reason": "", **row} for row in rows]
     if pg.enabled():
         await pg_grants.write(rows)
     else:

@@ -110,6 +110,7 @@ from server.auth import (
     reader_identity,
     revocation,
     sharing,
+    working,
 )
 from server.auth.delegation import creator_account_active
 from server.auth.grant_claims import TTL_S as CLAIM_TTL_S
@@ -411,10 +412,15 @@ def _consent(org: str, row: Mapping[str, Any]) -> Consent:
     )
 
 
+async def _rows(sql: str, params: dict[str, Any], tag: str) -> list[dict[str, Any]]:
+    """A decision statement's rows, read with sequential consistency."""
+    with unavailable("read the consent"), ch.query_tag(tag), ch.sequential_reads():
+        return await ch.get_client().query_all(sql, params, settings=ch.decision_settings())
+
+
 async def _one(sql: str, params: dict[str, Any], tag: str) -> dict[str, Any] | None:
     """A decision statement's first row, read with sequential consistency."""
-    with unavailable("read the consent"), ch.query_tag(tag), ch.sequential_reads():
-        rows = await ch.get_client().query_all(sql, params, settings=ch.decision_settings())
+    rows = await _rows(sql, params, tag)
     return rows[0] if rows else None
 
 
@@ -437,6 +443,24 @@ async def live(org: str, bot: str, person: str) -> Consent | None:
         "delegation.consent_live",
     )
     return None if row is None else _consent(org, row)
+
+
+async def delegators(org: str, bots: Sequence[str], limit: int) -> list[str]:
+    """The persons who hold a live consent of their own (no group consent) for any of
+    `bots`, sorted, at most `limit`. ConsentUnavailable when it cannot be read."""
+    rows = await _rows(
+        f"""
+        SELECT DISTINCT person_id
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND bot_id IN {{bots:Array(String)}}
+          AND kind = '{PERSON}' AND {_LIVE}
+        ORDER BY person_id
+        LIMIT {{limit:UInt32}}
+        """,
+        {"org": org, "bots": list(bots), "limit": limit},
+        "delegation.delegators",
+    )
+    return [str(r["person_id"]) for r in rows]
 
 
 async def _by_key(org: str, key: ConsentKey, *, kinds: Sequence[str] = (PERSON,)) -> Consent | None:
@@ -1924,10 +1948,10 @@ async def redeem_code(
             raise _counted_refusal("the redirect_uri or the code_verifier is not the code's")
         consent = await _live_consent(m, person, cid)
         bound = await _binding(consent, audience)
-        ns_roles = await _checked_roles(m, consent, since)
+        ns_roles, working_roles = await _checked_roles(m, consent, since)
         if not await _spend_once(f"delegation-code:{jti}", int(code_claims["exp"]), "code"):
             raise _counted_refusal("this code was used already")
-        answer = await _mint(m, consent, ns_roles, since, jkt, bound=bound)
+        answer = await _mint(m, consent, ns_roles, since, jkt, bound=bound, working=working_roles)
     return {**answer, "refresh_token": refresh_grant(consent, now=_now())}
 
 
@@ -1961,9 +1985,8 @@ async def exchange(
             asks = consent.audiences if consent is not None else ()
             raise _required(m, grant.person, params, now, asks=asks)
         bound = await _binding(consent, audience)
-        answer = await _mint(
-            m, consent, await _checked_roles(m, consent, since), since, jkt, bound=bound
-        )
+        ns_roles, working_roles = await _checked_roles(m, consent, since)
+        answer = await _mint(m, consent, ns_roles, since, jkt, bound=bound, working=working_roles)
     if renewal_due(consent.expires_at, now):
         # The token is issued already: a link too long for a sign-in to carry is left out,
         # as whoami leaves it, and `consent_expires_at` still says when the consent ends.
@@ -2052,10 +2075,14 @@ async def exchange_for_member(
         if revocation.is_revoked(opt_out_id(org, bot, person)):
             raise required("inactive")
         try:
-            ns_roles = await _checked_roles(m, coverage.consent, since, member=person)
+            ns_roles, working_roles = await _checked_roles(
+                m, coverage.consent, since, member=person
+            )
         except machines.Refused:
             raise required("") from None  # `_checked_roles` counted it
-        answer = await _mint(m, coverage.consent, ns_roles, since, jkt, member=person)
+        answer = await _mint(
+            m, coverage.consent, ns_roles, since, jkt, member=person, working=working_roles
+        )
     return {**answer, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
@@ -2083,14 +2110,16 @@ async def _live_consent(m: machines.Machine, person: str, consent_id: str) -> Co
 
 async def _checked_roles(
     m: machines.Machine, consent: Consent, since: int, *, member: str = ""
-) -> dict[str, str]:
+) -> tuple[dict[str, str], dict[str, str]]:
     """Check that bot `m` and `consent`'s person, or `member` under a group consent, still
-    stand, then answer the namespace roles a token under the consent carries. Refused when
-    the bot or the person was revoked since `since`, or the person's account is not active
-    or not provisioned; the roles are the consent's namespaces within the bot's live roles,
-    each at the lower of the bot's role and the role the consent records, refused when none
-    is left. A token also carries the bot's `read_only` flag, which `verify_token` serves
-    at viewer."""
+    stand, then answer the namespace roles a token under the consent carries (`ns_roles`)
+    and the bot's working namespaces (`ns_working`). Refused when the bot or the person was
+    revoked since `since`, or the person's account is not active or not provisioned; the
+    roles are the consent's namespaces within the bot's live roles, each at the lower of
+    the bot's role and the role the consent records, refused when none is left. The working
+    namespaces are at the bot's own role up to writer, whatever the consent records there
+    (`working.exchange_roles`); ConsentUnavailable when what decides them cannot be read. A
+    token also carries the bot's `read_only` flag, which `verify_token` serves at viewer."""
     from server.auth import login, scim
 
     bot = machines.subject(m["name"])
@@ -2122,7 +2151,14 @@ async def _checked_roles(
         raise _counted_refusal(
             "none of the namespaces the person approved is in the bot's roles now"
         )
-    return ns_roles
+    fail_closed.reset()
+    with unavailable("read the bot's working namespaces"):
+        working_roles = await working.exchange_roles(consent.org, m["name"], ceiling)
+    if fail_closed.unreadable():  # a namespace left out may be a working namespace
+        raise ConsentUnavailable(
+            "Loom could not read the bot's working namespaces; retry", retryable=True
+        )
+    return ns_roles, working_roles
 
 
 def _binds_none(what: str = "this consent") -> machines.Refused:
@@ -2186,14 +2222,23 @@ async def _binding(consent: Consent, asked: str | None) -> str:
 
 
 def token_claims(
-    person: str, bot: str, consent_id: str, ns_roles: dict[str, str], *, since: int, ttl: int
+    person: str,
+    bot: str,
+    consent_id: str,
+    ns_roles: dict[str, str],
+    *,
+    since: int,
+    ttl: int,
+    working: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The `mint_token` keywords of a delegation token that reads as `person` for `bot`
     (`sa:<name>`) under consent `consent_id` with `ns_roles`, issued at `since` for `ttl`
     seconds: the person's subject and creator, the bot as `act` and parent subject, the
-    consent as its parent and `delegation_id`, bound by the bot's roles."""
+    consent as its parent and `delegation_id`, bound by the bot's roles, and the bot's
+    roles on its `working` namespaces."""
     return {
         "ns_roles": ns_roles,
+        "working_roles": working,
         "ttl_seconds": ttl,
         "is_service_account": False,
         "issued_at": since,
@@ -2217,18 +2262,23 @@ async def _mint(
     *,
     member: str = "",
     bound: str = "",
+    working: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The access token that reads as `consent`'s person, or as `member` under a group
-    consent, for bot `m` with `ns_roles` (`_checked_roles`, `token_claims`), bound to the
-    audience `bound` (`_binding`; '' for none). A member's token also names the group,
-    which every request checks still holds them, and their opt-out's id among its parents,
-    which an opt-out revokes. It lives `auth_delegation_token_ttl_s`, never past the
-    consent, and is bound to the DPoP key `jkt` when one is given."""
+    consent, for bot `m` with `ns_roles` and the bot's roles on its `working` namespaces
+    (`_checked_roles`, `token_claims`), bound to the audience `bound` (`_binding`; '' for
+    none). A member's token also names the group, which every request checks still holds
+    them, and their opt-out's id among its parents, which an opt-out revokes. It lives
+    `auth_delegation_token_ttl_s`, never past the consent, and is bound to the DPoP key
+    `jkt` when one is given."""
     bot = machines.subject(m["name"])
     person = member or consent.person
     ttl = min(settings.auth_delegation_token_ttl_s, int(consent.expires_at.timestamp()) - since)
     jti = new_jti()
-    claims = token_claims(person, bot, consent.consent_id, ns_roles, since=since, ttl=ttl)
+    claims = token_claims(
+        person, bot, consent.consent_id, ns_roles, since=since, ttl=ttl, working=working
+    )
+    flags = bot_flags.from_row(m)
     if member:
         claims["parents"].append(opt_out_id(consent.org, m["name"], member))
     token = mint_token(
@@ -2237,11 +2287,13 @@ async def _mint(
         list(ns_roles),
         [],
         jti=jti,
-        bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
+        bot_flags=bot_flags.to_claim(flags),
         cnf_jkt=jkt,
         consent_exp=int(consent.expires_at.timestamp()),
         aud_principal=bound,
         delegation_group=consent.group if member else "",
+        # A public client acts for the person it signed in; any other bot reads as them.
+        credential_kind="public_client" if flags.public_client else "registered_bot",
         **claims,
     )
     await audit.emit(

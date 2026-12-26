@@ -247,6 +247,7 @@ async def test_the_branch_listing_reads_the_remote_of_a_host_in_brackets(monkeyp
         "git",
         "ls-remote",
         "--heads",
+        "--",
         "https://[2001:db8::1]:8443/acme/api.git",
         "refs/heads/main",
     ]
@@ -335,12 +336,13 @@ async def test_remote_branches_hands_on_the_refusal_of_a_job_that_does_not_start
 ) -> None:
     """Fails when `code.repo.remote_branches` answers a validation error, or another
     code or status than `EGRESS_REFUSED` and 503, where the job of the remote is refused
-    with the fixed sentence: the handler hands the refusal on as the job raised it."""
-    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    by the outbound host allowlist: the handler hands the refusal on as the job raised
+    it."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
     from server.core.errors import EgressRefused
 
     async def _refused(repo: str, token: str, **kw):
-        raise EgressRefused(UNREAD_REMOTE_REFUSAL)
+        raise EgressRefused(EGRESS_REMOTE_REFUSAL)
 
     monkeypatch.setattr(reg, "remote_branches", _refused)
     with pytest.raises(EgressRefused) as ei:
@@ -348,7 +350,7 @@ async def test_remote_branches_hands_on_the_refusal_of_a_job_that_does_not_start
             CodeRepoRemoteBranchesInput(org=ORG, repo="acme/api")
         )
     assert not isinstance(ei.value, ValidationError | ValueError)
-    assert str(ei.value) == UNREAD_REMOTE_REFUSAL
+    assert str(ei.value) == EGRESS_REMOTE_REFUSAL
     assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
 
 
@@ -361,15 +363,15 @@ async def test_add_hands_on_the_refusal_of_a_job_and_registers_nothing(
 ) -> None:
     """Fails when `code.repo.add` answers a validation error, or another code or status
     than `EGRESS_REFUSED` and 503, where the job of its branch listing or of its branch
-    probe is refused with the fixed sentence, or when it registers an entry for that
-    remote."""
-    from server.code.domain.index.state import UNREAD_REMOTE_REFUSAL
+    probe is refused by the outbound host allowlist, or when it registers an entry for
+    that remote."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
     from server.core.errors import EgressRefused
 
     registered: list[dict[str, Any]] = []
 
     async def _refused(*a: Any, **kw: Any):
-        raise EgressRefused(UNREAD_REMOTE_REFUSAL)
+        raise EgressRefused(EGRESS_REMOTE_REFUSAL)
 
     async def _register(**kw: Any):
         registered.append(kw)
@@ -383,7 +385,91 @@ async def test_add_hands_on_the_refusal_of_a_job_and_registers_nothing(
         await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/api", **chosen))
     assert not isinstance(ei.value, ValidationError | ValueError)
     assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
-    assert str(ei.value) == UNREAD_REMOTE_REFUSAL and registered == []
+    assert str(ei.value) == EGRESS_REMOTE_REFUSAL and registered == []
+
+
+# A remote `parse_remote` refuses in its first line though it takes the scheme and the
+# host: port 0, a `login@host:path` whose path starts with `//` or whose login starts
+# with `-`, a character that does not print, and an SSH URL whose user info ends with a
+# `:`.
+_REFUSED_FORMS = {
+    "port 0": "https://git.example:0/acme/api.git",
+    "port 0 after an address in brackets": "ssh://git@[2001:db8::1]:00/acme/api.git",
+    "port 0 on a known host": "https://github.com:0/acme/api.git",
+    "a path that starts with two slashes": "git@git.example://acme/api.git",
+    "a login that starts with a dash": "-git@git.example:acme/api.git",
+    "DEL in a path": "git@git.example:acme/api\x7f.git",
+    "a tab after the scheme": "https:\t//git.example/acme/api.git",
+    "a no-break space in a path": "https://git.example/acme/api\u00a0team.git",
+    "a control character in a login": "ssh://g\x01it@git.example/acme/api.git",
+    "a colon after the login of an SSH URL": "ssh://git:@git.example:2222/acme/api.git",
+    "a colon alone as the user info of an SSH URL": "ssh://:@git.example/acme/api.git",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repo", _REFUSED_FORMS.values(), ids=_REFUSED_FORMS.keys())
+async def test_the_listing_and_the_add_refuse_such_a_remote_before_any_job(
+    monkeypatch, repo: str
+) -> None:
+    """Fails when `code.repo.remote_branches` or `code.repo.add`, sent with a branch,
+    with none or for an index another Loom instance holds, takes a remote with port 0,
+    a `login@host:path` whose path starts with `//` or whose login starts with `-`, a
+    remote that holds a character that does not print, or an SSH URL whose user info
+    ends with a `:`: when it asks the remote for its branches, registers an entry,
+    answers another code than `BAD_REPO` or another text than the parser's sentence,
+    which holds no part of the value."""
+    asked: list[str] = []
+    registered: list[dict[str, Any]] = []
+
+    async def _branches(*a: Any, **kw: Any) -> dict[str, Any]:
+        asked.append("remote_branches")
+        return reg.parse_ls_remote(LS_REMOTE.replace("master", "main"))
+
+    async def _head(*a: Any, **kw: Any) -> str:
+        asked.append("remote_has_branch")
+        return "abc123"
+
+    async def _register(**kw: Any) -> CodeRepoAddOutput:
+        registered.append(kw)
+        return CodeRepoAddOutput(
+            org=kw["org"],
+            namespace=kw["namespace"],
+            repo=kw["repo"],
+            remote=kw["git_remote"],
+            provider=kw["provider"],
+            branch=kw["branch"],
+            join_policy=kw["entry"]["join_policy"],
+            classification=kw["entry"]["classification"],
+        )
+
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(admin, "_onboarding_warnings", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reg, "active_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reg, "remote_branches", _branches)
+    monkeypatch.setattr(reg, "remote_has_branch", _head)
+    monkeypatch.setattr(admin, "_register", _register)
+    monkeypatch.setattr(repos, "configured_repos", lambda: [])
+    # The add of an index another Loom instance holds is taken only with this setting.
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
+    listing = CodeRepoRemoteBranchesInput(org=ORG, repo=repo)
+    add = CodeRepoAddInput(org=ORG, repo=repo, branch="main")
+    unnamed = CodeRepoAddInput(org=ORG, repo=repo)
+    external = CodeRepoAddInput(org=ORG, repo=repo, branch="main", indexer="external")
+    for handler, sent in (
+        (admin.handle_code_repo_remote_branches, listing),
+        (admin.handle_code_repo_add, add),
+        (admin.handle_code_repo_add, unnamed),
+        (admin.handle_code_repo_add, external),
+    ):
+        with pytest.raises(ValidationError) as ei:
+            await handler(sent)
+        detail = ei.value.to_detail()
+        assert detail["code"] == "BAD_REPO"
+        assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
+        assert not any(part in str(detail) for part in ("git.example", "github.com", "2001:db8"))
+    assert asked == [] and registered == []
 
 
 # ---------------------------------------------------------------- add with branches
@@ -542,7 +628,7 @@ async def test_a_path_remote_is_read_as_its_clone_and_fetch_read_it(
     ((argv, options),) = started
     upload_pack = gitrepo.upload_pack_args(named)
     assert len(upload_pack) == 1 and upload_pack[0].startswith("--upload-pack=")
-    assert argv == ["git", "ls-remote", *upload_pack, "--heads", named, "refs/heads/main"]
+    assert argv == ["git", "ls-remote", *upload_pack, "--heads", "--", named, "refs/heads/main"]
     env = options.pop("env")
     assert options == {"timeout_s": 7.0, "keep_stdout": True, "readonly": [Path(mirror)]}
     assert _git_config(env)["protocol.file.allow"] == "always"
@@ -612,7 +698,7 @@ async def test_a_network_remote_is_read_through_the_egress_proxy(
     )
     assert listed["default_branch"] == "master" and len(listed["branches"]) == 6
     ((argv, options),) = started
-    assert argv == ["git", "ls-remote", "--symref", remote, "HEAD", "refs/heads/*"]
+    assert argv == ["git", "ls-remote", "--symref", "--", remote, "HEAD", "refs/heads/*"]
     env = options.pop("env")
     assert options == {
         "timeout_s": 7.0,
@@ -630,7 +716,7 @@ async def test_a_network_remote_is_read_through_the_egress_proxy(
     await reg.remote_has_branch("acme/app", "master", "", by_path=False)
     ((argv, options),) = started
     remote = "https://github.com/acme/app.git"
-    assert argv == ["git", "ls-remote", "--heads", remote, "refs/heads/master"]
+    assert argv == ["git", "ls-remote", "--heads", "--", remote, "refs/heads/master"]
     assert options["network_git"] == NetworkGit(remote, "") and "readonly" not in options
 
 

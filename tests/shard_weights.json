@@ -2203,7 +2203,7 @@
   "tests/unit/test_llm_json_text.py": 0.17,
   "tests/unit/test_llm_judge_decides_junk.py": 0.04,
   "tests/unit/test_llm_max_tokens.py": 52.92,
-  "tests/unit/test_llm_missing_key_falls_back_to_fake.py": 0.16,
+  "tests/unit/test_llm_missing_key.py": 0.16,
   "tests/unit/test_llm_model_names_bounded.py": 0.08,
   "tests/unit/test_llm_provider_inference.py": 3.17,
   "tests/unit/test_llm_request_timeout.py": 0.03,

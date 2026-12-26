@@ -27,7 +27,7 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter
 from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import KeptCH, ddl
+from tests.unit.clickhouse_local import COPYING_CHUNKS, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.test_chunk_terms_view import (
     _WORDS,
     _chunks_table,
@@ -123,8 +123,9 @@ def _db(
 ) -> _Kept:
     """The chunk table holding `before`, then the postings table and its view, the
     retirements and the state table, then `after`: the first chunks have no posting,
-    the second the view's."""
-    setup = [_chunks_table(), *([_INSERT + ", ".join(before)] if before else [])]
+    the second the view's. Every chunk has its copy row, which holds its vector."""
+    copy = [ddl_less_vector_codec("chunk_ivf"), COPYING_CHUNKS]
+    setup = [_chunks_table(), *copy, *([_INSERT + ", ".join(before)] if before else [])]
     setup += [*postings_schema(), ddl("chunk_supersessions")]
     setup += [ddl("chunk_vector_state")]
     setup += [_INSERT + ", ".join(after)] if after else []
@@ -687,7 +688,8 @@ async def test_a_postings_page_counts_the_cut_namespace_beside_a_ranking_of_its_
     assert rankings and not any("loom.chunks" in sql for sql in rankings)
     assert [params["nss"] for params in ch.rankings()] == [["n"]]
     [count] = [params for sql, params in ch.sent if " AS aud_held" in sql]
-    assert count["nss"] == ["s"] and count["aud_wh"] == ["s"], "the cut namespace alone"
+    assert count["nss"] == ["s"], "the cut namespace alone"
+    assert count["aud_wh"] == ["s", "s~derived"]
 
 
 async def test_a_namespace_the_label_condition_narrows_ranks_its_postings_from_a_key_set(

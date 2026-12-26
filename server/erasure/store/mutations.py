@@ -25,7 +25,14 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
-from server.erasure.store.predicates import NS_EQ, NS_IN
+from server.erasure.store.predicates import (
+    MIRROR_NS_EQ,
+    MIRROR_NS_IN,
+    NS_EQ,
+    NS_IN,
+    READ_NS_HAS,
+    READ_NS_HAS_ANY,
+)
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
 
@@ -218,6 +225,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
     "loom.link_audit_labels": (
         "audit samples of a source's reference extractor: a sample is no document a hold "
         "keeps, it names its item's addresses and a span of its text, not the text"
+    ),
+    "loom.label_item_sets": (
+        "a label's references to the items its rows were derived from, keyed by mirror, "
+        "not by namespace: no document a hold keeps, and a row whose label lost an item "
+        "reads for nobody"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
@@ -477,6 +489,10 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
         "loom.speaker_suppressions",  # a namespace's entries, a few KB each
+        # The older versions of a membership row that named an erased user, beside the
+        # rewrite that left them out: a few rows among every source's memberships.
+        "loom.knowledge_group_members",
+        "loom.speaker_outside_rows",  # keys and hashes, a namespace's few
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",
@@ -522,6 +538,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.item_derivations",
         "loom.link_audit_labels",
         "loom.live_handles",  # wide rows of upstream rows, no projection
+        # Answer records and labels: one user's rows sit in every monthly part, and the
+        # table has no projection.
+        "loom.answer_feedback",
     }
 )
 
@@ -668,8 +687,13 @@ async def wait_for_mutation(
 
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
-    column name too (`memory_namespace`)."""
-    return where.replace(NS_EQ, NS_IN)
+    column name too (`memory_namespace`), and the same for a label item's `mirror`;
+    `has(namespaces_read, {ns:String})` → `hasAny(namespaces_read, {ns:Array(String)})`."""
+    return (
+        where.replace(NS_EQ, NS_IN)
+        .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
+        .replace(READ_NS_HAS, READ_NS_HAS_ANY)
+    )
 
 
 def namespaces_of(namespace: str | Sequence[str]) -> list[str]:

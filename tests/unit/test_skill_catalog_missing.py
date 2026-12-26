@@ -60,6 +60,9 @@ MISSING = {
     "evidence_count": 0,
     "evidence": [],
     "evidence_withheld": False,
+    "approvals": [],
+    "can_approve": False,
+    "can_publish_approved": False,
     # Filled by a read at a record time alone.
     "recorded_at": None,
     "since": "",

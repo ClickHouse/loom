@@ -15,7 +15,6 @@ import pytest
 import server.code.app.bisect as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBisectCandidatesInput
-from server.code.app import bisect_causes
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain import bisect as bi
@@ -158,10 +157,11 @@ class _Source:
     ) -> None:
         self.issue, self.prs, self.down = issue, prs or [], down
         self.pr_calls: list[dict[str, Any]] = []
-
-    def repos(self) -> list[str]:
         # The tracker names its repositories; no fallback to one
-        return ["ClickHouse/ClickHouse"]
+        self.repo_names = ["ClickHouse/ClickHouse"]
+
+    async def repos(self) -> list[str]:
+        return list(self.repo_names)
 
     async def items_by_number(self, org, ns, nums):
         if self.down:
@@ -566,12 +566,7 @@ def links(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     read once every replica reads the link tables."""
     world = LinkWorld()
     world.doc(TICKET)
-    world.install(monkeypatch)
-
-    async def every_replica(_migration: int) -> bool:
-        return True
-
-    monkeypatch.setattr(bisect_causes, "fleet_at_cached", every_replica)
+    world.install_cause_read(monkeypatch)
     return world
 
 
@@ -613,7 +608,7 @@ def _cause_source(issue: dict[str, Any], *, edge: bool = False) -> _Source:
         issue=issue,
         prs=[_scan_row(9, "Speed up part loading", 2), _scan_row(77, "Change part loading", 9)],
     )
-    src.repos = lambda: [APP]  # type: ignore[method-assign]
+    src.repo_names = [APP]
     src.edges = (
         [
             {
@@ -823,7 +818,7 @@ async def test_only_the_issues_own_caused_by_edges_are_leads(wired, links) -> No
     tracker: another repository's item of that number names no lead for this issue."""
     _, use = wired
     src = _cause_source(_cause_issue(), edge=True)
-    src.repos = lambda: [APP, "acme/docs"]  # type: ignore[method-assign]
+    src.repo_names = [APP, "acme/docs"]
     src.edges[0]["src_ref"] = "acme/docs#100"
     use(src)
 

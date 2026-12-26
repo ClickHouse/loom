@@ -404,28 +404,38 @@ machine = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ag2", marker = "extra == 'ag2'", specifier = ">=1.3,<1.4" },
-    { name = "agent-framework-core", marker = "extra == 'agent-framework'", specifier = ">=1.26,<1.27" },
-    { name = "agno", marker = "extra == 'agno'", specifier = ">=3.2,<3.3" },
-    { name = "anthropic", marker = "extra == 'claude-memory'", specifier = ">=2.11,<2.12" },
+    { name = "ag2", marker = "extra == 'ag2'", specifier = ">=1.3,<1.5" },
+    { name = "agent-framework-core", marker = "extra == 'agent-framework'", specifier = ">=1.26,!=1.27.*,!=1.28.*,<1.30" },
+    { name = "agno", marker = "extra == 'agno'", specifier = ">=3.2,<3.4" },
+    { name = "anthropic", marker = "extra == 'claude-memory'", specifier = ">=2.11,!=2.12.*,!=2.13.*,!=2.14.*,!=2.15.*,!=2.16.*,!=2.17.*,!=2.18.*,!=2.19.*,!=2.20.*,!=2.21.*,!=2.22.*,!=2.23.*,!=2.24.*,<2.26" },
     { name = "autogen-core", marker = "extra == 'autogen'", specifier = ">=0.7,<0.8" },
     { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.28" },
     { name = "crewai", marker = "extra == 'crewai'", specifier = ">=1.15,<1.16" },
     { name = "cryptography", marker = "extra == 'compliance'", specifier = ">=42" },
     { name = "dspy", marker = "extra == 'dspy'", specifier = ">=3.5,<3.6" },
-    { name = "google-adk", marker = "extra == 'google-adk'", specifier = ">=2.14,<2.15" },
+    { name = "google-adk", marker = "extra == 'google-adk'", specifier = ">=2.14,!=2.15.*,!=2.16.*,<2.18" },
     { name = "haystack-ai", marker = "extra == 'haystack'", specifier = ">=3.5,<4" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.0,<2" },
     { name = "llama-index-core", marker = "extra == 'llamaindex'", specifier = ">=0.14,<0.15" },
-    { name = "openai-agents", marker = "extra == 'openai-agents'", specifier = ">=0.24,<0.25" },
-    { name = "opentelemetry-api", marker = "extra == 'agent-framework'", specifier = ">=1.39,<1.46" },
-    { name = "pipecat-ai", marker = "extra == 'pipecat'", specifier = ">=1.16,<1.17" },
+    { name = "openai-agents", marker = "extra == 'openai-agents'", specifier = ">=0.24,!=0.25.*,!=0.26.*,!=0.27.*,!=0.28.*,!=0.29.*,<0.31" },
+    { name = "opentelemetry-api", marker = "extra == 'agent-framework'", specifier = ">=1.39,!=1.46.0" },
+    { name = "pipecat-ai", marker = "extra == 'pipecat'", specifier = ">=1.16,!=1.17.*,!=1.18.*,<1.20" },
+    { name = "protobuf", marker = "extra == 'scip'", specifier = ">=7.35.1" },
     { name = "pydantic-ai-slim", marker = "extra == 'pydantic-ai'", specifier = ">=2.68,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'aws'", specifier = ">=2.8" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'machine'", specifier = ">=2.8" },
+    { name = "tree-sitter", marker = "extra == 'scip'", specifier = ">=0.25" },
+    { name = "tree-sitter-cpp", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-go", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-java", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-javascript", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-kotlin", marker = "extra == 'scip'", specifier = ">=1.1" },
+    { name = "tree-sitter-python", marker = "extra == 'scip'", specifier = ">=0.23" },
+    { name = "tree-sitter-scala", marker = "extra == 'scip'", specifier = ">=0.26.15" },
+    { name = "tree-sitter-typescript", marker = "extra == 'scip'", specifier = ">=0.23" },
 ]
-provides-extras = ["agno", "haystack", "machine", "aws", "compliance", "langchain", "llamaindex", "openai-agents", "crewai", "autogen", "pydantic-ai", "ag2", "agent-framework", "claude-memory", "google-adk", "pipecat", "dspy"]
+provides-extras = ["agno", "haystack", "machine", "aws", "compliance", "langchain", "llamaindex", "openai-agents", "crewai", "autogen", "pydantic-ai", "ag2", "agent-framework", "claude-memory", "google-adk", "pipecat", "dspy", "scip"]
 
 [[package]]
 name = "colorama"
@@ -723,6 +733,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "clickhouse-loom", extra = ["machine"] },
     { name = "httpx" },
+    { name = "markdown-it-py" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -747,6 +758,7 @@ requires-dist = [
     { name = "asyncpg", specifier = ">=0.30" },
     { name = "clickhouse-loom", extras = ["machine"], directory = "../sdk/python" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "markdown-it-py", specifier = "==4.3.0" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27" },
     { name = "opentelemetry-sdk", specifier = ">=1.45.2" },
@@ -764,6 +776,27 @@ test = [
     { name = "ruff", specifier = "==0.16.9" },
     { name = "starlette", specifier = ">=0.52" },
     { name = "types-pyyaml" },
+]
+
+[[package]]
+name = "markdown-it-py"
+version = "4.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mdurl" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/fc/cee2c45553c9a9bf77d8b0c391560c556d7ed756b1f0bb35eb5d48db09ea/markdown_it_py-4.3.0.tar.gz", hash = "sha256:91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa", size = 242701, upload-time = "2026-11-10T16:18:30.467Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c9/31/5f0ac2f1a1c67423c995c731a11cd4ad05d081a2be969d74f868bdb9cc70/markdown_it_py-4.3.0-py3-none-any.whl", hash = "sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa", size = 96951, upload-time = "2026-11-10T16:18:28.975Z" },
+]
+
+[[package]]
+name = "mdurl"
+version = "0.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
 ]
 
 [[package]]

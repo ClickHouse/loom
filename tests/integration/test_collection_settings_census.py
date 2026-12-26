@@ -2,10 +2,15 @@
 and cleared on a namespace through `namespace.register` and on a collection through
 `collection.settings_set`, and read back where the settings dialogs read it, `namespace.get`
 for both and the collection's `collection.list` item too. Person grouping starts at
-`allow`, is set to `deny` and then to `allow` again. The attribution opt-out goes
+`allow`, is set to `deny` and then to `allow` again, and `label_person_writes` starts off,
+is turned on and off again and read back each time. The attribution opt-out goes
 through its dry run, which writes nothing, and its confirm, which files one audit row of
 counts; the counts name only the people the list gains or loses, so removing someone not
-on the list counts no one.
+on the list counts no one. The default answer set, which the dialogs do not show, is set,
+cleared and read back the same way, and a viewer is served only the members it reads.
+
+Under the Postgres authority a registration the registry refuses for text it cannot store
+leaves `label_person_writes` off.
 
 `namespace.register` naming a collection is refused. An org admin without a grant on the
 collection, and the admin of another org, are answered as for a collection nobody created.
@@ -16,8 +21,8 @@ tokens a person types, and the two calls answer the same preview.
 A defect these fail on: a field one subject takes and the other ignores, a read-back that
 drops a field, a cleared field that keeps its value, a dry run that writes or files an
 audit row, a count of the request rather than of the list, a namespace write that reaches
-a collection, an answer that tells an outsider the collection exists, and a CLI body that
-differs from the dashboard's.
+a collection, an answer that tells an outsider the collection exists, a label setting a
+refused registration stores, and a CLI body that differs from the dashboard's.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -33,6 +38,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
@@ -172,6 +178,39 @@ def test_person_grouping_is_denied_and_allowed_again_on_a_namespace_and_a_collec
                 assert read["facet_person_grouping"] == policy, (subject.op, read)
 
 
+def test_label_person_writes_is_turned_on_and_off_and_read_back_on_a_namespace_and_a_collection(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _admin, _replacement, subjects = _subjects(
+        control_plane_url, mint_test_token, "settings-label-people"
+    )
+    for subject in subjects:
+        assert all(read["label_person_writes"] is False for read in subject.reads())
+        for value in (True, False):
+            r = subject.set({"label_person_writes": value})
+            assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
+            assert r.json()["label_person_writes"] is value, (subject.op, r.json())
+            for read in subject.reads():
+                assert read["label_person_writes"] is value, (subject.op, read)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres registry's refusal of unstorable text")
+def test_a_registration_postgres_refuses_leaves_label_person_writes_off(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """A NUL in the description is text the Postgres registry cannot store, refused 422.
+    Fails when `namespace.register` turns the label settings on before that refusal, which
+    the caller is told stored nothing."""
+    _admin, _replacement, subjects = _subjects(
+        control_plane_url, mint_test_token, "settings-label-refused"
+    )
+    namespace = subjects[0]
+    r = namespace.set({"description": "plans\u0000", "label_person_writes": True})
+    assert r.status_code == 422, f"{namespace.op}: {r.status_code} {r.text[:500]}"
+    assert "Postgres cannot store" in r.text, r.text[:500]
+    assert namespace.got()["label_person_writes"] is False
+
+
 def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_collection(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
@@ -223,6 +262,46 @@ def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_coll
         rows = ch_client.query(_CHANGED, parameters=audited).result_rows
         counts = sorted((json.loads(s)["added"], json.loads(s)["removed"]) for (s,) in rows)
         assert counts == [(0, 1), (1, 0)], subject.op
+
+
+def test_a_default_answer_set_is_set_cleared_and_served_within_the_readers_reach(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The set is stored without blank names, repeats or the subject itself, read back
+    whole by its admin, and served to a viewer only as far as the viewer reads it. A null
+    set keeps the stored one: on its own, `collection.settings_set` refuses it as no
+    setting at all."""
+    url = control_plane_url
+    admin, replacement, [ns, col] = _subjects(url, mint_test_token, "settings-answers")
+    reader = "val@example.com"
+    viewer = _person(mint_test_token, col.org, [ns.name, col.name], "viewer", subject=reader)
+    grant = {"org": col.org, "namespace": col.name, "subject": reader, "role": "viewer"}
+    _post(url, admin, "grants.create", grant)
+    for subject in (ns, col):
+        sent = [subject.name, f" {replacement} ", replacement, "  ", ns.name]
+        r = subject.set({"assistant_default_namespaces": sent})
+        assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
+        stored = [replacement] if subject is ns else [replacement, ns.name]
+        for read in subject.reads():
+            assert read["assistant_default_namespaces"] == stored, (subject.op, read)
+        # The viewer reads the namespace and the collection, and neither's replacement.
+        shown = [] if subject is ns else [ns.name]
+        assert subject.got(viewer)["assistant_default_namespaces"] == shown
+        # Null keeps the set; sent alone to a collection, it is no setting at all.
+        kept = subject.set({"assistant_default_namespaces": None})
+        if subject is ns:
+            assert kept.status_code == 200, kept.text[:500]
+        else:
+            assert kept.status_code == 422, kept.text[:500]
+            assert "supply at least one collection setting" in kept.text
+        assert subject.got()["assistant_default_namespaces"] == stored
+    listed = _post(url, viewer, "collection.list", {"org": col.org})["collections"]
+    [row] = [c for c in listed if c["namespace"] == col.name]
+    assert row["assistant_default_namespaces"] == [ns.name]
+    for subject in (ns, col):
+        assert subject.set({"assistant_default_namespaces": []}).status_code == 200
+        for read in subject.reads():
+            assert read["assistant_default_namespaces"] == [], (subject.op, read)
 
 
 def test_a_viewer_reads_no_list_and_a_namespace_write_never_reaches_a_collection(

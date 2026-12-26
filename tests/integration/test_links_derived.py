@@ -2,8 +2,9 @@
 and `knowledge.get` calls in this process (`tests/integration/_in_process.py`): a rule
 over two `references` steps links a ticket to the spec its change cites, with the change
 in `via` and the spec's facet values; nothing a read derives is stored, so a re-derived
-change that no longer cites the spec drops the link at the next read, and the link
-tables and the registry hold as many rows after three reads as before; a retired step
+change that no longer cites the spec drops the link at the next read, the link tables and
+the registry hold as many rows after three reads as before, and no table but the registry
+(and the audit log, where a register writes one) holds the rule's name; a retired step
 relation answers no link and says so; a read without `links.derived` carries no
 warnings; and a source profile cannot state links under a rule's name.
 
@@ -39,7 +40,8 @@ from server.auth.jwt import AuthInfo
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
-from server.identity.app import namespace_ontology
+from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
+from server.identity.app import namespace_ontology, ontology_inherited
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeGetInput
 from server.knowledge.api.models_links import LinksRequest
 from server.knowledge.app import facet_reads, item_links_read, item_links_write, source_profile
@@ -57,7 +59,7 @@ from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
 from tests.integration._in_process import drain, stores
 from tests.integration._mirrored_copy import document
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import past_rate_limit_sync, residue, unique_org
 from tests.integration._sources import seed_source
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -177,6 +179,18 @@ async def _register(org: str, name: str, **fields: Any) -> Any:
     return await _as(admin, lambda: namespace_ontology.handle_namespace_register_ontology(body))
 
 
+async def _hide(org: str, name: str) -> Any:
+    """Hide the seed relation `name` in the namespace: a register keeps a seed relation's
+    status, so hiding it is how a namespace retires it."""
+    body = NamespaceSetInheritedOntologyInput(
+        org=org, namespace=NS, kind="relation_verb", name=name, action="hide"
+    )
+    admin = _caller(org, "ops@example.com", Role.ADMIN)
+    return await _as(
+        admin, lambda: ontology_inherited.handle_namespace_set_inherited_ontology(body)
+    )
+
+
 async def _get(org: str, *, derived: bool = True) -> Any:
     links = LinksRequest(authority="all", derived=derived)
     read = KnowledgeGetInput(org=org, namespace=NS, source_uri=TICKET, links=links)
@@ -187,6 +201,19 @@ async def _get(org: str, *, derived: bool = True) -> Any:
 def _derived(got: Any) -> list[tuple[str, str, list[str], dict[str, list[str]] | None]]:
     assert got.graph is not None
     return [(e.relation, e.to, e.via, e.projected) for e in got.graph.edges if e.derived]
+
+
+def _naming(ch_client: Any, org: str, text: str) -> set[str]:
+    """The tables with a row of `org` that holds `text` in any column."""
+    return {
+        table
+        for table in residue(ch_client, "loom", frozenset({org}))
+        if ch_client.query(
+            f"SELECT count() FROM loom.`{table}` WHERE org = {{org:String}}"
+            " AND position(formatRowNoNewline('JSONEachRow', *), {text:String}) > 0",
+            parameters={"org": org, "text": text},
+        ).result_rows[0][0]
+    }
 
 
 def _counts(ch_client: Any, org: str) -> dict[str, int]:
@@ -220,6 +247,7 @@ async def test_a_rule_links_through_its_path_and_stores_nothing(
         second = await _get(org)
         plain = await _get(org, derived=False)
         after = _counts(ch_client, org)
+        named = _naming(ch_client, org, RULE)
         # The change no longer cites the spec: the next read derives no link to it.
         await item_links_write.on_wave([_item(org, CHANGE, "Implements nothing yet.", revision=2)])
         gone = await _get(org)
@@ -232,6 +260,8 @@ async def test_a_rule_links_through_its_path_and_stores_nothing(
     assert canonical(SPEC) in {n.address for n in first.graph.nodes}
     assert plain.graph.derived_warnings is None and _derived(plain) == []
     assert after == before
+    # Nothing a read derives is stored, in any table.
+    assert named - {"audit_log"} == {"namespace_ontology"}
     assert _derived(gone) == [] and gone.graph.derived_warnings == []
 
 
@@ -247,7 +277,7 @@ async def test_a_retired_step_relation_answers_no_link_and_says_so(
         await item_links_write.on_wave([change, ticket])
         path = [{"relation": "references"}, {"relation": "references"}]
         await _register(org, RULE, derived={"path": path})
-        await _register(org, "references", status="tombstoned")
+        await _hide(org, "references")
         got = await _get(org)
     assert _derived(got) == []
     assert [w.model_dump() for w in got.graph.derived_warnings] == [

@@ -145,6 +145,14 @@ describe("Explain access", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  // Fails when a reason's sentence names an environment variable: a reason is no step that
+  // asks an operator for a setting by name.
+  it("names no setting in any reason's sentence", () => {
+    for (const [code, words] of Object.entries(ACCESS_CODE_WORDS)) {
+      expect(words, code).not.toMatch(/LOOM_[A-Z_]+/);
+    }
+  });
+
   // Fails when a code a newer server answers is dropped or shown without a sentence.
   it("shows a code this dashboard has no words for with the unknown-code sentence", async () => {
     answers = [{ reads: false, codes: ["listed_badge"] }];

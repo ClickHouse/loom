@@ -7,13 +7,13 @@ the fit measures the shaped reply and each fitted list as it is sent (`list_form
 budget bounds what is sent.
 
 A projection keeps the named fields of each hit, the ones that address it, per section,
-the class the prompt fence reads, and the linked items `expand` adds
-(`PROJECTION_ALWAYS`). A table puts, beside each list of hits, `columns` (the hits'
-fields in first-seen order, an object of scalars split into one `<field>.<key>` column
-per key unless its writer chose its keys), `rows` (one array per hit, null where the hit
-lacks the field) and `constants` (the columns present and equal on every hit of a list
-of several, left out of `rows`), and drops the list itself, so no empty list beside
-`rows` reads as no hits. An empty list stays `[]`.
+the class the prompt fence reads, its audience label, the linked items `expand` adds and
+the rest of a document hit's label (`PROJECTION_ALWAYS`). A table puts, beside each list
+of hits, `columns` (the hits' fields in first-seen order, an object of scalars split into
+one `<field>.<key>` column per key unless its writer chose its keys), `rows` (one array
+per hit, null where the hit lacks the field) and `constants` (the columns present and
+equal on every hit of a list of several, left out of `rows`), and drops the list itself,
+so no empty list beside `rows` reads as no hits. An empty list stays `[]`.
 Every other field of the reply, coverage and the cut among them, stays as it is. It is
 `live.query`'s table form (`server.live.domain.formats`), with a value equal only to
 another of its own type, so `1`, `1.0` and `true` stay apart; its `columns` are names
@@ -36,25 +36,23 @@ from server.transport.reply_budget import Measure, without
 # The fields every hit of a section keeps under `fields`: its address, the namespace that
 # holds it, its ref and the read that opens it, each where the hit has it; its
 # `source_class`, by which the prompt fence tells the text of a hit copied from outside
-# Loom or read live (`prompt_fence.fence_untrusted`); and a knowledge hit's linked items
-# and their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`. A memory
-# hit that is a person's private note says so.
+# Loom or read live (`prompt_fence.fence_untrusted`); its `audience_label`, by which a
+# client checks who may see it before it repeats it; a knowledge hit's linked items and
+# their cut, which only `expand` adds, as `knowledge.get` keeps its `graph`; and the rest
+# of a document hit's information-flow label, as `knowledge.get` keeps a document's
+# (`read_projection.FETCH_ALWAYS`). A memory hit that is a person's private note says so.
+_HIT_ALWAYS: Final = frozenset({"namespace", "source_class", "audience_label"})
 PROJECTION_ALWAYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
-        "knowledge": frozenset(
-            {"source_uri", "namespace", "ref", "next", "source_class", "linked", "linked_cut"}
-        ),
-        "catalog": frozenset(
-            {"source_uri", "namespace", "ref", "next", "type", "name", "source_class"}
-        ),
-        "memory": frozenset(
-            {"memory_key", "namespace", "next", "source_class", "private", "private_to"}
-        ),
-        "conversations": frozenset({"ref", "namespace", "next", "source_class"}),
+        "knowledge": _HIT_ALWAYS
+        | {"source_uri", "ref", "next", "linked", "linked_cut", "machine_authored", "_meta"},
+        "catalog": _HIT_ALWAYS | {"source_uri", "ref", "next", "type", "name"},
+        "memory": _HIT_ALWAYS | {"memory_key", "next", "private", "private_to"},
+        "conversations": _HIT_ALWAYS | {"ref", "next"},
         # A tracker record: its kind and number in its tracker namespace, and its link.
-        "tracker": frozenset({"namespace", "kind", "number", "url", "source_class"}),
+        "tracker": _HIT_ALWAYS | {"kind", "number", "url"},
         # A connected source's result: its id and link there, and the source it came from.
-        "live": frozenset({"id", "url", "source", "source_class"}),
+        "live": _HIT_ALWAYS | {"id", "url", "source"},
     }
 )
 # The hit lists of each op whose reply is shaped, by path, each with its section.

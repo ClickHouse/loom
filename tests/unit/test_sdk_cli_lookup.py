@@ -25,6 +25,7 @@ from loom import _checkout, cli, cli_lookup
 from server.cli.login import SDK_COMMANDS
 from server.code.api.models_navigation import CodeOutlineOutput
 from server.code.api.models_repos import CodeRepoDocuments, CodeRepoSummary
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
     CodeCallersOutput,
     CodeEdgeWire,
@@ -669,3 +670,273 @@ def test_a_commit_the_checkout_lacks_is_not_compared(wired, capsys, checkout, he
     server.repos = {"repos": [_row(head)]}
     assert _here(capsys, "callers", "parse") == (0, "src/main.py:12  main\n", "")
     assert not (checkout / "x").exists()
+
+
+def _search(*paths: str, **fields: Any) -> dict[str, Any]:
+    fields.setdefault("as_of", {"commit": "a" * 40, "status": "fresh", "stale": False})
+    hits = [unit_from_symbol({**PARSE, "path": p}) for p in paths]
+    return CodeSearchOutput(results=hits, route="hybrid", trace_run_id="run", **fields).model_dump(
+        mode="json"
+    )
+
+
+def test_paths_prints_only_ranked_names_and_keeps_the_whole_answer_as_json(wired, capsys):
+    answer = _search("src/z [1].py", "src/a.py", note="More hits with bodies=auto.")
+    server = wired(answer)
+    question = "where do we parse tokens?"
+    assert _run(capsys, "paths", question) == (0, "src/z [1].py\nsrc/a.py\n", "")
+    ((op, body),) = server.sent
+    request = CodeSearchInput.model_validate(body)
+    assert (op, request.namespace, request.query) == ("code.search", NS, question)
+    assert (request.bodies, request.top_k) == ("paths", 8)
+    assert not request.include_lessons and not request.annotate
+    assert not {"llm_legs", "rerank", "embedding_model", "vector_model"} & body.keys()
+    code, out, err = _run(capsys, "paths", question, "--json")
+    assert code == 0 and not err and json.loads(out) == answer
+
+
+@pytest.mark.parametrize("reason", ["empty", "abstain", "risk"])
+def test_paths_no_answer_prints_no_paths_and_exits_four(wired, capsys, reason):
+    answer = _search()
+    if reason == "abstain":
+        answer = _search("src/a.py", abstain=True, abstain_reason="weak\x1b[2J\nanswer")
+    if reason == "risk":
+        answer = _search("src/a.py", retrieval_risk="abstain")
+    wired(answer)
+    code, out, err = _run(capsys, "paths", "what calls parse?")
+    assert code == 4 and not out and err and "\x1b" not in err
+    assert len(err.splitlines()) == 1
+    code, out, err = _run(capsys, "paths", "what calls parse?", "--json")
+    assert code == 4 and json.loads(out) == answer and not err
+
+
+def test_paths_warns_of_weak_partial_and_stale_evidence(wired, capsys):
+    wired(
+        _search(
+            "src/a.py",
+            retrieval_risk="high",
+            partial=True,
+            partial_reason="deadline\x1b",
+            as_of={"status": "behind", "commit": "b" * 40},
+            note="coverage\nwarning",
+        )
+    )
+    code, out, err = _run(capsys, "paths", "what calls parse?")
+    assert code == 0 and out == "src/a.py\n"
+    assert all(word in err for word in ("high", "partial", "deadline", "behind", "coverage"))
+    assert "\x1b" not in err and "coverage\n" not in err
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../outside", "src/../bad", "/absolute", r"C:\bad", "a\nb", "a\x1b[2J", "a\u202eb", "-flag"],
+)
+def test_paths_rejects_the_whole_list_before_printing_an_unsafe_path(wired, capsys, path):
+    wired(_search("src/a.py", path))
+    code, out, err = _run(capsys, "paths", "parser")
+    assert code == 1 and not out and err and path not in err
+
+
+def test_paths_refuses_results_from_another_repository_even_with_json(wired, capsys):
+    answer = _search("src/parser.py")
+    answer["results"][0]["namespace"] = "code-other"
+    wired(answer)
+    code, out, err = _run(capsys, "paths", "parser", "--json")
+    assert code == 1 and not out and err
+
+
+def test_paths_requires_one_indexed_checkout_or_a_namespace(wired, capsys, checkout):
+    server = wired(_search("other.py"))
+    code, out, err = _here(capsys, "paths", "what calls parse?")
+    assert code and not out and "--namespace" in err
+    assert [op for op, _ in server.sent] == ["code.repos"]
+
+
+def test_paths_preserves_the_query_and_compares_the_search_revision(wired, capsys, checkout):
+    commit = _head(checkout)
+    (checkout / "src/parser.py").write_text("changed\n")
+    server = wired(_search("src/parser.py", as_of={"status": "fresh", "commit": commit}))
+    server.repos = {"repos": [_row("f" * 40)]}
+    code, out, err = _here(capsys, "paths", "parser.py:1")
+    assert code == 0 and out == "src/parser.py\n" and commit[:10] in err
+    op, body = server.sent[-1]
+    assert (op, body["namespace"], body["org"], body["query"]) == (
+        "code.search",
+        NS,
+        "code-org",
+        "parser.py:1",
+    )
+
+
+def test_paths_rejects_a_checkout_link_to_another_tree(wired, capsys, checkout):
+    (checkout / "src/link").symlink_to(checkout.parent, target_is_directory=True)
+    server = wired(_search("src/link/outside.py"))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    code, out, err = _here(capsys, "paths", "parser")
+    assert code == 1 and not out and err
+
+
+@pytest.mark.parametrize("namespace", ["-", " - ", " "])
+def test_paths_refuses_the_default_namespace_before_search(wired, capsys, namespace):
+    server = wired(_search("other.py"))
+    code, out, err = _here(capsys, "paths", "parser", "--org", "acme", "--namespace", namespace)
+    assert code == 2 and not out and "--namespace" in err
+    assert not server.sent
+
+
+def test_paths_warns_of_a_failing_tier_even_when_the_head_is_fresh(wired, capsys):
+    state = {"status": "fresh", "commit": "a" * 40, "failing_tiers": [{"tier": "fetch"}]}
+    wired(_search("src/a.py", as_of=state))
+    code, out, err = _run(capsys, "paths", "parser")
+    assert code == 0 and out == "src/a.py\n" and "tier" in err and "--json" in err
+
+
+def _preview_answer(*paths: str, **fields: Any) -> dict[str, Any]:
+    answer = _search(*paths, **fields)
+    for row in answer["results"]:
+        row.update(
+            granularity="preview",
+            body="40\tdef parse(text):\r\n42\t    return text",
+            elided=False,
+            next="code.read expected_commit=" + "b" * 40,
+        )
+    return answer
+
+
+def test_preview_asks_once_for_verified_lines_in_rank_order_and_keeps_json(wired, capsys):
+    answer = _preview_answer("src/z.py", "src/a.py")
+    server = wired(answer)
+    question = "where do we parse tokens?"
+    code, out, err = _run(capsys, "preview", question)
+    assert code == 0 and not err
+    assert out == (
+        "src/z.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        "src/a.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        f"code.read expected_commit={'b' * 40}\n"
+    )
+    ((op, body),) = server.sent
+    request = CodeSearchInput.model_validate(body)
+    assert (op, request.namespace, request.query) == ("code.search", NS, question)
+    assert (request.bodies, request.top_k) == ("preview", 8)
+    assert not request.include_lessons and not request.annotate
+    assert request.rerank == request.llm_legs == "none"
+    code, out, err = _run(capsys, "preview", question, "--json")
+    assert code == 0 and not err and json.loads(out) == answer
+
+
+def test_preview_keeps_file_pins_locations_warnings_and_escapes_terminal_text(wired, capsys):
+    answer = _preview_answer(
+        "a.py",
+        "b.py",
+        "c.py",
+        note='Preview omits results. Use bodies="auto" to page the ranking.',
+        retrieval_risk="high",
+        partial=True,
+        partial_reason="deadline",
+        as_of={"status": "behind", "commit": "d" * 40},
+    )
+    a, b, c = answer["results"]
+    a["body"] = "40\t\tpass\x1b[2J\u2028\u202e\n41\t\n"
+    b.update(granularity="card", body="", elided=True, next="code.read")
+    c["next"] = "code.read expected_commit=" + "c" * 40
+    wired(answer)
+    code, out, err = _run(capsys, "preview", "parser")
+    assert code == 0
+    assert out == (
+        f"a.py\nlines 40-60\n40  \\tpass\\x1b[2J\\u2028\\u202e\n41  \n{a['next']}\n"
+        "b.py\nlines 40-60\n[location only] code.read\n"
+        f"c.py\nlines 40-60\n40  def parse(text):\n42      return text\n{c['next']}\n"
+    )
+    assert all(s in err for s in ("high", "partial", "deadline", "behind", answer["note"]))
+
+
+@pytest.mark.parametrize("reason", ["empty", "abstain", "risk"])
+def test_preview_does_not_quote_an_abstention(wired, capsys, reason):
+    answer = _preview_answer()
+    if reason == "abstain":
+        answer = _preview_answer("src/a.py", abstain=True, abstain_reason="weak\x1b[2J\nanswer")
+    if reason == "risk":
+        answer = _preview_answer("src/a.py", retrieval_risk="abstain")
+    wired(answer)
+    code, out, err = _run(capsys, "preview", "parser")
+    assert code == 4 and not out and err and "\x1b" not in err
+    code, out, err = _run(capsys, "preview", "parser", "--json")
+    assert code == 4 and json.loads(out) == answer and not err
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"namespace": "code-other"},
+        {"path": "../outside.py"},
+        {"path": "a.py"},
+        {"path": "a\x1b.py"},
+        {"start_line": True},
+        {"start_line": 0},
+        {"end_line": 39},
+        {"end_line": 2**32},
+        {"next": "code.read"},
+        {"next": "code.read expected_commit=" + "a" * 39},
+        {"next": "code.read expected_commit=" + "a" * 40 + " --extra"},
+        {"granularity": "unit"},
+        {"elided": True},
+        {"body": "40\tfirst\nunquoted"},
+        {"body": "40\ta\n40\tb"},
+        {"body": "40\ta\n43\tb"},
+        {"body": "40\t" + "x" * 145},
+    ],
+)
+def test_preview_rejects_bad_rows_before_printing_any_result(wired, capsys, invalid):
+    answer = _preview_answer("a.py", "b.py")
+    answer["results"][1].update(invalid)
+    wired(answer)
+    for args in ([], ["--json"]):
+        code, out, err = _run(capsys, "preview", "parser", *args)
+        assert code == 1 and not out and err
+
+
+def test_preview_rejects_too_many_files_and_fanout(wired, capsys):
+    server = wired(_preview_answer("a.py", "b.py", "c.py", "d.py"))
+    assert _run(capsys, "preview", "parser")[:2] == (1, "")
+    server.reply = _preview_answer("a.py")
+    server.reply["fanout"] = {"code-other": {}}
+    assert _run(capsys, "preview", "parser")[:2] == (1, "")
+
+
+def test_preview_in_a_checkout_checks_quoted_files_at_their_own_revisions(wired, capsys, checkout):
+    pin = _head(checkout)
+    (checkout / "src/parser.py").write_text("two\n")
+    git(checkout, "commit", "-am", "edit parser")
+    head = _head(checkout)
+    (checkout / "src/main.py").write_text("two\n")
+    answer = _preview_answer(
+        "src/parser.py", "src/main.py", as_of={"status": "fresh", "commit": head}
+    )
+    answer["results"][0]["next"] = f"code.read expected_commit={pin}"
+    answer["results"][1].update(granularity="card", elided=True, body="", next="code.read")
+    server = wired(answer)
+    server.repos = {"repos": [_row("f" * 40)]}
+    code, out, err = _here(capsys, "preview", "parser.py:1")
+    assert code == 0 and "[location only]" in out
+    assert f"src/parser.py are from the indexed commit {pin[:10]}" in err
+    assert f"src/main.py are from the indexed commit {head[:10]}" in err
+    (_, _), (op, body) = server.sent
+    assert (op, body["namespace"], body["org"], body["query"]) == (
+        "code.search",
+        NS,
+        "code-org",
+        "parser.py:1",
+    )
+
+
+def test_preview_never_uses_the_default_repository_or_follows_an_outside_link(
+    wired, capsys, checkout
+):
+    server = wired(_preview_answer("src/link/outside.py"))
+    assert _here(capsys, "preview", "parser", "--namespace", "-")[0] == 2
+    assert not server.sent
+    assert _here(capsys, "preview", "parser")[0] == 2
+    assert [op for op, _ in server.sent] == ["code.repos"]
+    (checkout / "src/link").symlink_to(checkout.parent, target_is_directory=True)
+    server.repos = {"repos": [_row(_head(checkout))]}
+    assert _here(capsys, "preview", "parser")[:2] == (1, "")

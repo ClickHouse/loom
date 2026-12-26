@@ -121,8 +121,9 @@ correction for a closed past period without changing the current text.
 
 Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
 `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
-([Loom Lite](./docs/use-cases/loom-lite.md)). Until both are published, install with
-Docker ([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
+([Loom Lite](./docs/use-cases/loom-lite.md)): a final Loom release publishes both once the Pillow
+release Lite pins is on PyPI, and a release candidate does not. Until then, install with Docker
+([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
 
 ```bash
 # Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
@@ -238,11 +239,11 @@ short-lived memory, nor an agent framework.
 
 ## Measured results
 
-| Evaluation                     | With Loom | Without Loom | Efficiency gain                    | Scope                              |
-| ------------------------------ | --------- | ------------ | ---------------------------------- | ---------------------------------- |
-| Coding-agent answer quality    | **0.84**  | 0.78         | **20% lower** model cost           | 24 questions × 3 paired runs       |
-| Coding-agent file localization | **96.4%** | 91.4%        | **21% lower** model cost           | 36 questions × 10 paired runs      |
-| Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens | 100 paired LongMemEval-S questions |
+| Evaluation                     | With Loom | Without Loom | Cost evidence                                                                    | Scope                              |
+| ------------------------------ | --------- | ------------ | -------------------------------------------------------------------------------- | ---------------------------------- |
+| Coding-agent answer quality    | **0.84**  | 0.78         | **20% lower** model cost                                                         | 24 questions × 3 paired runs       |
+| Coding-agent file localization | **96.4%** | 91.4%        | [Delegation requests differed](docs/benchmarks/results.md#with-and-without-loom) | 36 questions × 10 paired runs      |
+| Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens                                               | 100 paired LongMemEval-S questions |
 
 Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebase;
 cost is the whole session's model bill, excluding Loom's server-side model calls, hosting
@@ -271,8 +272,8 @@ Results are specific to the tested workloads.
 
 - **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
   embedded Keeper (`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`), bound to `127.0.0.1` with data in
-  `~/.loom/lite`. Move memories and documents to a team server later with
-  `loom instance export` and `loom instance import`
+  `~/.loom/lite`. Move it whole onto a ClickHouse server later with
+  `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI)
   ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
 - **Personal use with Docker (default full server):** no login, localhost-only access and a
   `dev/local` namespace. One person can connect multiple agents, with compiler-tier code

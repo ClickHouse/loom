@@ -17,6 +17,7 @@ from server.identity.store.namespace_census import STATE_TABLES
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -450,7 +451,13 @@ async def test_rows_a_read_left_do_not_take_the_name_from_its_first_writer() -> 
             return {"in_use": 1} if "AS in_use" in sql and found else None
 
     assert ar.READ_TRACES <= set(ledger_reads.namespace_tables())
-    cases = ((set(ar.READ_TRACES), "w"), ({"loom.memory"}, ""), ({"loom.namespace_grants"}, ""))
+    # A run's reads of the name: the lookup reads none, so the writer still owns it.
+    cases = (
+        (set(ar.READ_TRACES), "w"),
+        ({"loom.run_reads"}, "w"),
+        ({"loom.memory"}, ""),
+        ({"loom.namespace_grants"}, ""),
+    )
     for held, owner in cases:
         ar.forget_all()
         ch = _TracedCH(held)
@@ -459,6 +466,83 @@ async def test_rows_a_read_left_do_not_take_the_name_from_its_first_writer() -> 
         )
         [(_, [row])] = ch.inserts
         assert row["owner_email"] == owner
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_search_that_missed_leaves_the_name_to_the_writer_who_searched_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With knowledge gaps on, a memory.search that abstains on a name holding nothing
+    records a miss under it, and the next daily pass writes the name an empty build. The
+    writer who searched first still owns the name. A sign-up still finds it in use: its
+    admin would list the gaps built from the misses, other people's questions."""
+    from server.erasure.store.census import namespace_tables
+    from server.identity.app.directory import IdentityDirectory
+    from server.knowledge.app import gaps as gaps_app
+    from server.knowledge.store import gaps as gaps_store
+    from server.knowledge.workers import knowledge_gaps as worker
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app.search import output
+
+    tables = sorted({"loom.namespaces", *STATE_TABLES, *namespace_tables()})
+    ch = KeptCH(
+        tmp_path,
+        *EMBEDDINGS[:1],
+        "SET allow_suspicious_codecs = 1",
+        *(ddl(t.removeprefix("loom.")) for t in tables),
+    )
+    writer = _principal("w")
+    scheduled: list[Any] = []
+
+    async def no_erasure(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def handle(org: str, subject: str) -> str:
+        return subject
+
+    async def capturing(org: str, namespace: str) -> str:
+        return "query"
+
+    def schedule(coro: Any, **_k: Any) -> object:
+        scheduled.append(coro)
+        return object()
+
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    monkeypatch.setattr(gaps_app, "recordings", gaps_app._Recordings())
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    monkeypatch.setattr(gaps_app, "current_capture_level", lambda: "query")
+    monkeypatch.setattr(gaps_app, "current_operation", lambda: "memory.search")
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: writer)
+    monkeypatch.setattr("server.auth.aliases.login_handle", handle)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", no_erasure)
+    monkeypatch.setattr("server.observability.capture_consent.level_uncached", capturing)
+    monkeypatch.setattr("server.memory.app.after_write.schedule", schedule)
+    monkeypatch.setattr(gaps_store, "_default_client", lambda: ch)
+
+    abstained = MemorySearchOutput(
+        results=[], embedding_model="m", abstain=True, retrieval_risk="abstain", term_leg="empty"
+    )
+    output._record_gap_miss(
+        MemorySearchInput(org="o", namespace="n", query="what is arr"), abstained
+    )
+    for insert in scheduled:
+        await insert
+    assert await worker.build_namespace("o", "n") == 0
+    held = {}
+    for table in (gaps_store.MISSES, gaps_store.GAPS):
+        found = await ch.query_one(
+            f"SELECT count() AS n FROM {table} WHERE org = 'o' AND namespace = 'n'"
+        )
+        held[table] = int(found["n"])
+    assert held == {gaps_store.MISSES: 1, gaps_store.GAPS: 1}
+    assert await IdentityDirectory().in_use("o", "n", ch=ch, skip_request_traces=True)
+
+    assert await ar.ensure_registered("o", "n", auth=writer, op_name="memory.set", ch=ch)
+    [row] = await ch.query_all(
+        "SELECT owner_email FROM loom.namespaces WHERE org = 'o' AND namespace = 'n'"
+    )
+    assert row["owner_email"] == "w"
 
 
 @pytest.mark.asyncio

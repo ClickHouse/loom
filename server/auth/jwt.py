@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING, Any
 import jwt
 
 from server.auth import bot_flags, org_host
-from server.auth.authz import Role, grant_role
+from server.auth.authz import ACCOUNT_STATE_UNREAD, Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
 from server.core import claim_conditions
 from server.core.listed_names import quoted_name
-from server.core.principals import BLANK_SUBJECT, subject_refusal
+from server.core.principals import BLANK_SUBJECT, CREDENTIAL_KINDS, subject_refusal
 from server.settings import EndUserIssuer, settings
 
 if TYPE_CHECKING:
@@ -250,6 +250,11 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # `live_accounts` claim: a personal agent token (with `reads_as_creator`) runs live legs
+    # of its creator's connected accounts and on-behalf-of upstreams as its creator
+    # (`reader_identity.live_accounts_subject`). Signed at mint, missing means false; set
+    # without `reads_as_creator` it names nobody. Delegation never inherits this claim.
+    live_accounts: bool = False
     # The answer token of a bot's own token: its tool calls read mirrored lists through the
     # labels the bot's row declares, as that token does (`reader_identity.bot_name`).
     # Delegation never inherits this claim.
@@ -282,7 +287,8 @@ class AuthorizationClaims:
     agent_principal: str = ""
     # `bot_flags` claim: a registered bot's narrowing and run flags (`BotFlags.in_token`),
     # copied from its row at mint (server/auth/bot_flags.py); NO_FLAGS for every other
-    # token. A `read_only` one holds `roles` and `ns_roles` at viewer (`verify_token`).
+    # token. A `read_only` one holds `roles`, `ns_roles` and `ns_working` at viewer
+    # (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
     # `subject` under their consent `delegation_id` (server/auth/consent.py); '' on every
@@ -290,6 +296,12 @@ class AuthorizationClaims:
     # person (`reader_identity.reader_subject`).
     act: str = ""
     delegation_id: str = ""
+    # `ns_working` claim of a delegation token: the bot's own role, at most writer, on each
+    # of its working namespaces when the token was issued (viewer on a `read_only` token).
+    # Only the working rule reads it, as its ceiling there (`working.working_role`): no
+    # other check counts it, so it admits nothing where the rule does not apply, and a
+    # child never inherits it. Empty on every other token.
+    working_roles: tuple[tuple[str, str], ...] = ()
     # `cnf.jkt` claim: the thumbprint of the proof key the token is bound to (RFC 9449),
     # served only with a proof of that key (`server.auth.dpop.enforce`); '' for a bearer
     # token. Never carried to a token minted from this one.
@@ -301,6 +313,10 @@ class AuthorizationClaims:
     # `aud_principal` claim: the audience every content read of the token is answered for
     # (server/auth/reach.py), as a request names it; '' for a token bound to none.
     aud_principal: str = ""
+    # `ck` claim: the kind of credential the token is (`principals.CREDENTIAL_KINDS`), which
+    # decides the label rules its writes follow; '' for a token minted without one, whose
+    # kind is inferred from its other claims (server/memory/domain/labels.py).
+    credential_kind: str = ""
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -435,6 +451,7 @@ def mint_token(
     parent_iats: list[int] | None = None,
     creator: str | None = None,
     reads_as_creator: bool = False,
+    live_accounts: bool = False,
     reads_as_bot: bool = False,
     session_protection: bool = False,
     answer_mirrors: bool = False,
@@ -445,10 +462,12 @@ def mint_token(
     sign_in_client: str | None = None,
     act: str | None = None,
     delegation_id: str | None = None,
+    working_roles: Mapping[str, str] | None = None,
     cnf_jkt: str = "",
     consent_exp: int | None = None,
     aud_principal: str = "",
     delegation_group: str = "",
+    credential_kind: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -478,11 +497,16 @@ def mint_token(
     (`AuthorizationClaims.ceiling_bound`). `act` and `delegation_id`: the bot a delegation
     token reads as the person for, as RFC 8693's `act` object, and the consent it reads
     under (`consent.exchange`); `delegation_group`, the group of an org admin's group
-    consent it reads under; `consent_exp`, when that consent expires (unix seconds),
-    which `/v1/whoami` answers with no read. `cnf_jkt`: the thumbprint of the proof key the
-    token is bound to (`server.auth.dpop`), as RFC 9449's `cnf` object. `aud_principal`:
-    the audience every content read of the token is answered for
-    (`reach.parse_audience`), written only when set.
+    consent it reads under; `working_roles`, the bot's roles on its working namespaces
+    (the `ns_working` claim, `AuthorizationClaims.working_roles`), written only when it has
+    an entry; `consent_exp`, when that consent expires (unix seconds), which `/v1/whoami`
+    answers with no read. `cnf_jkt`: the thumbprint of the proof key the token is bound to
+    (`server.auth.dpop`), as RFC 9449's `cnf` object. `aud_principal`: the audience every
+    content read of the token is answered for (`reach.parse_audience`), written only when
+    set. `live_accounts`: the token runs live legs of its creator's accounts as its creator
+    (`AuthorizationClaims.live_accounts`), only beside `reads_as_creator`.
+    `credential_kind`: the kind of credential the token is (`principals.CREDENTIAL_KINDS`),
+    the `ck` claim, written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -490,6 +514,11 @@ def mint_token(
     if ns_roles is not None and not ns_roles:
         # A map is the token's per-namespace authority; a flat token carries none.
         raise ValueError("ns_roles must hold at least one entry; pass None for a flat token")
+    if live_accounts and not reads_as_creator:
+        # Only a token that reads as its creator reads its creator's live accounts.
+        raise ValueError("live_accounts needs reads_as_creator")
+    if credential_kind and credential_kind not in CREDENTIAL_KINDS:
+        raise ValueError(f"not a credential kind: {credential_kind!r}")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -527,9 +556,9 @@ def mint_token(
         payload["parent_iats"] = list(parent_iats)
     if creator:
         payload["creator"] = creator
-    if reads_as_creator:
-        payload["reads_as_creator"] = True
     for name, value in (
+        ("reads_as_creator", reads_as_creator),
+        ("live_accounts", live_accounts),
         ("reads_as_bot", reads_as_bot),
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
@@ -537,17 +566,22 @@ def mint_token(
     ):
         if _bool_claim({name: value}, name):
             payload[name] = True
-    if saves_to:
-        payload["saves_to"] = saves_to
     if bot_flags:
         payload["bot_flags"] = dict(bot_flags)
     if sign_in_client:
         payload[SIGN_IN_CLIENT_CLAIM] = sign_in_client
-    payload.update(_delegation_token_claims(act, delegation_id, delegation_group, consent_exp))
+    payload.update(
+        _delegation_token_claims(act, delegation_id, delegation_group, consent_exp, working_roles)
+    )
     if cnf_jkt:
         payload["cnf"] = {"jkt": cnf_jkt}
-    if aud_principal:
-        payload["aud_principal"] = aud_principal
+    for name, text in (
+        ("saves_to", saves_to),
+        ("aud_principal", aud_principal),
+        ("ck", credential_kind),
+    ):
+        if text:
+            payload[name] = text
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -654,11 +688,13 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     exp = decoded.get("exp")
     flags = bot_flags.from_claim(decoded.get(bot_flags.CLAIM))
     ns_roles = [(str(k), str(v)) for k, v in ns_roles_claim.items()]
+    working_roles = _working_claim(decoded)
     if flags.read_only:
         # The claim alone makes the token read-only, whichever build minted it: every role
         # it names is served at viewer, and an entry that names no role still confers none.
         roles = [Role.VIEWER] if roles else []
-        ns_roles = [(ns, "viewer" if grant_role(r) is not None else r) for ns, r in ns_roles]
+        ns_roles = _at_viewer(ns_roles)
+        working_roles = _at_viewer(working_roles)
 
     return AuthInfo(
         subject=sub,
@@ -679,6 +715,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         parent_iats=tuple(_parent_iats(decoded)),
         creator=_creator_claim(decoded),
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
+        live_accounts=_bool_claim(decoded, "live_accounts"),
         reads_as_bot=_bool_claim(decoded, "reads_as_bot"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
@@ -690,9 +727,11 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         sign_in_client=_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM),
         act=act,
         delegation_id=delegation_id,
+        working_roles=tuple(working_roles),
         bound_key=_bound_key_claim(decoded),
         delegation_group=delegation_group,
         aud_principal=aud_principal,
+        credential_kind=_credential_kind_claim(decoded),
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -905,6 +944,7 @@ _NOT_FOR_END_USERS = (
     "act",
     "delegation_id",
     "delegation_group",
+    "ns_working",
     "aud_principal",
 )
 
@@ -946,11 +986,7 @@ async def authenticate_token(
             else await scim.refuses_auth(auth)
         )
     except login.SignInUnavailable as e:
-        # `provisioning`: MCP's open mode refuses this wait as it refuses a person SCIM
-        # refuses, never serving the call without a principal (`_served_without_token`).
-        raise AuthUnavailable(
-            "SCIM provisioning cannot be checked yet; retry shortly", reason="provisioning"
-        ) from e
+        raise AuthUnavailable(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"
@@ -1214,6 +1250,13 @@ def _optional_str_claim(decoded: dict[str, Any], claim: str) -> str:
     return value
 
 
+def _credential_kind_claim(decoded: dict[str, Any]) -> str:
+    """The kind of credential the token names; '' for none and for a kind this build does
+    not know, whose writes then follow the kind inferred from the token's other claims."""
+    value = decoded.get("ck")
+    return value if isinstance(value, str) and value in CREDENTIAL_KINDS else ""
+
+
 def _aud_principal_claim(decoded: dict[str, Any]) -> str:
     """The audience the token is bound to, '' for none; a value that names no audience is
     refused: read as none it would widen every content read of the token."""
@@ -1311,6 +1354,23 @@ def _ns_roles_claim(decoded: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+def _at_viewer(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`pairs` of namespace and role name with each role served at viewer: an entry that
+    names no role still confers none."""
+    return [(ns, "viewer" if grant_role(role) is not None else role) for ns, role in pairs]
+
+
+def _working_claim(decoded: dict[str, Any]) -> list[tuple[str, str]]:
+    """The `ns_working` map's entries; none when the claim is left out. Any other claim is
+    an object of namespace to role name."""
+    value = decoded.get("ns_working")
+    if value is None:
+        return []
+    if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+        raise TokenError("claim 'ns_working' must be an object of role names")
+    return [(str(ns), role) for ns, role in value.items()]
+
+
 def _str_list(decoded: dict[str, Any], claim: str) -> list[str]:
     """A list-of-strings claim; absent is empty. Any other shape is refused —
     iterating a string claim would yield one "namespace" per character."""
@@ -1373,11 +1433,15 @@ CAPTURE_ORIGINS = frozenset({"claude-code", "codex"})
 
 
 def _delegation_token_claims(
-    act: str | None, delegation_id: str | None, delegation_group: str, consent_exp: int | None
+    act: str | None,
+    delegation_id: str | None,
+    delegation_group: str,
+    consent_exp: int | None,
+    working_roles: Mapping[str, str] | None,
 ) -> dict[str, Any]:
     """A delegation token's claims (`mint_token`): the bot as RFC 8693's `act` object, the
-    consent it reads under, the group of a group consent, and when that consent expires;
-    none that is not given."""
+    consent it reads under, the group of a group consent, when that consent expires, and
+    the bot's roles on its working namespaces (`ns_working`); none that is not given."""
     claims: dict[str, Any] = {}
     if act:
         claims["act"] = {"sub": act}
@@ -1387,6 +1451,8 @@ def _delegation_token_claims(
         claims["delegation_group"] = delegation_group
     if consent_exp is not None:
         claims["consent_exp"] = consent_exp
+    if working_roles:
+        claims["ns_working"] = dict(working_roles)
     return claims
 
 

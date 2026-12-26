@@ -100,6 +100,35 @@ def test_containment_needs_a_single_candidate() -> None:
     assert arg_check.closest_field("block", ["block_key", "separator"]) == "block_key"
 
 
+@pytest.mark.parametrize("name", ["memory.update", "memory.update_by_id"])
+@pytest.mark.parametrize("pinned", [True, False])
+@pytest.mark.parametrize("typo", [True, False])
+def test_an_update_cannot_silently_drop_a_pin_change(
+    monkeypatch: pytest.MonkeyPatch, name: str, pinned: bool, typo: bool
+) -> None:
+    op = dataclasses.replace(OPERATIONS_BY_NAME[name], handler=_never_run)
+    transports = wire(monkeypatch, [op])
+    address = {"memory_key": "test"} if name == "memory.update" else {"memory_id": "a"}
+    args = {**IDENT, **address, "value": "changed", "pinned": pinned}
+    if typo:
+        args["tag"] = ["billing"]
+    http = transports.post(op, args, key="pin-http")
+    assert http.status_code == 422, http.text
+    detail = http.json()["detail"]
+    assert detail["code"] == "UNKNOWN_ARGUMENT"
+    assert detail["ignored_args"] == (["pinned", "tag"] if typo else ["pinned"])
+    if typo:
+        assert detail["did_you_mean"] == {"tag": "tags"}
+        assert "'tag' → 'tags'" in detail["message"]
+    else:
+        assert "did_you_mean" not in detail
+    assert "memory.pin" in detail["message"] and "memory.unpin" in detail["message"]
+    mcp = transports.call(op, args, key="pin-mcp")
+    assert mcp["isError"] is True
+    assert mcp["structuredContent"] == {**detail, "op": name}
+    assert not transports.hashed
+
+
 def test_the_silent_working_memory_delete_is_now_refused() -> None:
     op = OPERATIONS_BY_NAME["working_memory.delete"]
     refused = arg_check.named_argument_error(
@@ -606,7 +635,7 @@ def test_the_line_about_a_hidden_value_follows_only_an_example_that_hides_one() 
         "addition: Field required [missing]\n"
         "unknown 'text' — did you mean 'addition'?\n"
         "required: addition\n"
-        "optional: block_key, separator\n"
+        "optional: labels, block_key, separator\n"
         'example: {"addition": "hello"}'
     )
 
@@ -754,8 +783,10 @@ def test_the_example_keeps_a_value_that_is_no_credential() -> None:
     assert masked(model, kept) == kept
 
 
-# A key of the characters whose escaped forms are the longest, with a line break.
-_WIDE_KEY = "\U0001f600" * 63 + "\n"
+# A key of the characters whose escaped forms are the longest, with a line break: 170 of
+# them, the most a listed name holds, since each takes 12 bytes as JSON with ASCII escapes
+# (`\ud83d\ude00`) and the line break and the quotes 4 more, within 2,046.
+_WIDE_KEY = "\U0001f600" * 170 + "\n"
 
 
 @pytest.mark.parametrize(
@@ -766,6 +797,12 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         (("filter", "a\nb"), "Field required", "filter.'a\\nb': Field required"),
         (("rules",), "no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
         (("filter", _WIDE_KEY), "Field required", f"filter.{_WIDE_KEY!r}: Field required"),
+        # One character more is past the bound: the key is not shown.
+        (
+            ("filter", "\U0001f600" + _WIDE_KEY),
+            "Field required",
+            "filter.(name not shown): Field required",
+        ),
         (("rules",), "é" * 499 + "\n", "rules: (name not shown)"),
         (
             ("filter", "team\u3164al\ufe0fpha"),
@@ -780,6 +817,7 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         "a-line-break-in-a-key",
         "a-line-break-in-the-message",
         "a-key-of-wide-characters",
+        "a-key-past-the-listed-bound",
         "a-message-that-cannot-be-listed",
         "a-key-that-renders-as-nothing",
         "a-message-that-renders-as-nothing",
@@ -1307,7 +1345,7 @@ def test_help_rows_carry_optional_args() -> None:
         if r["op"] == "working_memory.append"
     )
     assert row["required"] == ["addition"]
-    assert row["optional"] == ["block_key", "separator"]
+    assert row["optional"] == ["labels", "block_key", "separator"]
 
 
 def test_a_help_row_shows_a_nested_args_shape() -> None:

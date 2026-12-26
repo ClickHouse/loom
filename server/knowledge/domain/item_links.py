@@ -12,7 +12,7 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 | `stated:text`                             | an address written in the item's text     |
 | `extractor:<source key>/<id>@<version>`   | a source's reference extractor            |
 | `block:<source key>/<block id>@<version>` | a source's machine block                  |
-| `board:<id>`                              | a board the item is on                    |
+| `board:<source>/<owner>/<number>`         | a source's listing of a board             |
 | `person:<folded principal>`               | a person                                  |
 | `agent:<actor>`                           | an agent                                  |
 | `lineage:decision`                        | Loom, from a decision's lineage           |
@@ -213,6 +213,15 @@ class ItemRef:
     source_name: str = ""
     # the namespace whose registry and profile govern the item; '' = `namespace`
     registry_namespace: str = ""
+    # the item head's label set and removals, which every row derived from it copies
+    # (docs/architecture/labels.md, "Derived rows")
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+
+    def label_columns(self) -> dict[str, Any]:
+        """The head's label columns as a link, facet value or derivation record of the item
+        stores them."""
+        return {"label_set_id": self.label_set_id, "reach_removed": list(self.reach_removed)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,8 +308,7 @@ def owns(asserter: str, cls: AsserterClass) -> bool:
     """Whether a writer whose class is `cls` owns `asserter`. An entry ending in `:`, `/`
     or `@` owns every asserter it starts; any other entry owns exactly that asserter, so
     `board:o/7` never owns `board:o/70` and `person:alice` never `person:alice2`. The
-    same rule in SQL: arrayExists(p -> if(match(p, '[:/@]$'), startsWith(asserter, p),
-    asserter = p), {prefixes:Array(String)})."""
+    store's statements bind the same rule (`store.item_links._owns_term`)."""
     entries = (cls,) if isinstance(cls, str) else cls
     return any(
         asserter.startswith(e) if e.endswith(_PREFIX_ENDS) else asserter == e for e in entries
@@ -347,8 +355,9 @@ def block_asserter(source_key: str, block_id: str, version: int) -> str:
 
 
 def board_asserter(board_id: str) -> str:
-    """`board:<id>`; a closing `/` is kept, which makes the asserter a class of one
-    board's rows under `owns`."""
+    """`board:<id>`: a board listing's rows, `board:<source>/<owner>/<number>` for a
+    source's listing of one board. An id ending in `/` is kept, which `owns` reads as the
+    class of every asserter it starts: `board:<source>/`, all of a source's listings."""
     return _asserter("board", board_id)
 
 
@@ -403,9 +412,14 @@ INVALIDS: Final = frozenset(
         "attribute_missing",
         "attribute_type",
         "attribute_unknown",
+        "attributes_max",
         "validity",
     }
 )
+# Why a contributor held back a link it read: a target that holds a contact, a person's
+# while `person_edges` is off, or a value that names no link. Counted on the owner's
+# derivation record, never stored.
+HELD_BACK: Final = frozenset({"contact_dropped", "person_edges_off", "field_value"})
 # The derivation record's count of an item whose last derive failed alone, on an error no
 # retry would pass: the sync's catch-up leaves its `pending` record for a while.
 FAILED_ALONE: Final = "failed_alone"
@@ -469,6 +483,9 @@ class LiveRow(NamedTuple):
     actor: str
     source_class: str
     version: int
+    # the owner head's label columns the version was written with
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @property
     def key(self) -> OwnedKey:
@@ -605,7 +622,7 @@ def _live_link_payload(r: LiveRow) -> tuple[Any, ...]:
     )
 
 
-def _tombstone[R: (LiveRow, LiveAlias)](row: R, *, actor: str, now: datetime, now_ns: int) -> R:
+def tombstone[R: (LiveRow, LiveAlias)](row: R, *, actor: str, now: datetime, now_ns: int) -> R:
     """A tombstone of a live link or alias: its addresses, keys and owner identity kept,
     so the erasure of the asserting user still finds it; `actor` the remover."""
     return row._replace(
@@ -649,7 +666,7 @@ def diff(
             if rewrite:
                 tombstones.append(row._replace(version=passing(now_ns, row.version)))
         elif row.relation not in retired:
-            tombstones.append(_tombstone(row, actor=writer.actor, now=now, now_ns=now_ns))
+            tombstones.append(tombstone(row, actor=writer.actor, now=now, now_ns=now_ns))
     return LinkDiff(tuple(inserts), tuple(tombstones))
 
 
@@ -684,7 +701,7 @@ def alias_diff(
         ):
             inserts.append(AliasWrite(a, row.asserted_at, passing(now_ns, row.version)))
     tombstones = [
-        _tombstone(row, actor=writer.actor, now=now, now_ns=now_ns)
+        tombstone(row, actor=writer.actor, now=now, now_ns=now_ns)
         for k, row in live.items()
         if k not in wanted_keys and not row.removed and row.reason in reasons
     ]
@@ -1077,6 +1094,9 @@ class Contributor:
     digest_class: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
+    # Whether it reads references in the item's text: it also reads the pages a source's
+    # write quoted after it (`server.knowledge.domain.unfurl`), whose links are leads.
+    reads_text: bool = False
 
 
 # --- Reading links -----------------------------------------------------------------------

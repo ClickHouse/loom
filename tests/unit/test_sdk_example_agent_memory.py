@@ -1,5 +1,7 @@
 """sdk/python/examples/agent_memory.py runs end to end against a scripted server
-and deletes what it wrote, even when a step in the middle fails."""
+and deletes what it wrote, even when a step in the middle fails. It registers its new
+namespace with no owner, stops when the registration is refused, and registers no
+namespace that LOOM_NAMESPACE names."""
 
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ import importlib.util
 import json
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import httpx
 import pytest
@@ -24,17 +27,25 @@ def load_example() -> ModuleType:
     return module
 
 
-@pytest.mark.parametrize("ask_fails", [False, True])
-async def test_the_example_deletes_its_memories(
-    monkeypatch: pytest.MonkeyPatch, ask_fails: bool
-) -> None:
+REFUSED = {"detail": {"code": "VALIDATION_FAILED", "reason": "owner_unknown"}}
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, *, ask_fails: bool = False, refuse_register: bool = False
+) -> tuple[list[str], list[tuple[str, dict[str, Any]]]]:
     deleted: list[str] = []
+    calls: list[tuple[str, dict[str, Any]]] = []
 
     def server(req: httpx.Request) -> httpx.Response:
         op = req.url.path.removeprefix("/v1/")
         body = json.loads(req.content or b"{}")
+        calls.append((op, body))
         if op == "ops.capabilities":
             return httpx.Response(200, json={"ops": [], "build_commit": "test"})
+        if op == "namespace.register":
+            if refuse_register:
+                return httpx.Response(422, json=REFUSED)
+            return httpx.Response(200, json={"registered": True})
         if op == "memory.search":
             return httpx.Response(200, json={"results": []})
         if op == "memory.ask":
@@ -50,16 +61,48 @@ async def test_the_example_deletes_its_memories(
             return httpx.Response(404, json={"detail": {"code": "RESOURCE_NOT_FOUND"}})
         return httpx.Response(200, json={"memory_key": body.get("memory_key", "")})
 
+    monkeypatch.delenv("LOOM_NAMESPACE", raising=False)
     monkeypatch.setenv("LOOM_API_KEY", "k")
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
         functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(server)),
     )
+    return deleted, calls
+
+
+@pytest.mark.parametrize("ask_fails", [False, True])
+async def test_the_example_deletes_its_memories(
+    monkeypatch: pytest.MonkeyPatch, ask_fails: bool
+) -> None:
+    deleted, calls = _install(monkeypatch, ask_fails=ask_fails)
     example = load_example()
     if ask_fails:
         with pytest.raises(ValidationError):
             await example.main()
     else:
         await example.main()
+    assert deleted == list(example.KEYS)
+    (register,) = [body for op, body in calls if op == "namespace.register"]
+    assert register["namespace"].startswith("py-example-")
+    assert register["owner_email"] == "" and register["kind"] == "bench"
+
+
+async def test_a_refused_registration_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    deleted, calls = _install(monkeypatch, refuse_register=True)
+    with pytest.raises(ValidationError):
+        await load_example().main()
+    assert [op for op, _ in calls] == ["ops.capabilities", "namespace.register"]
+    assert not deleted
+
+
+async def test_a_namespace_loom_namespace_names_is_not_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted, calls = _install(monkeypatch)
+    monkeypatch.setenv("LOOM_NAMESPACE", "team")
+    example = load_example()
+    await example.main()
+    assert "namespace.register" not in [op for op, _ in calls]
+    assert {body["namespace"] for op, body in calls if "namespace" in body} == {"team"}
     assert deleted == list(example.KEYS)

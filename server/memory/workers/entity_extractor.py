@@ -6,6 +6,12 @@ entities. Persists the result on both `loom.memory` and
 need a join back to the canonical row. Out of the hot path because
 entities are an additive recall lift, never load-bearing for correctness.
 
+A labelled row is never sent to the model: the candidate read leaves out derived shadow
+namespaces and rows that carry removals, and the pass derives only from the rows
+`labels.derive_from` keeps before the gate, so no entity comes from a row a reader may not
+see. A graph or entity read serves a name or a fact without testing the reader's removals
+of the rows behind it, so a row that carries removals stays unextracted.
+
 On by default; `LOOM_ENTITY_EXTRACT_ENABLED=false` turns it off.
 """
 
@@ -27,6 +33,7 @@ from server.core.background import gather_or_cancel
 from server.core.errors import LLMDisabledError
 from server.llm import customer
 from server.llm.fallback import request_rejected
+from server.memory.app import labels as derivations
 from server.memory.app.drops import record_drop
 from server.memory.app.model_attribution import attribution_for
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
@@ -738,6 +745,9 @@ async def run_pass(
             else await _next_candidates(cfg, refused)
         )
         rows = [r for r in rows if org_registry.takes_work(r["org"], refused)]
+        # Never past the gate: a graph or entity read serves what a row with removals gave
+        # to a reader the removals hide the row from.
+        rows = derivations.derive_from("entity_extractor", rows, gated=False)
         if not rows:
             # Nothing to extract — the supervisor sleeps the
             # idle interval; the first pass with a row brings the interval back.

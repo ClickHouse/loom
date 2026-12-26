@@ -62,16 +62,16 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    `dry_run: true` a failing schema comes back as the report instead, with a
    `CREATE OR REPLACE VIEW` draft per failing table.
 
-   | Op                           | Does                                                                                                                                                                   |
-   | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `tracker.contract`           | The contract and view templates, before any connection.                                                                                                                |
-   | `tracker.source.inspect`     | Connects and lists every readable table with its columns, plus a proposed mapping. Writes nothing.                                                                     |
-   | `tracker.source.add`         | `name`, `host`, `port` (8443), `secure` (true), `database`, `user`, `password`, `namespaces`, optional `mapping`; `dry_run: true` runs every check and writes nothing. |
-   | `tracker.source.set_mapping` | Replace a registered source's mapping (`dry_run` too); `mapping: null` returns it to views mode.                                                                       |
-   | `tracker.source.check`       | Re-run the contract check now.                                                                                                                                         |
-   | `tracker.source.rotate`      | Replace the credential.                                                                                                                                                |
-   | `tracker.source.remove`      | Retire it and its namespaces (`confirm`).                                                                                                                              |
-   | `tracker.source.list`        | Every source of the org: contract verdict, breaker state, namespaces and the caller's standing in each. No credential is ever returned.                                |
+   | Op                           | Does                                                                                                                                                                                                                                                            |
+   | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `tracker.contract`           | The contract and view templates, before any connection.                                                                                                                                                                                                         |
+   | `tracker.source.inspect`     | Connects and lists every readable table with its columns, plus a proposed mapping. Writes nothing.                                                                                                                                                              |
+   | `tracker.source.add`         | `name`, `host`, `port` (8443), `secure` (true), `database`, `user`, `password`, `namespaces`, optional `mapping`; `dry_run: true` runs every check and writes nothing. With `store: loom`, `namespaces` and `store_spec` alone ([Loom's store](loom-store.md)). |
+   | `tracker.source.set_mapping` | Replace a registered source's mapping (`dry_run` too); `mapping: null` returns it to views mode. With `store`, switch the store it reads ([switching stores](loom-store.md#switching-stores)).                                                                  |
+   | `tracker.source.check`       | Re-run the contract check now.                                                                                                                                                                                                                                  |
+   | `tracker.source.rotate`      | Replace the credential, also the one a binding on Loom's store keeps for switching back.                                                                                                                                                                        |
+   | `tracker.source.remove`      | Retire it and its namespaces (`confirm`).                                                                                                                                                                                                                       |
+   | `tracker.source.list`        | Every source of the org: contract verdict, breaker state, namespaces and the caller's standing in each. No credential is ever returned.                                                                                                                         |
 
    Each entry of `namespaces` is `{namespace, repos, restricted, join_policy}`: `repos` are
    the `Org/repo` prefixes of `source_id` the namespace may read (a repository not listed is
@@ -98,10 +98,10 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    the gate at `admin`, and a restricted one by the restricted gate's rules except that the
    token need not name it; registering the source is not enough once the registrant's grant is
    revoked ([restricted namespaces](../../architecture/security.md#restricted-namespaces)). A
-   dashboard session of anyone but a platform admin is a `writer` token, so it cannot change or
-   retire a source with a private (restricted) namespace: that takes a token with the `admin`
-   role, which an operator mints with `loom mint-token --roles admin`. The page shows those
-   buttons disabled with the reason; the server decides.
+   dashboard session of anyone but an org or platform admin is a `writer` token, so it cannot
+   change or retire a source with a private (restricted) namespace: that takes a token with
+   the `admin` role, which an operator mints with `loom mint-token --roles admin`. The page
+   shows those buttons disabled with the reason; the server decides.
 
    A source's changes take turns. `tracker.source.add`, `set_mapping`, `set_audience`,
    `rotate` and `remove` run their checks first, then hold the source while they read its
@@ -112,11 +112,12 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    than 10 seconds, or when what the call checked was replaced meanwhile: for
    `set_mapping`, `set_audience`, `rotate` and `remove` the source itself, removed and
    registered again under its name; for `set_mapping` and `rotate` the source's endpoint,
-   credential or mapping (a rotation, another mapping, or the stored password sealed again
-   under the sealing root, which `loom secrets reseal` does and so does another change's
-   write while a previous root opens it); and for those two and `remove` the namespaces
-   the source feeds. Send the same call again: it checks the source as it is then. On
-   `add` and `rotate`, which are not idempotent, the refusal carries `retryable: false`;
+   credential, mapping or store (a rotation, another mapping, a store switch or a new store
+   spec, or the stored password sealed again under the sealing root, which
+   `loom secrets reseal` does and so does another change's write while a previous root
+   opens it); and for those two and `remove` the namespaces the source feeds. Send the
+   same call again: it checks the source as it is then. On `add` and `rotate`, which are
+   not idempotent, the refusal carries `retryable: false`;
    the call wrote nothing and is safe to send again. A call that cannot read the registry
    while it holds the source answers 503 `BACKEND_UNAVAILABLE` with
    `reason: "sources_registry_unread"` and `retryable: true`, on any of the five ops:
@@ -731,6 +732,15 @@ logical column, an expression over that table's columns:
 At read time each logical table reference is replaced by the mapped projection, so the
 same statements, tests and privacy predicates run for every source.
 
+### Loom's store
+
+A source added with `store: loom` maps no table of a database: its projections read the
+documents, facets and strong links of the namespaces its `store_spec` names. An item's
+core columns come from the document, its other columns from the facet fields the spec
+maps, an edge from a strong link between two items the caller reads, and a derived table
+from item facets. Its report is mode `loom`, and a table it does not project reads as
+empty. See [tracker binding over Loom's store](loom-store.md).
+
 ## Checking a source
 
 ```bash
@@ -835,12 +845,16 @@ operation.
   namespace reads.
 - `tracker.source.add` ([reference](../../reference/operations/tracker.md#trackersourceadd)):
   Add a tracker in the dashboard's Trackers list on the Repositories page, with a private
-  namespace's audience under Advanced; `loom call tracker.source.add`. Not served over
-  MCP: its input carries a credential.
+  namespace's audience under Advanced; `loom call tracker.source.add`. Store `loom` binds
+  the namespaces' code-host documents with `store_spec.read_namespaces` and default
+  columns ([Loom's store](loom-store.md)), through `loom call` only. Not served over MCP:
+  its input carries a credential.
 
 ## Related
 
 - [Tracker overview](overview.md): what the ops answer, linking, the dashboard flow
+- [Tracker binding over Loom's store](loom-store.md): the contract from Loom's own
+  documents, facets and links
 - [History and PRs](../code-index/history-and-prs.md): the code-plane ops that read a tracker
 - [Configuration reference](../../reference/configuration.md#tracker)
 - [Operations reference](../../reference/operations.md#tracker)

@@ -96,7 +96,8 @@ def test_the_listing_is_byte_identical_for_any_caller_and_sources(
 
 
 @pytest.mark.parametrize(
-    ("union", "parent"), [("core+context", "core"), ("coding+context", "coding")]
+    ("union", "parent"),
+    [("core+context", "core"), ("coding+context", "coding"), ("tasks+context", "tasks")],
 )
 def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: str) -> None:
     by_union = listed_tools(union)
@@ -104,7 +105,9 @@ def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: 
     assert set(by_union) == set(by_parent) | {"loom_fetch", "loom_query"}
     search = list(by_union["loom_search"]["inputSchema"]["properties"])
     assert len(search) == len(set(search))
-    assert set(by_parent["loom_search"]["inputSchema"]["properties"]) <= set(search)
+    # A `context` part keeps this one field of the other part off the union (`_UNLISTED_FIELDS`).
+    of_parent = set(by_parent["loom_search"]["inputSchema"]["properties"])
+    assert of_parent - set(search) == {"include_superseded"}
     context = [n for n in CONTEXT_FIXED_SETS["loom_search"] if n in set(search)]
     assert search[: len(context)] == context
     assert {"since", "until", "sections", "fields"} <= set(search), "listed on the context set"
@@ -312,7 +315,7 @@ def test_a_hidden_fetch_option_is_served_on_context(monkeypatch: pytest.MonkeyPa
 
     async def _handler(inp: Any) -> Any:
         seen.append(inp)
-        return base.output_model.model_construct()
+        return base.output_model(found=False, source_uri=inp.source_uri)
 
     served = dataclasses.replace(base, handler=_handler)
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, base.mcp_tool_name, served)

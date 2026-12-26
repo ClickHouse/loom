@@ -749,6 +749,120 @@ async def test_code_repo_add_refuses_another_org(plane) -> None:
         await admin.handle_code_repo_add(CodeRepoAddInput(org="acme", repo="acme/widgets"))
 
 
+def _writing_to(*namespaces: str) -> AuthInfo:
+    """A writer's token whose write claim (`ns_write`) names `namespaces`."""
+    return AuthInfo(
+        subject="alice@x",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+        write_namespaces=namespaces,
+    )
+
+
+async def _add_refusal(request: CodeRepoAddInput, namespace: str) -> dict[str, Any]:
+    """The refusal of `request`, its namespace spelled `NS`."""
+    with pytest.raises(LoomServerError) as ei:
+        await admin.handle_code_repo_add(request)
+    return json.loads(json.dumps(ei.value.to_detail()).replace(namespace, "NS"))
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_adds_a_repository_only_under_a_name_it_names(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token whose write claim leaves the new namespace out is refused before the
+    branch's remote read and the taken-name check, so a free and a taken name answer
+    alike; nothing is written. Within its claim the add goes through."""
+    free = CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    # The operator's entry holds code-clickhouse.
+    taken = CodeRepoAddInput(org=ORG, repo="acme/clickhouse", branch="main")
+    assert (await _add_refusal(taken, "code-clickhouse"))["code"] == "REPO_EXISTS"
+    remote = reg.remote_has_branch
+
+    async def no_remote_job(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("a name outside the claim runs no remote job")
+
+    monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
+    set_current_auth(_writing_to("other"))
+    answers = [
+        await _add_refusal(free, "code-widgets"),
+        await _add_refusal(taken, "code-clickhouse"),
+    ]
+    assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+    assert answers[0] == answers[1]
+    assert "not an admin of 'clickhouse/NS'" in answers[0]["message"]
+    assert plane.ch.inserted == [] and plane.grants == []
+    monkeypatch.setattr(reg, "remote_has_branch", remote)
+    set_current_auth(_writing_to("code-widgets"))
+    out = await admin.handle_code_repo_add(free)
+    assert (out.namespace, out.my_role) == ("code-widgets", "admin")
+
+
+@pytest.mark.asyncio
+async def test_a_write_claim_skips_an_extra_branch_outside_it_before_its_remote_read(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The skip says the token does not write the branch's namespace, and the remote is
+    not asked for that branch. A branch inside the claim is added."""
+    remote = reg.remote_has_branch
+    asked: list[str] = []
+
+    async def spy(repo: str, branch: str, *a: Any, **kw: Any) -> str:
+        asked.append(branch)
+        return await remote(repo, branch, *a, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", spy)
+    set_current_auth(_writing_to("code-widgets"))
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
+    )
+    assert asked == ["main"]
+    assert out.namespace == "code-widgets" and out.also == []
+    assert out.skipped == [
+        {"branch": "dev", "reason": "this token does not write code-widgets-dev"}
+    ]
+    set_current_auth(_writing_to("code-gadgets", "code-gadgets-dev"))
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/gadgets", branch="main", branches=["dev"])
+    )
+    assert [a["namespace"] for a in out.also] == ["code-gadgets-dev"] and out.skipped == []
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets", "code-gadgets", "code-gadgets-dev"]
+
+
+def _mapped(*roles: tuple[str, str]) -> AuthInfo:
+    """A token whose role map (`ns_roles`) is `roles`."""
+    return AuthInfo(
+        subject="alice@x",
+        org=ORG,
+        namespaces=tuple(ns for ns, _ in roles),
+        roles=(),
+        is_service_account=False,
+        ns_roles=roles,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_admin_of_an_entry_adds_a_branch_only_where_its_map_names_it(
+    plane,
+) -> None:
+    """`code.repo.add_branch` makes the branch's own namespace: a token with a role map
+    reaches it only where the map names it, as `namespace.register` holds a new name."""
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    add_dev = CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+    set_current_auth(_mapped(("code-widgets", "admin")))
+    with pytest.raises(
+        AuthInsufficientError, match="not an admin of 'clickhouse/code-widgets-dev'"
+    ):
+        await admin.handle_code_repo_add_branch(add_dev)
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets"]
+    set_current_auth(_mapped(("code-widgets", "admin"), ("code-widgets-dev", "writer")))
+    assert (await admin.handle_code_repo_add_branch(add_dev)).namespace == "code-widgets-dev"
+
+
 def _platform_admin(**fields: Any) -> AuthInfo:
     """A platform admin's flat token; `fields` scope it or make it act for a subject."""
     return AuthInfo(
@@ -4074,7 +4188,15 @@ async def test_a_branch_holds_the_path_as_the_operator_entry_writes_it(
     ((argv, options),) = started
     upload_pack = gitrepo.upload_pack_args(named)
     assert len(upload_pack) == 1 and upload_pack[0].startswith("--upload-pack=")
-    assert argv == ["git", "ls-remote", *upload_pack, "--heads", named, "refs/heads/release/1.2"]
+    assert argv == [
+        "git",
+        "ls-remote",
+        *upload_pack,
+        "--heads",
+        "--",
+        named,
+        "refs/heads/release/1.2",
+    ]
     assert options["readonly"] == [Path(mirror)] and "network" not in options
     assert (out.repo, out.remote, out.provider) == (repo, remote, provider)
     assert (out.namespace, out.remote_head) == ("code-widgets-release-1-2", "b" * 40)
@@ -4212,6 +4334,7 @@ async def test_under_the_git_waiver_a_branch_over_a_path_is_read_by_a_plain_proc
         "ls-remote",
         *gitrepo.upload_pack_args(str(source)),
         "--heads",
+        "--",
         str(source),
         "refs/heads/release/1.2",
     ]
@@ -4258,7 +4381,7 @@ async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_pl
         CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
     )
     ((argv, _job),) = plain
-    assert argv[-3:] == ["--heads", remote, "refs/heads/release/1.2"]
+    assert argv[-4:] == ["--heads", "--", remote, "refs/heads/release/1.2"]
     assert (out.remote, out.remote_head) == (remote, head)
     (row,) = _registered(plane)
     assert (row["git_remote"], row["git_branch"]) == (remote, "release/1.2")
@@ -4340,6 +4463,16 @@ _REMOTES_NO_ROW_HOLDS = {
     "file-url-escaped-user-info": "file://user%3Aghp_operator%40host/srv/mirrors/widgets.git",
     # git decodes the escape and reads a path from it
     "file-url-escaped-slash": "file://%2Fsrv/mirrors/widgets.git",
+    # a port is a number from 1 to 65535
+    "port-0": "https://git.example:0/acme/api.git",
+    # `login@host:path`: its path starts with no `//`, its login with no `-`
+    "path-starts-with-two-slashes": "git@git.example://acme/api.git",
+    "login-starts-with-a-dash": "-git@git.example:acme/api.git",
+    # every character of a remote prints
+    "del-in-the-path": "git@git.example:acme/api\x7f.git",
+    "tab-after-the-scheme": "https:\t//git.example/acme/api.git",
+    # the user info of an SSH URL holds no `:`
+    "colon-ends-the-user-info": "ssh://git:@git.example:2222/acme/api.git",
 }
 
 
@@ -4366,6 +4499,49 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _CANNOT_HOLD
     assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_whose_remote_ends_with_a_character_that_does_not_print_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.add_branch` reads the remote of an entry without its ends,
+    as the parse does: a branch's row copies the text as the entry holds it, so an entry
+    whose remote ends with a character that does not print takes no branch, before any
+    job, in the sentence of a remote the registry cannot hold."""
+    remote = "https://git.example/acme/api.git\u00a0"
+    started = _operator_entry(monkeypatch, plane, remote, "acme/api")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    assert ei.value.to_detail()["message"] == _CANNOT_HOLD
+    assert started == [] and _registered(plane) == []
+
+
+@pytest.mark.asyncio
+async def test_a_branch_hands_on_the_refusal_of_the_outbound_host_allowlist(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code.repo.add_branch` answers a validation error, or another code or
+    status than `EGRESS_REFUSED` and 503, where the job of its branch probe is refused
+    by the outbound host allowlist, or when it registers a branch of that entry."""
+    from server.code.domain.index.state import EGRESS_REMOTE_REFUSAL
+    from server.core.errors import EgressRefused
+
+    async def _refused(*a: Any, **kw: Any) -> str:
+        raise EgressRefused(EGRESS_REMOTE_REFUSAL)
+
+    _operator_entry(monkeypatch, plane, "https://git.example/acme/api.git", "acme/api")
+    monkeypatch.setattr(reg, "remote_has_branch", _refused)
+    with pytest.raises(EgressRefused) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    assert not isinstance(ei.value, ValidationError | ValueError)
+    assert (ei.value.to_detail()["code"], ei.value.status_code) == ("EGRESS_REFUSED", 503)
+    assert str(ei.value) == EGRESS_REMOTE_REFUSAL and _registered(plane) == []
 
 
 _ROW_CANNOT_HOLD = (
@@ -4831,6 +5007,7 @@ async def test_the_one_user_adds_a_repository_by_its_path(
         "ls-remote",
         *gitrepo.upload_pack_args(str(source)),
         "--heads",
+        "--",
         str(source),
         "refs/heads/main",
     ]

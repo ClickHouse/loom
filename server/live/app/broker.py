@@ -4,9 +4,12 @@ budget, span and one audit row each.
 `run(legs, deadline, reach)` classifies every leg first, all reads at once:
 
 - the caller's reach on the leg's namespace and the operation's audience;
-- whom a `connected` or `obo` leg may run as (`leg_identity.identity_for`);
-- whether the registration serves (`registrations.serving_state`), which refuses a
-  registered upstream whose last passing check is past its maximum age.
+- whom a leg of a person's credential mode, its operation's own or else its
+  registration's (`model.effective_mode`), may run as (`leg_identity.identity_for`);
+- whether the registration serves: one of another environment tier than the
+  deployment's, with no override for the pair, reads `unavailable: tier_mismatch`
+  (`registration_tiers.held`), and `registrations.serving_state` refuses a registered
+  upstream whose last passing check is past its maximum age.
 
 It then starts every admitted leg in the same loop turn, and each leg:
 
@@ -62,7 +65,7 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -73,7 +76,12 @@ import httpx
 
 from server.auth import reach as auth_reach
 from server.auth.context import principal_of
-from server.auth.reader_identity import bot_name, reader_subject, signed_in_subject
+from server.auth.reader_identity import (
+    bot_name,
+    live_accounts_subject,
+    reader_subject,
+    signed_in_subject,
+)
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -87,13 +95,15 @@ from server.core.background import TaskSet, retrieve_task
 from server.core.ch import get_client
 from server.core.datetimes import utc_now
 from server.core.diagnostics import codes_only
+from server.core.error_summary import error_summary
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import Declared
-from server.live.app import registrations
+from server.knowledge.app import field_masking
+from server.live.app import registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, hop_grant, outcomes
 from server.live.domain import spec as spec_domain
@@ -102,6 +112,7 @@ from server.live.domain.leg_identity import (
     SERVICE,
     LegIdentity,
     ReachView,
+    account_owner,
     identity_for,
 )
 from server.live.domain.model import (
@@ -117,6 +128,8 @@ from server.live.domain.model import (
     LegStats,
     Operation,
     Registration,
+    effective_mode,
+    op_mode,
 )
 from server.live.store import audit_reads
 from server.memory.app.provenance import writer_actor
@@ -493,6 +506,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         reader=reader,
         bot=bot,
         signed_in_subject=signed_in_subject(auth),
+        live_creator=live_accounts_subject(auth),
         audience=bound.audience.wire(),
         narrowed=bound.narrowed,
         mode=bound.mode,
@@ -511,10 +525,11 @@ def reaches_upstream(deadline: float) -> bool:
 
 async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[LegResult]:
     """Run `legs` for the caller `reach` names, until the monotonic instant `deadline`.
-    The results follow the order of `legs`, and the request's record of live legs
-    (`request_legs`) gains them. Raises nothing but the caller's own cancellation, which
-    cancels every leg first. Their rows are held under the caller's result lease, or one
-    of their own given back on return."""
+    The results follow the order of `legs`, with each table masked for the caller's field
+    classes (`_masked`), and the request's record of live legs (`request_legs`) gains
+    them. Raises nothing but the caller's own cancellation, which cancels every leg first.
+    Their rows are held under the caller's result lease, or one of their own given back on
+    return."""
     with result_lease():
         return await _run(legs, deadline, reach, event="live.leg")
 
@@ -534,13 +549,57 @@ async def run_service(
     operation: str,
     params: Mapping[str, Any],
     deadline: float,
+    *,
+    max_rows: int | None = None,
+    fields: Collection[str] | None = None,
 ) -> LegResult:
-    """One call of an approved operation for Loom's own work (a probe, a link pass), by
-    name: under no caller's reach, through `run_service_legs`, and always from the
-    upstream. Parameters its declaration refuses read `refused` with the refusal's
-    reason, and an engine this build runs no operation of reads `unavailable:
-    registration_refused`; neither sends anything. Raises LookupError for a registration
-    or an approved operation that is not there."""
+    """One call of an approved operation for Loom's own work (a probe, a link pass, an
+    entity catalogue), by name: under no caller's reach, through `run_service_legs`, and
+    always from the upstream, keeping at most `max_rows` rows (None: no row bound but the
+    answer's bytes) and of each only the operation's columns named in `fields`, in the
+    operation's order (None: every one). Neither widens a bound the upstream side applies
+    first: a mapped operation's source worker answers at most the operation's own
+    `max_rows` rows within its `max_result_bytes`. A call `operation_leg` does not start
+    reads as it answers, and sends nothing. Raises LookupError for a registration or an
+    approved operation that is not there."""
+    leg = await operation_leg(
+        org,
+        namespace,
+        source_name,
+        operation,
+        params,
+        leg_id=f"svc:{operation}",
+        max_rows=max_rows,
+        fields=fields,
+    )
+    if isinstance(leg, LegResult):
+        return leg
+    [result] = await run_service_legs([leg], deadline)
+    return result
+
+
+async def operation_leg(
+    org: str,
+    namespace: str,
+    source_name: str,
+    operation: str,
+    params: Mapping[str, Any],
+    *,
+    leg_id: str,
+    max_rows: int | None = None,
+    fields: Collection[str] | None = None,
+    max_age_s: float | None = None,
+    locator: str = "",
+) -> Leg | LegResult:
+    """The leg of one call of the approved operation `operation` of `source_name` in
+    `namespace`, bound to `params`, keeping at most `max_rows` rows and of each only the
+    operation's columns named in `fields` (None: every one), and served from the cache
+    only within `max_age_s` (None: the operation's own bound); `locator` names the one
+    item it reads in its audit row. Or the result of a call that is not started:
+    parameters its declaration refuses read `refused` with the refusal's reason, and an
+    engine this build runs no operation of reads `unavailable: registration_refused`.
+    Reads the registry, never the upstream. Raises LookupError for a registration or an
+    approved operation that is not there."""
     # Imported here: the engines' runners hold their rows under this module's leases.
     from server.live.app import engines
 
@@ -553,13 +612,13 @@ async def run_service(
     if adapter is None or adapter.runner is None:
         # No leg: there is nothing to run it with.
         return LegResult(
-            id=f"svc:{operation}",
+            id=leg_id,
             namespace=reg.namespace,
             registration_id=reg.source_id,
             source_name=reg.source_name,
             engine=reg.engine,
             operation_id=op.id,
-            credential_mode=reg.credential_mode,
+            credential_mode=op_mode(op, reg),
             state="unavailable",
             reason="registration_refused",
             rows=0,
@@ -569,17 +628,20 @@ async def run_service(
         )
     bound = spec_domain.bind(op, params, utc_now(), limits=reg.limits)
     leg = Leg(
-        id=f"svc:{operation}",
+        id=leg_id,
         registration=reg,
         kind="op",
         runner=adapter.runner,
         operation=op,
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
+        max_rows=max_rows,
+        fields=None if fields is None else tuple(c for c, _ in op.columns if c in fields),
+        max_age_s=max_age_s,
+        locator=locator,
     )
     if not isinstance(bound, spec_domain.Bound):
         return not_run(leg, "refused", bound.reason)
-    [result] = await run_service_legs([leg], deadline)
-    return result
+    return leg
 
 
 def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
@@ -646,7 +708,11 @@ async def _run(
             task = tasks[i]
             r = task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
         finished.append(r)
+    # Before the masking, whose reads a caller's cancel may end: every leg that ran is
+    # audited, as its upstream answered.
+    audited = _TASKS.spawn(audit_rows(finished), name=f"{event}.audit")
     if not service:
+        finished = await _masked(legs, finished)
         # Loom's own legs (a probe) stay out of the callers' shares the leg alerts read.
         request_work.note_live_legs(finished)
         for leg, r in zip(legs, finished, strict=True):
@@ -656,8 +722,40 @@ async def _run(
                 reason=outcomes.metric_reason(r.reason),
                 seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
             )
-    await asyncio.shield(_TASKS.spawn(audit_rows(finished), name=f"{event}.audit"))
+    await asyncio.shield(audited)
     return finished
+
+
+async def _masked(legs: Sequence[Leg], finished: list[LegResult]) -> list[LegResult]:
+    """`finished` with the cells of each table a field class hides from the caller masked
+    (`field_masking.mask_live_results`), on every serve: a result shared from the cache
+    is kept unmasked. When the masking cannot be decided, each leg that holds rows reads
+    `unavailable: reach_unverified`, as when the caller's access cannot be read, with no
+    rows, and keeps its digests and timings for the metrics. The audit has the legs as
+    their upstreams answered them, from before this."""
+    found = [(leg.registration.org, r) for leg, r in zip(legs, finished, strict=True)]
+    try:
+        return await field_masking.mask_live_results(found)
+    except Exception as e:  # noqa: BLE001 — undecided masking refuses the rows, never fails the run
+        log.warning(
+            "live rows not served: their field-class masking could not be read: %s",
+            error_summary(e),
+        )
+        return [
+            replace(
+                r,
+                state="unavailable",
+                reason="reach_unverified",
+                retry_after_s=r.retry_after_s or 5.0,
+                table=None,
+                items=(),
+                rows=0,
+                bytes=0,
+            )
+            if r.table is not None and r.table.rows
+            else r
+            for r in finished
+        ]
 
 
 async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | LegIdentity:
@@ -674,17 +772,25 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
     if not admitted:
         return _ended(leg, started, "not_found", None)
     ident = SERVICE
-    if reg.credential_mode in PERSON_MODES:
+    # A leg reads as a person by its operation's own mode, else its registration's.
+    if (mode := effective_mode(leg)) in PERSON_MODES:
         if reach.narrowed:
             # A person's account reads as one person, never for an audience.
             return _ended(leg, started, "skipped", "audience")
         view = await reach.view()
         if view is None:
             return _ended(leg, started, "unavailable", "reach_unverified")
-        ident = identity_for(reg.credential_mode, view, owner=reg.owner)
+        # The account's owner: the caller, for an engine that reads each caller's own.
+        owner = account_owner(view) if _reads_callers_account(reg) else reg.owner
+        ident = identity_for(mode, view, owner=owner)
         if not ident.run:
             log.debug("live leg %s skipped: %s", reg.source_id, ident.reason)
             return _ended(leg, started, "skipped", ident.reason)
+    # A registration of another environment tier than this deployment's, with no override
+    # for the pair, serves nothing. Asked before the check's age, which a held
+    # registration's checks stop renewing, so its legs keep saying why.
+    if registration_tiers.held(reg):
+        return _ended(leg, started, "unavailable", "tier_mismatch")
     # A registered upstream serves only while its last passing check is within its age; a
     # connected source has no checklist.
     serving = (
@@ -848,7 +954,7 @@ async def _upstream(
     cannot be read sends nothing."""
     reg = leg.registration
     try:
-        key = await _signing_key(reg) if reg.credential_mode == "obo" else None
+        key = await _signing_key(reg) if _holds_signing_key(reg) else None
     except LegFailure as e:
         return _Call(_ended(leg, started, e.state, e.reason))
     min_s = settings.live_leg_min_ms / 1000
@@ -920,6 +1026,22 @@ async def _upstream(
         return _Call(result, cut if leg_deadline < limit else None)
     finally:
         _CAPS.give(reg)
+
+
+def _holds_signing_key(reg: Registration) -> bool:
+    """Whether `reg` holds the key its legs' grants are signed with (`holds_signing_key`)."""
+    # Imported here: the engines' runners hold their rows under this module's leases.
+    from server.live.app import engines
+
+    return engines.holds_signing_key(reg.engine, reg.credential_mode)
+
+
+def _reads_callers_account(reg: Registration) -> bool:
+    """Whether `reg`'s person operations read each caller's own account
+    (`reads_callers_account`)."""
+    from server.live.app import engines  # as in `_holds_signing_key`
+
+    return engines.reads_callers_account(reg.engine)
 
 
 async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
@@ -1158,7 +1280,7 @@ def _ended(
         source_name=reg.source_name,
         engine=reg.engine,
         operation_id=operation_id,
-        credential_mode=reg.credential_mode,
+        credential_mode=effective_mode(leg),
         state=state,
         reason=reason,
         rows=len(table.rows) if table is not None else len(items),
@@ -1253,8 +1375,9 @@ async def _audit(
     figure (`_subject`). A leg with an `audit_namespace` files its row there, naming no
     item: a permission recheck's goes under the copy's mirror, which no token reads, and
     keeps its outcome codes (`state`, `reason`) even in a `private` run, since only an
-    operator's own query reads it. A re-read leg's row names the item it read
-    (`locators`), whether or not its upstream answered."""
+    operator's own query reads it. A re-read leg's row, and that of a leg that names the
+    one item it reads (`Leg.locator`), names the item (`locators`), whether or not its
+    upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -1265,8 +1388,9 @@ async def _audit(
         elif leg.audit_namespace:
             scope = (scope[0], leg.audit_namespace)
             subject.update(state=r.state, reason=r.reason or "")
-        elif leg.kind == "verify" and not private:
-            # A re-read names the one item it read; a search's hits are named by receipts.
+        elif (leg.kind == "verify" or leg.locator) and not private:
+            # A re-read, or an entity's live read, names the one item it read; a search's
+            # hits are named by receipts.
             subject["locators"] = [leg.locator] if leg.locator else []
         groups.setdefault(scope, []).append(subject)
     await asyncio.gather(
@@ -1283,10 +1407,10 @@ async def _emit(
     namespace: str,
     actor: str,
     subjects: list[dict[str, Any]],
-    request_id: str = "",
+    request_id: str | None = None,
 ) -> None:
     """The broker's one audit write: fail open, answered once ClickHouse queued the
-    rows."""
+    rows. `request_id`: None reads the request's own (`audit.audit_row`)."""
     await audit.emit_many(
         event,
         org=org,

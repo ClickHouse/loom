@@ -50,7 +50,13 @@ from server.core.read_envelope import NextCall
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.domain.code_change import UNLINKED
-from server.memory.domain.search_types import PageFilters, RowKey, hit_row_key
+from server.memory.domain.search_types import (
+    PageFilters,
+    ParkedLabelRow,
+    RowKey,
+    RowLabel,
+    hit_row_key,
+)
 from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations
 from server.settings import settings
@@ -99,9 +105,11 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
     return len(seen | served), tail
 
 
-# The hit fields a page derives on every read and never parks.
+# The hit fields a page derives on every read and never parks: the audience label is the
+# reading request's (`hit_labels.label_memory_hits`, from the ops that serve the page).
 _DERIVED = frozenset(
     {
+        "audience_label",
         "use_guidance",
         "said_by",
         "stage",
@@ -119,12 +127,13 @@ _DERIVED = frozenset(
 
 def parked_row(hit: Any) -> dict[str, Any]:
     """A hit as a page stores it, with what a later page's checks read, off the wire: the
-    row's identity, which tells a shared definition, its tags, which shape its body and
-    kind, and under the Postgres authority what its check reads (`row_chunk`,
-    `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
-    serves the page may not know another value. What a later page derives again (the use
-    guidance, `said_by`, `stage`, the scope, whether it is a private note and what it names
-    of a replaced decision) is not stored."""
+    row's identity, which tells a shared definition, and the namespace it is in where that
+    is not the hit's, its tags, which shape its body and kind, the label columns of a row
+    with no head of its own, and under the Postgres authority what its check reads
+    (`row_chunk`, `row_version`, `chunk_typed`). `code_state` holds a link state or none: a
+    build that serves the page may not know another value. What a later page derives again
+    (the use guidance, `said_by`, `stage`, the scope, whether it is a private note, what it
+    names of a replaced decision and the audience label) is not stored."""
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
@@ -132,8 +141,16 @@ def parked_row(hit: Any) -> dict[str, Any]:
         out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
         out["row_identity"] = list(hit._row_identity)
+    # Where a later page's head read finds the row: kept when it is not the hit's
+    # namespace, as for a labelled row stored in its target's derived shadow.
+    if (stored := getattr(hit, "_row_namespace", "")) and stored != out.get("namespace"):
+        out["row_namespace"] = stored
     if getattr(hit, "_row_tags", None) is not None:
         out["row_tags"] = list(hit._row_tags)
+    # What a later page tests the reading caller's label condition against, for a row
+    # with no head of its own (`guidance._label_denied`).
+    if (label := getattr(hit, "_row_label", None)) is not None:
+        out["row_label"] = [label[0], list(label[1]), list(label[2])]
     if pg.enabled() and getattr(hit, "_row_chunk", None) is not None:
         out["row_chunk"] = list(hit._row_chunk)
     if getattr(hit, "_row_version", 0):
@@ -162,7 +179,9 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     r = dict(row)
     r.pop("use_guidance", None)
     identity, chunk = r.pop("row_identity", None), r.pop("row_chunk", None)
+    stored = str(r.pop("row_namespace", "") or "")
     row_tags = r.pop("row_tags", None)
+    label = r.pop("row_label", None)
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
     digest = str(r.pop("guidance_content_sha256", "") or "")
@@ -173,16 +192,59 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
         return None
     if identity is not None:
         hit._row_identity = tuple(identity)
+    hit._row_namespace = stored
     if chunk is not None:
         hit._row_chunk = tuple(chunk)
     if row_tags is not None:
         hit._row_tags = tuple(str(t) for t in row_tags)
+    if label is not None:
+        hit._row_label = _row_label(label)
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
     hit._guidance_content_sha256 = digest
     if unlinked(hit):
         hit.code_state = UNLINKED
     return hit
+
+
+def first_page_row(hit: Any) -> dict[str, Any]:
+    """What a page keeps of a hit of the first page, without its text, so a later page
+    counts the rows its caller reads: the namespace, identity and source the namespace and
+    read scope checks take, and the key, the namespace the row is in where that is not
+    the hit's and the label columns of a row with no head of its own, which the label test
+    takes (`guidance.label_withheld`)."""
+    out: dict[str, Any] = {
+        "namespace": hit.namespace,
+        "row_identity": hit._row_identity,
+        "source": hit.source,
+        "memory_key": hit.memory_key,
+    }
+    if (stored := getattr(hit, "_row_namespace", "")) and stored != hit.namespace:
+        out["row_namespace"] = stored
+    if (label := getattr(hit, "_row_label", None)) is not None:
+        out["row_label"] = [label[0], list(label[1]), list(label[2])]
+    return out
+
+
+def label_row(row: Mapping[str, Any]) -> ParkedLabelRow | None:
+    """A row as `parked_row` or `first_page_row` stores it, as a later page's label test
+    reads it (`guidance.label_withheld`); None for a row kept without its key. Read off the
+    dict: a page tests every row it stores, and builds a hit only for the rows it serves."""
+    if not (key := row.get("memory_key")):
+        return None
+    identity, label = row.get("row_identity"), row.get("row_label")
+    return ParkedLabelRow(
+        namespace=str(row.get("namespace") or ""),
+        memory_key=str(key),
+        source=str(row.get("source") or "fact"),  # a hit's default
+        _row_identity=None if identity is None else tuple(map(str, identity)),
+        _row_namespace=str(row.get("row_namespace") or ""),
+        _row_label=None if label is None else _row_label(label),
+    )
+
+
+def _row_label(stored: Sequence[Any]) -> RowLabel:
+    return int(stored[0]), tuple(map(str, stored[1])), tuple(map(str, stored[2]))
 
 
 def encode_page(
@@ -198,6 +260,7 @@ def encode_page(
     reviewed_only: bool = False,
     date_window: list[str | None] | None = None,
     tag_filter: list[Any] | None = None,
+    entity_type: str | None = None,
     reply_cut: bool = False,
     counted_notes: Sequence[str] = (),
     op: str = "",
@@ -209,12 +272,14 @@ def encode_page(
     the `since` and `until` the tail was kept inside (`parked_window`), written only when
     the search named one. `tag_filter`: the hard tag filter the tail was kept by, as
     `[tags, match, exclude]`, null without one; the key is on every page, so a page
-    without it was parked by a build that stored no filter. `reply_cut`: the tail is the
-    hits a reply budget cut from an answer whose call recorded them as served
-    (`served_reads.search_keys`); the key is written only then. `counted_notes`: the
-    private notes `candidates_total` counts (`MemorySearchOutput._counted_notes`), written
-    only when there are any. `op`: the op other than `memory.search` whose answer the hits
-    were cut from, which alone serves the page (`read_op_page`); written only then.
+    without it was parked by a build that stored no filter. `entity_type`: the type the
+    tail was kept by, as the search spelled it, written only when it named one.
+    `reply_cut`: the tail is the hits a reply budget cut from an answer whose call
+    recorded them as served (`served_reads.search_keys`); the key is written only then.
+    `counted_notes`: the private notes `candidates_total` counts
+    (`MemorySearchOutput._counted_notes`), written only when there are any. `op`: the op
+    other than `memory.search` whose answer the hits were cut from, which alone serves the
+    page (`read_op_page`); written only then.
     `extra`: what that op keeps beside the hits, each under its own key."""
     hits = [parked_row(h) for h in tail]
     page: dict[str, Any] = {
@@ -229,10 +294,7 @@ def encode_page(
     }
     # Scope metadata lets later pages count the original hits without keeping their text; the
     # key is always present, so a page without it was parked before it existed.
-    page["first_page_scope"] = [
-        {"namespace": hit.namespace, "row_identity": hit._row_identity, "source": hit.source}
-        for hit in first_page
-    ]
+    page["first_page_scope"] = [first_page_row(hit) for hit in first_page]
     if degraded:
         page["degraded"] = list(degraded)
     if reviewed_only:
@@ -240,6 +302,8 @@ def encode_page(
     if date_window is not None:
         page["date_window"] = date_window
     page["tag_filter"] = tag_filter
+    if entity_type is not None:
+        page["entity_type"] = entity_type
     if reply_cut:
         page["reply_cut"] = True
     if counted_notes:
@@ -288,6 +352,7 @@ async def park_cut_hits(
         reviewed_only=filters.reviewed_only,
         date_window=filters.date_window,
         tag_filter=filters.tag_filter,
+        entity_type=filters.entity_type,
         reply_cut=True,
         counted_notes=counted_notes,
     )
@@ -325,7 +390,10 @@ def memory_search_parker(
         if kept + len(dropped) != len(result.results):
             return None
         filters = result._page_filters or PageFilters(
-            input.reviewed_only, date_window.parked_window(input), output.parked_tag_filter(input)
+            input.reviewed_only,
+            date_window.parked_window(input),
+            output.parked_tag_filter(input),
+            input.entity_type,
         )
         return await park_cut_hits(
             dropped=result.results[kept:],
@@ -489,7 +557,8 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
     if not h.startswith(PAGE_PREFIX) or "@" not in h:
         return None
     key, _, off = h.rpartition("@")
-    if not off.isdigit() or len(key) <= len(PAGE_PREFIX):
+    # `str.isdigit` passes digits `int` refuses.
+    if not (off.isascii() and off.isdigit()) or len(key) <= len(PAGE_PREFIX):
         return None
     return key, int(off)
 

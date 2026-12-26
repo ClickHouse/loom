@@ -26,12 +26,13 @@ from typing import Any, Literal, Union, get_args, get_origin
 import pytest
 from pydantic import BaseModel
 
-from server.auth import authz
+from server.auth import authz, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_scope
 from server.core import ratelimit, request_work
 from server.core.errors import AuthInsufficientError, register_exception_handler
+from server.core.event_source import ARGS_WITHHELD
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain.policy_rules import PolicyDecision
 from server.insights.app import mentor
@@ -319,8 +320,16 @@ def test_a_row_no_check_placed_holds_no_name_of_what_a_namespace_holds(
     """Fails when the row of a call by key to an op that skips the gate's namespace check,
     filed with no handler's check having placed it (a stored answer replayed, a key sent
     again with another body, a call the history policy refuses), holds the key in its
-    `memory_key` column or in its `args`, or loses the count the call sent; or when the
-    row the handler's check placed loses the key."""
+    `memory_key` column or in its `args`; when the replay or the refused call loses the
+    count it sent, or the key resent with another body, which runs nothing that could tell
+    whether its call touches a labelled row, keeps an argument or does not say it withholds
+    them (`request_work.note_repeat_unknown`) in an org that may hold a labelled row; or
+    when the row the handler's check placed loses the key."""
+
+    async def _may_hold(_org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(namespace_labels, "may_hold_labelled_rows", _may_hold)
     key = f"key-{transport}"
     placed = _serve(env, env.checks, _keyed("n"), transport, key=key)
     assert _tenant(placed) == ("o", "n")
@@ -335,10 +344,12 @@ def test_a_row_no_check_placed_holds_no_name_of_what_a_namespace_holds(
 
     monkeypatch.setattr(gates, "policy", _deny)
     denied = _refused(env, env.checks, _keyed("n", 9), transport, "POLICY_FORBIDDEN")
-    for row, limit in ((replayed, "7"), (reused, "8"), (denied, "9")):
+    for row, limit in ((replayed, "7"), (denied, "9")):
         assert _tenant(row) == ("o", "-"), row.error_code
         assert _names(row) == [], row.error_code
         assert row.args["limit"] == limit, row.error_code
+    assert _tenant(reused) == ("o", "-") and _names(reused) == []
+    assert reused.args[ARGS_WITHHELD] == "true" and "limit" not in reused.args
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -603,6 +614,8 @@ def test_every_identifier_key_is_kept_or_left_out_of_a_row_no_check_placed() -> 
         # The answer fields a read keeps: free words on some ops whose namespace the gate
         # does not decide, which drop or refuse a name they do not serve.
         "fields",
+        # The facet fields a search counted: names a namespace's source profiles declare.
+        "facet_counts",
         # The dates a stored row states.
         "observation_date",
         "valid_at",

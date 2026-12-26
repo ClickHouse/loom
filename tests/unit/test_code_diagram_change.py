@@ -100,6 +100,9 @@ class _ChangeRepo(_Repo):
         super().__init__()
         self.live: set[str] | None = None  # None: every path is held
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {key: self.state[key]["value"] for key in keys if key in self.state}
+
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         return set(paths)
 
@@ -610,6 +613,20 @@ def test_every_touched_function_is_drawn_first_and_highlighted(env):
         "Change diagram of the diff: 7 touched symbols, 1 neighbour, 2 edges"
     )
     assert out.epistemic == "exact" and out.causes == []
+
+
+@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+def test_a_change_diagram_tracks_repairs_at_a_fixed_commit(env, key):
+    diff, env["rows"] = _many(1, 1)
+    assert _call(diff=diff).epistemic == "exact"
+    assert _call(diff=diff).cached
+    env["repo"].state[key] = {"value": "1"}
+    pending = _call(diff=diff)
+    assert not pending.cached
+    assert (pending.epistemic, pending.causes) == ("lower_bound", ["repair_pending"])
+    env["repo"].state[key] = {"value": "0"}
+    drained = _call(diff=diff)
+    assert not drained.cached and drained.epistemic == "exact"
 
 
 def test_past_forty_touched_symbols_the_rest_are_not_walked_and_the_summary_names_where(env):

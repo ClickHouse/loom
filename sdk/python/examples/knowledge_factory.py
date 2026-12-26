@@ -146,7 +146,10 @@ CANCEL_REASON = "The author amends the proposed text."
 # An id no correction holds: what a reader who may not read a correction is answered.
 NO_CORRECTION = "cor-" + "0" * 20 + "-01"
 PLAN_HASH = re.compile(r"[0-9a-f]{64}")
-OWNER = "kf-example@loom.test"
+# No owner: one of the run's own subjects as owner would make `caller_owns` true for that
+# token, which changes what the run checks, and a server that requires a token refuses
+# an owner who is nobody in the org. "" registers no owner, which it accepts.
+OWNER = ""
 MARKER = "kf-example-run:"
 # The check a run records once the server accepted `role`'s registration: `cleanup`
 # reads from it which namespaces the run made.

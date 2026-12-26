@@ -37,9 +37,13 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "principal_groups": ("builder", "test_sharing.py"),
     "sso_links": ("builder", "test_sso_links.py"),
     "person_aliases": ("builder", "test_alias_rows.py"),
+    "org_identity_groups": ("builder", "test_org_identity_reads.py"),
+    "org_identity_people": ("builder", "test_org_identity_reads.py"),
+    "person_address_history": ("builder", "test_person_address_history.py"),
     "scim_users": ("builder", "test_scim.py"),
     "delete_version_checks": ("builder", "test_delete_version_sql.py"),
     "memory_webhooks": ("builder", "test_memory_webhooks.py"),
+    "knowledge_composites": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_sources": ("builder", "test_knowledge_sources.py"),
     "knowledge_source_push": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_reports": ("builder", "test_repository_column_sets_match_schema.py"),
@@ -59,6 +63,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_source_stats": ("builder", "test_catalog_stats.py"),
     "knowledge_catalog_index": ("builder", "test_catalog_index.py"),
     "knowledge_source_kept_items": ("builder", "test_source_controls.py"),
+    "knowledge_source_unread": ("builder", "test_source_unread_record.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
     "delegation_consents": ("builder", "test_consent.py"),
@@ -75,6 +80,8 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "audit_keys": ("builder", "test_audit_keys.py"),
     "carry_acks": ("builder", "test_rmt_carry.py"),
     "storage_authority": ("builder", "test_pg_authority.py"),
+    "deployment_moves": ("builder", "test_deployment_move.py"),
+    "move_partitions": ("builder", "test_deployment_move.py"),
     "retention_restamps": ("builder", "test_retention_recalc.py"),
     "retention_backfills": ("builder", "test_retention_restamp.py"),
     "retention_tables": ("builder", "test_retention_restamp.py"),
@@ -224,20 +231,15 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "replaces an item whole",
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
+    "speaker_outside_rows": ("builder", "test_outside_rows.py"),
+    "label_item_sets": (
+        "insert_once",
+        "every column but its version first_at is in the sort key, and a set's id is the "
+        "hash of its items: a re-insert of a key is the same row",
+    ),
     "idempotency": ("gap", "platform"),
-    "label_sets": (
-        "insert_once",
-        "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a set; an erasure only deletes. The verified clear will re-insert a "
-        "set's key to set `removed`: the change that writes labels reclassifies the table",
-    ),
-    "label_removals": (
-        "insert_once",
-        "no build writes a label yet (namespace_labels.capability answers pending), so no "
-        "writer inserts a removal; an erasure only deletes. The verified clear will re-insert "
-        "a removal's key with its count (`est_rows`) and `cleared`: the change that writes "
-        "labels reclassifies the table",
-    ),
+    "label_sets": ("builder", "test_record_write.py"),
+    "label_removals": ("builder", "test_record_write.py"),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),
     "memory": ("builder", "test_rmt_write_is_typed.py"),

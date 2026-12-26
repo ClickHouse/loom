@@ -64,3 +64,32 @@ tests:
       - eval_time: 50m
         alertname: LoomAccessListStale
         exp_alerts: []
+  - name: an org identity source with no complete turn within its bound
+    interval: 15m
+    input_series:
+      # Each pass, every 15 minutes, finds one stale designated source.
+      - series: loom_knowledge_identity_org_stale_total{job="loom/loom.loom",instance="loom-workers-1:7"}
+        values: 0+1x8
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomOrgIdentityStale
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LoomOrgIdentityStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "An org identity source has no complete identity turn within its bound"
+              description: "The retirement pass found a source designated its org's identity source whose last complete identity turn started longer ago than its permission_lag_bound_s, or that ran none in that long since it was designated, so the group entries that resolve through the org's directory admit nobody once their memberships pass the bound. org.identity_source names the source and its last complete turn to an org admin."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomorgidentitystale
+  - name: a flat org identity count fires nothing
+    interval: 15m
+    input_series:
+      - series: loom_knowledge_identity_org_stale_total{job="loom/loom.loom",instance="loom-workers-1:7"}
+        values: 2x8
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LoomOrgIdentityStale
+        exp_alerts: []

@@ -77,12 +77,12 @@ NOT_UNDER_LITE = (
     "Part two does not run under Loom Lite: it opens the stores beside the running server, "
     "and chDB lets one process open them."
 )
-# Step 6's claim. Step 6 writes after the run read its namespace, so a Standard token's
-# write carries a label that names it, and this build stores no labelled write.
+# Step 6's claim. Step 6 writes the copy after the run read its namespace. A Standard token
+# is a bot's, whose write carries the label of what its token read, so its copy is stored
+# apart from the rows of the namespace it names.
 IMPORTED = (
     "loom import exits 0; on a server with sign-in, under a person's token: your sign-in, a "
-    '"My coding agent" token or one from loom mint-token --user-token. A Standard token\'s '
-    "import is refused label_too_wide"
+    '"My coding agent" token or one from loom mint-token --user-token'
 )
 
 # The tests replace these module names with a scripted server.

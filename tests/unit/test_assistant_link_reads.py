@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.assistant.app import evidence, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -22,7 +23,7 @@ from server.knowledge.store import documents
 from server.settings import settings
 from server.transport.next_render import continuation_places, mcp_listing, render_nexts
 from tests.fixtures.links.link_world import ORG, LinkWorld
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 
 NS = "pub"
 ISSUE, FIX = "issues/101.md", "changes/7.md"
@@ -98,7 +99,7 @@ def sent(monkeypatch: pytest.MonkeyPatch, world: LinkWorld) -> list[dict[str, An
         calls.append(args)
         return await served(args)
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return calls
 
 
@@ -174,7 +175,9 @@ def test_an_answer_that_walks_links_names_nothing_the_asker_cannot_read(
         "Which change fixes the issue, and where was it backported?",
         turns=[Turn(calls=[("loom_fetch", call)]), text],
         tools_answer=answer,
-        ticket=runtime.Ticket(ORG, NS, "answer-token", 1, "viewer", reader_digest="reader"),
+        ticket=runtime.Ticket(
+            ORG, NS, "answer-token", 1, "viewer", AnswerSet(NS, (NS,)), reader_digest="reader"
+        ),
     )
 
     assert done.state is not None

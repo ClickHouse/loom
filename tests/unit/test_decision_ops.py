@@ -755,8 +755,14 @@ def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
     revised = record_input(reasoning="The fix failed review.", supersedes=[old])
     failed = failure(revised)
     assert calls["resting"] == [[first.memory_key]]
+    # The failure names each document as the answer does, its copied class included.
     assert failed.extra["resting_documents"] == [
-        {"namespace": "docs", "source_uri": "runbook.md", "title": "Rollback runbook"}
+        {
+            "namespace": "docs",
+            "source_uri": "runbook.md",
+            "title": "Rollback runbook",
+            "source_class": "",
+        }
     ]
     assert failed.extra["resting_documents_total"] == 1
     assert failed.message.endswith(
@@ -1046,6 +1052,37 @@ def test_record_checks_its_depends_on_edges_as_relation_pairs(env, monkeypatch) 
     assert seen == [([("fact:a", "depends_on"), ("fact:b", "depends_on")], "decision.record")]
 
 
+def test_a_decisions_edges_carry_no_text_of_the_decision(env, monkeypatch) -> None:
+    """Every edge `decision.record` writes, `depends_on` out of the decision and `caused` or
+    `influenced` into it, carries the op alone as its evidence and no explanation. Fails
+    when an edge quotes the decision's scenario or outcome: an edge names no class, so the
+    provenance of the memory at its other end would serve a copied decision's words
+    unfenced."""
+    import server.memory.app.ops as mops
+    from server.memory.app import upstream_settle
+
+    _, calls, h = env
+    written: list[dict] = []
+
+    async def check_edges(*_a, **_k):
+        return upstream_settle.DependsOnCheck()
+
+    async def linked(*rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
+    monkeypatch.setattr(mops, "link_edge", linked)
+    asked = record_input(depends_on=["fact:a"])
+    asyncio.run(h.handle_decision_record(asked))
+    edges = [(r["relation"], r["explanation"], list(r["evidence"])) for r in written]
+    edges += [(ln.relation, ln.explanation, list(ln.evidence)) for ln in calls["link"]]
+    assert edges == [
+        ("depends_on", "", ["decision.record"]),
+        ("caused", "", ["decision.record"]),
+        ("influenced", "", ["decision.record"]),
+    ]
+
+
 def test_a_failed_depends_on_edge_answers_the_decisions_refusal(env, monkeypatch) -> None:
     import server.memory.app.ops as mops
     from server.core.errors import DependsOnNotLinkedError
@@ -1129,6 +1166,8 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     assert mem.files == files
     assert mem.source_resource_id == source
     assert mem.source_class == "derived"
+    # The decision's typed record stores the class its row does.
+    assert calls["record"][0].source_class == "derived"
     # An outcome rewrites the memory row; it keeps the files, even when the realized
     # outcome names another one, the citation and the declared class.
     asyncio.run(
@@ -1144,11 +1183,67 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     after = calls["set"][-1]
     assert after.files == files
     assert after.source_resource_id == source and after.source_class == "derived"
+    assert calls["record"][-1].source_class == "derived"
     # The caller's tags stay beside the rebuilt `decision` ones, each once, including a
     # caller tag that happens to start with `decision:`.
     assert {"team:db", "decision:area:db", "decision:outcome-known"} <= set(after.tags)
     assert "decision:category:legacy" in after.tags
     assert after.tags.count("decision") == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        ("", "imported"),
+        ("mirrored", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("derived", "derived"),
+        ("asserted", None),
+        ("extracted", None),
+        ("observed", None),
+    ],
+    ids=[
+        "unclassed",
+        "unknown",
+        "imported",
+        "external",
+        "derived",
+        "asserted",
+        "extracted",
+        "observed",
+    ],
+)
+def test_a_rewrite_stores_the_class_its_row_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, stored: str, written: str | None
+) -> None:
+    """Fails when a rewrite over a row that stores no class, or one Loom does not know,
+    declares none: the version keeps the row's text, which is read as copied, and would be
+    stored as its writer's own statement. A row written in Loom declares none."""
+    from server.memory.app import decision
+
+    sent: dict[str, Any] = {}
+
+    async def write(**fields: Any) -> str:
+        sent.update(fields)
+        return "written"
+
+    monkeypatch.setattr(decision, "_write_decision", write)
+    row = SimpleNamespace(
+        org="o",
+        namespace="n",
+        memory_key="decision:deploy:x",
+        valid_at=None,
+        files=[],
+        source_class=stored,
+        source_resource_id="",
+        pinned=False,
+        entities=[],
+    )
+    writer = SimpleNamespace(agent="a", user_id="-", session_id="-", record_json="{}")
+    payload = {"scenario": "Roll back or hotfix?", "outcome": "rollback"}
+    asyncio.run(decision.rewrite_decision(row, writer, payload, tags=[], if_match_sha256="h"))
+    assert sent["source_class"] == written
 
 
 def test_record_input_refuses_a_class_the_body_may_not_declare() -> None:

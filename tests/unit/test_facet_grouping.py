@@ -8,7 +8,7 @@ grouping, a stored value other than `allow` reads as allowed, a refusal writes n
 row for a denying namespace or writes a person value in one, a filter by one person or a
 count over another field reads the policy, a request with an unknown filter is refused
 for person grouping, or a count over a person field is served where a namespace denies
-it."""
+it, one whose class is hidden from the caller counted under `masked` included."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 
 from server.auth import machines
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.field_classes import Declaration
 from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.identity.app import facet_grouping
 from server.identity.domain.facet_grouping import FACET_GROUPING_MIGRATION, denies, served
@@ -27,6 +28,7 @@ from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.store import source_rules
 from server.observability import audit
 from server.observability.budget_shape import budget_shape_var
+from tests.unit._field_class_world import classed_world
 
 KNOWN = {
     "assignee": DeclaredField(frozenset({"person"})),
@@ -212,6 +214,41 @@ async def test_a_search_filters_by_one_person_and_refuses_counting_them(
     with pytest.raises(ValidationError) as unknown:
         await facet_reads.resolve("acme", ["eng"], {"team": "core"}, ["assignee"], None)
     assert unknown.value.extra["reason"] == "unknown_facet"
+    assert (len(policy.reads), len(policy.rows)) == (1, 1)
+
+
+async def test_a_count_over_a_hidden_person_field_is_refused_where_grouping_is_denied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The denial applies before field-class masking: a count over a person field whose
+    class is hidden from the caller is refused as any count of people there is, never
+    counted under `masked`. A filter that compares a hidden field's values is refused
+    first, 403, as a request refused otherwise leaves no person grouping audit row."""
+
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("eng", "tickets"): "sid-1"}
+
+    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
+        return dict(KNOWN), False
+
+    monkeypatch.setattr(coverage_sources, "live_sources", live)
+    monkeypatch.setattr(source_rules, "declared_facets", declared)
+    classed_world(
+        monkeypatch,
+        [
+            Declaration("eng", "assignee", "contact", "facet:tickets/assignee"),
+            Declaration("eng", "component", "customer_id", "facet:tickets/component"),
+        ],
+    )
+    policy = Policy(monkeypatch, ("eng",))
+    with pytest.raises(ValidationError) as refused:
+        await facet_reads.resolve("acme", ["eng"], None, ["assignee"], None)
+    assert refused.value.extra["reason"] == "person_grouping_denied"
+    assert (len(policy.reads), len(policy.rows)) == (1, 1)
+
+    with pytest.raises(AuthInsufficientError) as hidden:
+        await facet_reads.resolve("acme", ["eng"], {"component": "ACME-7"}, ["assignee"], None)
+    assert hidden.value.extra == {"reason": "field_class_not_granted", "field": "component"}
     assert (len(policy.reads), len(policy.rows)) == (1, 1)
 
 

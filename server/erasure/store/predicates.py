@@ -31,6 +31,10 @@ from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
+# A label's item of a mirror namespace (`loom.label_item_sets`): the namespace is the
+# item's mirror. A namespace list rewrites it to `IN` as NS_EQ (`ns_list_predicate`).
+MIRROR_NS_EQ = "mirror = {ns:String}"
+MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
 
 
 def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
@@ -284,6 +288,21 @@ USER_SHARED_COPY_ROWS = (
 # (`verified_at`). The census found no row in the scope, so a copy stamped from that
 # second on was promoted from a row written after the erasure.
 SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
+# The org identity source's membership rows (namespace '', `org-identity` and
+# `org-identity-direct`, `server.knowledge.domain.org_identity`) that name any of the
+# user's spellings (`spellings`, lower-cased, as the members are stored).
+ORG_IDENTITY_MEMBERS = (
+    "namespace = '' AND source_id IN ('org-identity', 'org-identity-direct') "
+    "AND hasAny(members, {spellings:Array(String)})"
+)
+# A copy a person erasure left outside its reach (`loom.speaker_outside_rows`) of one of
+# the user's decisions or memories: a decision's `row_key` is the JSON list `[namespace,
+# agent, user, session, key]`, a memory's or shadow row's the same after its kind, and a
+# document's names no user.
+OUTSIDE_ROW_USER = (
+    "(kind != 'document'"
+    " AND JSONExtractString(row_key, if(kind = 'decision', 3, 4)) = {uid:String})"
+)
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased
@@ -545,6 +564,27 @@ SPEAKER_EVENT_SQL = " AND ".join(
 # counts as later, as for an orphan row link: keeping one receipt is safer than deleting
 # a reused namespace's.
 RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
+# An answer-feedback row that names the user: their label (`labeler` or `user_id`), the
+# answer they asked (`user_id` or `actor`), or an answer whose audience is the user alone.
+# Compared as MISS_ASKER compares them. `labeler` holds a person's folded key, which
+# `names_user` leaves as it is, or the principal of automation, whose kind it strips.
+# Every term compares a derived value, so no skip index serves it.
+FEEDBACK_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('labeler')} OR {names_user('actor')}"
+    f" OR has({_USER_AUDIENCES}, lowerUTF8(audience)))"
+)
+# What a census counts of them: the rows stamped up to the second the erasure was recorded
+# in, as for `RECEIPT_READER_UP_TO`; `ts` holds milliseconds, so it is cut to its second.
+FEEDBACK_PERSON_UP_TO = f"({FEEDBACK_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
+# The namespaces an answer read (`namespaces_read`, home first). A namespace list rewrites
+# `has` of one to `hasAny` of the list (`ns_list_predicate`).
+READ_NS_HAS = "has(namespaces_read, {ns:String})"
+READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
+# An answer-feedback row belongs to an erased namespace when its answer was asked there or
+# read it: the answer row's `namespaces_read` and `citations` name that namespace and its
+# items, and every label row copies `namespaces_read`.
+FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"

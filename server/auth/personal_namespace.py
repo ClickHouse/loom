@@ -145,14 +145,15 @@ async def ensure_personal_namespace(
 
 async def namespace_owner(ch: Any, org: str, namespace: str) -> str | None:
     """Who owns `namespace` (its row's `owner_email`), None with no row."""
-    from server.core.ch import sequential_reads
+    from server.core.ch import decision_reads, sequential_reads
 
     if pg.enabled():
         rows = await pg_registry.select(
             ("owner_email",), "org = $1 AND namespace = $2", org, namespace
         )
         return str(rows[0]["owner_email"]) if rows else None
-    with sequential_reads():  # a row another replica just provisioned
+    # A decision statement: the auto-claim passes over a name someone owns.
+    with sequential_reads(), decision_reads():  # a row another replica just provisioned
         row = await ch.query_one(
             """
             SELECT toString(ifNull(owner_email, '')) AS owner

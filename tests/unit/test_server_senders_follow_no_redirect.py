@@ -89,8 +89,10 @@ def test_the_standard_library_opens_a_request_only_to_fetch_pinned_models() -> N
     checks each by hash and each redirect's host before it follows it; the extractor's
     `stt/models.py` fetches pinned model files at image build with no credential and
     checks each by hash; `py_library_methods.py` holds the names as text, in a table
-    of library names. The client commands are left to the scan of
-    `test_cli_no_redirect.py`, which holds the openers they name."""
+    of library names; `remote_ch.py` names the `urlopen` of the driver's urllib3 pool, not
+    the standard library's, where it wraps it to send every request with `redirect=False`.
+    The client commands are left to the scan of `test_cli_no_redirect.py`, which holds the
+    openers they name."""
     found = {
         name: names
         for name, _, tree in _modules()
@@ -104,6 +106,7 @@ def test_the_standard_library_opens_a_request_only_to_fetch_pinned_models() -> N
             "urlopen",
             "urlretrieve",
         ],
+        "server/core/remote_ch.py": ["urlopen", "urlopen"],
         "server/embedding/local_models.py": ["build_opener()"],
     }
 
@@ -157,7 +160,9 @@ def test_one_module_builds_the_client_of_another_clickhouse() -> None:
     one of its client classes. The driver's clients follow a redirect. `remote_ch.py`
     builds the client of a ClickHouse that is not the deployment's own (a tracker host,
     a query-history source, a live source, a record database) from the driver's class
-    and wraps the request method of each session it opens, so that none follows one:
+    and wraps the request method of each session it opens, so that none follows one, and
+    the blocking client of a ClickHouse a URL names (an absorb's source, a deployment
+    move's stores) on a pool whose every request is sent with `redirect=False`:
     `test_remote_ch_follows_no_redirect.py` holds what such a client sends. Every other
     module builds a client of the ClickHouse the `LOOM_CH_*` settings name, which no
     host check vets: the serving and analyst clients, the migration runner, the
@@ -177,7 +182,10 @@ def test_one_module_builds_the_client_of_another_clickhouse() -> None:
         "server/cli/ch_setup.py": ["clickhouse_connect.get_client()"],
         "server/core/ch.py": ["clickhouse_connect.get_async_client()"],
         "server/core/chdb.py": ["clickhouse_connect.get_client()"],
-        "server/core/remote_ch.py": ["clickhouse_connect.driver.asyncclient.AsyncClient()"],
+        "server/core/remote_ch.py": [
+            "clickhouse_connect.driver.asyncclient.AsyncClient()",
+            "clickhouse_connect.get_client()",
+        ],
         "server/core/schema/migrate.py": ["clickhouse_connect.get_client()"],
         "server/core/schema/preflight.py": ["clickhouse_connect.get_client()"],
         "server/insights/store/sql_access.py": ["clickhouse_connect.get_client()"],

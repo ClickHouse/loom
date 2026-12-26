@@ -334,19 +334,24 @@ async def _write(op: str, uri: str) -> Any:
 
 
 @pytest.mark.parametrize("op", ["add", "upsert", "bulk_add"])
-async def test_a_new_document_at_a_card_address_is_refused(
-    monkeypatch: pytest.MonkeyPatch, op: str
+@pytest.mark.parametrize(
+    ("uri", "reason"),
+    [(CARD, "card_address"), ("Entity:service/billing", "entity_address")],
+)
+async def test_a_new_document_at_a_card_or_entity_address_is_refused(
+    monkeypatch: pytest.MonkeyPatch, op: str, uri: str, reason: str
 ) -> None:
     """Fails when a writer stores a new document at an address `knowledge.get` reads as a
-    card's, where no read finds it again, or when the scheme elsewhere in an address is
-    refused."""
+    card's or an entity record's, where no read finds it again, or when the scheme
+    elsewhere in an address is refused."""
     store = _Claimed(monkeypatch)
     with pytest.raises(ValidationError) as refused:
-        await _write(op, CARD)
-    assert (refused.value.status_code, refused.value.extra["reason"]) == (422, "card_address")
-    assert CARD not in store.documents and store.at_embed == []
-    await _write(op, "doc://handbook/catalog://")  # plain text past the start
-    assert "doc://handbook/catalog://" in store.documents
+        await _write(op, uri)
+    assert (refused.value.status_code, refused.value.extra["reason"]) == (422, reason)
+    assert uri not in store.documents and store.at_embed == []
+    plain = f"doc://handbook/{uri}"  # plain text past the start
+    await _write(op, plain)
+    assert plain in store.documents
 
 
 async def test_a_document_stored_at_a_card_address_is_rewritten(

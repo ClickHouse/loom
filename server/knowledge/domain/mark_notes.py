@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -30,7 +30,7 @@ from server.knowledge.domain.document_links import UNVERIFIED
 from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
-from server.memory.domain import code_change, review_policy, trust
+from server.memory.domain import code_change, prompt_fence, review_policy, trust
 from server.memory.domain.decision_schema import Stage
 
 if TYPE_CHECKING:
@@ -883,6 +883,15 @@ REFUSALS: dict[str, str] = {
         "The record is stored; its finding link was not written. Write the record again to "
         "link it, or to read why the link is refused."
     ),
+    # The same, attesting a mail source's mailbox or acknowledging its wide credential.
+    "attestation_person_only": (
+        "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
+        "HTTP, with `--attest-mailbox MAILBOX PURPOSE OWNER` or "
+        "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
+        "--name <source>` for a registered source, and on `loom knowledge source assign` or "
+        "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
+        "list archive) for a new one. Tell the user."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
@@ -1724,6 +1733,42 @@ def decision_note(
 def _decisions_of(mark: ServedMark) -> list[ServedDecision]:
     """The open parts' decisions of a decision mark, a part served with none unreadable."""
     return [p.decision or UNREADABLE_DECISION for p in mark.open_parts]
+
+
+def fenced_decisions(mark: ServedMark) -> ServedMark:
+    """`mark` with what its parts' decisions quote (`_decision_lead`: the scenario, the
+    outcome and the realized one, the successor's scenario and outcome) fenced as data on
+    the line (`prompt_fence.fenced_line`), for lines a client pastes into a prompt as
+    served: a mark reads a decision's text from its record without the record's class,
+    and any of it may be copied, so its text is fenced whatever the class, as the answer's
+    `decision` fields are (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`).
+    `UNREADABLE_SCENARIO` is Loom's and stays. The same mark when no part quotes any."""
+    parts = tuple(_fenced_part(p) for p in mark.parts)
+    if all(a is b for a, b in zip(parts, mark.parts, strict=True)):
+        return mark
+    return replace(mark, parts=parts)
+
+
+def _quoted(label: str, text: str) -> str:
+    """A decision's `text` as a note quotes it on a fenced line."""
+    if not text or text == UNREADABLE_SCENARIO:
+        return text
+    return prompt_fence.fenced_line(label, text)
+
+
+def _fenced_part(p: ServedPart) -> ServedPart:
+    d = p.decision
+    if d is None:
+        return p
+    fenced = replace(
+        d,
+        scenario=_quoted("scenario", d.scenario),
+        outcome=_quoted("outcome", d.outcome),
+        realized_outcome=_quoted("realized_outcome", d.realized_outcome),
+        successor_scenario=_quoted("successor_scenario", d.successor_scenario),
+        successor_outcome=_quoted("successor_outcome", d.successor_outcome),
+    )
+    return p if fenced == d else replace(p, decision=fenced)
 
 
 def _decision_clause(

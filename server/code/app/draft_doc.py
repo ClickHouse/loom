@@ -176,7 +176,6 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         raise ValidationError("cursor continues a tree; send it with tree")
     repo = CodeRepo()
     rid = rr.repository.repo_id
-    targets = await repo_scope.anchor_targets(org, [rid])
     call = _Call(
         org=org,
         repo=repo,
@@ -187,7 +186,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         repo_label=rr.repository.name,
         repo_ref=dd.repo_ref(str(rr.cfg.git_remote or ""), str(rr.cfg.repo or ""), rid),
         requester=document_rules.review_actor(),
-        link_template=targets[rid].options.link_template if rid in targets else "",
+        link_template=await _link_template(org, rr.repository),
         model=_model(),
         input=input,
         started=time.monotonic(),
@@ -279,6 +278,13 @@ async def _require_gate() -> None:
             "not every replica reads drafts of new documents yet; retry once the rollout is done",
             retry_after_s=30,
         )
+
+
+async def _link_template(org: str, repository: repo_scope.Repository) -> str:
+    """The link template of the repository's own documents option, '' for none. The option
+    is read by id, which is the first configured name's where two share a remote."""
+    held = (await repo_scope.anchor_targets(org, [repository.repo_id])).get(repository.repo_id)
+    return held.options.link_template if held and held.repository == repository else ""
 
 
 async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepository) -> None:

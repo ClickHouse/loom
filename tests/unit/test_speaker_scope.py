@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.erasure.domain import scopes
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.speaker_match import HashedPerson, label_hash
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
@@ -65,6 +66,32 @@ def test_the_stored_form_parses_hashed_and_holds_no_clear_identifier() -> None:
     assert scope.title_tokens
 
 
+def test_the_ids_found_by_identity_join_the_stored_ids_of_their_kind_sorted_once() -> None:
+    """Fails when a found id is stored beside the request's of another kind, in another
+    order or twice, so one person's erasure fences differ by how the id was found, or when
+    no found id changes the stored text."""
+    given = person_hash("o", "slack_id", "U0123")
+    member = [person_hash("o", "slack_id", "W0999"), given]
+    uid = [person_hash("o", "uid", "linear:a0000001-aaaa-4aaa-8aaa-000000000001")]
+
+    def stored(found: scopes.IdentifiedHashes | None = None) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scopes.parse_speaker_scope(_request()),
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            **({} if found is None else {"identified": found}),
+        )
+
+    both = stored(scopes.IdentifiedHashes(frozenset(member), frozenset(uid)))
+    scope = scopes.parse_speaker_scope(both)
+    assert (scope.slack_user_ids, scope.upstream_ids) == (tuple(sorted(member)), tuple(uid))
+    assert stored(scopes.IdentifiedHashes()) == stored()
+    assert "upstream_ids" not in json.loads(stored())["identifiers"]
+    assert "W0999" not in both and "a0000001" not in both
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -82,6 +109,7 @@ def test_the_stored_form_parses_hashed_and_holds_no_clear_identifier() -> None:
         {"v": "speaker:v0"},
         {"identifiers": {"speaker_names": ["\u3000 "]}},  # a name that normalizes to blank
         {"selection": {"eng": {"kb://eng/m1": ["  "]}}},
+        {"person_keys": ["k1"]},  # only the server stores them, from the preview's record
     ],
 )
 def test_a_shape_outside_the_wire_contract_is_refused(changes: dict[str, Any]) -> None:
@@ -96,6 +124,49 @@ def test_an_earlier_releases_turns_are_accepted_unread_and_named_ignored() -> No
     assert scopes.names_ignored_keys(value) == ["preview_turns"]
     assert scopes.names_ignored_keys(_request()) == []
     assert scopes.names_ignored_keys("not json") == []
+
+
+def test_the_stored_form_keeps_the_added_rows_hash_only_when_there_is_one() -> None:
+    scope = scopes.parse_speaker_scope(_request())
+
+    def stored(added_sha256: str) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scope,
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            added_sha256=added_sha256,
+        )
+
+    assert "added_sha256" not in json.loads(stored(""))
+    assert scopes.parse_speaker_scope(stored("c" * 64)).added_sha256 == "c" * 64
+    forged = {**json.loads(stored("")), "added_sha256": "not a hash"}
+    with pytest.raises(ValueError, match="added_sha256"):
+        scopes.parse_speaker_scope(json.dumps(forged))
+
+
+def test_the_stored_form_keeps_the_person_keys_whenever_given() -> None:
+    """Sorted and distinct, [] included; a scope stored without them, as a build before
+    them did, parses as None, which its decision step tells from []."""
+    scope = scopes.parse_speaker_scope(_request())
+
+    def stored(person_keys: list[str] | None) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scope,
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            person_keys=person_keys,
+        )
+
+    assert scopes.parse_speaker_scope(stored(["k2", "k1", "k1"])).person_keys == ("k1", "k2")
+    assert json.loads(stored(["k2", "k1", "k1"]))["person_keys"] == ["k1", "k2"]
+    assert json.loads(stored([]))["person_keys"] == []
+    assert scopes.parse_speaker_scope(stored([])).person_keys == ()
+    assert "person_keys" not in json.loads(stored(None))
+    assert scopes.parse_speaker_scope(stored(None)).person_keys is None
 
 
 def test_a_scope_an_earlier_build_stored_parses_with_no_preview_id() -> None:
@@ -172,16 +243,17 @@ def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> No
 def test_a_speaker_scope_fences_the_mention_links_its_entity_step_reaches() -> None:
     """Fails when the link target check pass writes a check row back after a speaker
     erasure's entity step deleted its link: an org-wide confirmation reaches every
-    namespace, a namespace admin's its scope's namespaces and no mirror."""
+    namespace, a namespace admin's its scope's namespaces and the mirrors it includes."""
     org_wide = _stored("org")
-    scoped = _stored(mirrors={MIRROR: "include"})
+    scoped = _stored(mirrors={MIRROR: "include", LEFT: "leave"})
     for value in (org_wide, _fence_form(org_wide)):
         assert scopes.may_cover_links("speaker", value, "sales")
         assert not scopes.may_cover("speaker", value, "sales")
     for value in (scoped, _fence_form(scoped)):
         assert scopes.may_cover_links("speaker", value, "eng")
         assert not scopes.may_cover_links("speaker", value, "sales")
-        assert not scopes.may_cover_links("speaker", value, MIRROR)
+        assert scopes.may_cover_links("speaker", value, MIRROR)
+        assert not scopes.may_cover_links("speaker", value, LEFT)
     # An unreadable value fences every namespace's links; any other scope answers as
     # `may_cover` does.
     assert scopes.may_cover_links("speaker", "not json", "sales")

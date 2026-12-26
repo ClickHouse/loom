@@ -354,7 +354,8 @@ def test_a_person_erasure_keeps_every_row_that_names_a_loom_principal(
     admin = mint_test_token(org=org, namespaces=[h], roles=["admin"], subject="ada")
     scope = {"org": org, "namespace": h, "agent": "w"}
     uri = f"doc://runbooks/vault-{uuid.uuid4().hex[:6]}"
-    _post(control_plane_url, admin, "memory.set", {**scope, "memory_key": "k", "value": "a fact"})
+    fact = {"memory_key": "k", "value": "a fact", "wait_for_verdict": True}
+    _post(control_plane_url, admin, "memory.set", {**scope, **fact})
     _post(
         control_plane_url, admin, "knowledge.add", {**scope, "content": "a page", "source_uri": uri}
     )

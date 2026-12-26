@@ -5,6 +5,7 @@ page deletes the keys in its transaction, after the rows."""
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import os
 import re
@@ -17,7 +18,7 @@ from typing import Any
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from server.core import content_keys
+from server.core import content_keys, label_scope
 from server.core.seal import SEALED
 from server.erasure.domain.scopes import MEMORY_ACTS, MEMORY_PRINCIPALS, PERSON_COLUMNS
 from server.erasure.store import consent, steps_pg
@@ -136,6 +137,7 @@ _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}
 # plain fields only: the column constants they iterate are checked below. A new read changes
 # a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
+    ("server/core/label_scope.py", "name"): 1,
     ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
     ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
     ("server/erasure/store/steps_pg.py", "c"): 1,
@@ -150,6 +152,26 @@ _PLAIN_GENERATED_READS = {
     ("server/memory/store/pg_memory.py", "VALUE_LEN"): 1,
     ("server/memory/store/pg_memory.py", "f"): 1,
 }
+
+
+def _label_scope_fields() -> tuple[str, ...]:
+    """The fields `label_scope.pg_namespaces` reads from a stored row through its `field`:
+    each literal argument of a call of it, and the writer columns of `OWN_ACTOR_COLUMNS`,
+    which its one other argument (`writer`) holds. Fails on any other argument, whose name
+    the column check could not see."""
+    tree = ast.parse((ROOT / "server/core/label_scope.py").read_text())
+    [read] = [n for n in ast.walk(tree) if getattr(n, "name", "") == "pg_namespaces"]
+    names: list[str] = []
+    for node in ast.walk(read):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "field"):
+            continue
+        [arg] = node.args
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            names.append(arg.value)
+        else:
+            assert isinstance(arg, ast.Name) and arg.id == "writer", ast.unparse(arg)
+            names.extend(label_scope.OWN_ACTOR_COLUMNS.values())
+    return tuple(names)
 
 
 def test_the_ratchet_finds_each_spelling_of_what_it_forbids() -> None:
@@ -185,7 +207,15 @@ def test_no_reader_asks_whether_a_row_is_sealed() -> None:
         for line in path.read_text().splitlines()
         if _SEALED_TEST.search(line)
     ]
-    assert found == ["server/core/content_keys.py"], found
+    # Besides the walk: its test for the document heads (`document_heads.HEADS`), and the
+    # upgrade's copy of their text (`pg_documents.copy_texts`), which seals a plain head as
+    # the walk would before it stores the head without its text.
+    assert sorted(found) == [
+        "server/core/content_keys.py",
+        "server/knowledge/domain/document_heads.py",
+        "server/knowledge/store/pg_documents.py",
+        "server/knowledge/store/pg_documents.py",
+    ], found
 
 
 def test_no_statement_reads_a_sealed_field() -> None:
@@ -216,8 +246,10 @@ def test_no_statement_reads_a_sealed_field() -> None:
         pg_memory._HEAD_FIELDS,
         pg_memory._PAYLOAD_FIELDS,
         (sealed_memory.VALUE_LEN, sealed_documents.CONTENT_BYTES),
+        _label_scope_fields(),
     ):
         assert not _SEALED_FIELDS & set(columns), columns
+    assert {"label_set_id", *label_scope.OWN_ACTOR_COLUMNS.values()} <= set(_label_scope_fields())
 
 
 def test_a_redaction_stores_the_cleared_values_sealed() -> None:
@@ -243,6 +275,100 @@ def test_the_boot_seals_a_redacted_row_with_its_rejection_reason_cleared() -> No
         assert open_row(table.seal(redacted, KEY), KEY)["rejection_reason"] == ""
         kept = {**ROW, "rejection_reason": "tea, wrong"}
         assert open_row(table.seal(kept, KEY), KEY)["rejection_reason"] == "tea, wrong"
+
+
+def _split(clause: str, word: str) -> list[str]:
+    """`clause` split at each ` {word} ` outside parentheses."""
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(clause):
+        if clause[i] in "()":
+            depth += 1 if clause[i] == "(" else -1
+        elif depth == 0 and clause.startswith(f" {word} ", i):
+            parts.append(clause[start:i])
+            i = start = i + len(word) + 2
+            continue
+        i += 1
+    return [*parts, clause[start:]]
+
+
+def _wrapped(clause: str) -> bool:
+    """Whether `clause` is one parenthesized term."""
+    depth = 0
+    for i, c in enumerate(clause):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0:
+            return i == len(clause) - 1
+    return False
+
+
+def _holds(clause: str, stored: dict[str, Any]) -> bool:
+    """`clause`, the condition of a residue statement, over `stored`, a head (`row`) or a
+    journal revision (`payload`) with its `version` and its key's `bound`, as Postgres
+    reads it. Fails on a term it does not read, such as a test of whether a row is sealed."""
+    clause = clause.strip()
+    if clause.startswith("(") and _wrapped(clause):
+        return _holds(clause[1:-1], stored)
+    if len(ors := _split(clause, "OR")) > 1:
+        return any(_holds(c, stored) for c in ors)
+    if len(ands := _split(clause, "AND")) > 1:
+        return all(_holds(c, stored) for c in ands)
+    if m := re.fullmatch(r"(c\.row|\(payload->'row'\))->>'(\w+)' IS NULL", clause):
+        row = stored["row"] if m[1] == "c.row" else stored["payload"]["row"]
+        return row.get(m[2]) is None
+    assert re.fullmatch(r"[cj]\.version <= k\.bound", clause), clause
+    return bool(stored["version"] <= stored["bound"])
+
+
+async def test_the_residue_check_counts_a_row_that_holds_its_text_and_no_redacted_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pg_memory.text_left` counts as residue a head not deleted or holding its text, and a
+    journal revision holding its text, each as a writer stores it, sealed; and none a
+    redaction cleared: the scrub's (`pg_memory._SCRUBBED`), or one an earlier build
+    redacted that the boot sealed. Every stored row holds its content sealed, so the check
+    reads the plain `redacted_at`. Each statement it sends is evaluated over the rows. Fails
+    when a redacted row counts, a row holding its text does not, or the check asks whether
+    a row is sealed."""
+    at = {"redacted_at": "2026-01-02T00:00:00", "redaction_reason": "erasure"}
+    gone = {"tombstoned_at": "2026-01-03T00:00:00"}
+
+    def scrubbed(row: dict[str, Any]) -> dict[str, Any]:
+        return {**row, **seal_row(SCRUBBED, KEY), "tags": [], **at}
+
+    held = seal_row(ROW, KEY)
+    boot = sealed_memory.JOURNAL.seal({**ROW, **at}, KEY)
+    assert SEALED in held and SEALED in boot and boot["redacted_at"] == at["redacted_at"]
+    heads = [
+        {"version": 7, "row": held},  # live: counted
+        {"version": 7, "row": {**held, **gone}},  # deleted, holding its text: counted
+        {"version": 7, "row": scrubbed({**held, **gone})},  # deleted and redacted
+        {"version": 8, "row": held},  # past the bound
+    ]
+    journal = [
+        {"version": 7, "payload": {"row": held}},  # counted
+        {"version": 7, "payload": {"row": scrubbed(held)}},
+        {"version": 7, "payload": {"row": boot}},
+        {"version": 8, "payload": {"row": held}},  # past the bound, a revision named: counted
+        {"version": 8, "payload": {"row": scrubbed(held)}},
+    ]
+    sent: list[str] = []
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        sent.append(sql)
+        rows = heads if "FROM loom.memory_current" in sql else journal
+        if "k.bound" in sql:
+            rows = [{**r, "bound": args[6][0]} for r in rows]
+        else:
+            rows = [r for r in rows if r["version"] in args[7]]
+        where = sql.split(" WHERE ", 1)[1]
+        return sum(_holds(where, r) for r in rows)
+
+    monkeypatch.setattr(pg_memory.pg, "fetchval", fetchval)
+    key = ("o", "n", "a", "u", "s", "k")
+    left = await pg_memory.text_left([(key, 7)], [(key, str(MEMORY_ID), 8)])
+    assert left == {"memory_current": 2, "memory_journal": 2}
+    assert len(sent) == 3
+    assert not any(_SEALED_TEST.search(sql) for sql in sent)
 
 
 def test_value_len_is_the_longer_of_the_value_and_its_json() -> None:
@@ -345,7 +471,7 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
         async def lock_namespaces(self, *_a: Any) -> None:
             return None
 
-    async def candidates(*_a: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", MEMORY_ID), 1)], True
 
     async def nothing(*_a: Any, **_k: Any) -> Any:

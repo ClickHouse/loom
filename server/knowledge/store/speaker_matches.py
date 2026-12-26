@@ -3,11 +3,13 @@ documents may hold one person's turns (by the speaker keys of their turn maps), 
 cannot be checked, the labels people appear under, and the titles that name them
 (docs/architecture/speaker-erasure.md, Statements).
 
-Every bound key is a speaker key (`discussion.speaker_key`); a key's kind is read with
-`startsWith`, never from its shape. Only `discussion_namespaces` runs without a namespace
-list, so it alone carries `not_reserved_sql`: the caller has cleared every other list of
-reserved names. `FINAL` only where a read needs a document's head; the turn-map reads that
-fold versions themselves (DISTINCT, GROUP BY) go without it.
+Every bound key is a speaker key (`discussion.speaker_key`) but those S10 binds, which are
+person keys (`keyed_hash.person_key`); a key's kind is read with `startsWith`, never from
+its shape.
+Only `discussion_namespaces` runs without a namespace list, so it alone carries
+`not_reserved_sql`: the caller has cleared every other list of reserved names. `FINAL`
+only where a read needs a document's head; the turn-map reads that fold versions
+themselves (DISTINCT, GROUP BY) go without it.
 """
 
 from __future__ import annotations
@@ -24,8 +26,10 @@ from server.knowledge.domain.discussion import (
     DISCUSSION_DOC_SQL,
     SLACK_ITEM_TYPES,
     TURN_MAPPED_DOC_SQL,
+    USER_ID_KINDS,
     speaker_key,
 )
+from server.knowledge.domain.sources import CHAT_KIND
 
 _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
@@ -252,6 +256,40 @@ STORED_IDS = """SELECT DISTINCT namespace, id, email FROM (
 WHERE id != ''
 ORDER BY namespace, id, email LIMIT {limit_by:UInt32} BY namespace"""
 
+# S10: the upstream ids of the participants whose stored person identity holds one of the
+# person's keys, each with its kind and the keys it holds: what a preview takes as found
+# by email when no email is stored beside the id. A participant's id is a chat member id
+# in a Slack map (`chat_kind`), else an upstream id of its `store_kind` where that is one
+# of `upstream_kinds`; any other participant answers nothing. As S8, per map it reads the
+# latest revision whose `person_keys` meet the keys (`idx_person_keys` picks them, the
+# participants column unread), then that revision's participants by the primary key, and
+# expands only the participants whose own keys meet them, never another participant of
+# the map. GROUP BY folds unmerged versions, so no FINAL. Each namespace answers at most
+# `limit_by` ids.
+IDENTIFIED_IDS = """SELECT namespace, kind, id, groupUniqArrayArray(keys) AS keys FROM (
+    SELECT namespace,
+           JSONExtractString(p, 'store_kind') AS store_kind,
+           multiIf(item_type IN {chat_items:Array(String)}, {chat_kind:String},
+                   has({upstream_kinds:Array(String)}, store_kind), store_kind,
+                   '') AS kind,
+           JSONExtractString(p, 'store_id') AS id,
+           arrayIntersect(JSONExtract(p, 'person_keys', 'Array(String)'),
+                          {keys:Array(String)}) AS keys
+    FROM loom.discussion_turns
+    ARRAY JOIN arrayFilter(
+        x -> hasAny(JSONExtract(x, 'person_keys', 'Array(String)'), {keys:Array(String)}),
+        JSONExtractArrayRaw(participants)) AS p
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+      AND (namespace, source_uri, revision) IN (
+          SELECT namespace, source_uri, max(revision) FROM loom.discussion_turns
+          WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+            AND hasAny(person_keys, {keys:Array(String)})
+          GROUP BY namespace, source_uri)
+)
+WHERE kind != '' AND id != ''
+GROUP BY namespace, kind, id
+ORDER BY namespace, kind, id LIMIT {limit_by:UInt32} BY namespace"""
+
 # Not a word character, as `person_hash.text_names_person` splits words (`\w`: letters,
 # digits and `_`), in re2's syntax.
 _NOT_WORD = r"[^\pL\pN_]"
@@ -274,11 +312,24 @@ class LabelCount:
 
 @dataclass(frozen=True, slots=True)
 class StoredId:
-    """A chat member id a chat map stores beside one of the person's emails."""
+    """A chat member id found from one of the person's emails: stored beside it on a
+    participant (S8), or held by a participant whose stored identity holds its person key
+    (S10)."""
 
     namespace: str
     id: str
     email: str  # lower-cased
+
+
+@dataclass(frozen=True, slots=True)
+class IdentifiedId:
+    """An upstream id whose participant's stored person identity holds the person's keys:
+    a chat member id (kind CHAT_KIND) or a user id of another kind."""
+
+    namespace: str
+    kind: str
+    id: str
+    keys: tuple[str, ...]  # the person's keys it holds, sorted
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,6 +540,37 @@ async def stored_ids(
     }
     rows = await _client(ch).query_all(STORED_IDS, params)
     return [StoredId(str(r["namespace"]), str(r["id"]), str(r["email"])) for r in rows]
+
+
+async def identified_ids(
+    org: str,
+    namespaces: Sequence[str],
+    keys: Sequence[str],
+    *,
+    limit_by: int,
+    ch: _CHClient | None = None,
+) -> list[IdentifiedId]:
+    """S10: the upstream ids of the maps of `namespaces` whose participant's stored person
+    identity holds one of `keys`, chat member ids and user ids alike, each map at its
+    latest revision holding one, at most `limit_by` a namespace."""
+    if not namespaces or not keys:
+        return []
+    params = {
+        "org": org,
+        "nss": list(namespaces),
+        "chat_items": sorted(SLACK_ITEM_TYPES),
+        "chat_kind": CHAT_KIND,
+        "upstream_kinds": list(USER_ID_KINDS),
+        "keys": list(keys),
+        "limit_by": limit_by,
+    }
+    rows = await _client(ch).query_all(IDENTIFIED_IDS, params)
+    return [
+        IdentifiedId(
+            str(r["namespace"]), str(r["kind"]), str(r["id"]), tuple(sorted(map(str, r["keys"])))
+        )
+        for r in rows
+    ]
 
 
 # S6: heads, live or deleted, whose map at the head's revision names one of a person's
@@ -808,6 +890,7 @@ __all__ = [
     "CANDIDATE_URIS",
     "DELETED_CANDIDATE_COUNT",
     "DELETED_CANDIDATE_URIS",
+    "IDENTIFIED_IDS",
     "LABEL_COUNTS",
     "MATCHING_BY_HASH",
     "NAMED_IN_ANY_VERSION",
@@ -821,6 +904,7 @@ __all__ = [
     "TOP_LABELS",
     "UNCHECKED_COUNTS",
     "VERSIONS_NAMING",
+    "IdentifiedId",
     "LabelCount",
     "Pending",
     "StoredId",
@@ -830,6 +914,7 @@ __all__ = [
     "deleted_candidate_uris",
     "discussion_namespaces",
     "discussion_namespaces_sql",
+    "identified_ids",
     "label_counts",
     "matching_by_hash",
     "named_in_any_version",

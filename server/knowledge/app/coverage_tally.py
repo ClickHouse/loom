@@ -13,11 +13,12 @@ the read it counts for, or is still running `COUNT_WAIT_S` after that read's pag
 the read served, is named in the answer's `degraded` and marks the tally
 (`audience_count_failed`, `count_beside`); cut namespaces past the search's cap, which are
 not read, mark it too (`note_audience_uncounted`), and so does what else the audience cost
-a read that no count covers, such as the mirrored copies of the namespaces it reads. The
-leg then reports that it lost part of its scope to the audience. A leg that ranks those
-candidates beside its page hands them over with the page (`rank_withheld`); a search of
-several passes counts them once, after its last pass, against the page its passes serve
-together (`passes`).
+a read that no count covers, such as the mirrored copies of the namespaces it reads.
+Label admission, which runs outside the planes, notes the labelled rows a cut namespace
+costs on the request's reach instead (`uncounted` reads both). The leg then reports that
+it lost part of its scope to the audience. A leg that ranks those candidates beside its
+page hands them over with the page (`rank_withheld`); a search of several passes counts
+them once, after its last pass, against the page its passes serve together (`passes`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from server.auth import reach
 from server.core.ch import pool_has_room
 from server.core.read_envelope import WithheldReason
 from server.observability import degradations
@@ -177,11 +179,17 @@ def audience_count_failed(provider: str, reason: object) -> None:
     note_audience_uncounted()
 
 
+def uncounted(tally: Tally) -> bool:
+    """Whether part of what the request's audience withheld went uncounted: a read marked
+    `tally`, or the audience cut a namespace a label set names, whose labelled rows no read
+    counts (`reach.audience_uncounted`)."""
+    return tally.audience_uncounted or reach.audience_uncounted()
+
+
 def audience_uncounted() -> bool:
-    """Whether part of what the request's audience withheld went uncounted under the open
-    tally; False without one."""
+    """`uncounted` of the open tally; False without one."""
     tally = _tally.get()
-    return tally is not None and tally.audience_uncounted
+    return tally is not None and uncounted(tally)
 
 
 def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:

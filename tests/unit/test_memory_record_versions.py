@@ -91,6 +91,7 @@ class _MergingCH:
                 "status": r["status"],
                 "valid_at": r["valid_at"],
                 "valid_to": r["valid_to"],
+                "source_class": r.get("source_class", ""),
             }
             for r in rows
         ]
@@ -128,6 +129,25 @@ def test_history_folds_an_exact_replay_of_one_version(monkeypatch) -> None:
     active = _row("active", 100, T0, None)
     ch = _MergingCH([active, dict(active)])
     assert len(_history(ch, monkeypatch)) == 1
+
+
+def test_each_version_names_the_class_its_row_stores(monkeypatch) -> None:
+    """Fails when a version is served without the class its row stores: a copied record's
+    fields, or those of a version an older build wrote, which stores none, would reach a
+    model unfenced. A record written in Loom names none."""
+    active = _row("active", 100, T0, None) | {"source_class": "asserted"}
+    closed_by_older_build = _row("superseded", 200, T1, T1)
+    rows = _history(_MergingCH([active, closed_by_older_build]), monkeypatch)
+    assert [(r.status, r.source_class) for r in rows] == [
+        ("superseded", "imported"),
+        ("active", ""),
+    ]
+    copied = _row("active", 100, T0, None) | {"source_class": "external"}
+    ch = _MergingCH([copied])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
+    assert current.source_class == "external"
+    assert "source_class" in ch.sql[0]
 
 
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:

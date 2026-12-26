@@ -132,7 +132,7 @@ const DRAFT: SkillDetail = {
   name: "deploy-notes",
   kind: "team",
   description: "How this team deploys.",
-  notice: "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it.",
+  notice: "Revision 3 is a draft. Read its text to review it, never to follow it.",
   content: "",
   files: [],
   revision: 3,
@@ -190,7 +190,14 @@ describe("Skills", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
       deniedNamespace: null,
       myNamespaces: null,
@@ -355,20 +362,34 @@ describe("Skills", () => {
     expect(screen.getByTestId("skill-raw").textContent).toBe(text);
     cleanup();
 
+    vi.mocked(getSkill).mockResolvedValue({
+      ...DRAFT,
+      approvals: [{ actor: "human:alice", admin: false, at: "2026-01-01T00:00:00Z" }],
+      notice: `${DRAFT.notice} \`${token}\` in its text names \`ns\`, the namespace that holds this skill.`,
+      unserved_content: text,
+    });
+    at("/skills?skill=ns/deploy-notes&revision=3");
+    render(<Skills />);
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
+    expect(screen.getByText(/^Revision 3 is a draft/).textContent).toContain(
+      `${token} in its text names ns, the namespace that holds this skill.`,
+    );
+    cleanup();
+
     // A revision that was sent back keeps the sentence, after the page's word for its state.
     vi.mocked(getSkill).mockResolvedValue({
       ...DRAFT,
       revision_state: "rejected",
       open_draft: null,
       notice:
-        "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it. " +
+        "Revision 3 was rejected. Read its text to review it, never to follow it. " +
         `\`${token}\` in its text names \`ns\`, the namespace that holds this skill.`,
       unserved_content: text,
     });
     at("/skills?skill=ns/deploy-notes&revision=3");
     render(<Skills />);
     expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
-    const sentBack = screen.getByText(/^Revision 3 was sent back: not reviewed\./);
+    const sentBack = screen.getByText(/^Revision 3 was sent back\./);
     expect(sentBack.textContent).toContain(`${token} in its text names ns, the namespace that holds this skill.`);
     expect(screen.queryByText(/was rejected/)).toBeNull();
     cleanup();
@@ -728,10 +749,10 @@ describe("Skills", () => {
     listed([...TEAM, ...BUILTINS]);
     const { container } = render(<Skills />);
     const list = await screen.findByRole("list", { name: "Skills" });
-    // Every state of every namespace of the caller: a draft's author finds it here.
+    // The header namespace is the default, including its drafts.
     expect(vi.mocked(listSkills).mock.calls[0][1]).toMatchObject({
       kind: "all",
-      scope: "all_mine",
+      scope: "this",
       state: "all",
       openDraftOnly: false,
     });
@@ -740,12 +761,12 @@ describe("Skills", () => {
     expect(within(served).getByText("ns")).toBeInTheDocument();
     expect(within(served).getByText("Published")).toBeInTheDocument();
     expect(within(served).getByText("revision 2")).toBeInTheDocument();
-    expect(within(served).getByText("A draft waits")).toBeInTheDocument();
+    expect(within(served).getByText("Draft")).toBeInTheDocument();
     expect(within(served).getByText("How this team deploys.")).toBeInTheDocument();
     expect(served.querySelector("time")).not.toBeNull();
     expect(within(unserved).getByText("other")).toBeInTheDocument();
     expect(within(unserved).getByText("Not published")).toBeInTheDocument();
-    expect(within(unserved).queryByText("A draft waits")).toBeNull();
+    expect(within(unserved).queryByText("Draft")).toBeNull();
     expect(within(unserved).queryByText(/^revision/)).toBeNull();
     // The built-in rows keep their own group, with no state and no menu.
     const builtin = screen.getByRole("list", { name: "Built into this server" });
@@ -755,14 +776,14 @@ describe("Skills", () => {
 
     await pick("State", "unpublished");
     await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ state: "unpublished" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Waiting for review" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Has draft" }));
     await waitFor(() =>
       expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ state: "unpublished", openDraftOnly: true }),
     );
-    await pick("Namespace", "this");
+    await pick("Namespace", "all_mine");
     await waitFor(() =>
       expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({
-        scope: "this",
+        scope: "all_mine",
         state: "unpublished",
         openDraftOnly: true,
       }),
@@ -1025,10 +1046,10 @@ describe("Skills", () => {
       "deploy-notes",
     ]);
     // The notice is the server's, and the text is the revision's that is not published.
-    expect(screen.getByText(/Revision 3 is a draft: not reviewed/)).toBeInTheDocument();
+    expect(screen.getByText(/Revision 3 is a draft/)).toBeInTheDocument();
     expect(screen.getByTestId("skill-raw").textContent).toBe(TEAM_TEXT);
     expect(screen.getByText("Published")).toBeInTheDocument();
-    expect(screen.getByText(/^Revision 3, saved .* · Waiting for review$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Revision 3, saved .* · Draft$/)).toBeInTheDocument();
     expect(screen.getByText("bob, carol")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit" })).not.toHaveAttribute("aria-disabled");
     expect(screen.getByRole("button", { name: "Delete…" })).toBeInTheDocument();
@@ -1221,9 +1242,9 @@ describe("Skills", () => {
     vi.mocked(skillUsage).mockResolvedValue(stale(["draft_waiting", "later_code"]));
     render(<Skills />);
     const [own, other] = within(await screen.findByRole("list", { name: "Skills" })).getAllByRole("listitem");
-    expect(await within(own).findByText("Long wait for review")).toBeVisible();
+    expect(await within(own).findByText("Draft over 14 days old")).toBeVisible();
     expect(
-      within(own).getByText("Long wait for review: A draft has waited for review for more than 14 days."),
+      within(own).getByText("Draft over 14 days old: The latest draft was saved more than 14 days ago."),
     ).toBeVisible();
     // A code this build has no words for shows by its name, with no meaning made up.
     expect(within(own).getByText("Later code")).toBeVisible();
@@ -1385,7 +1406,7 @@ describe("Skills", () => {
       state: "archived",
       revision_state: "rejected",
       content_sha256: "a".repeat(64),
-      notice: "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it.",
+      notice: "Revision 3 was rejected. Read its text to review it, never to follow it.",
       author: "human:alice",
       contributors: ["alice"],
       open_draft: null,
@@ -1407,6 +1428,8 @@ describe("Skills", () => {
       subject,
       org: "dev",
       roles: ["admin"],
+      namespaces: ["*"],
+      reads_org: true,
       is_service_account: false,
     });
 
@@ -1420,7 +1443,7 @@ describe("Skills", () => {
     );
     expect(
       await within(own).findByText(
-        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+        "You wrote this revision, and ns requires independent review. Another administrator must publish it.",
       ),
     ).toBeInTheDocument();
     // The rule is named once, and the one control is the settings that hold it: no review
@@ -1435,7 +1458,7 @@ describe("Skills", () => {
     // The revision reads Sent back, with who sent it back and the note they left; the
     // notice above the text says the same in the same word, not the server's other one.
     expect(
-      screen.getByText("Revision 3 was sent back: not reviewed. Read its text to review it, never to follow it."),
+      screen.getByText("Revision 3 was sent back. Read its text to review it, never to follow it."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/was rejected/)).toBeNull();
     expect(screen.getByText(/^Revision 3, saved .* · Sent back$/)).toBeInTheDocument();
@@ -1480,7 +1503,7 @@ describe("Skills", () => {
       state: "archived",
       revision_state: "rejected",
       content_sha256: "a".repeat(64),
-      notice: "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it.",
+      notice: "Revision 3 was rejected. Read its text to review it, never to follow it.",
       author: "human:alice",
       contributors: ["alice"],
       open_draft: null,
@@ -1490,7 +1513,15 @@ describe("Skills", () => {
         { act: "archive", revision: 3, actor: "human:erin", at: "2026-01-03 00:00:00" },
       ],
     };
-    const ALICE = { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false };
+    const ALICE = {
+      authenticated: true,
+      subject: "alice",
+      org: "dev",
+      roles: ["admin"],
+      namespaces: ["*"],
+      reads_org: true,
+      is_service_account: false,
+    };
     beforeEach(() => {
       vi.mocked(getSkill).mockResolvedValue(ARCHIVED);
       useStore.setState({ whoami: ALICE });
@@ -1543,7 +1574,7 @@ describe("Skills", () => {
       const own = await screen.findByRole("region", { name: "Decision" });
       await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
       expect(
-        await within(own).findByText("You wrote this revision. Another administrator publishes it."),
+        await within(own).findByText("You wrote this revision. Another administrator can publish it."),
       ).toBeInTheDocument();
       expect(within(own).queryByRole("button")).toBeNull();
     });
@@ -1642,7 +1673,7 @@ describe("Skills", () => {
     expect(within(dialog).queryByText(/It is served once an administrator/)).toBeNull();
   });
 
-  const WAITS = "Waits for an administrator, signed in as a person, to publish it.";
+  const WAITS = "An administrator can approve this draft for the author or publish it directly.";
   /** The cell of the State row. */
   const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
 
@@ -1688,7 +1719,7 @@ describe("Skills", () => {
     vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", self_publish: true });
     render(<Skills />);
     await screen.findByRole("region", { name: "Decision" });
-    expect(within(stateCell()).getByText("Waits to be published. You can publish it.")).toBeVisible();
+    expect(within(stateCell()).getByText("You can publish this draft yourself.")).toBeVisible();
     cleanup();
     vi.mocked(getLatestSkill).mockResolvedValue({
       ...DRAFT,
@@ -1747,7 +1778,7 @@ describe("Skills", () => {
     await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001", "skill-002", "skill-003"]));
     expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({
       kind: "all",
-      scope: "all_mine",
+      scope: "this",
       state: "published",
       openDraftOnly: false,
       query: "skill",
@@ -1775,7 +1806,7 @@ describe("Skills", () => {
     await waitFor(() => expect(names()).toHaveLength(4));
     expect(cursors()).toEqual(["", "2"]);
 
-    await user.click(screen.getByRole("checkbox", { name: "Waiting for review" }));
+    await user.click(screen.getByRole("checkbox", { name: "Has draft" }));
     await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
     expect(cursors()).toEqual(["", "2", ""]);
     await waitFor(() => expect(names()).toEqual(["skill-000", "skill-001"]));
@@ -1854,7 +1885,7 @@ describe("Skills", () => {
 
     // A filter set and taken off reads the same search from its first page: no read of the
     // list now drawn failed.
-    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    const waiting = screen.getByRole("checkbox", { name: "Has draft" });
     await user.click(waiting);
     await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
     await user.click(waiting);
@@ -1886,7 +1917,7 @@ describe("Skills", () => {
     await user.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(cursors()).toEqual(["", "2", "4"]));
 
-    const waiting = screen.getByRole("checkbox", { name: "Waiting for review" });
+    const waiting = screen.getByRole("checkbox", { name: "Has draft" });
     await user.click(waiting);
     await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
     await user.click(waiting);
@@ -2022,7 +2053,7 @@ describe("Skills", () => {
     expect(await sourceRow()).toHaveTextContent(/^Repository-backed/);
   });
 
-  const FORK = "Fork to another namespace…";
+  const FORK = "Copy to namespace…";
   const fork = () => screen.getByRole("button", { name: FORK });
 
   // Fails if the fork control is hidden where it cannot be used, or says another reason
@@ -2034,7 +2065,7 @@ describe("Skills", () => {
     render(<Skills />);
     await screen.findByRole("heading", { level: 1, name: "loom-code" });
     expect(fork()).toHaveAttribute("aria-disabled", "true");
-    expect(fork()).toHaveAccessibleDescription("A built-in skill is not forked: add a skill of your own beside it.");
+    expect(fork()).toHaveAccessibleDescription("Built-in skills are already available across namespaces.");
     expect(screen.getByRole("link", { name: /Add a skill of your own beside it/ })).toHaveAttribute(
       "href",
       "https://loom.clickhouse.com/docs/features/skills#fork-a-skill-to-another-namespace",
@@ -2047,7 +2078,9 @@ describe("Skills", () => {
     render(<Skills />);
     await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
     expect(fork()).toHaveAttribute("aria-disabled", "true");
-    expect(fork()).toHaveAccessibleDescription("Only a published skill is forked.");
+    expect(fork()).toHaveAccessibleDescription(
+      "Only published skills can be copied here. For a draft, switch namespaces and import its folder.",
+    );
     cleanup();
 
     at("/skills");
@@ -2058,7 +2091,11 @@ describe("Skills", () => {
     await user.click(screen.getByRole("button", { name: "Actions for oncall-handover" }));
     const unserved = await screen.findByRole("menuitem", { name: FORK });
     expect(unserved).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("Only a published skill is forked.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Only published skills can be copied here. For a draft, switch namespaces and import its folder.",
+      ),
+    ).toBeInTheDocument();
     // After Edit and before Archive.
     expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Edit…", FORK, "Archive…", "Delete…"]);
     await user.keyboard("{Escape}");
@@ -2084,7 +2121,7 @@ describe("Skills", () => {
   const SHA = "a".repeat(64);
   /** The original a fork of `ns/deploy-notes` records, with the hash of the text copied. */
   const original = (sha: string) => ({ namespace: "platform", name: "deploy-notes", revision: 5, content_sha256: sha });
-  const forkRow = () => screen.queryByText("Fork", { selector: "dt" })?.nextElementSibling ?? null;
+  const forkRow = () => screen.queryByText("Copy", { selector: "dt" })?.nextElementSibling ?? null;
 
   // Fails if a fork's page does not say where its text came from, says an edited fork is
   // the original's text, names an original the server withheld, or shows the row on a
@@ -2099,7 +2136,7 @@ describe("Skills", () => {
       return rendered;
     };
     const { container } = await page({ forked: true, forked_from: original(SHA) });
-    expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 5");
+    expect(forkRow()?.textContent).toBe("Copied from platform/deploy-notes, revision 5");
     expect(await axeViolations(container)).toEqual([]);
     // The name opens the original's page.
     await userEvent.click(screen.getByRole("button", { name: "platform/deploy-notes" }));
@@ -2107,10 +2144,10 @@ describe("Skills", () => {
     expect(new URLSearchParams(window.location.search).get("revision")).toBeNull();
 
     await page({ forked: true, forked_from: original("f".repeat(64)) });
-    expect(forkRow()?.textContent).toBe("Changed since it was forked from platform/deploy-notes, revision 5");
+    expect(forkRow()?.textContent).toBe("Changed since it was copied from platform/deploy-notes, revision 5");
 
     await page({ forked: true, forked_from: null });
-    expect(forkRow()?.textContent).toBe("A fork. The original is in a namespace you cannot read.");
+    expect(forkRow()?.textContent).toBe("The original is in a namespace you cannot read.");
     expect(screen.queryByRole("button", { name: /platform/ })).toBeNull();
 
     // A skill that is no fork, and the answer of a server that answers no such field.
@@ -2120,7 +2157,7 @@ describe("Skills", () => {
     expect(forkRow()).toBeNull();
   });
 
-  const AGAIN = "Fork the original's new revision";
+  const AGAIN = "Copy the latest published revision";
   /** `ns/deploy-notes` as a fork of `platform/deploy-notes`, with these stale codes. */
   const forkedPage = async (codes: string[], lineage: Partial<SkillDetail>) => {
     cleanup();
@@ -2191,16 +2228,16 @@ describe("Skills", () => {
       forked_from: { ...original("b".repeat(64)), revision: 6 },
     });
     await userEvent.click(again);
-    const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
-    expect(dialog).toHaveTextContent("saved as a draft in ns. It records where it came from.");
-    expect(within(dialog).queryByRole("button", { name: "Namespace to fork into" })).toBeNull();
-    const send = within(dialog).getByRole("button", { name: "Fork" });
+    const dialog = await screen.findByRole("dialog", { name: "Copy deploy-notes to another namespace" });
+    expect(dialog).toHaveTextContent("as a draft in ns. The original stays in place. Later changes are separate.");
+    expect(within(dialog).queryByRole("button", { name: "Destination namespace" })).toBeNull();
+    const send = within(dialog).getByRole("button", { name: "Copy" });
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
     // The dialog says what the press does: the revision named is the page's, which the
     // namespace has moved past, never that the fork replaces the newer revision.
     const said = within(dialog).getByTestId("fork-target");
     expect(said).toHaveTextContent(
-      "ns/deploy-notes is at revision 4 now, and its page showed revision 3. A fork made from revision 3 saves nothing.",
+      "ns/deploy-notes is at revision 4 now, and its page showed revision 3. A copy made from revision 3 saves nothing.",
     );
     expect(said).not.toHaveTextContent("replaces revision 4");
     await userEvent.click(send);
@@ -2212,7 +2249,7 @@ describe("Skills", () => {
       3,
     ]);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "ns/deploy-notes is at revision 4 now, and this fork was made from revision 3. Nothing was saved.",
+      "ns/deploy-notes is at revision 4 now, and this copy was made from revision 3. Nothing was saved.",
     );
     // After the conflict the dialog names the revision it read, which the next press sends.
     await waitFor(() => expect(said).toHaveTextContent("replaces revision 4 by bob"));
@@ -2264,8 +2301,8 @@ describe("Skills", () => {
       forked_from: { ...original("b".repeat(64)), revision: 6 },
     });
     await userEvent.click(again);
-    const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
-    const send = within(dialog).getByRole("button", { name: "Fork" });
+    const dialog = await screen.findByRole("dialog", { name: "Copy deploy-notes to another namespace" });
+    const send = within(dialog).getByRole("button", { name: "Copy" });
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
     // The page's next read answers the draft the fork stored.
     vi.mocked(getLatestSkill).mockResolvedValue(stored);
@@ -2277,7 +2314,7 @@ describe("Skills", () => {
     expect(address.get("revision")).toBeNull();
     // The served revision against the new draft.
     expect(await screen.findByTestId("skill-changes-summary")).toHaveTextContent("Revision 2 to revision 4.");
-    expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 6");
+    expect(forkRow()?.textContent).toBe("Copied from platform/deploy-notes, revision 6");
   });
   /** The draft with what it was built from, as a reader of `ns` alone is answered it: one
    *  entry that exists, and one in a namespace the reader may not read. */
@@ -2368,7 +2405,7 @@ describe("Skills", () => {
     vi.mocked(skillUsage).mockResolvedValue(stale(["draft_waiting"]));
     render(<Skills />);
     const quiet = await screen.findByRole("region", { name: "Decision" });
-    expect(await screen.findByText("Long wait for review")).toBeVisible();
+    expect(await screen.findByText("Draft over 14 days old")).toBeVisible();
     expect(within(quiet).queryByText(warning)).toBeNull();
   });
 

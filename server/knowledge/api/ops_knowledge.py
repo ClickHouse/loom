@@ -80,7 +80,7 @@ from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.app.synthesize import handle_knowledge_synthesize
 from server.knowledge.app.writes import (
     handle_knowledge_add,
-    handle_knowledge_bulk_add,
+    handle_knowledge_bulk_add_op,
     handle_knowledge_bulk_delete,
     handle_knowledge_delete,
     handle_knowledge_update_metadata,
@@ -107,6 +107,7 @@ knowledge_upsert = Operation(
     handler=handle_knowledge_upsert_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 
@@ -125,6 +126,7 @@ knowledge_search = Operation(
         kind="items",
         paths=("results", "live.results"),
         narrow=("top_k", "fields", "snippet_chars"),
+        narrow_items=(("snippet_chars", "results"),),
         # The fold count counts the copies of every hit the answer held: a page of the cut
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),
@@ -212,9 +214,11 @@ knowledge_bulk_add = Operation(
     name="knowledge.bulk_add",
     input_model=KnowledgeBulkAddInput,
     output_model=KnowledgeBulkAddOutput,
-    handler=handle_knowledge_bulk_add,
+    handler=handle_knowledge_bulk_add_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
+    contract=1,
     audit=False,
     criticality="batch",
 )
@@ -229,6 +233,10 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Contract 2, announced by its rows in `server/operations/deprecations.py`, makes
+    # `coverage` the shared coverage block once a release carries those rows; `extraction`
+    # keeps the extraction report.
+    contract=1,
     # The handler pages the text itself, with `cut.next` reading on. A cut the transport
     # still makes of it leaves out what describes the span the page held.
     reply_shape=ReplyShape(
@@ -274,6 +282,8 @@ knowledge_synthesize = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=True,
+    # The answer is a read under the caller's access at the time of the call.
+    replays=False,
 )
 
 knowledge_outline = Operation(
@@ -396,7 +406,7 @@ knowledge_query = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    maturity="experimental",
+    contract=1,
     # The rows are cut, and each page holds the row ids of the rows it holds; a cut
     # continues by replay.
     reply_shape=ReplyShape(

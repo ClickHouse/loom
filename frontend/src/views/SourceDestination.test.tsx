@@ -4,8 +4,10 @@
 // and Add reads the audience again and adds nothing when it changed or could not be read.
 // From a person's own place nothing is picked: New collection makes the destination, whose
 // first reads are read again while a replica has not caught up. Member access to a tracker's
-// private teams is offered where the pick's source list offers it, and a statement given for
-// one pick is given again for the next.
+// private teams is offered where the pick's source list offers it, a statement given for one
+// pick is given again for the next, and one that names the readers is given again after Add
+// could not confirm the readers. After such an Add the focus moves to that statement, else to
+// Check, else to the destination's Retry, else to the select.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -23,6 +25,7 @@ import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import {
+  ATTENDEES_READ,
   KIND_OPTIONS,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
@@ -273,6 +276,12 @@ const described = () => document.getElementById(select().getAttribute("aria-desc
 const reasonOf = (radio: HTMLElement) =>
   document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
 const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
+/** Picks who reads a recording source's copies. */
+async function chooseReaders(option: string) {
+  await userEvent.click(screen.getByLabelText("Who reads the copies"));
+  await waitFor(() => expect(items().map((i) => i.textContent)).toContain(option));
+  await userEvent.click(items().find((i) => i.textContent === option) as HTMLElement);
+}
 const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
   await screen.findByText("Using reader@example.com.");
@@ -288,6 +297,102 @@ async function check() {
   await waitFor(() => expect(addButton()).toBeEnabled());
 }
 const sentTo = () => vi.mocked(addKnowledgeSource).mock.calls.map(([id, , dry]) => [id.namespace, dry]);
+
+/** The body the `n`th add call sent, built as the dialog's call builds it. */
+function bodySent(n: number) {
+  const call = vi.mocked(addKnowledgeSource).mock.calls[n];
+  if (!call) throw new Error(`no add call ${n}`);
+  return sourceAddBody(call[0].org, call[0].namespace, call[1] as SourceForm, call[2]);
+}
+/** Checks where the form is, once Check is on, and waits for the `n`th add call. */
+async function checkThere(n: number) {
+  await waitFor(() => expect(checkButton()).toBeEnabled());
+  fireEvent.click(checkButton());
+  await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(n));
+}
+/** A github source of a private repository: its check asks the readers' statement. */
+const GITHUB_ASKED = {
+  kind: "github",
+  fill: () => {
+    fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "issues" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^App ID/ }), { target: { value: "12345" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Installation ID" }), { target: { value: "42" } });
+    fireEvent.change(screen.getByLabelText(/^App private key/), {
+      target: { value: "-----BEGIN PRIVATE KEY-----a2V5...a2V5-----END PRIVATE KEY-----" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Repositories/ }), { target: { value: "acme/secret" } });
+  },
+  answer: {
+    name: "issues",
+    kind: "github",
+    probe: {
+      documents: 1,
+      more: false,
+      sample: [],
+      repositories: [{ repository: "acme/secret", id: 1001, private: true, installed: true }],
+      checks: [{ name: "private_repositories", outcome: "attention" as const, detail: "acme/secret is private" }],
+    },
+  },
+  statement: privateRepositoriesLabel(["acme/secret"]),
+};
+/** A slack channel: its check asks the statement that the members were told. */
+const SLACK_ASKED = {
+  kind: "slack",
+  fill: () => {
+    fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "chat" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Channels" }), { target: { value: "C0123ABCD" } });
+    fireEvent.change(screen.getByLabelText(/^Bot token/), { target: { value: "xoxb-1234567890-abcdefghij" } });
+  },
+  answer: {
+    name: "chat",
+    kind: "slack",
+    probe: { documents: 0, more: false, sample: [] },
+    channels: [{ id: "C0123ABCD", name: "design", status: "ok", read_from: "" }],
+    backfill_days: 30,
+    notice: "Loom reads the public messages of this channel.",
+  },
+  statement: /^I've told the members of #design/,
+};
+/** Each add call answers `answer` for the place it names, with a rule this dashboard words. */
+function answering(answer: typeof GITHUB_ASKED.answer | typeof SLACK_ASKED.answer) {
+  vi.mocked(addKnowledgeSource).mockImplementation(async (id, _form, dry_run) => ({
+    ...answer,
+    namespace: id.namespace,
+    config: {},
+    dry_run,
+    access_rule: {
+      reader_policy: "collection_wide",
+      reason: "",
+      stores_copy: true,
+      later_matches: false,
+      limits: [],
+    },
+  }));
+}
+/** A collection under Shared the person administers, so a shared credential is theirs there. */
+const DRAFTS = entry("col-drafts", { title: "Drafts", parent: "col-shared" });
+/** How the read of Shared's grants fails at Add, and what the dialog says for Drafts. */
+const DRAFTS_PARENT_UNREAD: [string, ApiError, string][] = [
+  [
+    "failed",
+    new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    "Nothing was added. Couldn't read who can see Shared, a collection above Drafts: check again.",
+  ],
+  [
+    "refused",
+    new ApiError({ status: 403, code: "FORBIDDEN", message: "not a member" }),
+    "Nothing was added. Who can see Shared, a collection above Drafts, isn't shown to you: check again.",
+  ],
+];
+/** From here Shared's grants answer `error`; every other collection's as before. */
+function parentUnread(error: ApiError) {
+  api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => {
+    if (namespace === "col-shared") throw error;
+    return { rows: grantsAt[namespace] ?? [], next_cursor: null };
+  });
+}
 
 const WORKER_CHOICE = "A worker subject's connection";
 const workerChoice = () => screen.getByRole("radio", { name: WORKER_CHOICE });
@@ -407,9 +512,11 @@ describe("the add-source dialog's destination", () => {
       ).toBe(true),
     );
     expect(addButton()).toBeDisabled();
-    // Check waits for the audience too: it is unread until Retry answers.
+    // Check waits for the audience too: it is unread until Retry answers, so Retry has the focus.
     expect(checkButton()).toBeDisabled();
-    await userEvent.click(within(described()).getByRole("button", { name: "Retry" }));
+    const retry = within(described()).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+    await userEvent.click(retry);
     await check();
     // A refused read is worded as one, and adds nothing either.
     api.listGrants.mockRejectedValueOnce(new ApiError({ status: 403, code: "FORBIDDEN", message: "not a member" }));
@@ -421,6 +528,10 @@ describe("the add-source dialog's destination", () => {
           .some((a) => /^Nothing was added\. Who can see Team library isn't shown to you:/.test(a.textContent ?? "")),
       ).toBe(true),
     );
+    // A refused read offers no Retry, and Check waits for the audience: the select has the focus.
+    expect(within(described()).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(checkButton()).toBeDisabled();
+    await waitFor(() => expect(select()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
   });
@@ -450,6 +561,7 @@ describe("the add-source dialog's destination", () => {
     await waitFor(() => expect(alerts()).toContain(said));
     expect(screen.queryByText(/changed since the check/)).toBeNull();
     expect(addButton()).toBeDisabled();
+    await waitFor(() => expect(checkButton()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
     // A parent the check found unread is the same audience at Add: that Add goes through.
@@ -459,6 +571,65 @@ describe("the add-source dialog's destination", () => {
       expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }, true, true),
     );
   });
+
+  it.each(DRAFTS_PARENT_UNREAD)(
+    "a parent's %s read at Add clears the tracker's statement given while its readers were listed",
+    async (_what, error, said) => {
+      grantsAt["col-drafts"] = [grant(ME, "admin")];
+      open({ list: { rows: [...ROWS, DRAFTS] } });
+      await pick("Drafts");
+      await trackerForNamespace();
+      await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
+      await checkThere(1);
+      await waitFor(() => expect(addButton()).toBeEnabled());
+      parentUnread(error);
+      await userEvent.click(addButton());
+      await waitFor(() => expect(alerts()).toContain(said));
+      const statement = screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION });
+      expect(statement).not.toBeChecked();
+      expect(checkButton()).toBeDisabled();
+      await waitFor(() => expect(statement).toHaveFocus());
+      // Given again for the readers read now, it is sent with the next check and the add.
+      await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
+      await checkThere(2);
+      await userEvent.click(addButton());
+      await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+      expect(bodySent(2)).toMatchObject({ dry_run: false, kind_options: { private_teams_attested: true } });
+      expect(sentTo()).toEqual([
+        ["col-drafts", true],
+        ["col-drafts", true],
+        ["col-drafts", false],
+      ]);
+    },
+  );
+
+  it.each(DRAFTS_PARENT_UNREAD)(
+    "a parent's %s read at Add clears the GitHub statement given while its readers were listed",
+    async (_what, error, said) => {
+      answering(GITHUB_ASKED.answer);
+      grantsAt["col-drafts"] = [grant(ME, "admin")];
+      open({ list: { rows: [...ROWS, DRAFTS] } });
+      await pick("Drafts");
+      GITHUB_ASKED.fill();
+      await checkThere(1);
+      await userEvent.click(await screen.findByRole("checkbox", { name: GITHUB_ASKED.statement }));
+      await waitFor(() => expect(addButton()).toBeEnabled());
+      parentUnread(error);
+      await userEvent.click(addButton());
+      await waitFor(() => expect(alerts()).toContain(said));
+      await waitFor(() => expect(checkButton()).toHaveFocus());
+      // The next check asks for it again before Add.
+      await checkThere(2);
+      const box = await screen.findByRole("checkbox", { name: GITHUB_ASKED.statement });
+      expect(box).not.toBeChecked();
+      expect(addButton()).toBeDisabled();
+      await userEvent.click(box);
+      await waitFor(() => expect(addButton()).toBeEnabled());
+      await userEvent.click(addButton());
+      await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+      expect(bodySent(2)).toMatchObject({ dry_run: false, kind_options: { private_repositories_attested: true } });
+    },
+  );
 
   it("a collection inside a shared one shows the parent's readers", async () => {
     open();
@@ -829,6 +1000,32 @@ describe("the add-source dialog's destination", () => {
       ["docs", false],
     ]);
     expect(api.listGrants).not.toHaveBeenCalled();
+  });
+
+  // Fails when the line under the select says a namespace's readers read what a recording
+  // source keeps for each meeting's attendees, or keeps saying so once the namespace's
+  // readers are chosen again.
+  it("says each meeting's attendees read the copies a recording source keeps for them", async () => {
+    open({ opened: { namespace: "docs", label: "docs", noun: "namespace" } });
+    const namespaceReads = "Whoever reads the namespace docs reads what it imports.";
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    await chooseReaders("Only attendees");
+    expect(described()).toHaveTextContent(ATTENDEES_READ);
+    expect(described()).not.toHaveTextContent(namespaceReads);
+    await chooseReaders("Everyone in the namespace");
+    expect(described()).toHaveTextContent(namespaceReads);
+    expect(described()).not.toHaveTextContent(ATTENDEES_READ);
+  });
+
+  // Fails when a collection's line about who can see it goes, with its Retry, or when the
+  // attendees' line is left out under it.
+  it("keeps who can see a collection above the attendees' line", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    await chooseReaders("Only attendees");
+    await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    const text = described().textContent ?? "";
+    expect(text.indexOf(ATTENDEES_READ)).toBeGreaterThan(text.indexOf("Only you"));
   });
 });
 
@@ -1239,6 +1436,14 @@ async function trackerTeams() {
   await userEvent.click(screen.getByRole("radio", { name: "Teams" }));
   await screen.findByRole("radio", { name: PRIVATE_TEAMS_WORDS.leaveOut });
 }
+/** That form filled for every reader of the namespace, its statement not yet given. */
+async function trackerForNamespace() {
+  await trackerTeams();
+  fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "tracker" } });
+  fireEvent.change(screen.getByRole("textbox", { name: /^Teams/ }), { target: { value: "ENG" } });
+  fireEvent.change(screen.getByLabelText(/^Read-only API key/), { target: { value: "lin_api_example_key" } });
+  await userEvent.click(screen.getByRole("radio", { name: PRIVATE_TEAMS_WORDS.namespace }));
+}
 
 describe("member access to a tracker's private teams", () => {
   /** What each place's source list answers for `linear_private_team_members`, or its failure. */
@@ -1339,26 +1544,11 @@ describe("member access to a tracker's private teams", () => {
 });
 
 describe("a statement given for the place picked", () => {
-  /** The body the `n`th add call sent, built as the dialog's call builds it. */
-  function bodySent(n: number) {
-    const call = vi.mocked(addKnowledgeSource).mock.calls[n];
-    if (!call) throw new Error(`no add call ${n}`);
-    return sourceAddBody(call[0].org, call[0].namespace, call[1] as SourceForm, call[2]);
-  }
-  /** Checks where the form is, once Check is on, and waits for the answer. */
-  async function checkThere(n: number) {
-    await waitFor(() => expect(checkButton()).toBeEnabled());
-    fireEvent.click(checkButton());
-    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(n));
-  }
+  const CHANGED_AT_ADD = "Who can see Team library changed since the check. Nothing was added: check again.";
 
   it("a tracker source's statement for every reader of the namespace is given again", async () => {
     open({ list: LISTED });
-    await trackerTeams();
-    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "tracker" } });
-    fireEvent.change(screen.getByRole("textbox", { name: /^Teams/ }), { target: { value: "ENG" } });
-    fireEvent.change(screen.getByLabelText(/^Read-only API key/), { target: { value: "lin_api_example_key" } });
-    await userEvent.click(screen.getByRole("radio", { name: PRIVATE_TEAMS_WORDS.namespace }));
+    await trackerForNamespace();
     await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
     await checkThere(1);
     expect(bodySent(0)).toMatchObject({ kind_options: { private_teams_attested: true } });
@@ -1376,76 +1566,81 @@ describe("a statement given for the place picked", () => {
     expect(bodySent(1)).toMatchObject({ kind_options: { private_teams_attested: true } });
   });
 
+  it("a tracker source's statement for every reader of the namespace is given again after Add found other readers", async () => {
+    open({ list: LISTED });
+    await trackerForNamespace();
+    await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
+    await checkThere(1);
+    await waitFor(() => expect(addButton()).toBeEnabled());
+    grantsAt["col-team"] = [grant(ME, "admin"), grant("mallory")];
+    await userEvent.click(addButton());
+    await screen.findByText(CHANGED_AT_ADD);
+    // The statement was given for the readers the check saw. It keeps Check off, so the
+    // person is taken to it.
+    const statement = screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION });
+    expect(statement).not.toBeChecked();
+    await waitFor(() => expect(statement).toHaveFocus());
+    expect(screen.getByText("Tick the statement under Private teams, or choose another option.")).toBeInTheDocument();
+    expect(checkButton()).toBeDisabled();
+    // Given again for the readers just read, it is sent with the next check and the add.
+    await userEvent.click(screen.getByRole("checkbox", { name: PRIVATE_TEAMS_ATTESTATION }));
+    await checkThere(2);
+    expect(bodySent(1)).toMatchObject({ kind_options: { private_teams_attested: true } });
+    await userEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(bodySent(2)).toMatchObject({ dry_run: false, kind_options: { private_teams_attested: true } });
+  });
+
+  it.each([GITHUB_ASKED, SLACK_ASKED])(
+    "a $kind source's statement is given again after a new check",
+    async ({ fill, answer, statement }) => {
+      answering(answer);
+      open({ list: LISTED });
+      fill();
+      await checkThere(1);
+      await userEvent.click(await screen.findByRole("checkbox", { name: statement }));
+      await waitFor(() => expect(addButton()).toBeEnabled());
+      await pick("Operations");
+      await checkThere(2);
+      expect(await screen.findByRole("checkbox", { name: statement })).not.toBeChecked();
+      expect(addButton()).toBeDisabled();
+      expect(sentTo()).toEqual([
+        ["col-team", true],
+        ["col-ops", true],
+      ]);
+    },
+  );
+
   it.each([
-    {
-      kind: "github",
-      fill: () => {
-        fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" }));
-        fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "issues" } });
-        fireEvent.change(screen.getByRole("textbox", { name: /^App ID/ }), { target: { value: "12345" } });
-        fireEvent.change(screen.getByRole("textbox", { name: "Installation ID" }), { target: { value: "42" } });
-        fireEvent.change(screen.getByLabelText(/^App private key/), {
-          target: { value: "-----BEGIN PRIVATE KEY-----a2V5-----END PRIVATE KEY-----" },
-        });
-        fireEvent.change(screen.getByRole("textbox", { name: /^Repositories/ }), { target: { value: "acme/secret" } });
-      },
-      answer: {
-        name: "issues",
-        kind: "github",
-        probe: {
-          documents: 1,
-          more: false,
-          sample: [],
-          repositories: [{ repository: "acme/secret", id: 1001, private: true, installed: true }],
-          checks: [{ name: "private_repositories", outcome: "attention" as const, detail: "acme/secret is private" }],
-        },
-      },
-      statement: privateRepositoriesLabel(["acme/secret"]),
-    },
-    {
-      kind: "slack",
-      fill: () => {
-        fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
-        fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "chat" } });
-        fireEvent.change(screen.getByRole("textbox", { name: "Channels" }), { target: { value: "C0123ABCD" } });
-        fireEvent.change(screen.getByLabelText(/^Bot token/), { target: { value: "xoxb-1234567890-abcdefghij" } });
-      },
-      answer: {
-        name: "chat",
-        kind: "slack",
-        probe: { documents: 0, more: false, sample: [] },
-        channels: [{ id: "C0123ABCD", name: "design", status: "ok", read_from: "" }],
-        backfill_days: 30,
-        notice: "Loom reads the public messages of this channel.",
-      },
-      statement: /^I've told the members of #design/,
-    },
-  ])("a $kind source's statement is given again after a new check", async ({ fill, answer, statement }) => {
-    vi.mocked(addKnowledgeSource).mockImplementation(async (id, _form, dry_run) => ({
-      ...answer,
-      namespace: id.namespace,
-      config: {},
-      dry_run,
-      access_rule: {
-        reader_policy: "collection_wide",
-        reason: "",
-        stores_copy: true,
-        later_matches: false,
-        limits: [],
-      },
-    }));
+    { ...GITHUB_ASKED, again: true, said: "is given again" },
+    { ...SLACK_ASKED, again: false, said: "stays, as its notice names the title" },
+  ])("after Add found other readers, a $kind source's statement $said", async ({ fill, answer, statement, again }) => {
+    answering(answer);
     open({ list: LISTED });
     fill();
     await checkThere(1);
     await userEvent.click(await screen.findByRole("checkbox", { name: statement }));
     await waitFor(() => expect(addButton()).toBeEnabled());
-    await pick("Operations");
-    await checkThere(2);
-    expect(await screen.findByRole("checkbox", { name: statement })).not.toBeChecked();
+    grantsAt["col-team"] = [grant(ME, "admin"), grant("mallory")];
+    await userEvent.click(addButton());
+    await screen.findByText(CHANGED_AT_ADD);
     expect(addButton()).toBeDisabled();
+    // Neither statement shows before the next check: Check is where the person goes.
+    await waitFor(() => expect(checkButton()).toHaveFocus());
+    await checkThere(2);
+    const box = await screen.findByRole("checkbox", { name: statement });
+    if (again) {
+      expect(box).not.toBeChecked();
+      expect(addButton()).toBeDisabled();
+      await userEvent.click(box);
+    } else expect(box).toBeChecked();
+    await waitFor(() => expect(addButton()).toBeEnabled());
+    await userEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
     expect(sentTo()).toEqual([
       ["col-team", true],
-      ["col-ops", true],
+      ["col-team", true],
+      ["col-team", false],
     ]);
   });
 });

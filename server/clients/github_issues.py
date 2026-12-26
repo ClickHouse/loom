@@ -27,7 +27,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
@@ -50,6 +50,8 @@ from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 
 API = github_feed.API
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = API
 GRAPHQL = API + "/graphql"
 PAGE_MAX_BYTES = 8 * 1024 * 1024  # not a setting: one page of 100 issues with their bodies
 # not a setting: the sizes an issue or comment page is asked in, the API's ceiling first;
@@ -119,7 +121,7 @@ _ISSUE_FACTS = f"""
       }}
       closedByPullRequestsReferences(first: {CLOSED_BY_MAX}, includeClosedPrs: true)
           @include(if: $pulls) {{
-        totalCount nodes {{ state {_REF} }}
+        nodes {{ state {_REF} }}
       }}"""
 # A page of an issue's or a pull request's comments, newest first, by the parent's field;
 # an issue's with its facts when asked.
@@ -163,7 +165,7 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: Stri
       baseRefName headRefName headRefOid mergeCommit {{ oid }}
       {_AUTHOR}
       labels(first: 100) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: {CLOSES_MAX}) {{ totalCount nodes {{ {_REF} }} }}
+      closingIssuesReferences(first: {CLOSES_MAX}) {{ nodes {{ {_REF} }} }}
       {_REVIEWS}
       comments(last: $last) {{
         totalCount
@@ -257,15 +259,25 @@ class IssueLookup:
 
 
 def _retry_after(headers: httpx.Headers) -> float:
-    """The wait a rate-limit answer names: its Retry-After, else its reset time less now
-    (1 s to the longest pause), else DEFAULT_RETRY_AFTER_S."""
+    """The wait a rate-limit answer names, rounded up to whole seconds, the form the
+    budget is told it in (`_send`): its Retry-After (seconds, or an HTTP date still
+    ahead as `gcra.parse_headers` reads it, against the answer's Date), else its reset
+    time less now (1 s at least), else DEFAULT_RETRY_AFTER_S; never more than the longest
+    pause (`gcra.MAX_PAUSE_S`). Seconds and a reset time count only as ASCII digits, which
+    `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses."""
+    now = time.time()
     after = headers.get("retry-after", "")
-    if after.isdigit():
-        return float(after)
     reset = headers.get("x-ratelimit-reset", "")
-    if reset.isdigit():
-        return min(max(int(reset) - time.time(), 1.0), gcra.MAX_PAUSE_S)
-    return DEFAULT_RETRY_AFTER_S
+    if after.isascii() and after.isdigit():
+        wait = float(after)
+    elif dated := gcra.parse_headers(429, headers, now=now).retry_after_s:
+        # A date that has passed reads as 0 there, and names no wait here.
+        wait = dated
+    elif reset.isascii() and reset.isdigit():
+        wait = max(float(reset) - now, 1.0)
+    else:
+        wait = DEFAULT_RETRY_AFTER_S
+    return float(math.ceil(min(wait, gcra.MAX_PAUSE_S)))
 
 
 def _graphql_limited(status: int, body: bytes | None) -> bool:
@@ -315,10 +327,11 @@ async def _send(
         raise Unreachable(f"{what}: {type(e).__name__}") from None
     limited = rate_limit_answer(status, headers, data or b"") or _graphql_limited(status, data)
     if limited:
-        # The budget learns a pause only from a 429 that names its wait.
+        # The budget is told the caller's wait as the answer's Retry-After, whichever
+        # header of the answer it came from.
         wait = _retry_after(headers)
         seen = httpx.Headers(headers)
-        seen.setdefault("retry-after", str(math.ceil(wait)))
+        seen["retry-after"] = str(int(wait))
         await upstream_draw.observed(429, seen, method_class, documented=documented)
         raise RateLimited(f"{what}: rate_limited", retry_after_s=wait)
     await upstream_draw.observed(status, headers, method_class, documented=documented)
@@ -374,9 +387,16 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
     return _inside(url, path, what) if url else ""
 
 
+# The digits of a page number or a page size: a longer run names neither.
+_COUNT_DIGITS = 9
+
+
 def _count(value: str | None) -> int:
-    """A positive whole number of a query parameter; 0 for anything else."""
-    return int(value) if value and value.isascii() and value.isdigit() else 0
+    """A positive whole number of a query parameter; 0 for anything else, a run of more
+    than `_COUNT_DIGITS` digits included: `int` refuses a long one."""
+    if value and value.isascii() and value.isdigit() and len(value) <= _COUNT_DIGITS:
+        return int(value)
+    return 0
 
 
 def _sized(url: str, size: int, path: re.Pattern[str], what: str) -> tuple[str, int]:
@@ -385,7 +405,8 @@ def _sized(url: str, size: int, path: re.Pattern[str], what: str) -> tuple[str, 
     link that pages by number starts after `(page - 1) * per_page` entries: it asks the
     page of `size` that holds the next one, whose entries before it are skipped. One that
     pages by cursor (no `page`) asks the same cursor. Only `per_page` and `page` change,
-    and a link that pages by number without naming its size is asked as it is."""
+    and a link that pages by number whose `page` or `per_page` is no count (`_count`),
+    one that names no size included, is asked as it is."""
     parsed = httpx.URL(_inside(url, path, what))
     params = parsed.params
     if "page" not in params:
@@ -756,25 +777,35 @@ def _elsewhere(error: Any, key: str) -> bool:
 
 
 def _graphql_field(data: Any, what: str, key: str) -> dict[str, Any]:
-    """The repository's field `key` in a query's answer: NotFound for a `NOT_FOUND` error
-    or a null field, VendorError for any other error and for a null repository, which
-    the installation no longer reads (or GitHub no longer holds): no answer about the
-    field. An error under a field that names other repositories' items (`_elsewhere`)
-    fails nothing: its value is null."""
-    if not isinstance(data, dict):
-        raise VendorError(f"{what}: unexpected answer")
-    answered = data.get("data")
+    """The repository's field `key` in a query's answer (`_answered_field`); VendorError
+    for a null repository, which the installation no longer reads (or GitHub no longer
+    holds): no answer about the field. An error under a field that names other
+    repositories' items (`_elsewhere`) fails nothing: its value is null."""
+    answered = data.get("data") if isinstance(data, dict) else None
     if isinstance(answered, dict) and "repository" in answered and answered["repository"] is None:
         raise VendorError(f"{what}: repository_unreadable")
+    return _answered_field(data, what, ("repository", key), lambda e: _elsewhere(e, key))
+
+
+def _answered_field(
+    data: Any, what: str, path: tuple[str, str], ignored: Callable[[Any], bool]
+) -> dict[str, Any]:
+    """The field at `path`, (root, field), of a GraphQL query's answer: NotFound for a
+    `NOT_FOUND` error or a null root or field, VendorError for any other error and for an
+    answer of another shape. An error `ignored` holds for, at a value GitHub answers null
+    beside the rest of the answer, fails nothing."""
+    if not isinstance(data, dict):
+        raise VendorError(f"{what}: unexpected answer")
     errors = data.get("errors")
     if isinstance(errors, list):
-        errors = [e for e in errors if not _elsewhere(e, key)]
+        errors = [e for e in errors if not ignored(e)]
     if isinstance(errors, list) and errors:
         if any(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors):
             raise NotFound(f"{what}: not_found", status=404)
         raise VendorError(f"{what}: graphql_error")
+    root, key = path
     try:
-        found = data["data"]["repository"][key]
+        found = data["data"][root][key]
     except (KeyError, TypeError):
         raise NotFound(f"{what}: not_found", status=404) from None
     if not isinstance(found, dict):
@@ -828,8 +859,7 @@ async def pull_detail(
     a server error or no answer are asked again smaller as `policy` allows, as an issue's
     comment pages are, and page_step.PageStuck once they still fail. Reviews have no older
     page, so a query that answered only smaller and left some out has them asked again by
-    themselves at the size it asked, never smaller: a copy never holds fewer of them
-    because a request failed."""
+    themselves (`_more_reviews`)."""
     what = "github pull request"
     owner, name = github_values.repository(full_name).split("/")
     size = PAGE_SIZES[0]
@@ -850,14 +880,11 @@ async def pull_detail(
     if type(pull.get("number")) is not int:
         raise VendorError(f"{what}: unexpected answer")
     if answered < size and _reviews_cut(pull):
-        again, _ = await page_step.fetch_stepping(
-            functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
-            size=size,
-            policy=replace(policy, floor=size),
-            position="pull request reviews",
-            transient=transient,
+        reviews = await _more_reviews(
+            inst, owner, name, number, size=size, answered=answered, policy=policy
         )
-        pull["reviews"] = _graphql_field(again, what, "pullRequest").get("reviews")
+        if reviews is not None:
+            pull["reviews"] = reviews
     pull = await pull_commits(inst, full_name, number, pull, commits_max=commits_max)
     found = pull.get("comments")
     if not isinstance(found, dict):
@@ -885,6 +912,38 @@ async def pull_detail(
         )
     ordered = [n for page in reversed(pages) for n in page] + first
     return pull | {"comments": found | {"nodes": ordered}}
+
+
+async def _more_reviews(
+    inst: Installation,
+    owner: str,
+    name: str,
+    number: int,
+    *,
+    size: int,
+    answered: int,
+    policy: page_step.StepPolicy,
+) -> Any:
+    """The pull request's latest reviews asked by themselves at `size`, the size its
+    detail query asked before it answered only `answered` of them. A failure is asked
+    again at that size and never smaller (`policy` floored there), so a copy never holds
+    fewer reviews because a request failed; page_step.PageStuck once it still fails. An
+    answer past PAGE_MAX_BYTES is asked again smaller while that still reads more than
+    `answered`, as the detail query is; None after that, so the detail's own stand."""
+    while size > answered:
+        try:
+            again, _ = await page_step.fetch_stepping(
+                functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
+                size=size,
+                policy=replace(policy, floor=size),
+                position="pull request reviews",
+                transient=transient,
+            )
+        except TooLarge:
+            size = smaller_page(size)
+            continue
+        return _graphql_field(again, "github pull request", "pullRequest").get("reviews")
+    return None
 
 
 async def pull_commits(
@@ -965,6 +1024,249 @@ async def exist(inst: Installation, full_name: str, numbers: Sequence[int]) -> d
     return {n: isinstance(repo.get(f"i{k}"), dict) for k, n in enumerate(numbers)}
 
 
+BOARD_LIST_PAGE = 100  # not a setting: the API's page ceiling
+BOARD_ITEM_PAGE = 100  # not a setting: as BOARD_LIST_PAGE
+BOARD_FIELDS = 50  # not a setting: the fields a board's answer names, its declared ones first
+ITEM_VALUES = 30  # not a setting: the field values one board item's answer holds
+BOARD_TITLE_CHARS = 256  # not a setting: a board's title as an answer keeps it
+_FIELD_ID = "field { ... on ProjectV2FieldCommon { id } }"
+# An owner's boards, a page at a time; the login is a typed variable.
+_BOARD_LIST_QUERY = f"""
+query($owner: String!, $after: String) {{
+  repositoryOwner(login: $owner) {{
+    ... on ProjectV2Owner {{
+      projectsV2(first: {BOARD_LIST_PAGE}, after: $after) {{
+        pageInfo {{ hasNextPage endCursor }}
+        nodes {{ number title closed }}
+      }}
+    }}
+  }}
+}}
+"""
+# A page of one board's items with its title and fields; login and number are variables.
+_BOARD_PAGE_QUERY = f"""
+query($owner: String!, $number: Int!, $after: String) {{
+  repositoryOwner(login: $owner) {{
+    ... on ProjectV2Owner {{
+      projectV2(number: $number) {{
+        title
+        fields(first: {BOARD_FIELDS}) {{
+          nodes {{ ... on ProjectV2FieldCommon {{ id name dataType }} }}
+        }}
+        items(first: {BOARD_ITEM_PAGE}, after: $after) {{
+          totalCount
+          pageInfo {{ hasNextPage endCursor }}
+          nodes {{
+            type isArchived
+            content {{
+              ... on Issue {{ {_REF} }}
+              ... on PullRequest {{ {_REF} }}
+            }}
+            fieldValues(first: {ITEM_VALUES}) {{
+              nodes {{
+                ... on ProjectV2ItemFieldSingleSelectValue {{ name {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldNumberValue {{ number {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldDateValue {{ date {_FIELD_ID} }}
+                ... on ProjectV2ItemFieldIterationValue {{ title {_FIELD_ID} }}
+              }}
+            }}
+          }}
+        }}
+      }}
+    }}
+  }}
+}}
+"""
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# A board item's type as GitHub answers it, as `BoardItem.kind` reads it; any other type
+# (a redacted item) is `hidden`.
+_ITEM_KINDS: Mapping[str, Literal["issue", "change", "draft"]] = MappingProxyType(
+    {"ISSUE": "issue", "PULL_REQUEST": "change", "DRAFT_ISSUE": "draft"}
+)
+# The key of each field value type's own value in an answer.
+_VALUE_KEYS = MappingProxyType(
+    {"SINGLE_SELECT": "name", "NUMBER": "number", "DATE": "date", "ITERATION": "title"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BoardRef:
+    number: int
+    title: str
+    closed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BoardListPage:
+    boards: list[BoardRef]
+    next_cursor: str  # '' on the last page
+
+
+@dataclass(frozen=True, slots=True)
+class BoardItem:
+    """One board item: an issue, a change request, a draft, or one whose content the
+    installation may not see (`hidden`: no repository or number is answered for it)."""
+
+    kind: Literal["issue", "change", "draft", "hidden"]
+    full_name: str  # `owner/name` lower-cased; '' for a draft or a hidden item
+    number: int
+    archived: bool
+    # each value of a single select, number, date or iteration field by field id: (its
+    # type, its text as a link carries it, `board_value`)
+    values: Mapping[str, tuple[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class BoardPage:
+    title: str
+    fields: dict[str, tuple[str, str]]  # field id -> (name, data type), in board order
+    items: list[BoardItem]
+    next_cursor: str  # '' on the last page
+    total: int
+
+
+def board_value(data_type: str, raw: Any) -> str:
+    """A field value's text as a link carries it: a single select's option name and an
+    iteration's title cut to BOARD_TITLE_CHARS with no space around them, as the link
+    writer stores a keyword, a number as Python writes a float with no trailing `.0`, a
+    date as `YYYY-MM-DD`; '' for a value of another type or shape."""
+    if data_type in ("SINGLE_SELECT", "ITERATION"):
+        return raw.strip()[:BOARD_TITLE_CHARS].rstrip() if isinstance(raw, str) else ""
+    if data_type == "NUMBER":
+        if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
+            return ""
+        return repr(float(raw)).removesuffix(".0")
+    if data_type == "DATE" and isinstance(raw, str) and _DATE.fullmatch(raw[:10]):
+        return raw[:10]
+    return ""
+
+
+def _hidden_content(error: Any) -> bool:
+    """A `FORBIDDEN` or `NOT_FOUND` error GitHub answers beside a board page at one item's
+    content, or under it, which the installation may not read (an item of a private
+    repository it does not cover): that content is null, and the item reads `hidden`."""
+    if not isinstance(error, dict) or error.get("type") not in _ELSEWHERE_ERRORS:
+        return False
+    path = error.get("path")
+    return (
+        isinstance(path, list)
+        and len(path) > 5
+        and path[:4] == ["repositoryOwner", "projectV2", "items", "nodes"]
+        and path[5] == "content"
+    )
+
+
+def _owner_field(data: Any, what: str, key: str) -> dict[str, Any]:
+    """The owner's field `key` in a board query's answer (`_answered_field`): NotFound for
+    an owner GitHub answers null, as it answers one the installation may not see. An error
+    at a board item's content (`_hidden_content`) fails nothing: that item is hidden."""
+    return _answered_field(data, what, ("repositoryOwner", key), _hidden_content)
+
+
+def _next_cursor(connection: Mapping[str, Any]) -> str:
+    """The cursor of a connection's next page; '' on its last."""
+    info = connection.get("pageInfo")
+    if not isinstance(info, dict) or not info.get("hasNextPage"):
+        return ""
+    cursor = info.get("endCursor")
+    return cursor if isinstance(cursor, str) else ""
+
+
+async def board_list(inst: Installation, owner: str, *, after: str = "") -> BoardListPage:
+    """A page of `owner`'s boards, open and closed, from the cursor `after`: each one's
+    number, title (cut to BOARD_TITLE_CHARS) and whether it is closed. NotFound when the
+    owner is absent or not visible to the installation; RateLimited and VendorError as a
+    query's answer is classified (`_owner_field`)."""
+    what = "github boards"
+    variables = {"owner": owner, "after": after or None}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _BOARD_LIST_QUERY, "variables": variables},
+    )
+    listed = _owner_field(data, what, "projectsV2")
+    boards = [
+        BoardRef(
+            n["number"], str(n.get("title") or "")[:BOARD_TITLE_CHARS], n.get("closed") is True
+        )
+        for n in _nodes(listed)
+        if type(n.get("number")) is int and n["number"] > 0
+    ]
+    return BoardListPage(boards, _next_cursor(listed))
+
+
+def _board_item(node: Mapping[str, Any], fields: Mapping[str, tuple[str, str]]) -> BoardItem:
+    """One item node of a board page as `BoardItem`: a redacted one, or one with no
+    content or no repository and number answered, is `hidden`."""
+    archived = node.get("isArchived") is True
+    kind = _ITEM_KINDS.get(str(node.get("type") or ""))
+    if kind == "draft":
+        return BoardItem("draft", "", 0, archived, {})
+    if kind is None or (found := _content_ref(node.get("content"))) is None:
+        return BoardItem("hidden", "", 0, archived, {})
+    values: dict[str, tuple[str, str]] = {}
+    for value in _nodes(node.get("fieldValues") or {}):
+        on = value.get("field")
+        fid = on.get("id") if isinstance(on, dict) else None
+        data_type = fields.get(fid, ("", ""))[1] if isinstance(fid, str) else ""
+        key = _VALUE_KEYS.get(data_type)
+        if key is not None and (text := board_value(data_type, value.get(key))):
+            values[str(fid)] = (data_type, text)
+    return BoardItem(kind, found[0], found[1], archived, values)
+
+
+def _content_ref(content: Any) -> tuple[str, int] | None:
+    """(`owner/name` lower-cased, number) of an issue's or a change request's content
+    node, `{number, repository {nameWithOwner}}`; None without both."""
+    if not isinstance(content, dict):
+        return None
+    repo, number = content.get("repository"), content.get("number")
+    name = repo.get("nameWithOwner") if isinstance(repo, dict) else None
+    if not isinstance(name, str) or type(number) is not int or number < 1:
+        return None
+    try:
+        return github_values.repository(name).lower(), number
+    except github_values.FeedInputError:
+        return None
+
+
+async def board_page(inst: Installation, owner: str, number: int, *, after: str = "") -> BoardPage:
+    """A page of the board `owner/number`'s items from the cursor `after`, with its title,
+    its fields (id -> (name, data type), in board order) and its item count. NotFound when
+    the owner or the board is absent or not visible to the installation; RateLimited and
+    VendorError as a query's answer is classified (`_owner_field`)."""
+    what = "github board"
+    variables = {"owner": owner, "number": number, "after": after or None}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _BOARD_PAGE_QUERY, "variables": variables},
+    )
+    board = _owner_field(data, what, "projectV2")
+    fields = {
+        f["id"]: (str(f.get("name") or ""), str(f.get("dataType") or ""))
+        for f in _nodes(board.get("fields") or {})
+        if isinstance(f.get("id"), str) and f["id"]
+    }
+    items = board.get("items")
+    if not isinstance(items, dict):
+        raise VendorError(f"{what}: unexpected answer")
+    total = items.get("totalCount")
+    return BoardPage(
+        title=str(board.get("title") or "")[:BOARD_TITLE_CHARS],
+        fields=fields,
+        items=[_board_item(n, fields) for n in _nodes(items)],
+        next_cursor=_next_cursor(items),
+        total=total if type(total) is int else 0,
+    )
+
+
 def _moved_to(location: str) -> int | None:
     """The id of the repository an issue's lookup was sent on to, on this host; None for
     any other address."""
@@ -1004,6 +1306,10 @@ async def lookup(inst: Installation, full_name: str, number: int, *, repo_id: in
 
 __all__ = [
     "API",
+    "BOARD_FIELDS",
+    "BOARD_ITEM_PAGE",
+    "BOARD_LIST_PAGE",
+    "BOARD_TITLE_CHARS",
     "CLOSED_BY_MAX",
     "CLOSES_MAX",
     "COMMIT_PAGE",
@@ -1011,14 +1317,20 @@ __all__ = [
     "DUPLICATE_EVENTS",
     "EXIST_BATCH",
     "GRAPHQL",
+    "ITEM_VALUES",
     "MAX_COMMENT_PAGES",
     "METHOD_CLASSES",
+    "ORIGIN",
     "PAGE_MAX_BYTES",
     "PAGE_SIZES",
     "REPOSITORY_PAGE",
     "REQUIRED",
     "UNRECOGNISED_LEVEL",
     "UNRECOGNISED_PERMISSION",
+    "BoardItem",
+    "BoardListPage",
+    "BoardPage",
+    "BoardRef",
     "CredentialRefused",
     "Installation",
     "InstalledRepo",
@@ -1032,6 +1344,9 @@ __all__ = [
     "TooLarge",
     "Unreachable",
     "VendorError",
+    "board_list",
+    "board_page",
+    "board_value",
     "comments",
     "exist",
     "installation",

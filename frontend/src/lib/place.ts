@@ -129,10 +129,12 @@ function owner(v: unknown): InspectedOwner | null {
 export function readInspect(key: string): Pick<Place, "inspectedAgent" | "inspectedOwner" | "inspectedScope"> {
   const r = (stateRecord().loomInspect ?? {}) as Record<string, unknown>;
   const mine = r.key === key;
+  const scope = mine ? inspectionScope(r.scope) : null;
+  const agent = mine ? text(r.agent) : undefined;
   return {
-    inspectedAgent: (mine && text(r.agent)) || "*",
+    inspectedAgent: scope?.exact ? (agent ?? "*") : agent || "*",
     inspectedOwner: mine ? owner(r.owner) : null,
-    inspectedScope: mine ? inspectionScope(r.scope) : null,
+    inspectedScope: scope,
   };
 }
 

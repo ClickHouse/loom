@@ -60,8 +60,9 @@ from server.live.app.broker import request_reach
 from server.observability import genai
 from server.settings import settings
 from tests.unit import test_assigned_source as assigned
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_cli_knowledge_source import UPDATE, _answers, _run
+from tests.unit.test_cli_knowledge_source import UPDATE
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
@@ -297,8 +298,8 @@ def test_the_audit_row_names_it_when_sent(fake: _Store, fleet: dict[str, Any]) -
 def test_the_cli_sends_the_age_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sent = _answers(monkeypatch, 200, {"name": "handbook"})
-    assert _run([*UPDATE, "--recheck-after-s", "900"]) == 0
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook"})
+    assert run_source([*UPDATE, "--recheck-after-s", "900"]) == 0
     assert sent == [
         {
             "op": "knowledge.source.update",
@@ -308,11 +309,11 @@ def test_the_cli_sends_the_age_alone(
             "recheck_after_s": 900,
         }
     ]
-    assert _run([*UPDATE, "--recheck-after-s", "900", "--include", "pdf"]) == 2
-    assert _run([*UPDATE, "--recheck-after-s", "900", "--pause"]) == 2
+    assert run_source([*UPDATE, "--recheck-after-s", "900", "--include", "pdf"]) == 2
+    assert run_source([*UPDATE, "--recheck-after-s", "900", "--pause"]) == 2
     assert len(sent) == 1
     with pytest.raises(SystemExit):
-        _run([*UPDATE, "--recheck-after-s", "-1"])
+        run_source([*UPDATE, "--recheck-after-s", "-1"])
 
 
 # ---- the reads ----
@@ -415,7 +416,9 @@ class _Mirror:
             for ns, uri in pairs
         ]
 
-    async def no_groups(self, org: str, wanted: list[Any]) -> list[dict[str, Any]]:
+    async def no_groups(
+        self, org: str, wanted: list[Any], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         return []
 
     async def mirrors(self, org: str, namespaces: list[str], **_: Any) -> dict[str, str]:
@@ -1107,13 +1110,12 @@ def _copy(uri: str) -> plan_app.Admitted:
     return plan_app.Admitted(NS, {"namespace": MIRROR, "source_uri": uri}, document, access)
 
 
-@pytest.mark.parametrize(("subject", "served"), [(OWNER, True), ("user:bob", False)])
-def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
-    monkeypatch: pytest.MonkeyPatch, subject: str, served: bool
-) -> None:
-    """The live re-read refuses every reader but the account's owner before any upstream
-    call, so past the age a non-owner's copy is withheld and counted with no row read, and
-    the owner's is served once the source admits it."""
+def _confirm_past_age(monkeypatch: pytest.MonkeyPatch, auth: Any, served: bool) -> None:
+    """`auth` confirms a copy of the connected source past its age: served once the source
+    admits it, with one re-read and one row read, or withheld and counted with neither.
+    A sign-in subject owns the session it reads in (`own_subject`); a token made from
+    another has no session of its own."""
+    from server.core.errors import AuthInsufficientError
     from server.knowledge.app import connected_accounts
 
     reread: list[str] = []
@@ -1122,7 +1124,12 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
         return _connected()
 
     async def own_subject(auth: Any) -> tuple[str, str]:
+        if auth.creator:
+            raise AuthInsufficientError("no sign-in session")
         return ORG, auth.subject
+
+    async def in_standing(auth: Any, subject: str) -> tuple[str, str]:
+        return ORG, subject
 
     async def rereads(item: Any, *_: Any) -> Fresh:
         reread.append(item.source_uri)
@@ -1134,6 +1141,7 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     monkeypatch.setattr(plan_app, "now", lambda: NOW)
     monkeypatch.setattr(read_item, "source", source)
     monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr(connected_accounts, "_subject_in_standing", in_standing)
     monkeypatch.setattr(fresh, "_reread", rereads)
     monkeypatch.setattr(
         permission_recheck.broker,
@@ -1158,7 +1166,7 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     monkeypatch.setattr(plan_app.documents, "page_documents", page_documents)
     copy = _copy(f"notion:page-1#{SOURCE_ID}")
     with (
-        acting_as(principal("viewer", namespaces=(NS,), subject=subject)),
+        acting_as(auth),
         request_work.bind(request_work.RequestWork()),
         coverage_tally.collect() as tally,
     ):
@@ -1167,3 +1175,39 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     assert tally.counts() == ({} if served else {"recheck_unavailable": 1})
     assert reread == ([copy.candidate["source_uri"]] if served else [])
     assert read == ([(MIRROR, copy.candidate["source_uri"])] if served else [])
+
+
+@pytest.mark.parametrize(("subject", "served"), [(OWNER, True), ("user:bob", False)])
+def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
+    monkeypatch: pytest.MonkeyPatch, subject: str, served: bool
+) -> None:
+    """The live re-read refuses every reader but the account's owner before any upstream
+    call, so past the age a non-owner's copy is withheld and counted with no row read, and
+    the owner's is served once the source admits it."""
+    _confirm_past_age(monkeypatch, principal("viewer", namespaces=(NS,), subject=subject), served)
+
+
+@pytest.mark.parametrize("live_accounts", [True, False])
+def test_a_connected_sources_copy_past_the_age_reaches_its_owners_personal_agent_token(
+    monkeypatch: pytest.MonkeyPatch, live_accounts: bool
+) -> None:
+    """The owner's personal agent token reads their connected account live when it carries
+    `live_accounts` (`connected_accounts.reading_subject`), so past the age its copy is
+    asked of the source and served as the owner's session's is; without the claim it is
+    withheld and counted, as for any reader but the owner."""
+    from server.settings import settings
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    agent = principal(
+        "viewer",
+        namespaces=(NS,),
+        subject="sa:laptop",
+        creator=OWNER,
+        parents=("login-1",),
+        parent_subjects=(OWNER,),
+        parent_iats=(int(time.time()),),
+        issued_at=int(time.time()),
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+    _confirm_past_age(monkeypatch, agent, live_accounts)

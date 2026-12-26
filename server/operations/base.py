@@ -103,14 +103,14 @@ class _LedgerHidden:
 
 # An input field whose value the call's ledger row keeps nothing of: the addresses a
 # `grants.resolve` call asks about, an alias's person and address, a removal's requester,
-# a rule change's rules, a suite's cases, a crawl's people, and an id that is an unkeyed
-# hash of such a value (an alias's, `alias_rows.alias_id`). The op's audit row holds an
-# address or a text of such a field only as a hash keyed by the root secret; a principal
-# requester (`user:<id>`) it names in clear, as it names its actor. The ledger row has
-# other readers and a longer life than the records that hold the value: a
-# namespace admin reads it through `erasure.export` but cannot read a crawl source's
-# selectors, and an erasure keeps its digest (`_sha256`) after the value is gone. That
-# digest is unkeyed and names no scope, so with the value in it such a reader tests
+# a rule change's rules, a suite's cases, a crawl's people, a public grant's preview hash,
+# and an id that is an unkeyed hash of such a value (an alias's, `alias_rows.alias_id`).
+# The op's audit row holds an address or a text of such a field only as a hash keyed by
+# the root secret; a principal requester (`user:<id>`) it names in clear, as it names its
+# actor. The ledger row has other readers and a longer life than the records that hold the
+# value: a namespace admin reads it through `erasure.export` but cannot read a crawl
+# source's selectors, and an erasure keeps its digest (`_sha256`) after the value is gone.
+# That digest is unkeyed and names no scope, so with the value in it such a reader tests
 # guesses of the value offline. The `args` of the row and their digest are built without
 # the field, and without every argument the input does not declare, where such a value can
 # be sent under another name (`server.observability.event_args.read_args`). Written
@@ -177,6 +177,12 @@ class Operation:
         audit: if true, success writes one row to audit_log.
         session_content: a hook or client sends session text or derived figures
             without an agent choosing the content, including dual-use operations.
+        stores_content: the op's wire handler computes the label of each entry it
+            stores from the caller's reads and declarations
+            (`server.memory.app.labels`), and refuses a write whose label it cannot.
+        ingest: the op stores content an upstream carries in (a source's documents):
+            the same label, with an implicit `labels: []` when the request's run and its
+            token's run recorded no read. An op sets at most one of the two.
         maturity: ``stable`` | ``experimental`` (MATURITIES).
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
@@ -220,6 +226,11 @@ class Operation:
     # the gate only asks that it hold the role somewhere in the org; the handler
     # decides, and hides a foreign row as not found.
     row_scoped: bool = False
+    # The op administers who has access to the namespace it names (the grant ops): an org
+    # admin's own token passes the gate on every namespace of its org but a personal
+    # collection, a restricted one, a repository and a shared collection included
+    # (`authz._administers_access`). Reading the namespace still needs a grant.
+    administers_access: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".
@@ -230,6 +241,8 @@ class Operation:
     # says it for an op whose name is not one.
     destructive: bool = False
     session_content: bool = False
+    stores_content: bool = False
+    ingest: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and
     # one without them is answered as an ordinary read.
@@ -244,7 +257,9 @@ class Operation:
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other values
     # as their length). `loom.audit_log` outlives erasures, so an op whose input carries
-    # a credential leaves it out.
+    # a credential leaves it out. Both transports pass it the input object the handler was
+    # given, so a handler may leave what it read there on a private attribute
+    # (`ErasureRequestInput._identified`).
     audit_subject: Callable[[Any, Any], dict[str, Any]] | None = None
     # The namespace an `audit=True` row is filed under, from the input and the
     # response, when the op picks it (a collection created from its title); None
@@ -252,8 +267,10 @@ class Operation:
     audit_namespace: Callable[[Any, Any], str] | None = None
     # The fields of a validated input that only a person may give: MCP refuses a call
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
-    # None: the op has no such field.
-    person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # The answer may be awaitable, for a check that reads stored state: MCP awaits it
+    # after the role gate, and the function answers every person field when its read
+    # fails. None: the op has no such field.
+    person_fields: Callable[[Any], tuple[str, ...] | Awaitable[tuple[str, ...]]] | None = None
     # Whether the handler itself cuts a validated input's namespaces to those the
     # request's audience reads, and counts the rest (a code search over a namespace list
     # or a repository group): the gate then checks the caller alone on its target, and
@@ -282,7 +299,8 @@ class Operation:
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
     # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
-    # repeat could be checked on. A read-only op stores no answer whatever it declares.
+    # repeat could be checked on. A read-only op stores no answer whatever it declares, and
+    # neither does a call that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,
@@ -295,7 +313,7 @@ class Operation:
     client_timeout_s: int = 0
     # How the transport cuts the reply to its reply budget; None: a read op's reply is cut
     # in its largest top-level list or longest top-level text, found on the reply
-    # (`server.transport.reply_budget.DEFAULT_SHAPE`), and any other op's is not cut.
+    # (`server.operations.reply_shape.DEFAULT_SHAPE`), and any other op's is not cut.
     reply_shape: ReplyShape | None = None
     # How this op's requests are shed when the process is near its request limit
     # (server/core/admission.py): batch past admission_share_batch of the pool,

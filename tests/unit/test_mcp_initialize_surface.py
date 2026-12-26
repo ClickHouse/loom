@@ -535,14 +535,22 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     # sent only when a page is no longer served, `set_changed`, sent only on a later
     # page of a search ordered by date, `catalog`, sent only when catalogue cards were
     # searched, `namespaces_unread_count`, sent only when the request names namespaces,
-    # and `audience`, sent only when the read named one.
+    # `audience`, sent only when the read named one, `searched`, sent only when no
+    # section holds a hit, `facet_counts`, sent only when the request asked for them,
+    # `truncated` and `cut`, sent only on a reply cut to its budget, and `ignored_args`,
+    # sent only when the request named a field this server does not read.
     optional = {
         "applied",
+        "truncated",
+        "cut",
+        "ignored_args",
         "abstain_code",
         "set_changed",
         "catalog",
         "namespaces_unread_count",
         "audience",
+        "searched",
+        "facet_counts",
     }
     assert set(schema["properties"]) == sections | {"live", "tracker", "coverage"} | optional
     # No key is required: a lean answer leaves out its empty sections, and a previous
@@ -957,6 +965,208 @@ def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, A
     )
     assert len(seen["ran"]) == 2 and len(seen["runs"]) == 1
     assert seen["rows"] == [("context.pack", "loom-startup-recall", "")]
+
+
+def _activate(
+    world: dict[str, Any],
+    who: str = "sa:bot",
+    query: str = "toolset=core",
+    *,
+    primer: str = "RULES",
+    **headers: str,
+) -> dict[str, Any]:
+    with mock.patch.object(
+        mcp_call, "_render_primer_and_emit", mock.AsyncMock(return_value=primer)
+    ):
+        resp = world["client"].post(
+            f"/mcp?{query}",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "loom_activate", "arguments": {}},
+            },
+            headers={"Authorization": f"Bearer {who}", "Mcp-Session-Id": "session-1", **headers},
+        )
+    assert resp.status_code == 200, resp.text
+    result: dict[str, Any] = resp.json()["result"]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("query", "primer_size", "rendered", "included", "citation_count"),
+    [
+        ("", 2400, "p" * 5700, False, 0),
+        ("&reply_chars=9000", 2400, "p" * 5700, False, 0),
+        ("&reply_chars=3000", 2700, "p" * 200, False, 0),
+        ("&reply_chars=3010", 2960, "p" * 100, False, 0),
+        ("&reply_chars=3000", 2400, "`" * 200, False, 0),
+        ("", 2400, "A short pin", True, 0),
+        ("&reply_chars=3100", 2400, "A short pin", True, 0),
+        ("&reply_chars=8000", 2400, "海" * 930, False, 0),
+        ("&reply_chars=8000", 2400, "海" * 1700 + "\nLAST-PIN", False, 0),
+        ("&reply_chars=8000", 2400, "a" * 5300 + "\nLAST-PIN", False, 15),
+        ("&reply_chars=8000", 2400, "海" * 800, True, 2),
+    ],
+    ids=[
+        "ceiling",
+        "larger_url",
+        "combined",
+        "no_room",
+        "fence",
+        "fits",
+        "fits_url",
+        "escaped",
+        "unicode_clip",
+        "citations",
+        "unicode_fits",
+    ],
+)
+def test_activation_records_only_the_pack_a_caller_receives(
+    _recall_world: dict[str, Any],
+    settings_override: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    primer_size: int,
+    rendered: str,
+    included: bool,
+    citation_count: int,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.code.domain.units import reply_chars
+    from server.memory.api.models_context import ContextBlock, ContextPackOutput
+    from server.memory.api.ops_context import context_pack as registered
+    from server.memory.app import context_pack, read_receipts, served_reads
+
+    settings_override(mcp_reply_max_chars=8000, read_receipts_enabled=True)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_context_pack", registered)
+    out = ContextPackOutput(rendered=rendered, sections={}, section_count=0, token_budget=800)
+    if citation_count:
+        out.blocks = [
+            ContextBlock(
+                label="Pins",
+                section="memories",
+                rendered=rendered,
+                tokens_estimate=1,
+                citations=[f"memory:{i}/" + "k" * 200 for i in range(citation_count)],
+            )
+        ]
+    out._served_rows = [("n", "chart"), ("n", "last-pin")]
+    checked = SimpleNamespace(
+        current=mock.AsyncMock(return_value=out), publication_proofs=lambda: ()
+    )
+    monkeypatch.setattr(context_pack, "run_checked_pack", mock.AsyncMock(return_value=checked))
+    served = mock.Mock()
+    committed = mock.AsyncMock()
+    monkeypatch.setattr(served_reads, "schedule_served", served)
+    monkeypatch.setattr(read_receipts, "_commit_answer", committed)
+    primer = "x" * primer_size
+    result = _activate(_recall_world, query="toolset=core" + query, primer=primer)
+    text = result["structuredContent"]["primer"]
+    if included:
+        assert text.endswith(f"```\n{rendered}\n```") and text.startswith(primer)
+        assert served.call_count == 1 and served.call_args.args[2] == out._served_rows
+        assert committed.await_count == 1
+    else:
+        assert text == primer
+        served.assert_not_called()
+        committed.assert_not_awaited()
+    assert text == result["content"][0]["text"]
+    assert reply_chars(result["structuredContent"]) <= 8000
+
+
+def test_explicit_activation_loads_only_the_members_guides_and_pins(
+    _recall_world: dict[str, Any],
+) -> None:
+    result = _activate(_recall_world)
+    text = result["structuredContent"]["primer"]
+    assert text.startswith("RULES") and text.endswith(f"```\n{RECALLED}\n```")
+    assert result["content"][0]["text"] == text
+    seen = _recall_world["seen"]
+    (inp,) = seen["ran"]
+    assert (inp.mode, inp.namespace, inp.startup_pins_only, inp.query) == ("startup", "n", True, "")
+    assert inp.only_sections == ["namespace_guide", "memories", "other_namespaces"]
+    assert seen["rows"] == [("context.pack", "loom-activation", "")]
+
+
+@pytest.mark.parametrize(
+    ("query", "headers"),
+    [
+        ("toolset=core", {"X-Loom-Client": "claude-code"}),
+        ("toolset=core", {"x-loom-caller-type": "sdk"}),
+        ("toolset=core&reply_chars=5", {}),
+        ("toolset=tracker", {}),
+        ("toolset=coding&schema_profile=plugin", {}),
+    ],
+)
+def test_activation_leaves_the_requested_memory_scope_to_the_client(
+    _recall_world: dict[str, Any], query: str, headers: dict[str, str]
+) -> None:
+    _activate(_recall_world, query=query, **headers)
+    assert _recall_world["seen"]["ran"] == []
+
+
+def test_activation_never_appends_a_refused_or_incomplete_section(
+    _recall_world: dict[str, Any],
+) -> None:
+    seen = _recall_world["seen"]
+    assert _activate(_recall_world, "intruder")["structuredContent"]["primer"] == "RULES"
+    assert seen["ran"] == []
+    assert (
+        _activate(_recall_world, query="toolset=core&reply_chars=60")["structuredContent"]["primer"]
+        == "RULES"
+    )
+    assert seen["ran"] == []
+
+
+@pytest.mark.parametrize(
+    "case", ["anonymous", "bound", "missing_audience", "no_home", "failed", "timeout", "cut"]
+)
+async def test_activation_withholds_or_skips_the_pack_when_its_scope_cannot_be_served(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from server.auth.bot_flags import BotFlags
+
+    auth: Any = CALLER
+    if case == "anonymous":
+        auth = None
+    if case == "bound":
+        auth = dataclasses.replace(CALLER, aud_principal="group:g")
+    if case == "missing_audience":
+        auth = dataclasses.replace(CALLER, bot_flags=BotFlags(require_audience=True))
+    defaults = {} if case == "no_home" else DEFAULTS
+    monkeypatch.setattr(mcp, "_caller_defaults", mock.AsyncMock(return_value=defaults))
+    pack = mock.AsyncMock(side_effect=TimeoutError())
+    if case == "cut":
+        pack = mock.AsyncMock(
+            return_value={
+                "result": {"structuredContent": {"rendered": "partial", "cut": {"clipped": 1}}}
+            }
+        )
+    answer: dict[str, Any] = {
+        "result": {"structuredContent": {"primer": "RULES"}, "isError": case == "failed"}
+    }
+    await mcp._with_activation_context(answer, auth, "core", None, pack)
+    assert answer["result"]["structuredContent"]["primer"] == "RULES"
+    assert pack.await_count == int(case in ("timeout", "cut"))
+
+
+async def test_activation_preserves_a_single_channel_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp, "_caller_defaults", mock.AsyncMock(return_value=DEFAULTS))
+    data = "Example with a closing fence\n```\nmore"
+    pack = mock.AsyncMock(return_value={"result": {"structuredContent": {"rendered": data}}})
+    answer: dict[str, Any] = {
+        "result": {
+            "structuredContent": {"primer": "RULES"},
+            "content": [{"type": "text", "text": "See structured content."}],
+        }
+    }
+    await mcp._with_activation_context(answer, CALLER, "core", None, pack)
+    assert answer["result"]["content"][0]["text"] == "See structured content."
+    assert answer["result"]["structuredContent"]["primer"].endswith(f"````\n{data}\n````")
 
 
 def test_discover_runs_no_recall(_recall_world: dict[str, Any]) -> None:

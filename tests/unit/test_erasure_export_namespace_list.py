@@ -16,6 +16,7 @@ from server.core import pg
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX, ErasureExportInput
 from server.erasure.app import handlers as h
 from server.erasure.store import exports as store_exports
+from server.insights.store.receipts import ReadsScope
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 ORG = "acme"
@@ -40,12 +41,19 @@ class _Recording:
 async def test_every_section_of_a_list_export_reads_each_named_namespace(
     monkeypatch, scope_value
 ) -> None:
-    """Each of the six sections binds the list's names and never the list's JSON as one
-    namespace's name, the audit section by namespace tag as a namespace export reads it.
-    Fails when a section compares `namespace` with the JSON text, or substring-scans the
-    audit subjects for it."""
+    """Each section binds the list's names and never the list's JSON as one namespace's
+    name, the audit section by namespace tag as a namespace export reads it, the read
+    receipts within the receipts the caller reads. Fails when a section compares
+    `namespace` with the JSON text, or substring-scans the audit subjects for it."""
     ch = _Recording()
     monkeypatch.setattr(store_exports, "_default_client", lambda: ch)
+    monkeypatch.setattr(h.export_receipts.ch, "get_client", lambda: ch)
+
+    async def _every(org: str, namespace: str | None) -> ReadsScope:
+        assert namespace is None
+        return ReadsScope("")
+
+    monkeypatch.setattr(h.export_receipts, "reads_scope", _every)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     recorded: list[dict[str, Any]] = []
 
@@ -68,12 +76,14 @@ async def test_every_section_of_a_list_export_reads_each_named_namespace(
         "loom.conversation_threads",
         "agent_events",
         "loom.audit_log",
+        "loom.read_receipts",
     ]
     assert len(ch.sent) == len(tables)
     for (sql, params), table in zip(ch.sent, tables, strict=True):
+        name = "export_ns" if table == "loom.read_receipts" else "scope_names"
         assert table in sql, sql
-        assert "namespace IN {scope_names:Array(String)}" in sql, table
-        assert params["scope_names"] == NAMES, table
+        assert f"namespace IN {{{name}:Array(String)}}" in sql, table
+        assert params[name] == NAMES, table
         assert scope_value not in params.values(), table
     # The record keeps the names the export read, which the audit filter reads.
     [record] = recorded
@@ -84,6 +94,11 @@ async def test_every_section_of_a_list_export_reads_each_named_namespace(
 async def _exported_record(monkeypatch, scope_value: str) -> dict[str, Any]:
     """The `erasure.exported` row an org-wide export of `scope_value` emits."""
     monkeypatch.setattr(store_exports, "_default_client", lambda: _Recording())
+
+    async def _no_receipts(x: Any, after: Any) -> tuple[list, None]:
+        return [], None
+
+    monkeypatch.setattr(h, "_receipts_page", _no_receipts)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     recorded: list[dict[str, Any]] = []
 

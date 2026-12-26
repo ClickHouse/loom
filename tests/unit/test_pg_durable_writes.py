@@ -382,6 +382,7 @@ _SCHEMA = {
     "status": "active",
     "version": 1,
     "created_by": "ada",
+    "link_json": "",
 }
 # Each write and its statement: the whole of one a module names, else the part that tells a
 # statement built where it is sent from the module's others.

@@ -157,14 +157,15 @@ Why this order:
   bucket, drawn here: for a token of every org, and for a call with no token that names a
   namespace ([rate limits](failure-and-recovery.md#rate-limits)).
 - **Idempotency after admission.** The replay key is scoped to the caller's org, its
-  subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
-  `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
-  never reaches an anonymous caller, another tenant, another end user of the same subject
-  or another op. A stored answer records each namespace its handler was admitted on by
-  the gate's check, with the role, and is served while the caller holds each of them. The
-  stored answer of a call addressed by a row's id also records the namespace that held
-  the row and is served once the caller holds the op's role there. Otherwise the call
-  runs as one sent with no key.
+  subject, the end user its token is pinned to, each party the call runs through and the
+  op (`server/core/idempotency.py`, `scoped_key`; `gates.idempotency_check` is the one
+  place the key is built). A replay never reaches an anonymous caller, another tenant,
+  another end user of the same subject, a call through another party or another op. A
+  stored answer records each namespace its handler was admitted on by the gate's check,
+  with the role, and is served while the caller holds each of them. The stored answer of
+  a call addressed by a row's id also records the namespace that held the row and is
+  served once the caller holds the op's role there. Otherwise the call runs as one sent
+  with no key.
 
 **Fail-open gates.** Traffic classification is an availability control. When it raises,
 the call is admitted as `interactive` and the failure is counted and logged at most once a
@@ -292,12 +293,12 @@ server-initiated events. A message with no `id` member is a notification whateve
 method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
 entry.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The `loom://primer` resource, the `loom` prompt and the `loom_activate` tool return the full primer without those memories; on a toolset without `coding`, other than `assistant`, `initialize` carries a short form of its rules. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. Toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                               |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                   |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                             |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but the `notifications/…` ones, whether or not the message carries an `id`),
@@ -489,7 +490,8 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
    configured tracker namespaces.
 8. **Token state and overrides.** Load the revoked-token snapshot
    (`server/auth/revocation.py`) and the signing keyring (`server/auth/keyring.py`); every
-   process refreshes both on its own timer. Start adopting the admin runtime overrides
+   process refreshes both on its own timer. The workers child process reads both at its
+   start and refreshes them on the same timers. Start adopting the admin runtime overrides
    (`loom.runtime_overrides`: rate limits, latency budgets and live settings) every
    `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; the workers child process adopts them too. A
    live setting's override is laid over the process's own `settings`, so code reads it as

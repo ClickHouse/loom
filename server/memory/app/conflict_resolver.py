@@ -18,7 +18,6 @@ import httpx
 
 import server.memory.store as memory_repo
 from server.core import shielded
-from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ModelCallRefused, PreconditionFailedError, ProviderUnavailableError
 from server.core.leases import LeaseUnavailable
 from server.core.naming import is_anonymous_user, same_session
@@ -123,7 +122,7 @@ def _client() -> Any:
 
 def model_missing() -> str | None:
     """Why no call can be made, known before any read: no key for the model (the
-    client is the fake stand-in). None when a call can be made."""
+    client is a fake, or refuses every call). None when a call can be made."""
     if isinstance(_client(), FakeLLMClient):
         return f"no key for {settings.conflict_resolver_model}"
     return None
@@ -137,7 +136,7 @@ async def judge(new: cr.Note, peers: list[cr.Note]) -> tuple[dict[str, cr.PeerVe
     with twice the room, and any other failure as it came."""
     llm = _client()
     if isinstance(llm, FakeLLMClient):
-        # The stand-in for a missing key: its echo is no judgement. The rows stay owed.
+        # No key for the model: the client is a fake, or refuses every call. The rows stay owed.
         raise ModelUnavailable(f"no key for {settings.conflict_resolver_model}")
     cap = cr.max_output_tokens(len(peers))
 
@@ -187,17 +186,11 @@ async def _head(org: str, namespace: str, memory_id: str) -> Any:
 
 def _live(row: Any) -> bool:
     """Whether a row is live: not retired or deleted, not expired, its fact not ended."""
-    now = naive_utc_now()
-
-    def ended(t: Any) -> bool:
-        return t is not None and to_naive_utc(t) <= now
-
     return (
         row is not None
         and str(row.status) in _LIVE
         and row.tombstoned_at is None
-        and not ended(row.expires_at)
-        and not ended(row.valid_to)
+        and not memory_stage.row_ended(row)
     )
 
 
@@ -391,10 +384,10 @@ def _queue_key(org: str, row: Any) -> dict[str, Any]:
 
 async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
     """Remove `other_ids` from `row`'s flags; a row left with none is active again."""
-    from server.memory.app.conflicts import judged_write
+    from server.memory.app.conflicts import holds_content, judged_write
 
     sha = str(row.content_sha256 or "")
-    changed, version = judged_write(sha)
+    _, version = judged_write(sha)
     gone = set(other_ids)
 
     def update(r: Any) -> dict[str, Any]:
@@ -405,22 +398,25 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
         return cols
 
     def skip(r: Any) -> bool:
+        # A clear reads no text: the flags of a row redacted since go too.
         return (
             r.pinned
             or not gone & {str(x) for x in r.conflict_with}
-            or (changed is not None and changed(r))
+            or bool(sha and not holds_content(r, sha))
         )
 
     written: list[dict[str, Any]] = []
-    await memory_repo.write_versions_by_ids(
-        org,
-        [str(row.memory_id)],
-        update,
-        namespace=row.namespace,
-        skip=skip,
-        strong=True,
-        on_written=written.extend,
-        judged=True,
+    await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            [str(row.memory_id)],
+            update,
+            namespace=row.namespace,
+            skip=lambda r: skip(r) or held(r),
+            strong=True,
+            on_written=written.extend,
+            judged=True,
+        )
     )
     # The write mirrors only a hiding status; search penalises on the vector row's.
     active = [r for r in written if r.get("status") == "active"]

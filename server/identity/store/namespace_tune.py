@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
@@ -301,14 +301,17 @@ async def relation_verbs(
     name_pattern: str,
     per: int,
     limit: int,
+    exclude: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(relation, memories, triples, sample_ids): the relations of the triples the
     namespace's rows state in their current values, while a row may hold graph facts, each
     on at least `min_rows` memories and `min_rows` distinct (subject, object) pairs and
     matching `name_pattern`, most memories first, with up to `per` of its rows' ids.
-    Inferred triples are not counted. The count holds only ids and hashes;
-    `row_identities` reads the identities of the samples a caller cites."""
+    Inferred triples are not counted. The relations of `exclude` (stored forms) are left
+    out before the rows are grouped, so the limit ranks the others alone. The count holds
+    only ids and hashes; `row_identities` reads the identities of the samples a caller
+    cites."""
     params: dict[str, Any] = {
         "org": org,
         "min": int(min_rows),
@@ -317,13 +320,17 @@ async def relation_verbs(
         "lim": int(limit),
     }
     label = await _label(params, org, namespace)
+    known = ""
+    if exclude:
+        sql, bound = ch_params.none_of("relation", exclude, "known")
+        known, params = f" AND {sql}", {**params, **bound}
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT relation, uniqExact(memory_id) AS memories,
                uniqExact(subject, object) AS triples,
                groupUniqArray({{per:UInt32}})(memory_id) AS sample_ids
         FROM loom.entity_triple_rows
-        WHERE org = {{org:String}} AND {label.key} AND NOT inferred
+        WHERE org = {{org:String}} AND {label.key} AND NOT inferred{known}
           AND {label.held_value(label.stated, GRAPH_HOLDER_SQL, scope_and(scope, params))}
         GROUP BY relation
         HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
@@ -334,6 +341,38 @@ async def relation_verbs(
         settings=_CAPPED,
     )
     return [{**r, "sample_ids": [str(i) for i in r["sample_ids"]]} for r in rows]
+
+
+async def relation_form_counts(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    forms: Sequence[str],
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """{stored form: distinct (subject, object) pairs} of the triples the namespace's rows
+    state in their current values under each of `forms`, as `relation_verbs` counts them
+    but for these forms alone, however rare: a form no row states is absent. No forms read
+    nothing."""
+    if not forms:
+        return {}
+    params: dict[str, Any] = {"org": org}
+    label = await _label(params, org, namespace)
+    within, bound = ch_params.one_of("relation", forms, "forms")
+    params.update(bound)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT relation, uniqExact(subject, object) AS triples
+        FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND {label.key} AND NOT inferred AND {within}
+          AND {label.held_value(label.stated, GRAPH_HOLDER_SQL, scope_and(scope, params))}
+        GROUP BY relation
+        """,
+        params=params,
+        settings=_CAPPED,
+    )
+    return {str(r["relation"]): int(r["triples"]) for r in rows}
 
 
 async def row_identities(

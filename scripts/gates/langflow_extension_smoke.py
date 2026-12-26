@@ -101,11 +101,12 @@ def check_discovery(installed: metadata.Distribution, component_bytes: bytes) ->
 
 
 def main() -> None:
-    root, extension_dist, rebuilt_dist, sdk_dist = (Path(value).resolve() for value in sys.argv[1:])
+    *paths, lfx_version = sys.argv[1:]
+    root, extension_dist, rebuilt_dist, sdk_dist = (Path(value).resolve() for value in paths)
     assert not Path.cwd().is_relative_to(root), "Run outside the source checkout"
     prefix = Path(sys.prefix).resolve()
     assert not prefix.is_relative_to(root), "Use a separate virtual environment"
-    assert metadata.version("lfx") == "1.13.3"
+    assert metadata.version("lfx") == lfx_version
     source = root / "integrations/langflow"
     component_bytes = (source / "loom_component.py").read_bytes()
     expected = {

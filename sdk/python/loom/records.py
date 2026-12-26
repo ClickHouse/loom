@@ -78,11 +78,15 @@ class MemoryRecordClient:
         valid_at: datetime | str | None = None,
         valid_to: datetime | str | None = None,
         namespace: str | None = None,
+        if_record_version: str | None = None,
     ) -> dict[str, Any]:
         """Write one record of `schema_name`. `memory_key` is the logical key
         a later write supersedes; omitted, the schema's identity fields derive
         one (`key_source="identity"`), or the record is anonymous. `memory_id`
-        cites the free-form memory the record was read from. Returns
+        cites the free-form memory the record was read from.
+        `if_record_version`, the `version` a query served for the key's active
+        record or `"absent"` for none, refuses the write with 409
+        `PRECONDITION_FAILED` when the active record is another one. Returns
         `record_id`, `field_count`, `memory_key`, `key_source`, `fold`,
         `superseded_record_id` and `conflicts`."""
         body: dict[str, Any] = self._scope(namespace)
@@ -102,6 +106,8 @@ class MemoryRecordClient:
             body["valid_at"] = _iso(valid_at)
         if valid_to is not None:
             body["valid_to"] = _iso(valid_to)
+        if if_record_version is not None:
+            body["if_record_version"] = if_record_version
         return await self._agent.transport.post("/v1/memory.record.write", body)
 
     async def query(

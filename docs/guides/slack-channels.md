@@ -522,6 +522,10 @@ is checked once the thread is read, before it is stored.
   loom sources rules add --namespace eng --name eng-slack --min-length 200 --dry-run
   ```
 
+- **Threads no person wrote in**: a namespace admin can have the source leave out each
+  thread in which only bots, apps, integrations or webhooks wrote, keeping those of named
+  channels and authors, and copy it once a person replies
+  ([threads no person wrote in](../features/provenance.md#threads-no-person-wrote-in)).
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack
   member ID or email.
@@ -606,8 +610,15 @@ Who can find the copies is set when the source is added, and an update never cha
 
 | Access      | Who finds the copies                                                                                                            |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in on the server.           |
+| `members`   | Each copy only by the channel's current human members, matched by their confirmed email. Needs sign-in and mirrored sources.    |
 | `namespace` | Every reader of the namespace, including people who are not members of the channel. A person states that they are the audience. |
+
+Member access keeps the copies in the namespace's mirror, so the operator also sets
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true` once every Loom client and hook declares
+session protection ([mirrored sources](../architecture/document-sources.md#the-session-rule)).
+Off, a members add is refused with `mirrored_sources_off` (`members_need_auth` without
+sign-in), and `knowledge.source.list` answers `slack_private_channel_members: false`, so
+the dashboard offers namespace access alone. A source added before keeps its turns.
 
 ```bash
 loom knowledge source add --namespace research --name research-chat --kind slack \
@@ -808,6 +819,89 @@ answers for a call from outside the workspace's allowed IP ranges. A turn that g
 answer about the token, a rate limit or a Slack outage, keeps the clock. Once the
 deletion has begun, a rotation stops it and lets Loom read the source again, and
 `knowledge.restore` cannot bring back what it deleted.
+
+## Import older history
+
+A source reads each channel back to its read floor. Older history, such as what Slack no
+longer returns, comes from the workspace's export: `loom knowledge source import-archive`
+uploads it, previews what it would write and, once you confirm, writes it at the
+addresses live sync writes. Only a namespace admin imports, and only the public channels
+the source reads live: the export's direct messages, group messages and private channels
+are never read.
+
+A workspace owner or admin exports the workspace from its settings (**Import/Export
+Data → Export**) and downloads the ZIP file. Then preview the import:
+
+```bash
+loom knowledge source import-archive --namespace eng --name eng-slack slack-export.zip --dry-run
+```
+
+Before it uploads anything, the command checks that the source is a Slack source with no
+import job under way (it names that job and the commands that follow and stop it), that
+you are a namespace admin, that every Loom server runs a version that imports archives,
+that the org does not already run its limit of import jobs
+(`knowledge_source_archive_jobs_max_per_org`, 2 by default: run the command again once one
+ends), and that the file is within the server's limits: `knowledge_source_archive_max_bytes`
+(20 GiB by default) and 1,024 parts of 32 MiB. Over the size limit, export a shorter date
+range, or ask an operator to raise `knowledge_source_archive_max_bytes`; over 1,024 parts,
+which no setting raises, export a shorter date range. It then uploads the file in
+32 MiB parts, one at a time, sending a part again when the server gives no answer or is
+busy. `--channel` (a channel's ID or its name in the export, repeatable), `--since` and
+`--until` narrow the import.
+
+The source's sync turns read the export for the preview, and the command follows it,
+printing how many day files it has checked. A Loom process reads one export at a time, in
+about 1 GiB of memory at most. The preview then prints:
+
+- the channels found and importable, the messages read and their threads, the documents
+  the import would write and those live sync already holds;
+- the messages skipped, by reason, in the dashboard's words with each reason's code: for
+  example `live_window` (live sync reads from the channel's read floor on), `exists_live`
+  and `already_imported` (an address that holds a copy is skipped, so importing the same
+  export twice writes nothing), the source's exclusion list, rules, opt-out reaction and
+  retention, `secret_refused`, `source_full` (the source's document bound) and
+  `org_full` (the org's documents limit), each with what raises its limit: the setting
+  `knowledge_source_max_documents` for the source, and for the org its own limit
+  (`/v1/admin/tenant_quota.set`) or, for an org without one, the setting
+  `org_default_max_documents`, which is no limit by default;
+- the day files never read, by reason: direct and group conversations, and every day file
+  of a channel the import does not read;
+- each channel the source does not read live, and what to do: add it to the source,
+  confirm its notice, or follow it again, then import again.
+
+A preview takes its confirm for 24 hours, and a newer dry run of the source replaces it.
+Without `--dry-run`, the command asks for the source's name at a terminal; `--confirm
+eng-slack` confirms without asking. After `--dry-run`, or once you leave the command with
+Ctrl-C (the job goes on), the command it prints picks the job up: `--job` waits for the
+preview if it still runs, prints its counts and asks for the name.
+
+```bash
+loom knowledge source import-archive --namespace eng --name eng-slack \
+  --job ai_0123456789abcdef01234567
+```
+
+The source's sync turns then write the documents, as the `imported` source class, and
+`--wait` follows the import to its end. Library → Sources shows the job in the source's
+**Jobs** section with the same counts, and `loom knowledge source inspect` lists up to
+five of the source's jobs: the open one, a preview waiting for its confirm and those that
+changed last. `--cancel <job>` stops a job, and what it wrote stays.
+`--undo <job>` counts the documents the job wrote that nothing has rewritten since, asks for
+the source's name and removes them, restorably, at most 2,000 documents per sync turn of
+the source; a document live sync rewrote stays, and so does one a legal hold covers.
+Importing the archive again brings removed documents back. The **Jobs** section offers
+**Cancel** and **Undo** too, and its Undo asks for the source's name.
+
+An imported thread follows the source's retention, exclusion rules, opt-out reaction and
+keep-out entries as live history does, and leaves when its channel turns private, is
+shared with another organisation or is deleted. Live sync does not check an imported thread
+against Slack again, so a single message deleted in Slack afterwards stays as the export
+held it: exclude the thread to take it out.
+
+An author rule keeps an app's own posts out of the import as it keeps them out of live
+sync. Add it with the app's member ID before the dry run
+([author rules](#retention-exclusion-rules-and-the-opt-out-reaction)): it leaves out the
+threads the app started and the app's messages in a channel-day. The rule reads the
+writer's ID, which the export keeps even where it leaves out message metadata.
 
 ## Sizing
 

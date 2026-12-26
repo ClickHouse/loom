@@ -34,6 +34,7 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
 | Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
 | Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
+| Optional `<release>-fault-gate`       | Test cells only: fault proxy sidecars in the web and workers pods, and the hosted fault gate's ServiceAccount and Role (`faultProxy.enabled`, [below](#fault-proxy)).                                                              |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
 ## Before you install
@@ -1021,8 +1022,12 @@ latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickh
 missing telemetry and file descriptors (`process`), failing workers, the audit verifier and
 the integrity census (`workers`), the code-index fleet (`code-tiers`), the vector index
 cache (`vector-index`), the CPU of each search leg (`search`), trust surges and sign-up
-floods (`auth`), retention TTLs
-(`retention`) and the usage meter (`meter`).
+floods (`auth`), retention TTLs (`retention`), the usage meter (`meter`), erasure
+compaction (`erasure`), bot run records (`labels`), live legs and live sources (`live`),
+throttled upstreams and catalog probes (`sources`), stale access lists (`access`), the
+governance journal's drain (`governance`), backups and patch folds (`backup`), overdue
+credential rotations (`credentials`), extractors below their precision floor (`links`)
+and assistant answer quality after a change (`answers`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -1053,13 +1058,52 @@ searches may average, one for each part whose graph a search loads,
 CPU seconds one search may spend at p95 in a document leg and in a memory leg,
 `signupOrgsPerHour`
 the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
-orgs platform sign-ins may create in an hour.
+orgs platform sign-ins may create in an hour. For `LoomAnswerQualityShift` to fire within
+a day of a build or live-settings change, the 24-hour share of assistant answers that are
+unsupported or have a citation or name that failed its check must exceed
+`answerTrailShiftRatio` times its share over the week before, over at least
+`answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
+the change, so at 1.5 a doubling fires about 12.5 hours after it
+([runbook](./alerts.md#loomanswerqualityshift)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert
 on](./monitoring.md#what-to-alert-on) that links its runbook, on a
 [Watch](./monitoring.md#watch) row without its reason, and on a dashboard alert that is
 neither a rule nor a Watch row.
+
+## Fault proxy
+
+`faultProxy.enabled: true` is for a test cell only: the cell the hosted fault gate runs
+against ([hosted rungs](../architecture/failure-and-recovery.md#hosted-rungs)), which
+`.github/workflows/fault-gate-hosted.yml` upgrades with the block on. It adds native
+sidecars (Kubernetes 1.29 or later) to the web and workers pods, never to the hook Jobs or
+the analytics export: ClickHouse's always, Postgres's with `postgres.host`. The ClickHouse
+sidecar takes plain HTTP from Loom on the pod's loopback at `faultProxy.clickhousePort`,
+which the chart gives those pods as `LOOM_CH_PORT` with `LOOM_CH_HOST=127.0.0.1` and
+`LOOM_CH_SECURE=false`, and opens TLS to the service. hostAliases maps `postgres.host` to
+the pod, where the Postgres sidecar listens on `postgres.port` and relays the bytes, so Loom
+still checks the certificate against the provider's name and sends it as SNI; the Postgres
+sidecar resolves the name through DNS at each connection, under resolv.conf's search list
+too, which follows a failover.
+
+Each sidecar takes its mode only from its poll of `faultProxy.controlUrl`, the gate's
+Service, every second, and passes everything through after 10 s without an answer, until
+the gate answers again. It starts only with the token in `faultProxy.tokenSecret`, which
+every poll carries. The block also renders the ServiceAccount
+`faultProxy.gateServiceAccount` and a Role that lets it scale the release's workloads,
+suspend the analytics export, delete pods, raise the HPA's floor and run the reconcile Job.
+The sidecar image is built from `deploy/fault-proxy/Dockerfile`; no release publishes it.
+
+The workflow upgrades the release with `--reset-then-reuse-values`, so a block the release
+was installed without takes the chart's defaults, which `--reuse-values` alone leaves out.
+With the block on, the chart refuses to render when `faultProxy.clickhousePort` or
+`faultProxy.tokenSecret.key` is unset. The gate's Job mounts `postgres.caSecret` at
+`/etc/loom/pg-ca`, where the DSN in its env file names the CA bundle as the chart's DSN
+does. The cell's embedding base URL names the gate's Service, so the gate can take the
+embedder down. With `networkPolicy.enabled`, list the gate's pods, labelled
+`app.kubernetes.io/name=loom-fault-gate`, in `networkPolicy.ingressFrom`, and add a
+`networkPolicy.extraEgress` rule to them on ports 8790 and 8791.
 
 ## Checks
 

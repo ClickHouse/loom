@@ -23,12 +23,15 @@ fn set_chain_preserves_wire_values_and_last_assignment() {
         .ttl_seconds(0)
         .confidence(0.9)
         .confidence(0.0)
-        .if_match_sha256("");
+        .if_match_sha256("")
+        .wait_for_verdict(false)
+        .wait_for_verdict(true);
     assert_eq!(
         to_value(request).unwrap(),
         json!({
             "memory_key": "key", "value": false, "memory_type": "semantic",
-            "tags": [], "ttl_seconds": 0, "confidence": 0.0, "if_match_sha256": ""
+            "tags": [], "ttl_seconds": 0, "confidence": 0.0, "if_match_sha256": "",
+            "wait_for_verdict": true
         })
     );
 }

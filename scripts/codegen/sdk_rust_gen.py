@@ -27,7 +27,9 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 from scripts.codegen.rust_identity import (  # noqa: E402
     CONVERSATION_TARGETS,
@@ -113,6 +115,7 @@ OPEN_ENUMS = frozenset(
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
@@ -188,7 +191,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
     from server.insights.domain.compliance import Section
     from server.knowledge.domain.reference_rules import TextField
-    from server.memory.domain.webhook_events import EVENT_TYPES
+    from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
     return {
@@ -199,7 +202,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("TrackerSimilarInput", "kinds"): ["issue", "pr"],
         ("CodeBisectCandidatesInput", "wideners"): ["patterns", "component", "fix_candidate"],
         ("CodeOutlineInput", "kinds"): list(OUTLINE_DEFAULT_KINDS),
-        ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
+        ("WebhookRegisterInput", "events"): list(MEMORY_EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
         ("NamespaceTuneInput", "sources"): ["memories"],
@@ -689,6 +692,8 @@ class Emitter:
         # Serde's untagged buffer loses arbitrary-precision decimal JSON tokens.
         return (
             "#[derive(Debug, Clone, PartialEq, Serialize)]\n"
+            # Boxing a large variant to quiet clippy would change its public type.
+            "#[allow(clippy::large_enum_variant)]\n"
             f"#[serde(untagged)]\npub enum {hint} {{\n{variants}\n}}\n"
             f"impl<'de> Deserialize<'de> for {hint} {{\n"
             "fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) "
@@ -939,6 +944,20 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// on its own refuses each of them once its session protection store reads protected.\n"
         "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that store content under a label the server computes: a client\n"
+        "/// built with `require_write_labels` sends one only once the server reports labels\n"
+        "/// enforced.\n"
+        "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
+        + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
+        + "\n];\n"
+        + "\n/// Each refusal reason with an error kind of its own, with the kind's name: the\n"
+        "/// kind extends the kind of the reason's code.\n"
+        "pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(reason)}, {rust_string(name)}),"
+            for reason, name in reason_classes().items()
+        )
         + "\n];\n"
         + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
         "/// keyed call, so a resend under the same key runs the operation again.\n"

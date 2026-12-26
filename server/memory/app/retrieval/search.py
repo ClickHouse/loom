@@ -51,6 +51,7 @@ from server.memory.domain.search_types import (
     _CHClient,
     hit_row_key,
     row_identity,
+    row_namespace,
 )
 from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
 from server.observability import degradations
@@ -246,10 +247,10 @@ async def _gather_legs(
         else None
     )
     lexical_task = (
-        # Admit lexical hits the vector leg missed, dropping those semantically far
-        # (0.9 distance = 0.1 similarity floor) as false friends. The rrf route
-        # skips it: its fact leg already fuses a lexical rank, and the pool is
-        # a second FINAL scan of the namespace's vectors.
+        # Admit lexical hits the vector leg missed, dropping those semantically far (0.9
+        # distance = 0.1 similarity floor) as false friends. The rrf route skips it: its
+        # fact leg already fuses a lexical rank, and the pool is a second scan of the
+        # namespace's vectors, under FINAL.
         _spanned(
             "ch.query.memory_embeddings.lexical",
             leg_work.in_leg(
@@ -306,6 +307,7 @@ def _fact_rows_to_hits(
             verified=bool(int(r.get("verified") or 0)),
             session_id=str(r.get("session_id") or ""),
             identity=row_identity(r),
+            row_namespace=row_namespace(r),
             speaker=speaker_from_tags(r.get("tags")),
             about_other="about:other" in [str(t) for t in (r.get("tags") or [])],
             tags=[str(t) for t in (r.get("tags") or []) if t],
@@ -497,10 +499,10 @@ async def vector_search_trace(
     *,
     ch: _CHClient | None = None,
 ) -> list[SearchTraceHit]:
-    """Like `vector_search`, but surfaces entity_boost + rank_score as
-    separate columns so the dashboard can show each factor's contribution. Shares the
-    SQL shape with `vector_search` — keep both in lockstep when ranking changes.
-    """
+    """Like `vector_search`, but surfaces entity_boost + rank_score as separate columns so
+    the dashboard can show each factor's contribution. Ranks with the same distance and
+    filters as `vector_search`, over a `FINAL` read; keep both in lockstep when ranking
+    changes."""
     ch = ch or _default_client()
 
     where, params = _build_where(await labelled(q))
@@ -525,6 +527,8 @@ async def vector_search_trace(
             e.agent            AS agent,
             e.user_id          AS user_id,
             e.session_id       AS session_id,
+            e.source_class     AS source_class,
+            e.namespace        AS namespace,
             cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
             {entity_boost_select},
             (1.0 - distance) + entity_boost AS rank_score
@@ -546,7 +550,9 @@ async def vector_search_trace(
             rank_score=float(r["rank_score"]),
             version=int(r["version"]),
             content_sha256=hash_text(r.get("content_sha256")),
+            source_class=str(r.get("source_class") or ""),
             identity=row_identity(r),
+            row_namespace=row_namespace(r),
         )
         for r in rows
     ]

@@ -56,8 +56,10 @@ from server.memory.app.provenance import hold_mark
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import VALUE_STATUSES
 from server.memory.domain.trust import hash_is_set, is_valid_actor, subject_of
+from server.memory.store import protection_gate
 from server.observability import degradations
 from server.settings import settings
 
@@ -321,6 +323,7 @@ class DecideResult:
     self_accepted: bool = False  # its proposer accepted it (`SELF_ACCEPTED`)
     # The references an accepted row keeps to the documents it cites, as stored.
     references: list[dict[str, Any]] = field(default_factory=list)
+    version_text: str = ""  # the version written by this decision
 
 
 def _undecided(
@@ -380,11 +383,13 @@ async def decide(
     reason: str = "",
     policy: ProposalPolicy | None = None,
     approved_sha256: dict[str, str] | None = None,
+    reviewed_heads: dict[str, tuple[str, int]] | None = None,
     ch: Any = None,
 ) -> list[DecideResult]:
     """Accept (→ `active`) or reject (→ `rejected`) one pending proposal under each of
     `keys`, or reopen (→ `proposed`) one rejected proposal: the one whose content hash
-    `approved_sha256` names (`_picked`). `decider` says who decides (`decider_for`,
+    `approved_sha256` names (`_picked`). A supplied `reviewed_heads` also requires the same ID
+    and version. `decider` says who decides (`decider_for`,
     `INTERNAL`): a caller who may decide no row is refused with 403 before any read, and
     a writer that decides in its own namespace reaches only the captures it wrote.
 
@@ -416,7 +421,16 @@ async def decide(
     )
     want = REJECTED if decision == "reopen" else PROPOSED
     writer = decider.own_actor if decider.writer_only else ""
-    picked = await _picked(org, namespace, wanted, sent, ch=ch, status=want, writer=writer)
+    picked = await _picked(
+        org,
+        namespace,
+        wanted,
+        sent,
+        ch=ch,
+        status=want,
+        writer=writer,
+        reviewed_heads=reviewed_heads,
+    )
     checks = await _required_checks(org, namespace, picked, decision, ch=ch)
     # Every keep of a capture where the namespace is the decider's own is a person's
     # adoption of it, an attesting keep included, and replaces its writer's older rows.
@@ -464,6 +478,7 @@ async def decide(
                 memory_id=str(row.memory_id),
                 self_accepted=kind == SELF_ACCEPTED,
                 references=_references(row, decision),
+                version_text=str(to_write[-1]["version"]),
             )
         )
     to_write, decided = await _write_unrefused(to_write, decided, decision, out, ch=ch)
@@ -652,6 +667,24 @@ def _checks_of(entry: Any) -> suite_checks.Checks:
     )
 
 
+def _match_reviewed_heads(
+    picked: dict[str, Any], reviewed: dict[str, tuple[str, int]], status: str
+) -> None:
+    """Keep the normal permission and hash checks. An exact review may narrow
+    the result, including when the text stayed the same across two decisions."""
+    for key, row in picked.items():
+        if isinstance(row, DecideResult):
+            continue
+        if (str(row.memory_id), int(row.version)) != reviewed.get(key):
+            picked[key] = DecideResult(
+                key,
+                False,
+                status,
+                code=triage.CHANGED,
+                reason="The reviewed version changed. Read the proposal again.",
+            )
+
+
 async def _picked(
     org: str,
     namespace: str,
@@ -661,6 +694,7 @@ async def _picked(
     ch: Any,
     status: str = PROPOSED,
     writer: str = "",
+    reviewed_heads: dict[str, tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
     """For each key the whole row in `status` a decision is made on (a pending proposal,
     or a rejected one for a reopen), or the `DecideResult` that leaves the key as it is.
@@ -712,6 +746,8 @@ async def _picked(
                 org, namespace, missing, want=status, ch=ch, replaced=replaced, writer=writer
             )
         )
+    if reviewed_heads is not None:
+        _match_reviewed_heads(out, reviewed_heads, status)
     return out
 
 
@@ -999,13 +1035,23 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
     def _retired(peer: Any) -> bool:
         return str(peer.status) not in VALUE_STATUSES
 
+    async def _mark(row: Any, peers: list[str]) -> None:
+        await protection_gate.rejudged_apart(
+            lambda held: memory_repo.write_versions_by_ids(
+                org,
+                peers,
+                _flag(str(row.memory_id)),
+                namespace=row.namespace,
+                skip=lambda peer: _retired(peer) or (holds_fact(peer) and held(peer)),
+                strong=True,  # a pass after a refused one reads what its commit judged
+            )
+        )
+
     for row, peers in landed:
         if not peers:
             continue
         try:
-            await memory_repo.write_versions_by_ids(
-                org, peers, _flag(str(row.memory_id)), namespace=row.namespace, skip=_retired
-            )
+            await _mark(row, peers)
         except Exception as e:  # noqa: BLE001 — the decision already landed
             log.warning("proposals: conflict surfacing failed for %s: %s", row.memory_key, e)
 

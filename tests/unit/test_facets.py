@@ -612,6 +612,7 @@ def _declared() -> set[str]:
         *facets.DROP_REASONS,
         facets.TEMPLATE_UNMATCHED,
         facets.RULE_UNKNOWN,
+        facets.UNDECLARED,
         facets.INPUT_TITLE,
         facets.INPUT_TEXT,
         facets.INPUT_DERIVED,

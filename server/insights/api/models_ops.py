@@ -171,6 +171,9 @@ class OpCapability(BaseModel):
     # Additive: every MCP toolset whose listing carries the op; empty for a hidden op
     # off the assistant roster.
     toolsets: list[str] = Field(default_factory=list)
+    # Additive: the op's stable contract number, which rises by one with each breaking
+    # change; 0 for an op that has none, or absent (an older build).
+    contract: int = 0
 
 
 class ExtractorRoute(BaseModel):
@@ -220,6 +223,10 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: `enforced` once every live process stores and checks a document's access
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
+    # Additive: whether this deployment takes new mirrored sources
+    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`); false refuses a new mirrored assignment
+    # or a switch to one. None (absent: an older build): unknown.
+    mirrored_sources: bool | None = None
     # Additive: whether every replica enforces bot flags; `pending` while one does not,
     # and no input sets a flag before then.
     bot_flags: Literal["pending", "enforced"] = "pending"
@@ -227,11 +234,8 @@ class OpsCapabilitiesOutput(BaseModel):
     # and reads `public` as the public principal; `pending` before, or when that is unread.
     # An audience-bound token and a grant to `public` wait for `enforced`.
     audience: Literal["pending", "enforced"] = "pending"
-    # Whether the assistant answers under an audience; until enforced, assistant.ask and
-    # the chat route answer 403 assistant_audience_unsupported for an audience that
-    # narrows, an audience-bound token and a require_audience bot. The chat route refuses
-    # any X-Loom-Audience header the same way, and assistant.ask answers such a bot that
-    # names no audience 400 audience_required first.
+    # Whether the assistant answers under an audience: `enforced` from the release that
+    # enforces it; an audience is answered once `audience` also reads `enforced`.
     assistant_audience: Literal["unsupported", "enforced"] = "unsupported"
     # Additive: `enforced` once every live process labels a write with the namespaces its
     # caller read and serves labelled rows only to readers of them; `pending` before.
@@ -308,7 +312,9 @@ class OpsFailingSource(BaseModel):
     # The source's name, as `knowledge.source.list` lists it.
     name: str
     # How its last sync turn ended: `failed`, `rate_limited`, `credential_invalid` or
-    # `credential_revoked` (a Slack token refused as revoked for a day).
+    # `credential_revoked` (a Slack token refused as revoked for a day); or
+    # `archive_import_failed`, listed to the namespace's admins alone, for a source whose
+    # latest archive import failed within a week with nothing decided on it since.
     status: str
     # The items its turns could not read, as the source names them (a github source's
     # `owner/name` repositories that are `no_access`); [] for none or another kind.
@@ -330,6 +336,26 @@ class OpsNoticeWaiting(BaseModel):
     status: Literal["source_notice_waiting"] = "source_notice_waiting"
 
 
+class OpsHeldCatalogue(BaseModel):
+    """An entity catalogue partition the removal guard holds: a refresh returned fewer of
+    its rows than `knowledge_entity_catalog_partition_keep_ratio` of its last accepted
+    count, so its previous records stay current. The partition is a value of the
+    upstream's rows, so it is named only on the live source's page, where a namespace
+    admin confirms it (`live.catalogue.confirm`)."""
+
+    namespace: str
+    # The live source whose spec declares the catalogue.
+    source_name: str
+    operation: str
+    # The partition's last accepted count.
+    accepted_rows: int
+    # The count the refresh that held it returned.
+    proposed_rows: int
+    # Since when it is held, ISO UTC.
+    held_since: str
+    status: Literal["catalogue_held"] = "catalogue_held"
+
+
 class OpsIncidentSources(BaseModel):
     """The org's own document sources that need its attention.
 
@@ -338,13 +364,15 @@ class OpsIncidentSources(BaseModel):
     mirrored one, in the namespaces and the collections the caller reads. A source's
     failure is its own (its `sync.status` in `knowledge.source.list`), so it never makes
     `status` `degraded` by itself: a revoked credential is its org's to fix, not a Loom
-    outage. A channel waiting for its notice is its org's work too. The Knowledge page,
+    outage. A channel waiting for its notice is its org's work too, and so is an entity
+    catalogue partition the removal guard holds. The Knowledge page,
     under "Source failures and the worker's health", says when the sync worker itself is
     listed."""
 
-    # Sources whose last turn failed; 0 unless `read` is `read`.
+    # Sources whose last turn failed, and those whose archive import failed in the
+    # namespaces the caller administers; 0 unless `read` is `read`.
     failing: int = 0
-    # At most 5 of them, the latest failure first.
+    # At most 5 of them: the sync failures, the latest first, then the import failures.
     sample: list[OpsFailingSource] = Field(default_factory=list)
     # Slack sources with a followed channel that has waited for its notice longer than
     # knowledge_source_pending_notice_incident_days; 0 unless `read` is `read`. A namespace
@@ -352,6 +380,11 @@ class OpsIncidentSources(BaseModel):
     notice_waiting: int = 0
     # At most 5 of them, the longest waiting first.
     notice_waiting_sample: list[OpsNoticeWaiting] = Field(default_factory=list)
+    # Entity catalogue partitions the removal guard holds; 0 unless `read` is `read`. A
+    # namespace admin confirms one on the source's Live tab.
+    catalogues_held: int = 0
+    # At most 5 of them, the longest held first.
+    catalogues_held_sample: list[OpsHeldCatalogue] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
     # the restricted set, a restricted namespace's grant, the repository registry or the

@@ -33,7 +33,9 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     every_agent_ops,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 from server.operations.read_projection import ProjectedRow  # noqa: E402
 
@@ -444,6 +446,13 @@ def build_sources() -> tuple[str, str]:
         "// session protection store reads anything but clean.\n"
         "var sessionContentOperations = map[string]bool{\n" + session_content + "\n}\n"
     )
+    stores_content = "\n".join(f"{json.dumps(name)}: true," for name in stores_content_ops())
+    client += (
+        "\n// Operations that store content under a label the server computes: a client\n"
+        "// built with RequireWriteLabels sends one only once the server reports labels\n"
+        "// enforced.\n"
+        "var storesContentOperations = map[string]bool{\n" + stores_content + "\n}\n"
+    )
     asked = "\n".join(
         f'"{name}": {{fields: []string{{{", ".join(json.dumps(f) for f in fields)}}}, '
         f"block: {json.dumps(block)}}},"
@@ -466,6 +475,12 @@ def build_sources() -> tuple[str, str]:
         "// (empty when ignored_args alone tells). A field of each entries item is written\n"
         "// entries[].<name>.\n"
         "var appliedFieldOperations = map[string][]appliedField{\n" + applied + "\n}\n"
+    )
+    reasons = "\n".join(f"{json.dumps(r)}: {json.dumps(c)}," for r, c in reason_classes().items())
+    client += (
+        "\n// Each refusal reason with an error class of its own, by the class's name: an\n"
+        "// answer whose code is the class's code and whose reason is listed sets Error.Class.\n"
+        "var reasonClasses = map[string]string{\n" + reasons + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 

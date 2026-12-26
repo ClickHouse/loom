@@ -8,8 +8,9 @@ projection: one that ended before the deployment moved from the ClickHouse autho
 ClickHouse alone holds open is never offered, run or answered: Postgres holds every job a
 Postgres-mode build accepted, and the authority move switches only once no ClickHouse job is
 unfinished (`authority_mover.check_ingestions_drained`), so such a row is one an erasure
-removed from Postgres, which the erasure's ClickHouse step deletes next, or one the expiry
-deleted, which ClickHouse's TTL drops at a later merge.
+or a privacy purge of every version of its address removed from Postgres, which the same
+erasure's or purge's ClickHouse step deletes next, or one the expiry deleted, which
+ClickHouse's TTL drops at a later merge.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc, utc_now
 from server.core.document_formats import KNOWN_FORMATS, MEDIA_FORMATS
 from server.knowledge.app import dependency_holds
-from server.knowledge.domain import job_routes
+from server.knowledge.domain import job_routes, media
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import ingestions, pg_documents, pg_jobs
 from server.knowledge.store.ingestions import Lane
@@ -64,6 +65,63 @@ async def open_for_source(org: str, namespace: str, source_uri: str) -> bool:
     if pg.enabled():
         return await pg_jobs.open_for_source(org, namespace, source_uri)
     return bool(await ingestions.open_for_source(org, namespace, source_uri, limit=1))
+
+
+# The open jobs of one address read at most: one, or two while a newer put's job waits
+# for the one it asked to stop.
+_OPEN_AT_ADDRESS = 4  # not a setting: bounds a read of one address's open jobs
+
+
+async def open_at(org: str, namespace: str, source_uris: Sequence[str]) -> list[dict[str, str]]:
+    """The jobs still to run or running at any of `source_uris`, each its `ingestion_id`
+    and `sha256`, at most four an address: one read, from the store that holds the open
+    jobs, however many addresses."""
+    if not source_uris:
+        return []
+    limit = _OPEN_AT_ADDRESS * len(source_uris)
+    if pg.enabled():
+        return await pg_jobs.open_at(org, namespace, source_uris, limit=limit)
+    return await ingestions.open_at(org, namespace, source_uris, limit=limit)
+
+
+async def latest_for_uri(org: str, namespace: str, source_uri: str) -> dict[str, Any] | None:
+    """The latest job (the last one queued) of the media job URI `source_uri`, with the
+    keys `latest_media_jobs` answers; None for none. One read of one URI."""
+    if pg.enabled():
+        jobs = await pg_jobs.latest_media_jobs(org, namespace, source_uri, limit=1)
+    else:
+        jobs = await ingestions.latest_media_jobs(org, namespace, source_uri, limit=1)
+    return jobs.get(source_uri)
+
+
+async def latest_media_jobs(
+    org: str, namespace: str, source_id: str, *, after: str = "", limit: int
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """The latest job (the last one queued) of each of the source's media items held in
+    the namespace (or mirror), by job URI (`media.job_uri`): its `state`, `error_code`,
+    `media`, `created_at` and `updated_at` (naive UTC) and `sha256`; those of the lowest
+    `limit` job URIs past `after`, from either store, and whether the read held every one
+    left, so a cut read holds every job URI from `after` up to its last. One read."""
+    prefix = media.job_uri_prefix(source_id)
+    if pg.enabled():
+        jobs = await pg_jobs.latest_media_jobs(org, namespace, prefix, after=after, limit=limit + 1)
+    else:
+        jobs = await ingestions.latest_media_jobs(
+            org, namespace, prefix, after=after, limit=limit + 1
+        )
+    if len(jobs) <= limit:
+        return jobs, True
+    return dict(sorted(jobs.items())[:limit]), False
+
+
+async def open_media_items(org: str, namespace: str, source_id: str, *, besides: str = "") -> int:
+    """How many of the source's media items held in the namespace (or mirror) have a job
+    still to run or running, from either store, leaving out the job URI `besides`: one
+    count, with no job read."""
+    prefix = media.job_uri_prefix(source_id)
+    if pg.enabled():
+        return await pg_jobs.open_media_items(org, namespace, prefix, besides=besides)
+    return await ingestions.open_media_items(org, namespace, prefix, besides=besides)
 
 
 async def upload_ended(org: str, namespace: str, upload_id: str) -> bool:
@@ -266,13 +324,17 @@ async def offered(
     for its answer or its renewed hold. A job passed over is not leased, read or written,
     except one with no value in the column the read leaves a route out by (an earlier
     build queued it): its route format is written (`fill_route_format`), so the next read
-    leaves it out and its namespace offers its next job."""
+    leaves it out and its namespace offers its next job. A job of an org the pass takes no
+    work of (`org_registry.takes_work` over `refused`), which the read could not leave
+    out, is left out first: it is neither kept, passed over nor written, and probes no
+    route."""
     jobs = await due(
         limit, stale_after_s=stale_after_s, refused=refused, lane=lane, probing=probing
     )
     kept: list[dict[str, Any]] = []
     passed: Counter[str] = Counter()
-    for job in jobs:
+    # The read misses a deleted org's job under ClickHouse, and on a cell an org with no row.
+    for job in org_registry.taken(jobs, refused, lambda j: j["org"]):
         route = route_of(job)
         released = bool(route) and dependency_holds.service_released(route)
         if released and route not in probing:
@@ -318,9 +380,11 @@ async def open_transcriptions(org: str, namespaces: Sequence[str]) -> int:
 async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[str, datetime]:
     """When the oldest open job of `lane` of each format that a run could take was queued
     (naive UTC; a format with none absent), from the store that holds the jobs: mirrors, a
-    job its namespace's quota or spend share holds back while that wait lasts, and the jobs
-    of an org a pass takes no work of (`org_registry.takes_work` over `refused`, as the
-    fill asks: suspended, being deleted or deleted) are left out."""
+    job its namespace's quota or spend share or its source holds back while that wait lasts
+    (`source_busy`, in the transcribe lane a source paused or held by its environment tier,
+    or a credential checkout that did not answer), and the jobs of an org a pass takes no
+    work of (`org_registry.takes_work` over `refused`, as the fill asks: suspended, being
+    deleted or deleted) are left out."""
     if pg.enabled():
         by_org = await pg_jobs.oldest_open(lane, refused=refused)
     else:

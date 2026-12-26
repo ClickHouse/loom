@@ -9,8 +9,9 @@ of a session with no claim begins and files its receipts under. A call that take
 claim begins no session run. The check runs once the call is admitted and its answer
 is kept for the caller's MCP session, but for a negative one a decision checks again. A
 `run.complete` that names no run takes the claim unchecked, before validation, and its
-handler answers for it, which leaves the run open. Handlers, the run read and
-`run.begin` are stubbed; no ClickHouse."""
+handler answers for it, which leaves the run open, and answers a claim of the session's
+own run as a run the ledger does not hold. Handlers, the run read and `run.begin` are
+stubbed; no ClickHouse."""
 
 from __future__ import annotations
 
@@ -644,6 +645,39 @@ def test_a_claim_the_ledger_does_not_hold_is_not_found(
     answer, _ = report(handled=h.handle_run_complete)
     assert answer["isError"] is True
     assert answer["structuredContent"]["code"] == NotFoundError.code
+
+
+def _refusal(answer: dict[str, Any], run_id: str) -> tuple[str, str]:
+    """The code and the message of a refused call, with the id the message names taken
+    out."""
+    refused = answer["structuredContent"]
+    return refused["code"], str(refused["message"]).replace(run_id, "<id>")
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_report_on_the_sessions_own_run_is_not_found(
+    report, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """The header is the caller's to set, so a claim is no more the transport's word than
+    a `run_id` is: a report that takes or names the id of its session's run is answered
+    as one the ledger does not hold, with the row there, and adds nothing to it."""
+    from server.memory import store as memory_repo
+    from server.tasks.app import run as h
+
+    session_run = mcp_runs.session_label("s", DEFAULTS, "alice", "")
+    assert is_reserved_run_id(session_run)
+    ch = _Ledger(run_id=session_run, environment="mcp")
+    ch.install(monkeypatch, "server.tasks.app.run")
+    monkeypatch.setattr(memory_repo, "record_usage_event", ch.record)
+    run = {"run_id": session_run} if named else {"claim": session_run}
+    answer, _ = report(handled=h.handle_run_complete, memories_used=["a"], **run)
+    assert answer["isError"] is True, answer
+    assert answer["structuredContent"]["code"] == NotFoundError.code
+    assert ch.events == [] and len(ch.versions) == 1 and ch.row["memories_used"] == []
+    # The id apart, it is the answer to an ordinary id the ledger does not hold.
+    ch.versions.clear()
+    absent, _ = report(handled=h.handle_run_complete, memories_used=["a"], run_id="r-none")
+    assert _refusal(answer, session_run) == _refusal(absent, "r-none")
 
 
 def test_a_report_through_the_claim_leaves_the_run_to_the_application_that_began_it(

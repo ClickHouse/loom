@@ -7,8 +7,11 @@ a budget read that fails reads null, noted when a row would have shown a rate, a
 that fails reads empty with a note, and a live page keeps the legs of the registrations
 that stand in the active namespaces. A state filter reads at most `SCAN_PAGES` pages of
 sources, and the first synced page's totals read the page's scope, null with a note when
-that read fails. The Postgres page and totals bind their key and the scope; the ClickHouse
-statements are pinned in `test_knowledge_sources_ch_path`. CH-free."""
+that read fails. A row answers the full-listing times, listing progress and last good
+passes the same source's `knowledge.source.list` entry answers, from one
+`source_passes.coverage` read per namespace of the rows a page keeps. The Postgres page and
+totals bind their key and the scope; the ClickHouse statements are pinned in
+`test_knowledge_sources_ch_path`. CH-free."""
 
 from __future__ import annotations
 
@@ -22,9 +25,10 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, context
+from server.auth import authz, context, machines, reach
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
+from server.core import request_work
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.paths import REPO_ROOT
@@ -42,8 +46,16 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDisabled,
     ProbeOut,
 )
-from server.knowledge.app import source_health, sync_health
+from server.knowledge.app import (
+    connected_accounts,
+    mirrors,
+    source_health,
+    source_passes,
+    sources,
+    sync_health,
+)
 from server.knowledge.app.sync_health import RateState
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.source_probe_state import REASONS
 from server.knowledge.domain.sources import (
     DISABLED_ACTION,
@@ -52,6 +64,8 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     wire_kind,
 )
+from server.knowledge.store import connected_accounts as account_store
+from server.knowledge.store import source_passes as passes_store
 from server.knowledge.store import sources as store
 from server.live.app import broker, registrations
 from server.live.app.broker import LiveLegState
@@ -104,6 +118,12 @@ class World:
         # The reads of a synced page under way at once, at their most.
         self.reading: set[str] = set()
         self.most: set[str] = set()
+        # The pass records: the newest good passes, the documents each (source id,
+        # namespace) wrote in the last hour, and each read of the good passes as
+        # (namespaces, source ids).
+        self.good: list[dict[str, Any]] = []
+        self.written: dict[tuple[str, str], int] = {}
+        self.pass_reads: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
 
     async def _read(self, name: str) -> None:
         self.reading.add(name)
@@ -183,6 +203,21 @@ class World:
     async def org_scope(self, org: str) -> OrgScopeFilter:
         return _SCOPE
 
+    async def last_good(
+        self, org: str, namespaces: Any, source_ids: Any, since: datetime
+    ) -> list[dict[str, Any]]:
+        assert org == ORG
+        self.pass_reads.append((tuple(namespaces), tuple(source_ids)))
+        return [
+            r for r in self.good if r["namespace"] in namespaces and r["source_id"] in source_ids
+        ]
+
+    async def written_since(
+        self, org: str, namespaces: Any, source_ids: Any, since: datetime
+    ) -> dict[tuple[str, str], int]:
+        assert org == ORG
+        return {k: n for k, n in self.written.items() if k[1] in namespaces and k[0] in source_ids}
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
@@ -194,10 +229,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(authz, "row_in_scope", w.row_in_scope)
     monkeypatch.setattr(context, "resolve_org_scope", w.org_scope)
     monkeypatch.setattr(context, "current_auth", lambda: w.auth)
+    monkeypatch.setattr(sources, "current_auth", lambda: w.auth)
     monkeypatch.setattr(context, "admitted", w.admitted)
     monkeypatch.setattr(store, "inactive_namespaces", w.inactive_namespaces)
     monkeypatch.setattr(broker, "leg_states", w.leg_states)
     monkeypatch.setattr(registrations, "rows", w.registered)
+    monkeypatch.setattr(passes_store, "last_good", w.last_good)
+    monkeypatch.setattr(passes_store, "written_since", w.written_since)
+
+    async def every_replica_records(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at_cached", every_replica_records)
     # The handler's clock is the one the rows are written against: a pause two minutes
     # ahead stays ahead however long after import the test runs.
     monkeypatch.setattr(source_health, "utc_now", lambda: NOW)
@@ -949,3 +992,287 @@ def test_the_dashboard_words_every_probe_reason_its_status_does_not() -> None:
     assert found is not None, f"PROBE_REASON_WORDS is no longer an object literal in {_WORDS.name}"
     worded = re.findall(r"^\s*(\w+):", found.group(1), re.M)
     assert sorted(worded) == sorted(REASONS - {"", "timeout", "kind_unsupported"})
+
+
+# When a source's first and its last complete listing ended, and when its current one began.
+FIRST, LAST = (NOW - timedelta(days=d) for d in (30, 2))
+STARTED = (NOW - timedelta(hours=1)).isoformat()
+# A mirror's name: the records counting a mirrored source's copies live under it.
+MIRROR = "acl-" + "0f" * 12
+_ORG_ADMIN = AuthInfo(
+    subject="ops", org=ORG, namespaces=("*",), roles=(Role.ORG_ADMIN,), is_service_account=False
+)
+_PLATFORM_ADMIN = AuthInfo(
+    subject="root",
+    org=ORG,
+    namespaces=("*",),
+    roles=(Role.PLATFORM_ADMIN,),
+    is_service_account=False,
+)
+
+
+def _listing(documents: int, estimate: int | None) -> dict[str, Any]:
+    """A sync state's current listing, begun an hour ago and still running."""
+    progress = passes.ListingProgress(STARTED, "", None, documents, estimate)
+    return {passes.LISTING: progress.stored()}
+
+
+def _completed(state: dict[str, str]) -> dict[str, str]:
+    return _with(state, first_full_at=FIRST.isoformat(), last_full_at=LAST.isoformat())
+
+
+def _good_row(source_id: str, namespace: str) -> dict[str, Any]:
+    """A pass that ended ok ten minutes ago, as the pass records answer it."""
+    return {
+        "source_id": source_id,
+        "namespace": namespace,
+        "engine": "native",
+        "last_ended_at": NOW - timedelta(minutes=10),
+        "pass_id": f"pass-{namespace}",
+        "started_at": NOW - timedelta(minutes=20),
+        "trigger": "schedule",
+        "full": True,
+        "listed": 9,
+        "written": 4,
+        "unchanged": 5,
+        "retired": 0,
+        "failed": 0,
+        "withheld": 0,
+    }
+
+
+async def test_a_page_reads_its_pass_records_once_per_namespace(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page reads its rows' pass records row by row rather than once for each
+    of its namespaces, or under another op's name."""
+    world.sources = [_source("a", n) for n in ("x", "y", "z")] + [_source("b", "x")]
+    calls: list[tuple[str, list[str], str]] = []
+    covered = source_passes.coverage
+
+    async def coverage(org: str, namespace: str, srcs: Any, details: Any, **kw: Any) -> Any:
+        calls.append((namespace, [s.name for s in srcs], kw["op"]))
+        return await covered(org, namespace, srcs, details, **kw)
+
+    monkeypatch.setattr(source_passes, "coverage", coverage)
+    out = await _list()
+    op = "knowledge.source.list_org"
+    assert sorted(calls) == [("a", ["x", "y", "z"], op), ("b", ["x"], op)]
+    assert sorted(world.pass_reads) == [(("a",), ("a/x", "a/y", "a/z")), (("b",), ("b/x",))]
+    assert [r.progress is not None for r in out.sources] == [True] * 4
+
+
+def _connected_owner(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
+    """A caller whose own sign-in is `subject`'s, in a request that may read a mirror, with
+    every connected account of the org in standing."""
+
+    async def own_subject(auth: Any) -> tuple[str, str]:
+        return ORG, subject
+
+    async def get(org: str, owner: str, kind: str) -> Any:
+        return SimpleNamespace(org=org, subject=owner, kind=kind)
+
+    async def standing(src: KnowledgeSource, account: Any) -> KnowledgeSource:
+        return src
+
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr(account_store, "get", get)
+    monkeypatch.setattr(connected_accounts, "_source_standing", standing)
+
+
+async def test_a_row_answers_the_listings_its_namespace_list_answers(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source every reader sees loses its listing, rate, last good pass or
+    full-listing times, a connected source the caller does not own shows its listing,
+    its times or a pass, which knowledge.source.list shows only its owner, or its owner
+    is not shown its times and last good pass."""
+    world.sources = [
+        _source("a", "docs"),
+        _source("a", "private", credential_mode="connected", owner_subject="pat"),
+    ]
+    recent = NOW - timedelta(minutes=10)
+    for name in ("docs", "private"):
+        world.states[("a", name)] = _with(_completed(_state("ok", recent)), **_listing(40, 120))
+    world.good = [_good_row("a/docs", "a"), _good_row("a/private", "a")]
+    world.written = {("a/docs", "a"): 12, ("a/private", "a"): 7}
+    _connected_owner(monkeypatch, "sam")
+    rows = {r.name: r for r in (await _list()).sources}
+    docs = rows["docs"]
+    assert docs.progress is not None
+    assert (docs.progress.scope, docs.progress.engine) == ("all", "native")
+    assert (docs.progress.documents_done, docs.progress.documents_total_estimate) == (40, 120)
+    assert (docs.progress.rate_per_hour, docs.progress.listing_started_at) == (12, STARTED)
+    assert docs.progress.listing_ended_at == "" and docs.progress.pages_listed is None
+    assert (docs.first_full_at, docs.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    [good] = docs.last_good_pass
+    assert (good.pass_id, good.written, good.ended_at) == (
+        "pass-a",
+        4,
+        (NOW - timedelta(minutes=10)).isoformat(),
+    )
+    private = rows["private"]
+    assert private.progress is not None
+    assert (private.progress.scope, private.progress.documents_done) == ("admitted", None)
+    assert private.progress.rate_per_hour is None
+    assert (private.first_full_at, private.last_full_at, private.last_good_pass) == ("", "", [])
+    # Only the source whose sync block the caller is shown has its passes read.
+    assert world.pass_reads == [(("a",), ("a/docs",))]
+
+    # The owner is shown its times and its last good pass, whose counts describe copies
+    # only some readers of the namespace may read.
+    _connected_owner(monkeypatch, "pat")
+    world.pass_reads.clear()
+    private = {r.name: r for r in (await _list()).sources}["private"]
+    assert private.progress is not None
+    assert (private.progress.scope, private.progress.documents_done) == ("admitted", None)
+    assert (private.first_full_at, private.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    [good] = private.last_good_pass
+    assert (good.pass_id, good.listed, good.written) == ("pass-a", 0, 0)
+    assert world.pass_reads == [(("a",), ("a/docs", "a/private"))]
+
+
+async def test_an_assigned_source_shows_its_listings_and_a_worker_registration_none(
+    world: World,
+) -> None:
+    """Fails when a source assigned to a worker subject, whose sync block
+    knowledge.source.list shows though its details are hidden, loses its full-listing times
+    or last good pass, or a source worker's registration, whose sync block it hides, shows
+    either."""
+    world.auth = _ORG_ADMIN
+    world.sources = [
+        _source("a", "assigned", credential_mode="worker", worker_subject="sa:bot"),
+        _source("a", "registered", kind="mcp", credential_mode="worker"),
+    ]
+    for name in ("assigned", "registered"):
+        world.states[("a", name)] = _completed(_state("ok", NOW - timedelta(minutes=10)))
+    world.good = [_good_row("a/assigned", "a"), _good_row("a/registered", "a")]
+    rows = {r.name: r for r in (await _list()).sources}
+    assigned = rows["assigned"]
+    assert (assigned.first_full_at, assigned.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    [good] = assigned.last_good_pass
+    assert (good.pass_id, good.written) == ("pass-a", 4)
+    registered = rows["registered"]
+    assert (registered.first_full_at, registered.last_full_at) == ("", "")
+    assert registered.last_good_pass == []
+    assert world.pass_reads == [(("a",), ("a/assigned",))]
+
+
+def _blocks_checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the sources whose sync block a page checks, in order."""
+    checked: list[str] = []
+    shown = sources.sync_blocks_shown
+
+    async def sync_blocks_shown(srcs: Any) -> set[str]:
+        srcs = list(srcs)
+        checked.extend(s.name for s in srcs)
+        return await shown(srcs)
+
+    monkeypatch.setattr(sources, "sync_blocks_shown", sync_blocks_shown)
+    return checked
+
+
+async def test_a_state_filter_reads_listings_only_for_the_rows_it_keeps(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page filtered by state checks the sync block or reads the pass records
+    of a row its state drops."""
+    _filtered(world, {"r01", "r03"}, 4)
+    checked = _blocks_checked(monkeypatch)
+    out = await _list(page_size=4, states=["not_syncing"])
+    assert [r.name for r in out.sources] == ["r01", "r03"] and out.next is None
+    assert checked == ["r01", "r03"]
+    assert world.pass_reads == [(("a",), ("a/r01", "a/r03"))]
+
+
+async def test_a_state_filter_reads_listings_only_for_the_rows_its_page_has_room_for(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page filtered by state checks the sync block or reads the pass records
+    of a row past its size, which the next page reads again, or reads a namespace's pass
+    records once for each page of sources it scanned."""
+    _filtered(world, {"r01", "r03", "r04"}, 4)
+    checked = _blocks_checked(monkeypatch)
+    out = await _list(page_size=2, states=["not_syncing"])
+    assert [r.name for r in out.sources] == ["r01", "r03"] and out.next is not None
+    assert checked == ["r01", "r03"]
+    assert world.pass_reads == [(("a",), ("a/r01", "a/r03"))]
+    checked.clear()
+    world.pass_reads.clear()
+    out = await _list(**{k: v for k, v in out.next.arguments.items() if k != "org"})
+    assert [r.name for r in out.sources] == ["r04"] and out.next is None
+    assert checked == ["r04"]
+    assert world.pass_reads == [(("a",), ("a/r04",))]
+
+
+async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org admin who administers a mirrored source's namespace is shown its
+    listing or the counts of its last good pass, or loses its full-listing times, or a
+    platform admin is shown less than the mirror's listing, rate and counts, or more when
+    the request is narrowed to an audience."""
+    world.sources = [_source("b", "mirrored", access=MIRRORED_ACCESS)]
+    world.admins = {"b"}
+    world.states[("b", "mirrored")] = _completed(_state("ok", NOW - timedelta(minutes=10)))
+    world.good = [_good_row("b/mirrored", "b"), _good_row("b/mirrored", MIRROR)]
+    world.written = {("b/mirrored", MIRROR): 30}
+    mirror_reads: list[tuple[str, dict[str, str]]] = []
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        return MIRROR
+
+    async def read_states(org: str, namespace: str, ids: dict[str, str]) -> dict[str, Any]:
+        mirror_reads.append((namespace, ids))
+        return {"b/mirrored": {"detail": json.dumps(_listing(40, None))}}
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(source_passes.source_store, "read_states", read_states)
+
+    world.auth = _ORG_ADMIN
+    [row] = (await _list()).sources
+    assert row.can_retry and row.progress is not None
+    assert (row.progress.scope, row.progress.documents_done) == ("admitted", None)
+    assert row.progress.rate_per_hour is None
+    [good] = row.last_good_pass
+    assert (good.pass_id, good.listed, good.written, good.unchanged) == ("pass-b", 0, 0, 0)
+    assert (row.first_full_at, row.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    assert mirror_reads == []
+
+    world.auth = _PLATFORM_ADMIN
+    [row] = (await _list()).sources
+    assert row.progress is not None
+    assert (row.progress.scope, row.progress.documents_done) == ("all", 40)
+    assert row.progress.rate_per_hour == 30
+    [good] = row.last_good_pass
+    assert (good.pass_id, good.listed, good.written, good.unchanged) == (f"pass-{MIRROR}", 9, 4, 5)
+    assert mirror_reads == [(MIRROR, {"b/mirrored": "b/mirrored"})]
+
+    monkeypatch.setattr(reach, "narrowed", lambda: True)
+    [row] = (await _list()).sources
+    assert row.progress is not None
+    assert (row.progress.scope, row.progress.documents_done) == ("admitted", None)
+    assert mirror_reads == [(MIRROR, {"b/mirrored": "b/mirrored"})]
+
+
+async def test_unread_pass_records_leave_the_rate_and_passes_out_with_a_note(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when pass records that cannot be read fail the page or take the listing the
+    sync state holds with them, or go unnoted."""
+    world.sources = [_source("a", "docs")]
+    world.states[("a", "docs")] = _with(_state("ok", NOW), **_listing(40, 120))
+    world.good = [_good_row("a/docs", "a")]
+
+    async def fails(*args: Any) -> Any:
+        raise TimeoutError("passes")
+
+    monkeypatch.setattr(passes_store, "last_good", fails)
+    out = await _list()
+    [row] = out.sources
+    assert row.progress is not None
+    assert (row.progress.documents_done, row.progress.rate_per_hour) == (40, None)
+    assert row.last_good_pass == []
+    assert degradations.current() == ["knowledge.source.list_org: passes_unread (TimeoutError)"]

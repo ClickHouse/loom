@@ -1,4 +1,5 @@
-"""The one write of `loom.namespaces` rows, under either authority.
+"""The one write of `loom.namespaces` rows, under either authority, and the one check
+that a row exists.
 
 Every op, route, worker and command that writes a namespace's directory row calls `write`,
 so the row's access settings are journalled by their effect
@@ -14,9 +15,28 @@ from typing import Any
 
 from server.auth.authz import identity_write
 from server.core import governance_journal, pg, pg_registry
-from server.core.ch import get_client
+from server.core.ch import decision_reads, get_client, sequential_reads
 
 TABLE = "loom.namespaces"
+
+
+async def registered(org: str, namespace: str, *, ch: Any = None) -> bool:
+    """Whether the directory holds a row of (org, namespace), active or soft-deleted, one
+    another replica wrote a moment ago included. A decision statement: a sign-up, an
+    org owner claim's redeem and a first write's registration take a name it answers
+    False for. Any version of a row will do, so no FINAL."""
+    if pg.enabled():
+        return await pg_registry.exists(org, namespace)
+    with sequential_reads(), decision_reads():
+        row = await (ch or get_client()).query_one(
+            """
+            SELECT 1 AS present FROM loom.namespaces
+            WHERE org = {org:String} AND namespace = {ns:String}
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+    return row is not None
 
 
 async def write(

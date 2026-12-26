@@ -6,11 +6,12 @@ just finished writing whether it left its own namespace consistent. This
 handler is that call: the same class of invariants, scoped to one
 (org, namespace), returned with samples the caller can act on.
 
-Twenty checks, each a read over existing tables (the four `code_unlinked_*` share
-one). No mutation, no new storage. A check that fails to run is reported in `skipped` and the
-rest still return — the report closes a task, it must never fail one. A `keys` list too
-long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
-every check but `event_stale` binds the list whole. Under
+Twenty-one checks, each a read over existing tables (the four `code_unlinked_*` share
+one; `ontology_warnings` reads the namespace's cached vocabulary). No mutation, no new
+storage. A check that fails to run is reported in `skipped` and the rest still return —
+the report closes a task, it must never fail one. A `keys` list too long for one bound
+parameter, or one UTF-8 cannot encode, is refused before any check: every check but
+`event_stale` binds the list whole. Under
 Postgres the checks start once ClickHouse holds what the namespace committed
 (`pg_validation.published_reads`; as for a search, the wait may publish another
 writer's lapsed deliveries); a wait that runs out, or a Postgres that does not
@@ -40,7 +41,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import ch_params, label_scope
-from server.core.ch import get_client
+from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import (
@@ -48,8 +49,10 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceValidateOutput,
     _NamespaceValidateFinding,
 )
+from server.identity.app import namespace_ontology
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
-from server.memory.app import code_unlinked, event_ref_reads
+from server.identity.domain.ontology_layers import term_warnings
+from server.memory.app import code_unlinked, dedup, event_ref_reads
 from server.memory.app.search import pg_validation
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.trust import STALE_SQL
@@ -79,10 +82,11 @@ _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
 # that tests the condition in its HAVING, which selects the label columns it tests at
 # `/*newest_label*/`. `_validate` fills each place into each statement
 # (`label_scope.fill`).
-_LIVE = (
-    f"FROM loom.memory FINAL WHERE org = {{org:String}} AND /*label*/ "
-    f"AND tombstoned_at IS NULL AND {_KEYS}"
+# `_LIVE_ANY_KEY` reads past `keys`: a duplicate's canonical may be a key the caller did not name.
+_LIVE_ANY_KEY = (
+    "FROM loom.memory FINAL WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL"
 )
+_LIVE = f"{_LIVE_ANY_KEY} AND {_KEYS}"
 
 # Time cues a fact's text can carry without the extractor having resolved an
 # event date for it. Deliberately narrow (relative phrases, month names,
@@ -206,16 +210,17 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
     ),
     "orphan_duplicates": (
         "warning",
-        "A row marked duplicate whose canonical is no longer a live active "
-        "memory: it defers to nothing and never surfaces. "
-        "memory.resolve_orphan_duplicates re-activates these.",
+        "A row marked duplicate whose canonical is deleted, superseded or was never "
+        "stored, or leads back to the row itself: it defers to nothing and never "
+        "surfaces. memory.resolve_orphan_duplicates re-activates these.",
         f"""
-        SELECT count() OVER () AS total, a.memory_key AS memory_key,
-               toString(a.memory_id) AS memory_id, a.duplicate_of AS duplicate_of
-        FROM (SELECT memory_key, memory_id, duplicate_of {_LIVE} AND status = 'duplicate') AS a
-        LEFT ANTI JOIN (SELECT toString(memory_id) AS mid {_LIVE}
-                        AND status = 'active') AS b
-          ON a.duplicate_of = b.mid
+        SELECT count() OVER () AS total, memory_key,
+               toString(memory_id) AS memory_id, duplicate_of
+        {_LIVE} AND status = 'duplicate'
+          AND (/*in_ring*/
+               OR duplicate_of NOT IN (
+                   SELECT toString(memory_id) {_LIVE_ANY_KEY}
+                     AND status IN ('active', 'conflicted', 'duplicate')))
         ORDER BY memory_key
         LIMIT {{lim:UInt32}}
         """,
@@ -370,7 +375,9 @@ _CONTRACT: dict[str, RuleContract] = {
         exceptions="A conflict younger than conflict_age_seconds is not counted.",
         uncertainty="The age threshold is a review expectation, not a stored contract.",
     ),
-    "orphan_duplicates": RuleContract("contract_violation", 1),
+    # Its predicate is the repair's (`store.dedup.find_orphan_duplicates`): a change there
+    # raises this version too.
+    "orphan_duplicates": RuleContract("contract_violation", 2),
     "superseded_dangling": RuleContract("contract_violation", 1),
     "stale_valid_to": RuleContract("contract_violation", 1),
     "expired_live": RuleContract(
@@ -450,6 +457,15 @@ _CONTRACT: dict[str, RuleContract] = {
             "memory written in another language is not."
         ),
     ),
+    "ontology_warnings": RuleContract(
+        "contract_violation",
+        1,
+        exceptions=(
+            "Not run under `keys`: the vocabulary is the namespace's. Read from the "
+            "vocabulary this server holds, which trails a register on another server by at "
+            "most namespace_ontology_cardinality_ttl_s."
+        ),
+    ),
     "code_unlinked_no_repository": RuleContract(
         "usage_heuristic",
         1,
@@ -497,6 +513,16 @@ def _sample_rows(rows: list[dict[str, Any]], limit: int) -> tuple[int, list[dict
         # strings already came back as str. Keep the sample flat.
         out.append(clean)
     return total, out
+
+
+async def _orphan_duplicates(
+    ch: CHClient, sql: str, params: dict[str, Any], label: label_scope.LabelScope
+) -> list[dict[str, Any]]:
+    """`orphan_duplicates`'s rows: its statement with the ids of every ring bound at
+    `/*in_ring*/`, in as many parameters as they take."""
+    rings = await dedup.duplicate_rings(params["org"], label, ch=ch)
+    in_ring, bound = ch_params.one_of("memory_id", rings, "rings")
+    return await ch.query_all(sql.replace("/*in_ring*/", in_ring), params={**params, **bound})
 
 
 # Read from the code links rather than with SQL of its own: the links decide what is
@@ -582,6 +608,29 @@ _EVENT_STALE = (
     "made from the memory as it is now.",
 )
 
+# Read from the namespace's ontology snapshot rather than with SQL of its own: the warnings
+# namespace.list_ontology serves on its terms.
+_ONTOLOGY_WARNINGS = (
+    "info",
+    "A vocabulary term namespace.list_ontology serves with a warning: relation verbs whose "
+    "spellings memory facts would store as one verb (relation_lemma_collision), entity "
+    "types that share an alias (alias_ambiguous), or an entity type whose chain of parent "
+    "types is cut (parent_type_chain_broken). Each sample's `text` says what to change "
+    "with namespace.register_ontology; an admin of the namespace changes it.",
+)
+
+
+async def _ontology_warnings(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`ontology_warnings`' rows, by kind and name, in the shape the SQL checks give."""
+    snapshot = await namespace_ontology.load_snapshot(params["org"], params["ns"])
+    found = [
+        {"kind": kind, "name": name, "code": code, "text": text}
+        for (kind, name), warned in sorted(term_warnings(snapshot).items())
+        for code, text in warned
+    ]
+    return [{"total": len(found), **w} for w in found[: params["lim"]]]
+
+
 # The out-of-date memories `event_stale` counts.
 _EVENT_STALE_COUNTED = 1000
 
@@ -659,6 +708,7 @@ def meaning(check: str) -> str:
         "code_links_stale": _CODE_LINKS_STALE[1],
         "code_rename_edits": _CODE_RENAME_EDITS[1],
         "event_stale": _EVENT_STALE[1],
+        "ontology_warnings": _ONTOLOGY_WARNINGS[1],
     }.get(check, "")
 
 
@@ -754,7 +804,10 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
         sql = label_scope.fill(sql, label, params)
-        await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
+        query = functools.partial(ch.query_all, sql, params=params)
+        if name == "orphan_duplicates":
+            query = functools.partial(_orphan_duplicates, ch, sql, params, label)
+        await run(name, severity, detail, query)
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
     # found would read as nothing out of date. The rule does not apply there, so the report
@@ -775,6 +828,15 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     unlinked = _code_unlinked(params)
     for name, (cause, detail) in _CODE_UNLINKED.items():
         await run(name, "info", detail, functools.partial(unlinked, cause))
+    # A report scoped to a session's keys is about its memories: the vocabulary, which an
+    # admin changes, is the whole-namespace report's. Named in `skipped` as `event_stale`
+    # is where it does not apply, so the keyed report says it left the check out.
+    if input.keys:
+        rules.not_applicable("ontology_warnings", "keys_scoped")
+    else:
+        await run(
+            "ontology_warnings", *_ONTOLOGY_WARNINGS, functools.partial(_ontology_warnings, params)
+        )
     await attach_evidence(input.org, input.namespace, findings, rules, ch=ch)
 
     errors = sum(f.count for f in findings if f.severity == "error")

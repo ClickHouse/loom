@@ -6,9 +6,9 @@ revision that corrected the target, which readers are served as accepted, or dis
 with a reason. A report with no target is resolved by a reference: the memory or document
 that holds the knowledge. A report with no target may name the search that found nothing
 usable, as its caller reports it. A report never edits its target. A removal request
-(kind `remove`) asks the admins to take a meeting or thread out of Loom, or the reporter's
-words in it; it is resolved by what was done (`check_resolution_action`), not by a
-revision. No I/O here; the handlers in `server/knowledge/app/reports.py` and
+(kind `remove`) asks the admins to take a meeting, thread or page out of Loom, or the
+reporter's words in it; it is resolved by what was done (`check_resolution_action`), not
+by a revision. No I/O here; the handlers in `server/knowledge/app/reports.py` and
 `server/knowledge/app/removal_requests.py` load and store rows.
 """
 
@@ -22,6 +22,7 @@ from typing import Any, Literal, get_args
 
 from server.core import label_scope
 from server.erasure.domain.person_keys import person_keys
+from server.knowledge.domain.discussion import discussion_kind, turn_mapped_doc
 
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit never files `remove`: knowledge.reports.request_removal does.
@@ -32,6 +33,11 @@ ResolutionKind = Literal[
 ]
 ReportState = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKind = Literal["memory", "document"]
+# What a removal request's document is: a discussion's kind, or `page` for any other page
+# whose turn map names who wrote its blocks, which a person erasure acts on as it acts on
+# a meeting or a thread (`removal_item`).
+RemovalItem = Literal["meeting", "chat", "page"]
+_REMOVAL_ITEMS: tuple[RemovalItem, ...] = get_args(RemovalItem)
 MaintainerAction = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
 
 FINAL_STATES: frozenset[str] = frozenset({"resolved", "dismissed"})
@@ -69,6 +75,8 @@ _ACTION_KINDS: frozenset[str] = frozenset(get_args(ResolutionKind))
 SAGA_COMPLETED = "completed"
 # Every kind but `declined` resolves; `declined` dismisses.
 _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
+# The keys a stored resolution action is read back with (`parse_resolution_action`).
+_ACTION_KEYS = ("kind", "ref", "reason", "address", "discussion", "saga")
 
 
 @dataclass(frozen=True)
@@ -88,7 +96,7 @@ def writer_lease_name(org: str) -> str:
 
 
 # A report row's columns, in the ClickHouse table's order: what a write stores and a read
-# answers, in either store.
+# answers there. The Postgres head holds them less the label columns (`PG_COLUMNS`).
 COLUMNS: tuple[str, ...] = (
     "org",
     "namespace",
@@ -467,16 +475,26 @@ def removal_takes_no_evidence() -> ReportRefused:
 
 
 def resolution_action_text(
-    kind: str, ref: str, reason: str, address: str = "", *, saga_completed: bool = False
+    kind: str,
+    ref: str,
+    reason: str,
+    address: str = "",
+    *,
+    discussion: RemovalItem | Literal[""] = "",
+    saga_completed: bool = False,
 ) -> str:
-    """The stored text of a resolution action: its JSON with sorted keys. Two keys the
+    """The stored text of a resolution action: its JSON with sorted keys. Three keys the
     server sets and never serves are stored only when set: `address`, the item a document
-    action took out, and `saga` `completed` on a speaker erasure's action once its saga
-    completed with documents left waiting on a hold, which the release of the last of
-    them reads (`removal_requests.after_waits_done`)."""
+    action took out; `discussion`, what that item was (`removal_item`) when the action was
+    recorded, which still names it once Loom purged it (`recorded_discussion`); and `saga`
+    `completed` on a speaker erasure's action once its saga completed with documents left
+    waiting on a hold, which the release of the last of them reads
+    (`removal_requests.after_waits_done`)."""
     action = {"kind": kind, "ref": ref, "reason": reason}
     if address:
         action["address"] = address
+    if discussion:
+        action["discussion"] = discussion
     if saga_completed:
         action["saga"] = SAGA_COMPLETED
     return json.dumps(action, sort_keys=True)
@@ -487,8 +505,8 @@ DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
 
 
 def parse_resolution_action(text: str) -> dict[str, str] | None:
-    """A stored resolution action read back: `kind`, `ref`, `reason`, `address` and
-    `saga` ('' when unset). None for '' and for text that is not one."""
+    """A stored resolution action read back: `kind`, `ref`, `reason`, `address`,
+    `discussion` and `saga` ('' when unset). None for '' and for text that is not one."""
     if not text:
         return None
     try:
@@ -497,7 +515,23 @@ def parse_resolution_action(text: str) -> dict[str, str] | None:
         return None
     if not isinstance(stored, dict) or stored.get("kind") not in _ACTION_KINDS:
         return None
-    return {k: str(stored.get(k) or "") for k in ("kind", "ref", "reason", "address", "saga")}
+    return {k: str(stored.get(k) or "") for k in _ACTION_KEYS}
+
+
+def removal_item(doc_metadata: Mapping[str, Any]) -> RemovalItem | Literal[""]:
+    """What a document is to a removal request: `meeting` or `chat` for a discussion
+    (`discussion_kind`), `page` for another page whose turn map names who wrote its blocks
+    (`turn_mapped_doc`), else '': the one test of whether a document can be asked about."""
+    return discussion_kind(doc_metadata) or ("page" if turn_mapped_doc(doc_metadata) else "")
+
+
+def recorded_discussion(text: str, address: str) -> RemovalItem | Literal[""]:
+    """What the stored action `text` recorded its item at `address` to be (`removal_item`);
+    '' for an action on another item, or one that recorded none."""
+    action = parse_resolution_action(text) if address else None
+    if action is None or action["address"] != address:
+        return ""
+    return next((kind for kind in _REMOVAL_ITEMS if kind == action["discussion"]), "")
 
 
 # What `check_resolution_action` says for a pairing it refuses, by kind.

@@ -7,6 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   CURATOR_FINDINGS_MAX,
+  consistentOpinion,
   curatorStatus,
   type CuratorBudget,
   type CuratorCorrectionLink,
@@ -20,6 +21,9 @@ import {
   type CuratorStatus,
   type CuratorStewardship,
 } from "../../api/curator";
+import { CopyButton } from "../../components/CopyButton";
+import { isOwnPlace } from "../../lib/namespace";
+import { shellWord } from "../../lib/shellWord";
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -353,11 +357,38 @@ function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
-/** The proposal queue in counts, with the way to the tab that decides them. Under the
- *  counts: when more are pending than that tab lists at once, and how many hold an opinion
- *  that is no longer served. A server that sends neither fact draws neither line. */
-function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
+function opinionSummary(proposals: CuratorProposals, opinions: CuratorStatus["opinions"]): string {
+  const { pending, with_opinion: current } = proposals;
+  if (!opinions || pending === 0) return "";
+  if (opinions.unavailable === "too_large")
+    return "Too many proposals to count model opinions. You can still review each proposal.";
+  if (opinions.unavailable) return "Model opinions are unavailable. You can still review each proposal.";
+  if (typeof proposals.opinion_withheld !== "number" || typeof current !== "number") return "";
+  if (opinions.items.some((o) => o.earlier_guide || !consistentOpinion(o))) return "";
+  const checked = opinions.items.length;
+  if (current < checked || current + proposals.opinion_withheld > pending) return "";
+  // An earlier server can count a conflicting verdict beyond the visible page.
+  if (current > checked) {
+    if (checked !== CURATOR_FINDINGS_MAX) return "";
+    return `Model opinions cover at least ${fmtInt(checked)} of ${fmtInt(pending)} pending proposals. Check the rest in Proposals.`;
+  }
+  const count = `Model opinions cover ${fmtInt(current)} of ${fmtInt(pending)} pending ${pending === 1 ? "proposal" : "proposals"}.`;
+  return current < pending
+    ? `${count} You can review a proposal without an opinion.`
+    : `${count} Check each source before deciding.`;
+}
+
+function ProposalsCard({
+  proposals,
+  opinions,
+  full,
+}: {
+  proposals: CuratorProposals;
+  opinions: CuratorStatus["opinions"];
+  full: boolean;
+}) {
   const navigate = useStore((s) => s.navigate);
+  const coverage = opinionSummary(proposals, opinions);
   const withheld = needNewOpinion(proposals.opinion_withheld);
   return (
     <Card
@@ -377,13 +408,18 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className={full ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-2 gap-3"}>
             <Stat label="Pending" value={fmtInt(proposals.pending)} />
             <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+            {full && (
+              <>
+                <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+                <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+              </>
+            )}
           </div>
-          <DecidedLine proposals={proposals} />
+          {coverage && <Line>{coverage}</Line>}
+          {full && <DecidedLine proposals={proposals} />}
           {proposals.over_scan_cap === true && <Line>{OVER_SCAN_CAP}</Line>}
           {withheld && <Line>{withheld}</Line>}
         </div>
@@ -496,7 +532,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
   const last = section.last_reminder;
   return (
     <Card
-      title="Stewardship"
+      title="Owners & review dates"
       actions={
         <Link
           component="button"
@@ -504,7 +540,7 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
           size="sm"
           onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
         >
-          Open Stewardship
+          Open Owners & review dates
         </Link>
       }
     >
@@ -992,7 +1028,7 @@ const REVIEW_ACTIONS = {
   "Out of date": "Compare the memory with its linked code or document. Update it if the advice changed.",
   Proposals: "Review suggested memories. Accept the ones agents should use and reject the rest.",
   "Drafted answers": "Check each draft against its source before sharing it with agents.",
-  Stewardship: "Check which reviews are due and who can confirm the content is still accurate.",
+  "Owners & review dates": "Check which reviews are due and who can confirm the content is still accurate.",
   "Startup budget":
     "The guide or pinned facts exceed the space available at startup. Shorten the guide or unpin less useful facts.",
   "Worth pinning": "Agents use these memories often. Pin one only if it belongs at the start of every session.",
@@ -1014,6 +1050,8 @@ function CurrentFindings({
   selected: CuratorView;
   onShow: (title: ActionTitle) => void;
 }) {
+  const { org, namespace } = useIdentity();
+  const command = `loom curator run --org=${shellWord(org)} --namespace=${shellWord(namespace)}`;
   const actions: { title: ActionTitle; count?: string }[] = [];
   const add = (title: ActionTitle, n: number, capped = false) => {
     if (n > 0) actions.push({ title, count: fmtInt(n) + (capped ? "+" : "") });
@@ -1048,7 +1086,7 @@ function CurrentFindings({
       (sum, [key, count]) => (key === "current" ? sum : sum + count),
       0,
     );
-    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Stewardship" });
+    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Owners & review dates" });
   }
   // A pin count beyond the scan limit always exceeds the budget.
   if (primer?.over) actions.push({ title: "Startup budget" });
@@ -1089,6 +1127,19 @@ function CurrentFindings({
           {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
         </Panel>
       </nav>
+      {!isOwnPlace(namespace) && selected === "overview" && (
+        <Panel>
+          <SectionHeading label="Preview a team review" level={2} />
+          <Line>
+            Scheduled reviews suggest changes. To check trial results, expiring memories, frequently used facts and
+            unanswered searches together, run this command in a terminal. The preview leaves the team’s data unchanged.
+          </Line>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="break-all text-sm">{command}</code>
+            <CopyButton text={command} label="Copy command" ariaLabel="Copy team review command" className="shrink-0" />
+          </div>
+        </Panel>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {schedule && (
           <>
@@ -1295,11 +1346,17 @@ export function CuratorPanel() {
         />
       )}
       {view === "all" && <ScheduledPass status={status} />}
-      {visible("Proposals") && status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {visible("Proposals") && status.proposals && (
+        <ProposalsCard
+          full={view === "all"}
+          proposals={status.proposals}
+          opinions={status.mode === "assist" ? status.opinions : null}
+        />
+      )}
       {visible("Drafted answers") && status.drafts && (
         <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
       )}
-      {visible("Stewardship") && status.stewardship && <StewardshipCard section={status.stewardship} />}
+      {visible("Owners & review dates") && status.stewardship && <StewardshipCard section={status.stewardship} />}
       {visible("Needs a second look") && (
         <FindingsCard
           title="Needs a second look"

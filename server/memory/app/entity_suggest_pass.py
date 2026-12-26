@@ -1,5 +1,6 @@
 """The entity suggestion pass (docs/architecture/entity-identity.md#the-suggestion-pass):
-one walk over the namespaces that hold an entity kind, each from its watermark.
+one walk over the namespaces that hold an entity kind, each from its watermark, a
+namespace left a full window passed again while the pass has time.
 
 For a namespace, the pass reads the entity addresses its live `mentions` links wrote
 since its watermark and the records written since, and plans pairs
@@ -29,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from itertools import batched
 from typing import Any, Final
 
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
@@ -86,6 +87,20 @@ class NamespaceOutcome:
     # drops, so the namespace has more to do
     full: bool = False
 
+    def then(self, done: NamespaceOutcome) -> NamespaceOutcome:
+        """This outcome and the namespace's next window `done`: the counts summed, and
+        `full` as the next window left it."""
+        return NamespaceOutcome(
+            mentions=self.mentions + done.mentions,
+            records=self.records + done.records,
+            opened=self.opened + done.opened,
+            refreshed=self.refreshed + done.refreshed,
+            outranked=self.outranked + done.outranked,
+            dropped_over_cap=self.dropped_over_cap + done.dropped_over_cap,
+            aged_out=self.aged_out + done.aged_out,
+            full=done.full,
+        )
+
 
 @dataclass
 class Progress:
@@ -140,7 +155,7 @@ async def run(ch: _CHClient, *, deadline: float) -> Progress:
             break
         org, ns = found
         if org_registry.takes_work(org, refused):
-            done = await _attempted(ch, org, ns, deadline)
+            done = await _drained(ch, org, ns, deadline)
             if done is not None:
                 progress.add(done)
         pass_context.set_cursor(json.dumps([org, ns]))
@@ -153,6 +168,22 @@ async def run(ch: _CHClient, *, deadline: float) -> Progress:
     else:
         pass_context.mark_idle()
     return progress
+
+
+async def _drained(
+    ch: _CHClient, org: str, namespace: str, deadline: float
+) -> NamespaceOutcome | None:
+    """`_attempted`, again while it leaves the namespace a full window and the pass has
+    time, so a large write is planned in one walk rather than a window per walk over every
+    namespace: the windows' outcomes summed, `full` the last one's; None when the first
+    failed."""
+    done = await _attempted(ch, org, namespace, deadline)
+    while done is not None and done.full and time.monotonic() < deadline:
+        pass_context.check_stop()
+        if (more := await _attempted(ch, org, namespace, deadline)) is None:
+            break
+        done = done.then(more)
+    return done
 
 
 async def _attempted(
@@ -582,5 +613,6 @@ async def _age_out(ch: _CHClient, org: str, namespace: str) -> int:
         org, namespace, keep_days=DROPPED_KEEP_DAYS, limit=PAIRS_PER_PASS_MAX, ch=ch
     )
     if cuts:
-        await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
+        with governance_journal.not_journalled("entity.suggestion_expiry"):
+            await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
     return len(cuts)

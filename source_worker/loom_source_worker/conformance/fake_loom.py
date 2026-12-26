@@ -5,10 +5,11 @@ before it."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from ..loom_client import LoomError
+from ..loom_client import DOCUMENT_TURNS, ClaimLost, LoomError, OpsUnavailable
 
 # What the source's claim says the server supports: a put of any document is stored.
 FEATURES: Final = ("access_lists", "put_dates")
@@ -33,7 +34,10 @@ class MemoryLoom:
     `full` or changed-since, from the cursor the last commit stored; `stored` answers
     the held copies, `put` holds the copy, and a commit stores its cursor and retires
     the copies its `gone` and `absent` observations name. Each put of `fail_put` fails,
-    as over a channel that is down, until it is cleared."""
+    as over a channel that is down, until it is cleared. It offers no identity turn, so
+    a claim answers a document turn whatever kinds it asks for and no identity put is
+    accepted. Its claims list no `put_batch`, which it answers as a build without the
+    op does, and no `originals`, so it is sent no file."""
 
     turn_ends_in_s: int
     full: bool = True
@@ -45,7 +49,9 @@ class MemoryLoom:
     retired: list[str] = field(default_factory=list)
     _put: list[str] = field(default_factory=list, init=False, repr=False)
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
         source = {
             "namespace": "qualification",
             "name": "watermark",
@@ -82,13 +88,21 @@ class MemoryLoom:
         ]
         return {"items": items, "next": ""}
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         document_id = arguments["document_id"]
         if document_id == self.fail_put:
             raise LoomError("UNAVAILABLE")
         self.held[document_id] = arguments["revision"]
         self._put.append(document_id)
         return {"status": "stored"}
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        raise ClaimLost("CLAIM_LOST")
+
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        raise OpsUnavailable("UNKNOWN_OP")
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         retired = [
@@ -111,3 +125,17 @@ class MemoryLoom:
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return {}
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        raise OpsUnavailable("NO_UPLOAD")

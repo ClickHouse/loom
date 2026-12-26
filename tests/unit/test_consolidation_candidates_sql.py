@@ -18,8 +18,7 @@ from server.memory.domain.entity_sentinels import (
     PARSE_FAILED_SENTINEL,
     SENTINEL_ENTITIES,
 )
-from server.memory.domain.memory_types import DEFINITION, JUDGED_ALONE_TYPES
-from server.memory.domain.record_kinds import NON_DECISION_KINDS
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.store.rows import MemoryRow
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, ddl, run
 
@@ -89,6 +88,13 @@ def _candidates(
     return run(setup, sql, params)
 
 
+def test_the_candidate_read_runs_only_once_its_places_are_filled() -> None:
+    """Fails when clickhouse-local runs the template as written. ClickHouse then reports a
+    syntax error past the bare place, which names no cause."""
+    with pytest.raises(AssertionError, match=r"/\*label:m\*/ is not filled"):
+        run([], consolidate._CONSOLIDATION_CANDIDATES_SQL, {})
+
+
 def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
     """The row a merge of `cluster` writes."""
     return consolidate._consolidation_canonical_row(
@@ -100,6 +106,7 @@ def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
         version=1,
         now=datetime(2024, 1, 1),
         sensitivity="",
+        label=consolidate._merged_label(cluster),
     )
 
 
@@ -196,13 +203,15 @@ _HELD = {
     "lock_mode": "'no_delete'",
     "sensitivity": "'high'",
     "tombstoned_at": "now()",  # deleted
+    "source_class": "'external'",
 }
 
 
 def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
-    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview.
-    Fails when the read that names such a row's id and key answers it: an apply would
-    take it as a member still as previewed and retire it."""
+    """Rows put under review, pinned, locked, labelled `high` or deleted after a preview,
+    and an external row, which a preview another build made may name. Fails when the read
+    that names such a row's id and key answers it: an apply would take it as a member
+    still as previewed and retire it."""
     ids = tuple(f"{n}0000000-0000-4000-8000-000000000000" for n in range(1, len(_HELD) + 1))
     held = [
         _row(f"k_{column}", 100, _ONES, ["bowie"], memory_id, **{column: value})
@@ -215,6 +224,38 @@ def test_a_named_row_that_is_held_or_under_review_is_not_read() -> None:
     # The rows are there to be read: the one beside them that nothing holds is answered.
     (read,) = _candidates(*held, free, ids=(*ids, _DOG_NAME), keys=(*keys, "free"))
     assert (read["memory_key"], read["memory_id"]) == ("free", _DOG_NAME)
+
+
+def _external(key: str, age_s: int, attested_sha: str = "") -> list[str]:
+    """An external row of `_ONES` and entity `bowie` whose text hashes to 'abc', attested
+    to bind `attested_sha`, or nobody's when it is ''."""
+    by = "'reviewer'" if attested_sha else "''"
+    return _row(
+        key,
+        age_s,
+        _ONES,
+        ["bowie"],
+        source_class="'external'",
+        content_sha256="'abc'",
+        verified_by=by,
+        verified_sha256=f"'{attested_sha}'",
+    )
+
+
+@pytest.mark.parametrize("attested_sha", ["", "old", "abc"])
+def test_an_external_row_is_never_merged(attested_sha: str) -> None:
+    """An asserted row beside an external one of the same vector and entity, the external
+    one attested by nobody, attested for other text, or attested for its text. Fails when
+    the external row is read: its summary would be an external row nobody attested, which
+    memory.ask holds out of its pool."""
+    asserted = _row("dog_name", 100, _ONES, ["bowie"], source_class="'asserted'")
+    external = _external("dog_food", 200, attested_sha)
+    rows = _candidates(asserted, external)
+    assert [(r["memory_key"], r["source_class"]) for r in rows] == [("dog_name", "asserted")]
+    # Named by an apply, as a preview another build made before it left external rows out.
+    assert [
+        r["memory_key"] for r in _candidates(asserted, external, keys=("dog_name", "dog_food"))
+    ] == ["dog_name"]
 
 
 def _tags(values: list[str]) -> str:
@@ -259,13 +300,12 @@ def _record(key: str, status: str = "active") -> list[str]:
 
 
 def test_consolidation_never_merges_kind_rows() -> None:
-    """A requirement, hypothesis or experiment row near a fact, under one identity. Fails
-    when the read answers a kind row: a merge would take its text and leave it live, or
-    retire it with its status and its record."""
-    assert sorted(JUDGED_ALONE_TYPES) == sorted(NON_DECISION_KINDS | {DEFINITION})
+    """A row of each type judged alone (a definition, requirement, hypothesis or
+    experiment) near a fact, under one identity. Fails when the read answers one: a merge
+    would take its text and leave it live, or retire it with its status and its record."""
     kinds = [
         _row(f"k_{kind}", 100, _ONES, ["bowie"], memory_type=kind)
-        for kind in sorted(NON_DECISION_KINDS)
+        for kind in sorted(JUDGED_ALONE_TYPES)
     ]
     rows = _candidates(*kinds, _row("fact", 200, _ONES, ["bowie"]))
     assert [r["memory_key"] for r in rows] == ["fact"]

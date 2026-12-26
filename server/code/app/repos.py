@@ -19,7 +19,13 @@ from server.code.api.models_repos import (
 from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
-from server.code.app.index_status import _repo_status_cached, _s, _status_cache
+from server.code.app.index_status import (
+    _kept_status,
+    _repo_status_cached,
+    _s,
+    _status_clock,
+    slot_refused,
+)
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import (
@@ -34,7 +40,7 @@ from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, STAGE_KEY, s
 from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
-from server.core.grant_sql import LIVE_GRANT
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.knowledge.domain import mark_notes
 from server.memory.app import code_plane_reads
@@ -361,16 +367,27 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     """Every entry's status warmed concurrently (cache misses only), and beside them its
     mirror's default branch, so the listing's rows read both without a round trip each:
     (the reader of an entry's status, the default branches by (org, namespace)). Every
-    namespace's state, the shared counts row included, is read in one statement, handed to
-    each status computation, so a cold listing issues one read for the table instead of two
-    per namespace (74 statements → a handful). An entry another Loom instance indexes is
-    never kept (`_repo_status_cached`): its status is built from this read, sequentially
-    consistent, since another process applies its shipments."""
+    cold namespace's state, the shared counts row included, is read in one statement,
+    handed to each status computation, so a cold listing issues one read for the table
+    instead of two per namespace (74 statements → a handful); the statuses are dated
+    before that read. An entry another Loom instance indexes is never kept
+    (`_repo_status_cached`), so it is in that read on every call, which is then
+    sequentially consistent: another process applies its shipments.
+
+    A warm-up refused for its key's turn or a status slot (`slot_refused`) is the
+    listing's answer, raised here before any row is built: `code.repos` answers 503
+    OVERLOADED for the whole listing. Every warm-up built on the listing's read shares
+    the listing's date, so their waits end together, one TTL after it; asking again for
+    each refused row could wait a TTL per row. A warm-up handed no state (the read
+    failed, or the entry was kept when the listing chose what to read) reads its own and
+    is dated when it starts. A warm-up that failed any other way leaves its row to ask
+    once more."""
     from server.code.app import watches
 
     cold = [
-        c for c in entries if externally_indexed(c) or (c.org, c.namespace) not in _status_cache
+        c for c in entries if externally_indexed(c) or _kept_status((c.org, c.namespace)) is None
     ]
+    began = _status_clock()
     states: dict[tuple[str, str], dict[str, Any]] = {}
     if cold:
         try:
@@ -379,23 +396,31 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
             )
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    # The rows read the warmed statuses from here, not the cache: a listing of more entries
-    # than the cache holds would otherwise miss every one of them again, in order. A warm-up
-    # that raised leaves none, and its row asks again.
-    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
-
-    async def warm(c: Any) -> None:
-        key = (c.org, c.namespace)
-        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
-
-    async def status_of(c: Any) -> CodeIndexStatusOutput:
-        st = statuses.get((c.org, c.namespace))
-        return st if st is not None else await _repo_status_cached(c)
-
-    _, branches = await asyncio.gather(
-        asyncio.gather(*(warm(c) for c in entries), return_exceptions=True),
+    warm_ups, branches = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _repo_status_cached(
+                    c, state=states.get((c.org, c.namespace)), began=began, listing=True
+                )
+                for c in entries
+            ),
+            return_exceptions=True,
+        ),
         _default_branches(entries),
     )
+    for got in warm_ups:
+        if isinstance(got, BaseException) and slot_refused(got):
+            raise got
+    # The rows read the warmed statuses from here, not the cache: a listing of more entries
+    # than the cache holds would otherwise miss every one of them again, in order.
+    warmed = {(c.org, c.namespace): got for c, got in zip(entries, warm_ups, strict=True)}
+
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
+        got = warmed.get((c.org, c.namespace))
+        if isinstance(got, BaseException):
+            got = None
+        return got if got is not None else await _repo_status_cached(c)
+
     return status_of, branches
 
 
@@ -683,7 +708,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
     hidden. The grants were read once for the whole listing (`_repo_directory_state`);
     the gate takes that answer instead of one grants read per repository. A failed
     directory read (`maintained` None) leaves the gate to its own."""
-    from server.auth.authz import check_authorized
+    from server.auth.authz import check_authorized, lists_as_flat_admin
 
     if auth is None:
         return True
@@ -721,8 +746,9 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         # there, both deciding from the row's kind.
         if _is_restricted(state.restricted_rows, cfg.org, cfg.namespace):
             return False if listed_when_restricted(state.kinds[key], policy) else None
-        # A closed one only to a flat admin, flagged unreadable (the adopt path).
-        if policy == "closed" and not auth.has_role(Role.ADMIN):
+        # A closed one only to a flat admin, flagged unreadable (the adopt path); a
+        # delegated token only where its creator would pass (`lists_as_flat_admin`).
+        if policy == "closed" and not await lists_as_flat_admin(auth, cfg.org):
             return None
         return False
 
@@ -1067,14 +1093,15 @@ async def _policy_rows(ch: Any, keys: list[tuple[str, str]]) -> list[dict[str, A
 async def _keyed_grants(
     ch: Any, subs: list[tuple[str, str]], keys: list[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """The rows not revoked on `keys` under any of `subs`, (org, lowered spelling) pairs."""
+    """The rows not ended on `keys` under any of `subs`, (org, lowered spelling) pairs: an
+    expired grant's role must not reach the gate as a known grant."""
     if pg.enabled():
         return await pg.fetch_rows(
-            """
+            f"""
             SELECT org, namespace, status, role, lower(subject) AS spelling
             FROM loom.namespace_grants
             WHERE (org, lower(subject)) IN (SELECT * FROM unnest($1::text[], $2::text[]))
-              AND revoked_at IS NULL
+              AND {UNENDED_GRANT}
               AND (org, namespace) IN (SELECT * FROM unnest($3::text[], $4::text[]))
             """,
             [o for o, _ in subs],
@@ -1089,9 +1116,9 @@ async def _keyed_grants(
                        lower(subject) AS spelling
                 FROM loom.namespace_grants FINAL
                 WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
-                  AND revoked_at IS NULL
+                  AND {unended}
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
-                """,
+                """.replace("{unended}", UNENDED_GRANT),
             params={"subs": subs, "keys": keys},
         )
     )

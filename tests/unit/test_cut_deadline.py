@@ -80,15 +80,16 @@ async def test_wait_for_declares_its_cut_to_the_work_and_its_tasks() -> None:
 
 @pytest.mark.asyncio
 async def test_context_pack_sections_run_under_the_pack_s_cut() -> None:
-    from server.memory.app.context_pack import _sections_by
+    from server.memory.app.context_pack import _await_sections
 
     async def _left() -> tuple[float, float]:
         return cut_deadline.left_s(), cut_deadline.fixed_at()
 
     until = asyncio.get_running_loop().time() + 3.0
-    cut: list[str] = []
-    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut)
-    assert 2.5 < left <= 3.0 and fixed == until and cut == []
+    [(left, fixed)], stopped, timed_out = await _await_sections(
+        until, {"memories": _left()}, advisory=()
+    )
+    assert 2.5 < left <= 3.0 and fixed == until and stopped == [] and not timed_out
 
 
 @pytest.mark.asyncio
@@ -189,6 +190,7 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     from server.assistant.api.models import NO_OPTIONS
     from server.assistant.app import agent, runtime
     from server.assistant.app.tools import CallRecord, Prepared
+    from server.assistant.domain.answer_set import AnswerSet
     from server.settings import settings
 
     loop = asyncio.get_running_loop()
@@ -222,11 +224,17 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     monkeypatch.setattr(agent, "run", _run)
     monkeypatch.setattr(runtime, "_ended", _ended)
     ticket = runtime.Ticket(
-        org="o", namespace="n", token="t", slot=0, asker="", reader_digest="reader"
+        org="o",
+        namespace="n",
+        token="t",
+        slot=0,
+        asker="",
+        answer_set=AnswerSet("n", ("n",)),
+        reader_digest="reader",
     )
-    answer = runtime.Answer()
+    answer = runtime.Answer(ticket.answer_set)
     started = loop.time()
-    chunks = runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS)
+    chunks = runtime._stream(ticket, [], answer, progress=False, options=NO_OPTIONS)
     assert [chunk async for chunk in chunks] == []
     ended = loop.time()
     assert answer.state is not None
@@ -246,6 +254,7 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     a TTL counted from the cut's entry."""
     from server.assistant.api.models import NO_OPTIONS
     from server.assistant.app import agent, runtime
+    from server.assistant.domain.answer_set import AnswerSet
     from server.core.errors import AssistantUpstreamError
     from server.settings import settings
 
@@ -269,12 +278,18 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     monkeypatch.setattr(runtime, "_afford", _afford)
     monkeypatch.setattr(agent, "run", _run)
     ticket = runtime.Ticket(
-        org="o", namespace="n", token="t", slot=0, asker="", reader_digest="reader"
+        org="o",
+        namespace="n",
+        token="t",
+        slot=0,
+        asker="",
+        answer_set=AnswerSet("n", ("n",)),
+        reader_digest="reader",
     )
-    answer = runtime.Answer()
+    answer = runtime.Answer(ticket.answer_set)
     with idle_time(loop, clock):
         with pytest.raises(AssistantUpstreamError) as cut:
-            async for _ in runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS):
+            async for _ in runtime._stream(ticket, [], answer, progress=False, options=NO_OPTIONS):
                 pass
         at = loop.time()
     assert cut.value.extra["reason"] == "deadline"

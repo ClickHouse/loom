@@ -301,7 +301,7 @@ async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.Monkey
     # One read of the registry a report, over the names of every served revision.
     assert asked == [["loom_op", "memory.gone", "memory.search"]]
     assert as_writer[NAME]["statement"].endswith(
-        "A draft has waited for review for more than 14 days. The published revision "
+        "The latest draft was saved more than 14 days ago. The published revision "
         "names an operation this server does not serve."
     )
     # A draft is its writers' to read: a viewer learns the published text's code alone.
@@ -461,7 +461,7 @@ async def test_the_code_has_its_sentence_in_the_skills_statement(store: Skills) 
 
     assert skill["stale"] == ["draft_waiting", "draft_evidence_gone", "unknown_operation"]
     assert skill["statement"].endswith(
-        f"A draft has waited for review for more than 14 days. {GONE_SENTENCE} The "
+        f"The latest draft was saved more than 14 days ago. {GONE_SENTENCE} The "
         "published revision names an operation this server does not serve."
     )
     assert usage._STALE_SENTENCE[usage.DRAFT_EVIDENCE_GONE] == GONE_SENTENCE

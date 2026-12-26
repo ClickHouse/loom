@@ -92,6 +92,7 @@ from server.knowledge.app import (
     document_checks,
     document_rules,
     extractors,
+    field_masking,
     ingest_jobs,
     inspect_living,
     links_read,
@@ -117,6 +118,7 @@ from server.knowledge.store import past_time as past_store
 from server.memory.app import decision_lineage
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 from server.settings import settings
 
@@ -712,9 +714,8 @@ class _Inspect:
             self.documents_whole = False
             self.skipped.append(
                 f"{DOCUMENTS_PROJECTION}: {owed + parked} document commit(s) whose "
-                f"publication to ClickHouse has not finished, {parked} of them parked after "
-                "LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document sections may miss "
-                "them or still count older versions"
+                f"publication to ClickHouse has not finished, {parked} of them parked; the "
+                "document sections may miss them or still count older versions"
             )
 
     async def unprojected_jobs(self) -> None:
@@ -1179,7 +1180,7 @@ class _Inspect:
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
-                source_class=str(r["source_class"]),
+                source_class=fenced_class(str(r["source_class"])),
                 format=str(r["doc_format"]),
                 source_scheme=str(r["source_scheme"]),
                 version=int(r["version"]),
@@ -1322,7 +1323,7 @@ class _Inspect:
         doc = InspectDocument(
             source_uri=str(r["source_uri"]),
             title=str(r["title"]),
-            source_class=str(r["source_class"]),
+            source_class=fenced_class(str(r["source_class"])),
             format=str(r["doc_format"]),
             source_scheme=str(r["source_scheme"]),
             version=int(r["version"]),
@@ -1721,6 +1722,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    # Its titles, samples and findings quote many items, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.inspect")
     if input.decisions_of:
         return await _effects_inspect(input)
     if input.check_texts:
@@ -1744,6 +1747,9 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
                 InspectDocument(
                     source_uri=title.source_uri,
                     title=title.title,
+                    # A source's copy is text from outside Loom, and the title read
+                    # carries no class.
+                    source_class="imported",
                     format=title.format,
                     source_scheme=title.source_scheme,
                     version=title.version,

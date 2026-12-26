@@ -8,9 +8,15 @@ vi.mock("../../api", async (importOriginal) => ({
   getLatestSkill: vi.fn(),
   checkSkill: vi.fn(),
   saveSkill: vi.fn(),
+  getNamespace: vi.fn(),
+  decideSkill: vi.fn(),
 }));
 import {
   ApiError,
+  getNamespace,
+  decideSkill,
+  type NamespaceInfo,
+  type MyNamespaceEntry,
   checkSkill,
   getLatestSkill,
   getSkill,
@@ -113,6 +119,70 @@ describe("The skill editor", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it("keeps a writer in the review queue even when they administer the header namespace", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["writer"], is_service_account: false },
+      myNamespaces: [
+        { namespace: "team", role: "writer" },
+        { namespace: "ns", role: "admin" },
+      ] as MyNamespaceEntry[],
+    });
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    await live();
+    expect(screen.queryByRole("button", { name: "Publish" })).toBeNull();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(saveSkill).toHaveBeenCalledTimes(1));
+    expect(decideSkill).not.toHaveBeenCalled();
+  });
+
+  it.each(["off", "independent"])("uses the skill namespace's %s review rule for an admin", async (policy) => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["writer"], is_service_account: false },
+      myNamespaces: [
+        { namespace: "team", role: "admin" },
+        { namespace: "ns", role: "writer" },
+      ] as MyNamespaceEntry[],
+    });
+    vi.mocked(getNamespace).mockResolvedValue({ namespace: "team", review_policy: policy } as NamespaceInfo);
+    vi.mocked(saveSkill).mockResolvedValue({ ...SAVED, self_publish: policy === "off" });
+    vi.mocked(decideSkill).mockResolvedValue({
+      revision: 3,
+      state: "published",
+      revision_state: "published",
+      published_revision: 3,
+      operations: [],
+      self_published: true,
+    });
+    const close = vi.fn();
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={close} />
+        <ConfirmViewport />
+      </>,
+    );
+    const editor = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    if (policy === "independent") {
+      expect(await within(editor).findByText(/another administrator/i)).toBeVisible();
+      expect(within(editor).queryByRole("button", { name: "Publish" })).toBeNull();
+      return;
+    }
+    const publish = await within(editor).findByRole("button", { name: "Publish" });
+    expect(within(editor).getByRole("button", { name: "Save draft" })).toBeVisible();
+    await waitFor(() => expect(publish).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.click(publish);
+    const confirmation = await screen.findByRole("dialog", { name: /Publish deploy-notes in team/ });
+    expect(saveSkill).not.toHaveBeenCalled();
+    await userEvent.click(within(confirmation).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(true));
+    expect(decideSkill).toHaveBeenCalledWith(TEAM, "deploy-notes", {
+      decision: "publish",
+      revision: 3,
+      approvedSha256: ACCEPTED.content_sha256,
+    });
   });
 
   // Fails if the editor opens anything but the latest revision, if the save's expected

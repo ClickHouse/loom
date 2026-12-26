@@ -69,6 +69,8 @@ async def _grant(org: str, namespace: str, subject: str, role: str) -> None:
             "granted_at": naive_utc_now().replace(microsecond=0),
             "granted_by": "trunk-pages-suite",
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": 1,
             "status": "active",
         }
@@ -79,8 +81,6 @@ async def _grant(org: str, namespace: str, subject: str, role: str) -> None:
 async def trunk(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Trunk]:
     """A fresh org's repository registered at its trunk, served in this process with sign-in
     required: the real operations, gates, grant cache and member rule."""
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.auth.jwt import mint_token
@@ -89,6 +89,7 @@ async def trunk(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Trunk]:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     client = get_client()
     await client.connect()
@@ -126,7 +127,7 @@ async def trunk(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Trunk]:
             is_service_account=False,
         )
 
-    app = FastAPI()
+    app = HTTPApplication()
     app.include_router(http_transport.build_router())
     try:
         async with httpx.AsyncClient(

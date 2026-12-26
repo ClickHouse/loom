@@ -1,7 +1,10 @@
 """The embedding_dim index on memory_embeddings against a live ClickHouse: once the
-migration builds it for the parts a table already has, the embedding worker's stub
-read skips every granule whose rows all carry a vector, and a migrate run that times
-out on the build leaves one mutation that the next run waits on.
+migration builds it for the parts a table already has, the embedding worker's scan for
+stubs skips every granule whose rows all carry a vector, and a migrate run that times
+out on the build leaves one mutation that the next run waits on. The stub read judges
+each key by its newest version before it takes a batch, so the stub versions of keys
+the worker has filled, which wait for a merge, take no slot, and past the primary
+index's key cap it skips the rows older than every due stub.
 
 Each case copies loom.memory_embeddings into a database of its own, without the index,
 and runs the migration file there (`LOOM_CH_DATABASE`), so the server's workers never
@@ -15,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -35,6 +39,8 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parents[2]
 FILE = "173_memory_embeddings_dim_index.sql"
 WAITED = "an earlier run started"
+# A row's key from `numbers()`: the kind's letter and the number, seven digits.
+_KEY = "concat('{kind}', leftPad(toString(number), 7, '0'))"
 
 # find_embedding_stubs in a process whose settings name the copy's database; its
 # statements carry argv[1] in log_comment.
@@ -99,16 +105,37 @@ def _seed(ch: Any, db: str, *, embedded: int, stubs: int, prefix: str, months_ag
         f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at) "
         f"SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
-        f"concat('{prefix}', leftPad(toString(number), 7, '0')), 'fact', 'shared', 'm', "
+        f"{_KEY.format(kind=prefix)}, 'fact', 'shared', 'm', "
         f"if(number < {embedded}, 768, 0), toStartOfMonth(now()) - INTERVAL {months_ago} MONTH "
         f"FROM numbers({embedded + stubs})"
     )
 
 
-def _stubs(ch: Any, env: dict[str, str], tag: str) -> list[str]:
+def _seed_backlog(ch: Any, db: str, *, filled: int, waiting: int) -> None:
+    """One write's stubs at versions 1 to `filled + waiting` in key order, and for the
+    newest `filled` of them the worker's vector row one version above, in a part of its
+    own as the worker writes it."""
+    ch.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
+        f"{_KEY.format(kind='k')}, 'fact', 'shared', 'm', 0, now(), "
+        f"number + 1 FROM numbers({filled + waiting})"
+    )
+    ch.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
+        f"{_KEY.format(kind='k')}, 'fact', 'shared', 'm', 768, now(), "
+        f"number + 2 FROM numbers({waiting}, {filled})"
+    )
+
+
+def _stubs(ch: Any, env: dict[str, str], tag: str, *, cold: bool = True) -> list[str]:
     # A cold read: from 26.12 the query condition cache lets a repeated read skip the
     # granules an earlier one found without a stub, index or not.
-    ch.command("SYSTEM DROP QUERY CONDITION CACHE")
+    if cold:
+        ch.command("SYSTEM DROP QUERY CONDITION CACHE")
     r = subprocess.run(
         [sys.executable, "-c", _STUBS, tag],
         cwd=ROOT,
@@ -122,7 +149,7 @@ def _stubs(ch: Any, env: dict[str, str], tag: str) -> list[str]:
 
 
 def _stub_rows_read(ch: Any, tag: str) -> int:
-    """read_rows of the stub read's first, whole-table statement."""
+    """read_rows of the stub read's key statement."""
     ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
         "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
@@ -174,7 +201,7 @@ def _recorded(ch: Any, db: str) -> bool:
     return bool(rows[0][0])
 
 
-def test_the_stub_read_skips_granules_without_a_stub(
+def test_the_scan_for_stubs_skips_granules_without_a_stub(
     ch_client: Any, copy: tuple[str, dict[str, str], Path]
 ) -> None:
     db, env, mig_dir = copy
@@ -233,3 +260,149 @@ def test_a_rerun_waits_on_the_build_a_timed_out_run_started(
     assert any(WAITED in line for line in out), "".join(out)
     assert _materializes(ch_client, db) == [1]
     assert _recorded(ch_client, db)
+
+
+def test_stubs_the_worker_filled_take_no_slot_from_those_it_has_not(
+    ch_client: Any, copy: tuple[str, dict[str, str], Path]
+) -> None:
+    """An import queues more stubs than a batch, and the worker fills the newest first:
+    until a merge collapses them, each filled key still holds its stub version, newer
+    than every stub that waits."""
+    db, env, _ = copy
+    ch_client.command(f"SYSTEM STOP MERGES {db}.memory_embeddings")
+    # Four batches of the read's 100, filled, above the 25 that wait.
+    _seed_backlog(ch_client, db, filled=400, waiting=25)
+    waiting = [f"k{n:07d}" for n in range(25)]
+    assert _stubs(ch_client, env, f"itest-dim-{uuid.uuid4().hex[:8]}") == waiting
+
+
+def test_past_the_key_cap_the_stub_read_skips_rows_older_than_every_stub(
+    ch_client: Any, copy: tuple[str, dict[str, str], Path]
+) -> None:
+    """More keys hold a stub than the primary index takes in a set: an import of 12,000,
+    filled but for 1,000, waits for a merge beside a populated namespace that holds one
+    fresh stub, and a busy one written since that holds none. The read takes the rows
+    the two holding namespaces gained since the oldest stub, not the populated
+    namespace's older rows nor the busy one's."""
+    db, env, mig_dir = copy
+    r = _migrate(env, mig_dir, wait_s=120)  # the embedding_dim index on every part below
+    assert r.returncode == 0, r.stdout + r.stderr
+    populated = 300_000
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "SELECT 'itest-dim', 'populated', 'agent', '-', '-', "
+        f"{_KEY.format(kind='p')}, 'fact', 'shared', 'm', 768, now(), 0 "
+        f"FROM numbers({populated})"
+    )
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "SELECT 'itest-dim', 'busy', 'agent', '-', '-', "
+        f"{_KEY.format(kind='q')}, 'fact', 'shared', 'm', 768, now(), "
+        f"1000000000 + number FROM numbers({populated})"
+    )
+    ch_client.command(f"SYSTEM STOP MERGES {db}.memory_embeddings")
+    _seed_backlog(ch_client, db, filled=11_000, waiting=1_000)
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "VALUES ('itest-dim', 'populated', 'agent', '-', '-', 'p0000007', 'fact', 'shared', "
+        "'m', 0, now(), 20000)"
+    )
+    tag = f"itest-dim-{uuid.uuid4().hex[:8]}"
+    keys = _stubs(ch_client, env, tag)
+    assert len(keys) == 100
+    assert set(keys) <= {f"k{n:07d}" for n in range(1_000)} | {"p0000007"}
+    assert _stub_rows_read(ch_client, tag) < populated / 2
+
+
+def test_held_stubs_take_no_part_in_the_stub_reads_key_cap_or_floor(
+    ch_client: Any, copy: tuple[str, dict[str, str], Path]
+) -> None:
+    """A writer whose calls are held holds 12,000 stubs in a namespace of its own, at
+    versions below the rows of a populated namespace that holds one fresh stub. A held
+    row makes no key a holder, so the read stays keyed to the one due stub instead of
+    reading both namespaces from the oldest held version."""
+    db, env, mig_dir = copy
+    r = _migrate(env, mig_dir, wait_s=120)  # the embedding_dim index on every part below
+    assert r.returncode == 0, r.stdout + r.stderr
+    populated = 300_000
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "SELECT 'itest-dim', 'populated', 'agent', '-', '-', "
+        f"{_KEY.format(kind='p')}, 'fact', 'shared', 'm', 768, now(), "
+        f"100000 + number FROM numbers({populated})"
+    )
+    ch_client.command(f"SYSTEM STOP MERGES {db}.memory_embeddings")
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version, "
+        "embed_retry_at) "
+        "SELECT 'itest-dim', 'refused', 'agent', '-', '-', "
+        f"{_KEY.format(kind='h')}, 'fact', 'shared', 'm', 0, now(), "
+        "number + 1, now64(3) + INTERVAL 1 HOUR FROM numbers(12000)"
+    )
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "VALUES ('itest-dim', 'populated', 'agent', '-', '-', 'p0000007', 'fact', 'shared', "
+        "'m', 0, now(), 1000000000)"
+    )
+    tag = f"itest-dim-{uuid.uuid4().hex[:8]}"
+    assert _stubs(ch_client, env, tag) == ["p0000007"]
+    assert _stub_rows_read(ch_client, tag) < populated / 2
+
+
+def test_a_held_stub_is_read_once_its_retry_time_passes_with_the_condition_cache_kept(
+    ch_client: Any, copy: tuple[str, dict[str, str], Path]
+) -> None:
+    """The query condition cache keeps, per granule, what a read's filter matched. A held
+    stub at the end of a merged part is read once its retry time passes, by the same
+    statement run again with the cache kept. The due stub sits in a part of its own and
+    sorts inside the held stub's granule, so the first read's key filter runs on that
+    granule and matches nothing there: the filter's sets change between the reads, its
+    text does not."""
+    db, env, mig_dir = copy
+    r = _migrate(env, mig_dir, wait_s=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "SELECT 'itest-dim', 'ns', 'agent', '-', '-', "
+        f"{_KEY.format(kind='f')}, 'fact', 'shared', 'm', 768, now(), "
+        "1000 + number FROM numbers(50000)"
+    )
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version, "
+        "embed_retry_at) VALUES "
+        "('itest-dim', 'ns', 'agent', '-', '-', 'h0000000', 'fact', 'shared', 'm', 0, now(), "
+        "100000, now64(3) + INTERVAL 15 SECOND)"
+    )
+    ch_client.command(f"OPTIMIZE TABLE {db}.memory_embeddings FINAL")
+    ch_client.command(f"SYSTEM STOP MERGES {db}.memory_embeddings")
+    ch_client.command(
+        f"INSERT INTO {db}.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_type, scope, embedding_model, embedding_dim, created_at, version) "
+        "VALUES ('itest-dim', 'ns', 'agent', '-', '-', 'g0000000', 'fact', 'shared', 'm', 0, "
+        "now(), 1)"
+    )
+    first = _stubs(ch_client, env, f"itest-dim-{uuid.uuid4().hex[:8]}")
+    held = ch_client.query(
+        f"SELECT count() FROM {db}.memory_embeddings "
+        "WHERE memory_key = 'h0000000' AND embed_retry_at > now64(3)"
+    ).result_rows[0][0]
+    assert held, "the setup outlasted the 15 s hold: h0000000 was due at the first read"
+    assert first == ["g0000000"]
+    for _ in range(40):
+        due = ch_client.query(
+            f"SELECT count() FROM {db}.memory_embeddings WHERE embed_retry_at <= now64(3)"
+        ).result_rows[0][0]
+        if due:
+            break
+        time.sleep(0.5)
+    assert due, "the held stub's retry time never passed"
+    tag = f"itest-dim-{uuid.uuid4().hex[:8]}"
+    assert _stubs(ch_client, env, tag, cold=False) == ["g0000000", "h0000000"]

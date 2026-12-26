@@ -238,6 +238,8 @@ def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
         "pinned": pinned,
         "confidence": 1.0,
         "created_at": datetime(2026, 3, 2, 10, 0),
+        # as `served_excerpts` reads it for a row written in Loom
+        "source_class": "asserted",
     }
 
 
@@ -254,6 +256,8 @@ async def _lessons(
     has_mirror: bool = True,
     checked_ids: set[str] | None = None,
     changed_read: list | None = None,
+    verified: bool = False,
+    scopes: tuple[str, ...] = ("agent-a", "code-a"),
 ) -> list:
     from server.code.app import memory_links
     from server.code.domain.anchor import Definition
@@ -278,7 +282,7 @@ async def _lessons(
         return has_mirror
 
     async def served(org, nss, memories, *, limit, changed):
-        assert nss == ["agent-a", "code-a"]  # the lesson scope bounds the read
+        assert nss == list(scopes)  # the lesson scope bounds the read
         # each memory is read by the identity its link was made from
         assert set(memories) <= {code_links.linked_memory(a) for a in links}
         assert limit == 3
@@ -305,7 +309,12 @@ async def _lessons(
     monkeypatch.setattr(store, "served_excerpts", served)
     monkeypatch.setattr("server.memory.app.code_link_reads.current_links", current)
     return await code_plane_reads.lessons_for_symbol(
-        "o", ns, qualified_name=qn, paths=[path], namespaces=["agent-a", "code-a"]
+        "o",
+        ns,
+        qualified_name=qn,
+        paths=[path],
+        namespaces=list(scopes),
+        fresh_at_commit=f"head-of-{ns}" if verified else "",
     )
 
 
@@ -330,7 +339,7 @@ async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypa
     fences its text over MCP; a written memory's lesson names none."""
     excerpts = [
         dict(_excerpt("m1", "copied"), source_class="imported"),
-        dict(_excerpt("m2", "written"), source_class="asserted"),
+        _excerpt("m2", "written"),
     ]
     definitions = [("src/a.py", "src.a::Reader::read", "h1")]
     rows = await _lessons(monkeypatch, [_link("m1"), _link("m2")], excerpts, definitions)
@@ -338,6 +347,36 @@ async def test_a_symbol_lesson_names_the_class_of_a_copied_memory_alone(monkeypa
         "copied": "imported",
         "written": None,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "", "unknown"], ids=["absent", "empty", "unknown"])
+async def test_a_lesson_of_a_row_with_no_known_class_names_imported(monkeypatch, stored) -> None:
+    """A row that stores no class, or one Loom does not know, is read as copied text
+    (`provenance.fenced_class`), as every memory read reads it: its lesson on a symbol
+    card and on a file names `imported`, so its text is fenced over MCP, and an
+    `asserted` row's lesson names none."""
+    from server.memory.app import path_lessons
+
+    unclassed = _excerpt("m1", "unclassed")
+    if stored is None:
+        del unclassed["source_class"]
+    else:
+        unclassed["source_class"] = stored
+    written = _excerpt("m2", "written")
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    on_symbol = await _lessons(
+        monkeypatch, [_link("m1"), _link("m2")], [unclassed, written], definitions
+    )
+    on_file = [
+        path_lessons._lesson(r | {"value": json.dumps(r["excerpt"])}, "src/a.py")
+        for r in (unclassed, written)
+    ]
+    for rows in (on_symbol, on_file):
+        assert {r["memory_key"]: r.get("source_class") for r in rows} == {
+            "unclassed": "imported",
+            "written": None,
+        }
 
 
 def _names_changed_code(lesson: dict[str, Any]) -> dict[str, Any]:
@@ -973,6 +1012,109 @@ async def test_a_lesson_names_what_the_memory_was_written_as_when_the_code_was_r
     # a branch that still has the code under the old name is told nothing: its text is right
     old = {("src/a.py", "src.a::Reader::fetch"): Definition("src/a.py", "q", "fetch")}
     assert code_plane_reads._moved_here(links[0], "fresh", old) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ns", ["code-a", "code-a-26-8"])
+@pytest.mark.parametrize("more", [False, True])
+async def test_verified_lesson_checks_hidden_dependencies_before_spending_a_slot(
+    monkeypatch, ns, more
+) -> None:
+    from server.memory.app import code_link_reads
+
+    async def unreadable(org: str, nss: set[str]) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", unreadable)
+    mark = {"path": "private.py", "name": "f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    bad = _link("m1", deps=[] if more else [mark]) | {"deps_more": int(more)}
+    rows = [_excerpt("m1", "k1"), _excerpt("m2", "k2")]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    # Both links resolve to the same symbol. Their order must not decide the verdict.
+    for mixed in ([_link("m1"), bad], [bad, _link("m1")]):
+        kept = await _lessons(monkeypatch, [*mixed, _link("m2")], rows, defs, ns=ns, verified=True)
+        assert [row["memory_key"] for row in kept] == ["k2"]
+    restored = await _lessons(monkeypatch, [_link("m1")], rows, defs, ns=ns, verified=True)
+    assert [row["memory_key"] for row in restored] == ["k1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ns", ["code-a", "branch"])
+@pytest.mark.parametrize("reason", ["changed", "overflow", "older_revision", "head_advanced"])
+async def test_verified_lesson_checks_all_links_at_the_revision(
+    monkeypatch: pytest.MonkeyPatch, ns: str, reason: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.symbol.edit_lessons import _current
+    from server.memory.app import code_link_reads, for_file
+
+    head = "later" if reason == "head_advanced" else "head-of-code-a"
+    monkeypatch.setattr(settings, "memory_code_links_enabled", True)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", AsyncMock(return_value={"code-a"}))
+    monkeypatch.setattr(
+        code_link_reads, "_guidance_coverage", AsyncMock(return_value=(head, set()))
+    )
+    monkeypatch.setattr(
+        code_link_reads, "_guidance_indexed_heads", AsyncMock(return_value={"code-a": head})
+    )
+    monkeypatch.setattr(for_file, "row_flags", AsyncMock(return_value=[("not_applicable", None)]))
+    row = _excerpt("m1", "test command") | dict(
+        status_text="active",
+        source_trace="",
+        source_resource_id="",
+        requires_review=False,
+        verified_by="human:reviewer",
+        verified_sha256="a" * 64,
+    )
+    mark = {"path": "dep.py", "name": "f", "commit": "c2", "at": datetime(2026, 3, 3)}
+    other = _link("m1", path="src/b.py", qn="src.b::helper", checked=head)
+    if reason == "overflow":
+        other["deps_more"] = 1
+    elif reason != "head_advanced":
+        other["deps_changed"] = [mark]
+        if reason == "older_revision":
+            other["inputs_hash"] = "old"
+    links = [_link("m1", checked=head), other]
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+
+    async def lessons(*, verified: bool) -> list[dict[str, Any]]:
+        return await _lessons(monkeypatch, links, [row.copy()], defs, ns=ns, verified=verified)
+
+    # A diagnostic read can show the lesson. Only the edit has to prove it still applies.
+    assert (await lessons(verified=False))[0]["use_guidance"]["next_step"] == "follow_if_applicable"
+    kept = _current(await lessons(verified=True))
+    applies = reason == "older_revision" or (reason == "head_advanced" and ns == "branch")
+    assert [note["memory_key"] for note in kept] == (["test command"] if applies else [])
+    if reason == "changed":
+        row["confirmed_at"] = mark["at"]
+        assert len(_current(await lessons(verified=True))) == 1
+
+
+@pytest.mark.asyncio
+async def test_verified_definition_uses_only_a_single_readable_lesson_scope(monkeypatch) -> None:
+    from server.memory.app.code_link_reads import inputs_hash
+    from server.memory.app.search import dispute_mark
+
+    row = _excerpt("m1", "definition/term") | dict(
+        memory_type="definition", version=7, user_id="-", agent="-", session_id="-"
+    )
+    link = _link("m1") | {"inputs_hash": inputs_hash("a" * 64, [], "code-a", "-")}
+    defs = [("src/a.py", "src.a::Reader::read", "h1")]
+    compared = []
+
+    async def marks(org, namespace, wanted, **kwargs):
+        if not wanted:
+            return {}
+        compared.append((org, namespace, wanted[0].key, wanted[0].version))
+        return {0: dispute_mark.Mark("none")}
+
+    monkeypatch.setattr(dispute_mark, "_marks_of", marks)
+    mixed = await _lessons(monkeypatch, [link], [row], defs, verified=True)
+    assert mixed[0]["use_guidance"]["dispute"] == "unknown"
+    single = await _lessons(monkeypatch, [link], [row], defs, verified=True, scopes=("agent-a",))
+    assert single[0]["use_guidance"]["dispute"] == "none"
+    assert compared == [("o", "agent-a", "definition/term", 7)]
 
 
 @pytest.mark.asyncio

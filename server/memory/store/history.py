@@ -26,7 +26,7 @@ from server.memory.store.rows import (
     _hydrate,
     identity_key,
 )
-from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_enabled
+from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +75,12 @@ class HistoryVersion:
     # The next version of the key the history lists; None for the newest.
     next_version: int | None = None
     value_json: str = ""
+    # Where the version is stored (its target, or the target's derived shadow) and its
+    # label columns, each None when the read did not select it: what the run's record of
+    # the read takes (`request_work.note_served_row`).
+    namespace: str = ""
+    label_set_id: int | None = None
+    reach_removed: tuple[str, ...] | None = None
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryVersion:
@@ -92,7 +98,8 @@ class HistoryVersion:
             redacted_at=r.get("redacted_at"),
             redaction_reason=r.get("redaction_reason"),
             actor=str(r.get("actor") or ""),
-            source_class=str(r.get("source_class") or ""),
+            # Required: a statement that left the column out would read as trusted.
+            source_class=str(r["source_class"]),
             agent=str(r.get("agent") or ""),
             user_id=str(r.get("user_id") or "-"),
             session_id=str(r.get("session_id") or "-"),
@@ -115,6 +122,11 @@ class HistoryVersion:
             # leadInFrame answers 0 past the last row
             next_version=int(r.get("_next") or 0) or None,
             value_json=str(r.get("value_json") or ""),
+            namespace=str(r.get("namespace") or ""),
+            label_set_id=int(r["label_set_id"] or 0) if "label_set_id" in r else None,
+            reach_removed=(
+                tuple(str(e) for e in r["reach_removed"] or ()) if "reach_removed" in r else None
+            ),
         )
 
 
@@ -138,6 +150,10 @@ class HistoryTarget:
     # None when the store does not hold it: a journal revision whose payload was cleared
     # names neither its type nor its tags.
     memory_type: str | None = ""
+    # The version's label columns, which decide who may read it (`label_scope.admits`).
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryTarget:
@@ -156,6 +172,9 @@ class HistoryTarget:
             expires_at=str(r["expires_at"]) if r.get("expires_at") is not None else None,
             source_trace=str(r.get("source_trace") or ""),
             memory_type=r.get("memory_type", ""),
+            input_namespaces=tuple(r.get("input_namespaces") or ()),
+            label_set_id=int(r.get("label_set_id") or 0),
+            reach_removed=tuple(r.get("reach_removed") or ()),
         )
 
 
@@ -170,13 +189,15 @@ _SAME_STATE_COLS = tuple(
 _STATE_HASH = f"cityHash64(tuple({', '.join(_SAME_STATE_COLS)}))"
 
 
-# The columns of a version `HistoryVersion` reads, its value aside.
+# The columns of a version `HistoryVersion` reads, its value aside: its label columns too,
+# since the key's versions in the target's derived shadow are listed beside its own.
 _HISTORY_COLS = """memory_id, version, confidence, source_trace, pinned,
                created_at, updated_at, expires_at, tombstoned_at, redacted_at, redaction_reason,
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
                sensitivity, verified_at, verified_by, verified_sha256, confirmed_at,
                lock_mode, lock_reason, lock_until,
-               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
+               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason,
+               namespace, label_set_id, reach_removed"""
 
 
 async def list_history(
@@ -295,8 +316,8 @@ async def list_history(
         """,
         params=params,
     )
-    if not rows or all(_is_full_row(r) for r in rows):
-        return [HistoryVersion.from_row(r) for r in rows]
+    if not rows:
+        return []
     values = await ch.query_all(
         f"""
         SELECT memory_id, version, value, value_json
@@ -386,12 +407,12 @@ async def find_history_target(
     ch: _CHClient | None = None,
 ) -> HistoryTarget | None:
     """The row of `(memory_id, version)`, or None when there is none (a version that does
-    not exist scrubs nothing): the key a redaction of it acts on. A namespace restored
-    from another, or into itself under another agent, keeps the id under other keys and
-    fresh versions, so the version names one row. Under the Postgres authority it is read
-    from the journal, so a version not yet delivered to ClickHouse is redacted too, then
-    from ClickHouse, which holds every version past the journal's horizon, without a
-    sequential read."""
+    not exist scrubs nothing): the key a redaction of it acts on, and its label columns,
+    read with no label condition. A namespace restored from another, or into itself under
+    another agent, keeps the id under other keys and fresh versions, so the version names
+    one row. Under the Postgres authority it is read from the journal, so a version not yet
+    delivered to ClickHouse is redacted too, then from ClickHouse, which holds every
+    version past the journal's horizon, without a sequential read."""
     ch = ch or _default_client()
     if pg.enabled():
         row = await pg_memory.history_target(org, memory_id, version)
@@ -459,14 +480,14 @@ async def _delivered_target(
     cols = (
         "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
         "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace, memory_type"
+        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
     )
     at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
     r = await ch.query_one(
         f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
-               source_trace, memory_type
+               source_trace, memory_type, input_namespaces, label_set_id, reach_removed
         FROM (
             SELECT {cols} FROM loom.memory_versions WHERE {at}
             UNION ALL

@@ -157,6 +157,20 @@ for (const width of [1400, 375]) {
     await expect(button("Open retired memory hint:earlier")).toBeVisible();
     await expect(button("Open replacement memory hint:current")).toBeVisible();
     await check();
+    const finder = page.getByText("Find a queue by task");
+    await finder.press("Enter");
+    const tasks = page.getByRole("navigation", { name: "Review tasks" });
+    await expect(tasks.getByText("Owners & review dates")).toBeVisible();
+    await expect(tasks.getByText("Proposals")).toBeVisible();
+    await check();
+    await tasks.getByRole("button", { name: /Check the tables and columns/ }).press("Enter");
+    await expect(page).toHaveURL(/tab=schema_checks/);
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    await expect(tasks).toHaveCount(0);
+    await finder.click();
+    await tasks.getByRole("button", { name: /Revisit a pair/ }).click();
+    await expect(page).toHaveURL(/tab=exceptions/);
+    await expect(page.getByRole("tab", { name: /Conflicts/, selected: true })).toBeVisible();
     await visit("conflicts");
     await button("Exceptions").press("Enter");
     await expect(page.getByRole("tab", { name: /Conflicts/, selected: true })).toBeVisible();
@@ -183,6 +197,14 @@ for (const width of [1400, 375]) {
     await check();
     await visit("curator");
     await expect(page.getByText("Schedule off")).toBeVisible();
+    const copy = button("Copy team review command");
+    await expect(copy).toBeVisible();
+    // The copy button can wrap below the command. It must stay in the same row container.
+    const command = page.locator("code").filter({ hasText: "loom curator run" });
+    const row = await command.locator("..").boundingBox();
+    const box = await copy.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(row!.y);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(row!.y + row!.height);
     await expect(button("hint:current")).toHaveCount(0);
     await check();
     await button("Out of date (1)").press("Enter");

@@ -1,0 +1,11 @@
+{
+  "op": "org.identity_source",
+  "request": {
+    "org": "acme"
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Reading the org identity source needs an org admin, and every leg of the test reads with a viewer token of the namespace."
+  }
+}

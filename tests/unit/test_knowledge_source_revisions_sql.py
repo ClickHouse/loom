@@ -431,7 +431,8 @@ async def test_a_keyed_read_answers_the_named_copies_in_batches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when a keyed read answers a copy it was not asked for, misses one it was,
-    or sends more addresses in one statement than a page holds."""
+    reads a copy's permission list unasked or leaves it out when asked, or sends more
+    addresses in one statement than a page holds."""
     monkeypatch.setattr(store, "REVISIONS_PAGE", 2)
     kept = _Recorded(
         tmp_path,
@@ -443,9 +444,15 @@ async def test_a_keyed_read_answers_the_named_copies_in_batches(
     asked = [_uri("c"), _uri("a"), _uri("d"), _uri("absent"), _uri("a")]
     only = await store.revisions_at("o", "ns", source_tag("drive"), asked, ch=kept)  # type: ignore[arg-type]
     assert [r["file_id"] for r in only] == ["a", "c"]  # "d" has no live chunks
+    assert not any("access_json" in r for r in only)
     assert len(kept.copy_reads()) == 2  # four distinct addresses, two a statement
+    assert not any("access_json" in sql for sql in kept.copy_reads())
+    lists = await store.revisions_at("o", "ns", source_tag("drive"), asked, access=True, ch=kept)  # type: ignore[arg-type]
+    assert [r["file_id"] for r in lists] == ["a", "c"]
+    assert all(r["access_json"] == "" for r in lists)  # outside a mirror a copy holds none
+    assert all("access_json" in sql for sql in kept.copy_reads()[2:])
     assert await store.revisions_at("o", "ns", source_tag("drive"), [], ch=kept) == []  # type: ignore[arg-type]
-    assert len(kept.copy_reads()) == 2  # the empty read sent nothing
+    assert len(kept.copy_reads()) == 4  # the empty read sent nothing
 
 
 @pytest.mark.asyncio

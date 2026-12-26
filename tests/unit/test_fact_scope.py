@@ -115,6 +115,40 @@ def test_scope_of_by_precedence() -> None:
     # The branch rides only on a branch row.
     assert fact_scope.wire_of(["scope:session", "branch:feat/x"]) == ("session", "")
     assert fact_scope.wire_of(["branch:feat/x"]) == ("everywhere", "")
+    # A tag no line names (a line names its branch normalized) is served as no branch.
+    for tag in ("branch:Feat/X", "branch: feat/x", "branch:fix/#12"):
+        assert fact_scope.wire_of(["scope:branch", tag]) == ("branch", "")
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "served"),
+    [
+        # A tag no line names, then one a line names: the second is served.
+        ("branch:Feat/X", "branch:feat/x", "feat/x"),
+        ("branch:", "branch:feat/x", "feat/x"),
+        # Two a line names: the first is served, and the line it names serves the row.
+        ("branch:feat/x", "branch:feat/y", "feat/x"),
+        ("branch:feat/y", "branch:feat/x", "feat/y"),
+        # Neither: no branch is served.
+        ("branch:Feat/X", "branch:fix/#12", ""),
+    ],
+)
+def test_the_served_branch_is_a_tag_whose_line_serves_the_row(
+    first: str, second: str, served: str
+) -> None:
+    """`wire_of` serves the first `branch:` tag in a line's form, whatever its place among
+    the row's tags, so the branch a read and its label name is always one whose line
+    `in_line` serves the row on. The row ends by that tag's merge (`branch_tag`), and by
+    its first tag's when none is in that form."""
+    tags = ["scope:branch", first, second, f"repo:{REPO}"]
+    assert fact_scope.wire_of(tags) == ("branch", served)
+    assert fact_scope.branch_tag(tags) == (f"branch:{served}" if served else first)
+    # The lines a request can name for these tags: each one's branch, normalized.
+    named = {fact_scope.normalize_branch(t.removeprefix("branch:")) for t in (first, second)}
+    serving = {
+        b for b in named - {""} if fact_scope.in_line(tags, "-", ServeLine(repo=REPO, branch=b))
+    }
+    assert (served in serving) if served else not serving
 
 
 def test_kept_tags() -> None:
@@ -259,13 +293,58 @@ def test_applies_ended_sql_twin() -> None:
         if scope == "session":
             return fact_scope.lineage_of(tags, session) in ended
         if scope == "branch":
-            return any(r in tags and b in tags and written <= at for r, b, at in merged)
+            ends_by = fact_scope.branch_tag(tags)
+            return any(r in tags and b == ends_by and written <= at for r, b, at in merged)
         return False
 
     got = {r["memory_key"]: bool(r["ended"]) for r in rows}
     assert got == {k: want(t, s, WRITTEN.get(k, FIRST)) for k, t, s in ROWS}
     assert got["branch_on"] and not got["branch_on_after_merge"]
     assert got["session_own"] and got["session_lineage_tag"] and got["session_over_branch"]
+
+
+# Rows whose `branch:` tags name more than one branch, or none in a line's form.
+TWO_BRANCH_TAGS: list[tuple[str, list[str], str]] = [
+    ("unnormalized_first", ["scope:branch", "branch:Feat/X", "branch:feat/y", f"repo:{REPO}"], "-"),
+    ("empty_first", ["scope:branch", "branch:", "branch:feat/y", f"repo:{REPO}"], "-"),
+    ("both_named", ["scope:branch", "branch:feat/x", "branch:feat/y", f"repo:{REPO}"], "-"),
+    ("neither_named", ["scope:branch", "branch:Feat/X", "branch:fix/#12", f"repo:{REPO}"], "-"),
+    ("too_long_first", ["scope:branch", "branch:" + "a" * 201, "branch:feat/y"], "-"),
+    ("longest_named", ["scope:branch", "branch:" + "a" * 200, "branch:feat/y"], "-"),
+    ("no_branch_tag", ["scope:branch", f"repo:{REPO}"], "-"),
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_branch_tag_sql_twin() -> None:
+    """The statements that read which branch's merge ends a row read the tag `branch_tag`
+    names, for a row with two `branch:` tags too. Fails when the statement takes the
+    first tag, or matches a tag the Python form does not hold in a line's form."""
+    rows = [*ROWS, *TWO_BRANCH_TAGS]
+    got = run(
+        _rows_sql(rows), f"SELECT memory_key, {fact_scope.branch_tag_sql()} AS tag FROM loom.memory"
+    )
+    assert {r["memory_key"]: r["tag"] for r in got} == {
+        k: fact_scope.branch_tag(t) for k, t, _ in rows
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("merged_tag", "ended"), [("branch:feat/y", True), ("branch:Feat/X", False)]
+)
+def test_applies_ended_matches_a_row_by_the_tag_its_label_quotes(
+    merged_tag: str, ended: bool
+) -> None:
+    """A branch row tagged `branch:Feat/X` and then `branch:feat/y` is labelled
+    `feat/y`'s, so `applies="ended"` lists it once `feat/y` merged, and not for a merge
+    read for its first tag. Fails when the filter matches any of the row's tags."""
+    rows = run(
+        _rows_sql(TWO_BRANCH_TAGS[:1]),
+        f"SELECT {fact_scope.applies_sql('ended')} AS ended FROM loom.memory",
+        {"fs_ended_lineages": [], "fs_merged": [(f"repo:{REPO}", merged_tag, MERGED)]},
+    )
+    assert [bool(r["ended"]) for r in rows] == [ended]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

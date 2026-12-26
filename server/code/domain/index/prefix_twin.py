@@ -13,7 +13,11 @@ a projected copy of each served-label row out to its twin (tombstones and
 placeholders included, so the twin never keeps a row the served table
 dropped), and `loom code vector-twin` fills a namespace's live rows in one
 INSERT ... SELECT inside ClickHouse, no re-embed and no provider call (the
-store's `prefix_twin` module).
+store's `prefix_twin` module). The ingest pass's purge (`twin_purge`) is a
+third: it copies each key whose newest twin row is live and at or below its
+cutoff, and which the served table serves, to one version past the cutoff, then
+deletes the rows at or below the cutoff, so such a key's twin row carries that
+version, not its served row's.
 """
 
 from __future__ import annotations

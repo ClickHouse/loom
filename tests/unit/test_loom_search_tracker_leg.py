@@ -104,6 +104,11 @@ async def test_the_duplicate_verdict_runs_only_for_a_scoped_defect_and_raises_it
         return _out()
 
     monkeypatch.setattr("server.tracker.app.dupcheck.execute_duplicate_check", _check)
+
+    async def _labels(org, namespaces):
+        return dict.fromkeys(namespaces, "members")
+
+    monkeypatch.setattr("server.auth.audience_label.audience_labels", _labels)
     monkeypatch.setattr("server.code.domain.scope.current_code_scope", lambda: None)
     assert await _run(DRAFT, org="clickhouse") is None and calls == [], (
         "no checkout scope: memory answers alone"
@@ -135,6 +140,7 @@ async def test_the_duplicate_verdict_runs_only_for_a_scoped_defect_and_raises_it
                 "confidence": 0.31,
                 "relation": "related",
                 "why": ["frames", "lexical"],
+                "audience_label": "members",
             }
         ],
     }, "the lean section: verdict, records read, items a reader acts on — no fit bookkeeping"

@@ -30,17 +30,17 @@ from tests.integration._delegation import (
     World,
     add_grant,
     add_namespace,
+    approved_code,
     call_op,
+    redeem,
     stored_now,
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import register_rows
 from tests.integration.test_delegation_tokens import (
     ISSUER,
-    _approved_code,
     _grant_ada,
     _operator,
-    _redeem,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -54,13 +54,12 @@ LABEL = "svc"
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The delegation tokens' server, its operations behind the request tail a mirrored
     read needs, on a fleet this process alone stands for."""
-    from fastapi import FastAPI
-
     from server.auth import machines, oauth, revocation, routes
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
@@ -75,7 +74,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.headless_bot_parity")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         app.include_router(admin_router)
         routes.attach(app)
@@ -229,7 +228,7 @@ async def _own_token(p: Parity) -> str:
 
 async def _delegated_token(p: Parity) -> str:
     """The bot's token that reads as ada, who approved it on the consent page."""
-    r = await _redeem(p.w, p.bot, p.key, await _approved_code(p.w, p.bot))
+    r = await redeem(p.w, p.bot, p.key, await approved_code(p.w, p.bot))
     assert r.status_code == 200, r.text[:400]
     return str(r.json()["access_token"])
 
@@ -315,7 +314,10 @@ async def _answer_token(token: str, namespace: str) -> str:
 
     caller = await authenticate_token(token)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
-        return await runtime.answer_token(caller, caller.org, namespace, mirrored=True)
+        token, _ = await runtime.answer_token(
+            caller, caller.org, (namespace,), [namespace], mirrored=True
+        )
+    return token
 
 
 async def test_each_callers_answer_reads_what_the_caller_reads(parity: Parity) -> None:

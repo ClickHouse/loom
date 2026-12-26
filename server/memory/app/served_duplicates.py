@@ -25,7 +25,9 @@ from typing import Any
 from server.core import pg
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row, record_row_key
+from server.memory.domain.trust import attests
 from server.memory.store import pg_memory
 from server.memory.store.dedup import CanonicalRow, DuplicateStatus
 from server.observability import degradations
@@ -58,8 +60,9 @@ def _excerpt_of(value: Any, memory_key: str) -> str:
 
 
 def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
-    """The canonical in the duplicate's slot: its key, text and lifecycle
-    fields, the duplicate's scores (the slot is the duplicate's), and
+    """The canonical in the duplicate's slot: its key, text, lifecycle fields, class
+    (`imported` for none or an unknown one, `provenance.fenced_class`) and whether an
+    attestation binds its text, the duplicate's scores (the slot is the duplicate's), and
     `resolved_from` naming the row it answers for."""
     key = row.memory_key
     valid_at = row.valid_at
@@ -72,9 +75,9 @@ def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
         "created_at": row.created_at,
         "valid_at": "" if valid_at.startswith("1970-01-01") else valid_at,
         "session_id": row.session_id,
-        "source_class": row.source_class,
+        "source_class": fenced_class(row.source_class),
         "entities": [],
-        "verified": False,
+        "verified": attests(row.verified_by, row.verified_sha256, row.content_sha256),
         "namespace": getattr(h, "namespace", "") or "",
         "resolved_from": str(h.memory_key),
     }
@@ -82,10 +85,11 @@ def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
         update["tags"] = list(row.tags)
     out = h.model_copy(update=update)
     # the canonical entered the pool through no leg's WHERE: give it its own tags,
-    # identity and content hash, not the duplicate's that `model_copy` carried over
+    # identity, namespace and content hash, not the duplicate's that `model_copy` carried over
     try:
         out._row_tags = row.tags
         out._row_identity = (row.agent, row.user_id, row.session_id)
+        out._row_namespace = row.namespace
         out._row_content_sha256 = row.content_sha256
     except Exception:  # noqa: BLE001 — a foreign hit type stays as it is
         pass
@@ -189,7 +193,8 @@ async def canonical_keys_for(org: str, namespace: str, canonical_ids: list[str])
     """`duplicate_of` id → the canonical's memory_key, for the ids whose row
     is live, active and inside the request's read scope; a missing id means
     the canonical is gone to this read (the orphan case
-    `memory.resolve_orphan_duplicates` re-activates, or another user's row)."""
+    `memory.resolve_orphan_duplicates` re-activates, or another user's row), or
+    is itself conflicted or a duplicate."""
     ids = sorted({str(i) for i in canonical_ids if i})
     if not ids:
         return {}

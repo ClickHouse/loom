@@ -129,6 +129,8 @@ def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
         body["since"] = args.since
     if args.until:
         body["until"] = args.until
+    if args.entity_type:
+        body["entity_type"] = args.entity_type
     if args.tags:
         body["tags"] = list(args.tags)
     if args.memory_type:
@@ -195,7 +197,29 @@ def _print_text(
         print(f"  and {len(skipped) - _SKIPPED_NAMED} more")
     if skipped:
         print("  Pass a namespace above as --namespace to search it.")
+    _print_type_check(data, args.entity_type)
     print_notes(data)
+
+
+def _print_type_check(data: dict[str, Any], entity_type: str | None) -> None:
+    """What an `--entity-type` search's `type_check` says: the namespaces it did not search
+    and those it checked on the ranked hits alone, and whether it left out hits it could not
+    check."""
+    check = data.get("type_check")
+    if not isinstance(check, dict):
+        return
+    for namespace in _strings(check, "skipped"):
+        print(
+            f"  {entity_type} is not an accepted entity type in {_one_line(namespace)}; "
+            "not searched"
+        )
+    for namespace in _strings(check, "ranked_only"):
+        print(
+            f"  {entity_type} checked on the ranked hits alone in {_one_line(namespace)}, "
+            "so fewer hits may show"
+        )
+    if check.get("partial") is True:
+        print("  Some hits could not be type-checked and were left out.")
 
 
 def _strings(data: dict[str, Any], name: str) -> list[str]:
@@ -222,6 +246,8 @@ def _left_out(data: dict[str, Any]) -> dict[str, Any]:
         out["degraded"] = degraded
     if ignored := _strings(data, "ignored_args"):
         out["ignored_args"] = ignored
+    if isinstance(check := data.get("type_check"), dict):
+        out["type_check"] = check
     return out
 
 
@@ -252,11 +278,16 @@ async def _search_post(
 
 
 # The filter flags whose field a server that does not know it answers without.
-_FILTER_FLAGS = (("reviewed_only", "--reviewed-only"), ("since", "--since"), ("until", "--until"))
+_FILTER_FLAGS = (
+    ("reviewed_only", "--reviewed-only"),
+    ("since", "--since"),
+    ("until", "--until"),
+    ("entity_type", "--entity-type"),
+)
 
 
 def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
-    """Whether the server ignored `--reviewed-only`, `--since` or `--until`, and so
+    """Whether the server ignored `--reviewed-only`, `--since`, `--until` or `--entity-type`, and so
     answered unfiltered hits: says which on stderr, and in the `--json-agent` envelope,
     so that none is printed."""
     import json
@@ -295,6 +326,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     from server.memory.domain import served_label
     from server.memory.domain.context_layout import (
         dispute_item_line,
+        dispute_of,
         place_dispute_items,
         unshown_note,
         unshown_notes,
@@ -312,7 +344,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
             str(h.get("memory_key") or "")
             if (h.get("namespace") or args.namespace) == args.namespace
             else "",
-            (h.get("use_guidance") or {}).get("definition_dispute"),
+            dispute_of(h.get("use_guidance")),
         )
         for h in results
     ]
@@ -910,6 +942,12 @@ def _add_memory_search_parser(sub: Any) -> None:
         help="Only rows dated at or before this ISO 8601 time with an offset, by the same date.",
     )
     p_msearch.add_argument(
+        "--entity-type",
+        default=None,
+        metavar="TYPE",
+        help="Only rows naming an entity of this accepted entity type or one of its subtypes.",
+    )
+    p_msearch.add_argument(
         "--tag",
         action="append",
         dest="tags",
@@ -937,8 +975,8 @@ def _add_memory_search_parser(sub: Any) -> None:
         action="store_true",
         help="Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope "
         "on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries "
-        "`private_results`, `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` "
-        "when the answer has them.",
+        "`private_results`, `namespaces_skipped`, `abstain`, `degraded`, `ignored_args` "
+        "and `type_check` when the answer has them.",
     )
     p_msearch.set_defaults(func=_cmd_memory_search)
 

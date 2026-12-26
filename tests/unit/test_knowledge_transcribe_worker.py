@@ -260,9 +260,9 @@ def test_each_due_job_runs_on_a_slot_of_its_own_and_the_rest_wait(
 def test_a_due_job_of_an_org_that_takes_no_work_gets_no_run_and_no_slot(
     fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    """The fill's own check, on jobs the queue read let through: a deleted org's, which no
-    refused list names, so the ClickHouse queue read offers it, and a suspended org's, as a
-    read that did not filter would offer."""
+    """The check in `ingest_jobs.offered`, on jobs the queue read let through: a deleted
+    org's, which no refused list names, so the ClickHouse queue read offers it, and a
+    suspended org's, as a read that did not filter would offer."""
     settings_override(knowledge_stt_jobs_in_flight=2)
     fleet.refused = ["suspended"]
     monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")

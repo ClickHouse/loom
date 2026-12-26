@@ -32,9 +32,10 @@ import httpx
 
 from server.clients._http import new_client
 from server.core.ch import set_query_tag
+from server.core.diagnostics import codes_only
 from server.core.document_formats import MEDIA_FORMATS, routed_format_of, routing_media_type
 from server.knowledge.app import dependency_holds
-from server.knowledge.domain import hidden_text
+from server.knowledge.domain import convert, hidden_text
 from server.knowledge.domain.extract import (
     KNOWN_FORMATS,
     SCHEMA_VERSION,
@@ -694,3 +695,30 @@ def _checked(body: bytes, fmt: str, cap: int, size: int) -> Artifact:
     artifact = parse_artifact(body, fmt=fmt, max_bytes=cap)
     refuse_past_source(artifact, size)
     return artifact
+
+
+@dataclass(frozen=True)
+class SourceReading:
+    """A source's file read by its extractor: the artifact, its Markdown, and the passages
+    the original hid with whether the extractor checked it."""
+
+    artifact: Artifact
+    content: str
+    hidden: hidden_text.HiddenMarks
+
+
+async def read_source_file(data: bytes, *, name: str, fmt: str, media_type: str) -> SourceReading:
+    """A source's file of format `fmt` read as Markdown, as a source's sync and its
+    worker's batch read one (`extract`, then `convert.artifact_markdown`). `name` is sent
+    as the file's name only where a diagnostic may carry one (`codes_only`)."""
+    artifact = await extract(
+        data,
+        name=f"source.{fmt}" if codes_only() else name,
+        media_type=media_type,
+        declared_format=fmt,
+    )
+    rendered = convert.artifact_markdown(artifact)
+    checked = artifact.attrs.get("hidden_checked") is True
+    return SourceReading(
+        artifact, rendered.content, hidden_text.HiddenMarks(rendered.spans, checked)
+    )

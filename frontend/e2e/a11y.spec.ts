@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
+  ARCHIVE_SOURCE,
   boxOf,
   catalogPages,
+  CODE_REPO,
   codeReposFixture,
   COMPOSITE_FILE,
   DERIVED_LINKS,
@@ -13,11 +15,14 @@ import {
   liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
+  pickOption,
   queuePage,
   queueRow,
   repoGroupsFixture,
+  routeArchiveImports,
   routeDocumentLinks,
   ROUTES,
+  settled,
 } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
@@ -254,9 +259,10 @@ for (const width of [1400, 375]) {
       await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
       await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
       const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
-      await buttons[2].scrollIntoViewIfNeeded();
+      // Let the counts settle before bringing the three actions above the bottom navigation.
+      await page.waitForLoadState("networkidle");
+      await buttons[2].evaluate((el) => el.scrollIntoView({ block: "center" }));
       for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
-      await page.waitForLoadState("networkidle"); // the tabs' late counts
       expect(await violations(page)).toEqual([]);
       expect(
         await page.evaluate(() => {
@@ -924,6 +930,37 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("the source form with the tier alert and the override reason field open", async ({ page }) => {
+    // The caller administers the trunk's docs namespace, so it records an override itself.
+    const repos = codeReposFixture().map((r) => ({
+      ...r,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: knowledgeSourcesFixture() });
+    const refused = { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" };
+    await page.route("**/v1/knowledge.source.add", (route) =>
+      route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+    );
+    await page.goto("/repositories");
+    const card = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await card.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    await card.getByRole("group", { name: "Sources" }).getByRole("button", { name: "Add a source" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
+    await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
+    await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
+    await pickOption(dialog, "Environment tier", "staging");
+    await dialog.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(
+      dialog.getByText(/^This source's tier is staging and this deployment's tier is production\./),
+    ).toBeVisible();
+    await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("the task sheet at 1000 px", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 900 });
     await open(page, "/tasks");
@@ -1190,6 +1227,32 @@ for (const width of [1400, 375]) {
       }
     });
 
+    test("the live source form with the tier alert and the override reason field open", async ({ page }) => {
+      const held = liveSourceRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      });
+      await installApi(page, { knowledgeRows: 4, liveSources: [held] });
+      const refused = { reason: "tier_mismatch", tier: "development", deployment_tier: "staging" };
+      await page.route("**/v1/live.source.add", (route) =>
+        route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+      );
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      await expect(table.getByText(/^Not serving: tier production does not match/)).toBeVisible();
+      await table.getByRole("button", { name: "events", exact: true }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit live source" });
+      await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+      await pickOption(dialog, "Environment tier", "development");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        dialog.getByText(/^This source's tier is development and this deployment's tier is staging\./),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
       await page.goto("/library?sources=open&sources_tab=catalogue");
@@ -1249,6 +1312,71 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    // A chat source's history import in its details' Jobs section, named for the source.
+    async function historyImport(page: Page, cases: string[]) {
+      await installApi(page, { knowledgeRows: 4 });
+      await routeArchiveImports(page, cases);
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true }).click();
+      const job = page
+        .getByRole("dialog", { name: ARCHIVE_SOURCE })
+        .getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` });
+      await expect(job).toBeVisible();
+      return job;
+    }
+
+    test("a source's running history import and its stop step", async ({ page }) => {
+      const job = await historyImport(page, ["running", "undone"]);
+      await expect(job.getByText("40 of 120 documents written", { exact: false })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await job.getByRole("button", { name: "Stop import", exact: true }).click();
+      await settled(page.getByRole("dialog", { name: "Stop the import?" }));
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's previewed history import and its confirm command", async ({ page }) => {
+      const job = await historyImport(page, ["previewed"]);
+      await expect(job.getByRole("button", { name: "Copy the confirm command" })).toBeVisible();
+      // The command wraps inside its block: neither the page nor the job's group is wider.
+      for (const el of [page.locator("html"), job])
+        expect(await el.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's ended history import and its undo step", async ({ page }) => {
+      const job = await historyImport(page, ["done_undo_previewed"]);
+      await job.getByRole("button", { name: "Undo import", exact: true }).click();
+      const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
+      await settled(step);
+      await expect(step.getByLabel(/to confirm$/)).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Unfurl links dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+      const stored = { hosts: ["docs.example.com"], per_item: 2, timeout_s: null, max_chars: null, key_patterns: [] };
+      const unfurl = { ...stored, per_item: 2, timeout_s: 10, max_chars: 10000, key_pattern_count: 0 };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({
+          json: {
+            ...sources[0],
+            documents: [],
+            unfurl: { ...unfurl, limits, readable: true, active: true, stored },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "design-docs" })
+        .getByRole("button", { name: "Edit unfurl links" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Unfurl links · design-docs" });
+      await expect(dialog.getByLabel("Unfurl hosts, one per line")).toHaveValue("docs.example.com");
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a source's Access section with an Explain access answer", async ({ page }) => {
       await installApi(page, {
         knowledgeRows: 4,
@@ -1266,6 +1394,95 @@ for (const width of [1400, 375]) {
       await explain.getByRole("button", { name: "Explain", exact: true }).click();
       await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
       expect(await violations(page)).toEqual([]);
+    });
+
+    // An indexed match, a document a person erasure keeps out, and an entry that names nothing.
+    const locate = {
+      entries: [
+        {
+          entry: "https://docs.google.com/document/d/abc123/edit",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "indexed",
+              address: "https://docs.google.com/document/d/abc123/edit",
+              reason: "",
+              rule_id: "",
+              holders: [],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "gdrive:file:1",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "excluded",
+              address: "gdrive:file:1",
+              reason: "person",
+              rule_id: "",
+              holders: [{ entry_id: "sx_1", created_at: "2026-03-04T00:00:00+00:00", whole: true }],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "https://acme.example.com/page",
+          matches: [],
+          more: false,
+          unrecognised: {
+            state: "unrecognised",
+            message: "link not recognised: no link form or link pattern here reads it",
+            kinds_not_reading: [],
+            sources_without_pattern: ["pages"],
+          },
+        },
+      ],
+    };
+    const openDetail = async (page: Page) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, locate });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      return page.getByRole("dialog", { name: "design-docs" });
+    };
+
+    test("a source's Check a link dialog with an answer", async ({ page }) => {
+      const detail = await openDetail(page);
+      await detail.getByRole("button", { name: "Check a link" }).click();
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await check.getByLabel("Links or addresses, one a line").fill(locate.entries.map((e) => e.entry).join("\n"));
+      await check.getByRole("button", { name: "Check", exact: true }).click();
+      await expect(check.getByRole("list", { name: "Answers" }).getByRole("listitem")).not.toHaveCount(0);
+      await expect(check.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("Check a link opens and closes from the keyboard", async ({ page }) => {
+      const detail = await openDetail(page);
+      const button = detail.getByRole("button", { name: "Check a link" });
+      await expect(button).toBeVisible();
+      const focused = () => button.evaluate((el) => el === document.activeElement);
+      for (let i = 0; i < 80 && !(await focused()); i++) await page.keyboard.press("Tab");
+      await expect(button).toBeFocused();
+      await page.keyboard.press("Enter");
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await expect(check).toBeVisible();
+      await expect.poll(() => check.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(check).toBeHidden();
+      await expect(button).toBeFocused();
     });
 
     test("a namespace's settings on each tab", async ({ page }) => {

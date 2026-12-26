@@ -72,7 +72,7 @@ class Tracker:
             self.rows[ref(n, repo)] = {"repo": repo, "number": n, "is_pr": is_pr, "title": title}
         return self
 
-    def repos(self) -> list[str]:
+    async def repos(self) -> list[str]:
         return [APP, DOCS]
 
     async def items_by_ref(self, org: str, ns: str, refs: list[str]) -> dict[str, Any]:
@@ -87,13 +87,7 @@ class Tracker:
 def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     w = LinkWorld()
     w.doc(TICKET)
-    w.install(monkeypatch)
-    monkeypatch.setattr(bisect_causes, "load_relations", w.load_relations)
-
-    async def every_replica(_migration: int) -> bool:
-        return True
-
-    monkeypatch.setattr(bisect_causes, "fleet_at_cached", every_replica)
+    w.install_cause_read(monkeypatch)
     return w
 
 

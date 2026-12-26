@@ -2,14 +2,17 @@
 (`pg_ledger.unfinished_since`, `unfinished_reaching`, `open_namespace_erasures`): the rows
 each returns, the index `erasure_ledger_unfinished` each statement reads among an org's
 many completed rows, a running saga's row reopened after each abandonment and completed
-whatever the recovery pass copies, and the sweep keeping an unfinished row as long as
-ClickHouse's ledger does. Each test runs in a database of its own (`own_database`); needs
-only LOOM_PG_DSN."""
+whatever the recovery pass copies, a namespace erasure's plan kept whichever of the saga
+and the recovery pass writes its row first, a user erasure's pin copied from ClickHouse's
+ledger, and the sweep keeping an unfinished row as long as ClickHouse's ledger does. Each
+test runs in a database of its own (`own_database`) and needs LOOM_PG_DSN; the pin's copy
+also reads a migrated ClickHouse (LOOM_CH_HOST)."""
 
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -21,6 +24,7 @@ from server.core import pg
 from server.erasure.store import pg_ledger
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -189,6 +193,7 @@ def _request(requested: datetime) -> dict[str, Any]:
         "urgency": "normal",
         "requested_at": requested,
         "mirror_marked": False,
+        "detail": "",
     }
 
 
@@ -273,6 +278,153 @@ async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
             "completed_at": completed_at,
         }
         assert dict(await admin.fetchrow(sql, ORG, row["id"])) == done
+
+
+async def test_a_row_copied_before_its_saga_recorded_it_keeps_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery pass copies a namespace erasure's plan with ClickHouse's row, a record
+    fills a row copied with none, and neither replaces a stored plan: a replay after a
+    ClickHouse restore runs `label_reached.erase` by the plan its saga registered."""
+    requested = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    plan = json.dumps({"label_reach": "org"})
+    copied, bare = _request(requested), _request(requested + timedelta(seconds=1))
+    sql = "SELECT detail FROM loom.erasure_ledger WHERE org = $1 AND id = $2"
+    ch = _ClickHouse()
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    async with _ledger(monkeypatch) as admin:
+        # ClickHouse's row is copied in before the saga records it.
+        ch.rows = [_ch_row({**copied, "detail": plan})]
+        await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
+        await pg_ledger.record({**copied, "detail": plan})
+        assert await admin.fetchval(sql, ORG, copied["id"]) == plan
+        # A row copied with none, as a build that copied no detail left it.
+        await admin.execute(_INSERT, ORG, bare["id"], "namespace", NS, requested, None, None)
+        await pg_ledger.record({**bare, "detail": plan})
+        assert await admin.fetchval(sql, ORG, bare["id"]) == plan
+        ch.rows = [_ch_row({**bare, "detail": json.dumps({"label_reach": {}})})]
+        await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
+        assert await admin.fetchval(sql, ORG, bare["id"]) == plan
+
+
+async def test_a_user_erasure_only_clickhouse_records_is_copied_with_its_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery pass copies the person hashes a user saga pinned in ClickHouse's ledger
+    row into `person_hashes`, an empty pin as an empty one, and fills a row that has none,
+    but keeps the first pin a row has: a replay after a ClickHouse restore keys the user's
+    entity rows by them once the directory no longer ties the user's emails. A row with no
+    pin stays NULL. A record carries a pin as the copy does, into a new row and into a
+    stored one that has none. Writes ClickHouse's rows as the saga checkpoints them."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        await _copy_pins(monkeypatch, ch)
+    finally:
+        await ch.disconnect()
+
+
+async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.saga import checkpoint, request_row_template
+    from server.erasure.domain.receipts import pin_detail
+
+    org = unique_org("pin-copy")
+    requested = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    completed = requested + timedelta(minutes=1)
+    # Each request ClickHouse's ledger records: its scope type and the pin its `detail` holds.
+    pins: dict[str, tuple[str, list[str] | None]] = {
+        "pinned": ("user_id", ["h1", "h2"]),
+        "empty": ("user_id", []),
+        "bare": ("user_id", None),
+        "kept": ("user_id", ["h1"]),
+        "filled": ("user_id", ["h3"]),
+        "repaired": ("user_id", ["h6"]),
+        "planned": ("namespace", ["h7"]),
+    }
+    rows = {}
+    for n, (name, (scope_type, hashes)) in enumerate(pins.items()):
+        rows[name] = request_row_template(
+            erasure_id=str(uuid.uuid4()),
+            input=ErasureRequestInput(
+                org=org, scope_type=scope_type, scope_value=name, requester="ops"
+            ),
+            actor="human:admin",
+            requested_at=requested + timedelta(seconds=n),
+            attempts=1,
+            reference="",
+            detail=pin_detail(hashes),
+        )
+        await checkpoint(
+            row=rows[name],
+            status="completed",
+            steps_completed=["entity.erase_person"],
+            current_step=1,
+            completed_at=completed,
+        )
+
+    def written(name: str, pin: list[str] | None, done: datetime | None) -> dict[str, Any]:
+        """The columns this ledger writes of request `name`'s row."""
+        return {
+            "org": org,
+            "id": uuid.UUID(str(rows[name]["id"])),
+            "scope_type": rows[name]["scope_type"],
+            "scope_value": rows[name]["scope_value"],
+            "purge": True,
+            "requester": "ops",
+            "urgency": "normal",
+            "requested_at": rows[name]["requested_at"].replace(tzinfo=UTC),
+            "completed_at": done and done.replace(tzinfo=UTC),
+            "abandoned_at": None,
+            "mirror_marked": False,
+            "detail": "",
+            "person_hashes": pin,
+        }
+
+    async with _ledger(monkeypatch) as admin:
+
+        async def stored() -> dict[str, dict[str, Any]]:
+            found = await admin.fetch(
+                "SELECT org, id, scope_type, scope_value, purge, requester, urgency, "
+                "requested_at, completed_at, abandoned_at, mirror_marked, detail, person_hashes "
+                "FROM loom.erasure_ledger WHERE org = $1",
+                org,
+            )
+            return {str(r["id"]): dict(r) for r in found}
+
+        # Two rows registered as the saga begins, before its pin: one pinned here first.
+        await pg_ledger.record({**rows["kept"], "detail": ""})
+        await pg_ledger.pin_person_hashes(org, str(rows["kept"]["id"]), ["h0"])
+        await pg_ledger.record({**rows["filled"], "detail": ""})
+        # One completed here with no pin, as a copy by a build that copied none left it.
+        await pg_ledger.record({**rows["repaired"], "detail": ""})
+        await pg_ledger.complete(org, str(rows["repaired"]["id"]), completed)
+        # The walk from just before these rows, past other tests' older ones.
+        zero = "00000000-0000-0000-0000-000000000000"
+        monkeypatch.setattr(pg_ledger, "_cursor", (requested - timedelta(seconds=1), zero))
+        await pg_ledger.backfill(1000, ch=ch)
+        copied = await stored()
+        # A replay after a Postgres restore records the row ClickHouse's ledger holds, which
+        # pins: into a stored row with no pin, and into a new one.
+        await pg_ledger.record({**rows["bare"], "detail": pin_detail(["h5"])})
+        rows["new"] = {**rows["bare"], "id": str(uuid.uuid4()), "detail": pin_detail(["h4"])}
+        await pg_ledger.record(rows["new"])
+        recorded = await stored()
+    expected = {n: pin for n, (_scope, pin) in pins.items()}
+    # The first pin is kept; another scope's `detail` pins nothing, and a namespace erasure
+    # keeps its `detail` whole.
+    expected.update(kept=["h0"], planned=None)
+    want = {str(rows[n]["id"]): written(n, pin, completed) for n, pin in expected.items()}
+    want[str(rows["planned"]["id"])]["detail"] = pin_detail(["h7"])
+    assert copied == want
+    assert recorded == {
+        **copied,
+        str(rows["bare"]["id"]): written("bare", ["h5"], completed),
+        rows["new"]["id"]: written("new", ["h4"], None),
+    }
 
 
 async def test_the_sweep_keeps_an_unfinished_row_while_clickhouse_keeps_it(

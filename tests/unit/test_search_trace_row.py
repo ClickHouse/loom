@@ -321,3 +321,86 @@ def test_build_trace_row_takes_the_transport_bound_run_label():
         MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=1), out, emb, 1
     )
     assert row["run_id"] == "-"
+
+
+@pytest.mark.parametrize(("composed", "stored"), [("", "asserted"), ("external", "external")])
+def test_the_trace_row_stores_the_class_of_its_query(composed, stored):
+    """A caller's query is its own; a query Loom composed from records names their class,
+    which memory.search_trace_log fences when it is copied."""
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=2)
+    if composed:
+        inp = inp.model_copy(update={"_query_class": composed})
+    out = SimpleNamespace(results=[], abstain=False, retrieval_risk="low")
+    assert _build_trace_row(inp, out, SimpleNamespace(model_name="m"), 1)["source_class"] == stored
+
+
+@pytest.mark.parametrize(
+    ("composed", "storable", "kept"),
+    [
+        ("", False, True),
+        ("derived", False, False),
+        ("external", False, False),
+        ("derived", True, True),
+    ],
+)
+def test_a_composed_query_keeps_its_text_only_when_no_rolling_copy_lent_it(
+    _consented, composed, storable, kept
+):
+    """A query Loom composed from records that may hold a rolling copy's words is stored
+    as not captured: the trace row keeps its keys, scores and class with an empty query,
+    and no query node is written, since both would keep the words past the copy's window.
+    A caller's own query, and a composed one whose composer read its records as no copy
+    that may be rolling, keep their text. Fails when a composed query is written whatever
+    its records."""
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="Robin Doe: where?", top_k=2)
+    inp = inp.model_copy(update={"_query_class": composed, "_query_storable": storable})
+    out = SimpleNamespace(
+        results=[SimpleNamespace(memory_key="k1", rank_score=0.7)],
+        abstain=False,
+        retrieval_risk="low",
+    )
+    emb = SimpleNamespace(model_name="m")
+    row = _build_trace_row(inp, out, emb, 1)
+    assert row["query"] == ("Robin Doe: where?" if kept else "")
+    assert (row["returned_keys"], row["returned_scores"], row["result_count"]) == (["k1"], [0.7], 1)
+    assert row["source_class"] == (composed or "asserted")
+    node = _build_query_node_row(inp, out, emb, [0.1])
+    assert (node is not None) is kept
+
+
+@pytest.mark.parametrize(
+    ("composed", "storable", "stored"),
+    [("", False, "asserted"), ("imported", False, "imported"), ("derived", True, "derived")],
+)
+async def test_a_composed_query_s_class_reaches_the_row_its_search_pass_logs(
+    monkeypatch: pytest.MonkeyPatch, composed: str, storable: bool, stored: str
+) -> None:
+    """The class a composed search is sent with, and whether its records may hold a
+    rolling copy's words, ride every copy the search pass makes of its input
+    (`_resolve_search_input`, `_plan_retrieval`, `_resolve_rerank_endpoint`) into the row
+    `_finish_search_output` logs. Fails when one of them builds the input again without
+    its private attributes, which logs the query as the caller's own."""
+    from server.memory.app.search import handle_memory_search, output
+    from tests.unit.memory_search_fakes import install_search_fakes
+
+    install_search_fakes(monkeypatch)
+    logged: list[tuple[str, bool]] = []
+
+    def schedule(input: MemorySearchInput, out: object, embedder: object, ms: int, **_: object):
+        row = _build_trace_row(input, out, embedder, ms)
+        logged.append((row["source_class"], input._query_storable))
+
+    monkeypatch.setattr(output, "_schedule_trace_log", schedule)
+    inp = MemorySearchInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="what is my favorite color",
+        namespace_scope="this",
+        top_k=5,
+        auto_touch=False,
+    )
+    if composed:
+        inp = inp.model_copy(update={"_query_class": composed, "_query_storable": storable})
+    await handle_memory_search(inp)
+    assert logged and set(logged) == {(stored, storable)}

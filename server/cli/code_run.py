@@ -103,7 +103,7 @@ def _repo_cfg(args: argparse.Namespace) -> Any:
         )
     flags = [f"--namespace {r.namespace}" for r in repos if r.org == org]
     # With the namespace: the default one is refused for an entry added from the page.
-    flags += sorted(f"--org {r.org} --namespace {ns}" for r in repos if r.namespace == ns)
+    flags += [f"--org {r.org} --namespace {ns}" for r in repos if r.namespace == ns]
     flags = flags or [f"--org {r.org} --namespace {r.namespace}" for r in repos]
     if len(flags) > _NAMED_ENTRIES:
         flags = ["the --org and --namespace of an entry `loom code entries` lists"]

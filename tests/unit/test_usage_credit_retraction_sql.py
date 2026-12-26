@@ -631,7 +631,13 @@ async def test_a_user_erasure_reaches_a_label_a_trusted_caller_posted_for_the_us
     async def no_copies(*args: Any, **kwargs: Any) -> dict[str, int]:
         return {}
 
+    async def no_principals(*args: Any, **kwargs: Any) -> dict[str, int]:
+        return dict.fromkeys(census.PRINCIPAL_RESIDUE, 0)
+
     monkeypatch.setattr(census, "copy_residue", no_copies)
+    # A user census also counts the memory versions that name the user as a principal,
+    # in tables the fixture does not hold.
+    monkeypatch.setattr(census, "count_principals", no_principals)
     await _labels(
         kept,
         (M1, "used", 1, "r7", "process:alice@example.com", "2026-01-05 10:00:00"),

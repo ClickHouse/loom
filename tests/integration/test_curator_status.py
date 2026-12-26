@@ -59,6 +59,8 @@ from tests.integration.test_curator_draft_candidate import _seed_async
 
 pytestmark = pytest.mark.asyncio
 
+OWNER = "curator-admin"
+
 NO_PROPOSALS = {
     "pending": 0,
     "oldest_days": 0,
@@ -147,8 +149,8 @@ class _Namespace:
         self.org, self.ns = unique_org("curator"), f"cur-{uuid.uuid4().hex[:6]}"
         self.scope = {"org": self.org, "namespace": self.ns}
         self._mint = mint_test_token
-        self.admin = self.token("admin")
-        self.writer = self.token("writer")
+        self.admin = self.token("admin", subject=OWNER, is_service_account=False)
+        self.writer = self.token("writer", is_service_account=False)
 
     def token(self, role: str, *, namespace: str = "", **claims: Any) -> str:
         return self._mint(
@@ -316,7 +318,7 @@ async def test_status_needs_admin_and_a_whole_namespace_scope(space: _Namespace)
 
 
 async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
-    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    await space.call("namespace.register", {"owner_email": OWNER})
     await space.remember("standing-fact", "Invoices go out on the first of the month.")
     for key in ("lesson-a", "lesson-b"):
         filed = await space.remember(key, f"A lesson a run drew, filed as {key}.", proposed=True)
@@ -605,7 +607,7 @@ async def test_a_fact_with_a_stale_link_or_the_source_changed_tag_is_stale(
 async def test_a_fact_served_on_three_days_is_a_pin_candidate_and_its_apply_pins_it(
     space: _Namespace, ch_client: Any
 ) -> None:
-    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    await space.call("namespace.register", {"owner_email": OWNER})
     often = await space.remember("deploy-checklist", "Run the smoke test before every deploy.")
     twice = await space.remember("lunch-menu", "The canteen serves soup on Mondays.")
     pinned = await space.pin("on-call", "The on-call engineer carries the pager.")
@@ -1122,7 +1124,7 @@ async def test_two_accepts_and_three_rejects_read_2_3_and_5(space: _Namespace) -
     """Fails when the answer does not read two accepted, three rejected and five
     decided over 7 days with the same two counts over 30, or when `loom curator status`
     does not print them."""
-    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    await space.call("namespace.register", {"owner_email": OWNER})
     hashes: dict[str, str] = {}
     for i in range(5):
         filed = await space.remember(

@@ -229,6 +229,16 @@ describe("downloadKnowledge blob", () => {
 });
 
 describe("listKnowledge", () => {
+  it("sends a partial path as written and omits it for an empty query", async () => {
+    const fetchMock = stubFetch(200, '{"rows":[],"next_cursor":null}', { "Content-Type": "application/json" });
+    await listKnowledge(id, { uriContains: "BÜCHER" });
+    await listKnowledge(id, { uriContains: "" });
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0].uri_contains).toBe("BÜCHER");
+    expect(bodies[0]).not.toHaveProperty("uri_prefix");
+    expect(bodies[1]).not.toHaveProperty("uri_contains");
+  });
+
   it("sends a uri prefix as uri_prefix, and none when unset", async () => {
     const fetchMock = stubFetch(200, '{"rows":[],"next_cursor":null}', { "Content-Type": "application/json" });
     await listKnowledge(id, { uriPrefix: ["docs/late.md"] });

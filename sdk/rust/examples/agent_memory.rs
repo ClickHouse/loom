@@ -62,7 +62,8 @@ async fn run() -> Result<()> {
             let key = format!("{prefix}/{name}");
             common::write_owned(
                 &bound,
-                MemorySetInput::new(&key, value).tags(["travel"]),
+                // Answers once the search below finds the memory.
+                MemorySetInput::new(&key, value).tags(["travel"]).wait_for_verdict(true),
                 &mut owned,
             ).await?;
         }

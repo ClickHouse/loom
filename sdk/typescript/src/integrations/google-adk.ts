@@ -16,7 +16,7 @@ export interface LoomMemoryServiceOptions {
 }
 
 /**
- * ADK 2.5's BaseMemoryService. Sessions become extracted facts; search returns the
+ * ADK's BaseMemoryService. Sessions become extracted facts; search returns the
  * user's memories and the app namespace's documents. The service adds no store.
  */
 export class LoomMemoryService implements BaseMemoryService {

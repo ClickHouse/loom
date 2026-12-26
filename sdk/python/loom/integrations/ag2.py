@@ -1,7 +1,7 @@
 """Loom as AG2 memory: a recall policy and Loom's agent verbs as tools.
 
-An AG2 1.3 agent gets context through assembly policies, which run before
-each model call, and acts through tools. ``LoomRecallPolicy`` is a policy: it
+An AG2 agent gets context through assembly policies, which run before each
+model call, and acts through tools. ``LoomRecallPolicy`` is a policy: it
 searches Loom with the latest user message and adds the matching memories to
 the prompt. ``loom_tools`` returns Loom's agent verbs (``loom_remember``,
 ``loom_recall``, ``loom_ask``, ``loom_offload``, ``loom_read_parked``,

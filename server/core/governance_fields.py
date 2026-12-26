@@ -4,6 +4,7 @@ and the pure classification of one write by them.
 A governance table holds a grant, a policy, a limit or a revocation. Each of its columns is
 governed, with a rule saying whether a committed value restricts or widens access
 (`GOVERNED_FIELDS`), or ordinary, with the reason it governs nothing (`ORDINARY_FIELDS`).
+A row whose key marks it as another kind of row takes that kind's rules (`ROW_KINDS`).
 `classify` compares a key's stored row with the row a write commits and returns the
 restrictive and the widening fields of that one change; `governance_journal.governed_write`
 writes them as at most two outbox records around the write. A field in neither list, a
@@ -27,8 +28,14 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.environment_tier import TIERS
+from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
-from server.core.label_scope import LABEL_MIGRATION
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    PER_ITEM_MIGRATION,
+)
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -49,6 +56,8 @@ FieldKind = Literal[
 # (`instances.schema_version` counts ClickHouse migrations). Every inventory entry is
 # covered from it.
 OUTBOX_MIGRATION: Final = 279
+# The namespace writer rule must be enforced on every live replica before it can be set.
+WRITER_PROPOSALS_MIGRATION: Final = 411
 # The broadest place a record is filed wins when one change holds fields of several.
 _FILED_ORDER: Final[tuple[FiledOn, ...]] = ("namespace", "org", "deployment")
 
@@ -138,6 +147,9 @@ _BOT_REDO = "/v1/admin/bots.create"
 # (schemas/migrations/321_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
 BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
+# A crawled source's next pass writes its memberships again; an identity turn writes them
+# within half the source's bound unasked.
+_GROUPS_REDO = "knowledge.source.sync_now"
 _CONSENT_REDO = "delegation.grant"
 _GROUP_CONSENT_REDO = "delegation.admin_consent.set"
 # schemas/migrations/335_delegation_consents.sql, which creates the consents table.
@@ -152,6 +164,11 @@ _INHERITANCE_SINCE: Final = 339
 _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
+_LABELS = "loom.namespace_label_settings"
+# schemas/migrations/416_grant_expiry.sql, which adds a grant's expiry.
+_GRANT_EXPIRY_SINCE: Final = 416
+# schemas/migrations/424_knowledge_source_tier.sql, which adds a source's tier columns.
+_SOURCE_TIER_SINCE: Final = 424
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -176,6 +193,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.namespace_grants", "revoked_at"): FieldRule("presence", "namespace", "grants.create"),
     ("loom.namespace_grants", "role"): FieldRule(
         "rank", "namespace", "grants.create", order=_GRANT_ROLES, default="", live_when=_LIVE_GRANT
+    ),
+    # A class listed lets the subject read the values of the fields declaring it; a
+    # revocation lists none, so it reads as each class removed.
+    ("loom.namespace_grants", "field_classes"): FieldRule(
+        "set_diff", "namespace", "grants.create", since=FIELD_CLASSES_MIGRATION
+    ),
+    # An earlier expiry restricts; none is no limit.
+    ("loom.namespace_grants", "expires_at"): FieldRule(
+        "limit", "namespace", "grants.create", live_when=_LIVE_GRANT, since=_GRANT_EXPIRY_SINCE
     ),
     # -- namespaces
     ("loom.namespaces", "visibility"): FieldRule(
@@ -221,6 +247,31 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.namespaces", "active"): FieldRule(
         "flag_off_restrictive", "namespace", _NS_REDO, default=True
     ),
+    # -- a namespace's label settings, written once every replica applies default labels:
+    # a namespace added to the default label restricts who reads the rows, a bot added to
+    # working_for widens what its writes read as; declassify_role by its class, as the
+    # label settings journal it. A collection's are made again by collection.settings_set,
+    # since namespace.register refuses a collection's name (the journal page says so).
+    (_LABELS, "default_label"): FieldRule(
+        "set_diff", "namespace", _NS_REDO, added_restricts=True, since=LABEL_READER_MIGRATION
+    ),
+    (_LABELS, "working_for"): FieldRule(
+        "set_diff", "namespace", _NS_REDO, since=LABEL_READER_MIGRATION
+    ),
+    (_LABELS, "declassify_role"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"admin": "restrictive", "group": "widening"},
+        default="admin",
+        since=LABEL_READER_MIGRATION,
+    ),
+    (_LABELS, "label_person_writes"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=LABEL_READER_MIGRATION
+    ),
+    (_LABELS, "declassify_review"): FieldRule(
+        "flag_on_restrictive", "namespace", _NS_REDO, default=False, since=LABEL_READER_MIGRATION
+    ),
     ("loom.namespaces", "owner_email"): FieldRule("any_restrictive", "namespace", default=""),
     ("loom.namespaces", "conversation_logging_enabled"): FieldRule(
         "flag_off_restrictive", "namespace", _NS_REDO, default=False
@@ -237,6 +288,14 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         values={"people": "restrictive", "": "widening"},
         default="",
         since=HOLD_COLUMNS_MIGRATION,
+    ),
+    ("loom.namespaces", "writer_proposals"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"required": "restrictive", "": "widening"},
+        default="",
+        since=WRITER_PROPOSALS_MIGRATION,
     ),
     # -- legal holds: a hold keeps rows from deletion
     ("loom.legal_holds", ""): FieldRule(
@@ -315,6 +374,26 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default=False,
         since=_SOURCE_PAUSE_SINCE,
     ),
+    # A source's environment tier. Whether it syncs follows the deployment's tier, a
+    # setting, so a change may hold the source or let its upstream's content in again.
+    ("loom.knowledge_sources", "tier"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        values=dict.fromkeys(("", *TIERS), "both"),
+        default="",
+        since=_SOURCE_TIER_SINCE,
+    ),
+    # A namespace admin's override, which lets a source of another tier than the
+    # deployment's sync (`server.core.environment_tier`). Its reason is never recorded.
+    ("loom.knowledge_sources", "tier_override"): FieldRule(
+        "presence",
+        "namespace",
+        "knowledge.source.update",
+        set_restricts=False,
+        default="",
+        since=_SOURCE_TIER_SINCE,
+    ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).
     ("loom.knowledge_sources", "discover_org_wide"): FieldRule(
@@ -334,16 +413,42 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         items="json_pairs",
         json_path=("options_json", "reads_as"),
     ),
+    # On, the source's identity turns write the org's people, directory aliases and
+    # flattened memberships, which every source declaring `group_evidence: org` reads.
+    ("loom.knowledge_sources", "org_identity"): FieldRule(
+        "flag_off_restrictive",
+        "org",
+        "org.set_identity_source",
+        json_path=("options_json", "org_identity"),
+        default=False,
+    ),
+    # Where the source's group entries find their members: its own evidence, or the org
+    # identity source's; and whether a group entry may match the directory's addresses.
+    ("loom.knowledge_sources", "group_evidence"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "group_evidence", "mode"),
+        values={"source": "restrictive", "org": "widening"},
+        default="source",
+    ),
+    ("loom.knowledge_sources", "group_evidence_authoritative"): FieldRule(
+        "flag_off_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "group_evidence", "authoritative_directory"),
+        default=False,
+    ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
     ("loom.principal_groups", "deleted"): FieldRule(
         "flag_on_restrictive", "org", "/scim/v2/Groups", default=False
     ),
-    ("loom.knowledge_group_members", "members"): FieldRule(
-        "set_diff", "namespace", "knowledge.source.sync_now"
-    ),
+    # A group's members are the readers its entries admit; a source's over-cap row has
+    # rules of its own (`ROW_KINDS`).
+    ("loom.knowledge_group_members", "members"): FieldRule("set_diff", "namespace", _GROUPS_REDO),
     ("loom.knowledge_group_members", "deleted"): FieldRule(
-        "flag_on_restrictive", "namespace", "knowledge.source.sync_now", default=False
+        "flag_on_restrictive", "namespace", _GROUPS_REDO, default=False
     ),
     ("loom.scim_users", "active"): FieldRule(
         "flag_off_restrictive", "org", "/scim/v2/Users", default=True
@@ -471,6 +576,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.machine_identities", "declares_derivation"): _bot_flag(
         "flag_off_restrictive", default=False, since=LABEL_MIGRATION
     ),
+    # A bot that keeps contexts apart has fewer of its writes attributed to per-item reads,
+    # so more readers read them: setting the flag widens, clearing it restricts.
+    ("loom.machine_identities", "isolates_contexts"): _bot_flag(
+        "flag_off_restrictive", default=False, since=PER_ITEM_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
@@ -531,6 +641,20 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.runtime_overrides", "value"): FieldRule("limit", "deployment", _SETTINGS_REDO),
 }
 
+# Rows of a governance table that a key column's value marks as another kind of row, with
+# the rules that replace the table's own for such a row: (table, column, value) -> field
+# -> rule, naming every governed field of the table.
+ROW_KINDS: Final[Mapping[tuple[str, str, str], Mapping[str, FieldRule]]] = {
+    # A source's over-cap row (`group` '', which no access list names) holds the readers
+    # its group entries no longer admit: the row and an added reader restrict, a removed
+    # reader or the row's tombstone lifts the cap. Its record carries the readers.
+    ("loom.knowledge_group_members", "group", ""): {
+        "": FieldRule("presence", "namespace", _GROUPS_REDO, carries_row=True),
+        "members": FieldRule("set_diff", "namespace", _GROUPS_REDO, added_restricts=True),
+        "deleted": FieldRule("flag_off_restrictive", "namespace", _GROUPS_REDO, default=False),
+    },
+}
+
 # The per-item read defaults, least access first: items checked per reader are served to
 # nobody, to people only, or to any reader.
 _PER_ITEM_ORDER: Final = ("off", "people", "any")
@@ -588,7 +712,6 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
 # adds the setting. The change that defines one takes its key out, and the rule applies
 # from then on (tests/unit/test_governance_fields.py).
 PENDING_SETTINGS: Final[Mapping[str, str]] = {
-    "labels_token_run_window_s": "per-item write attribution",
     "write_label_max_items": "per-item write labels",
     "kept_label_max_items": "per-item write labels",
     "knowledge_recall_per_item_default": "per-item read defaults",
@@ -651,7 +774,10 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.namespace_grants", _KEY, "org", "namespace", "subject"),
     **_ordinary("loom.namespace_grants", _BOOK, "granted_at", "granted_by", "version"),
     **_ordinary("loom.namespace_grants", _PENDING, "pending_role", "pending_since"),
+    **_ordinary("loom.namespace_grants", _LABEL, "reason"),
     **_ordinary("loom.namespaces", _KEY, "org", "namespace"),
+    **_ordinary(_LABELS, _KEY, "org", "namespace"),
+    **_ordinary(_LABELS, _BOOK, "set_by", "set_at", "version"),
     **_ordinary("loom.namespaces", _LABEL, "description", "title", "tags", "kind"),
     **_ordinary(
         "loom.namespaces",
@@ -704,6 +830,12 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "loom.namespaces",
         "whether a read may group by a person facet; who reads which item is unchanged",
         "facet_person_grouping",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "the namespaces an answer reads when its request names none, each within the "
+        "asker's reach; no access",
+        "assistant_default_namespaces",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -767,8 +899,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch, the reads_as mapping and a native source's "
-        "pause inside it are governed on their own",
+        "source options; the discovery switch, the reads_as mapping, a native source's "
+        "pause, the org identity designation and the group evidence inside it are governed "
+        "on their own",
         "options_json",
     ),
     **_ordinary(
@@ -975,6 +1108,9 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.legal_holds": TableKey(
         (("org", "String"), ("namespace", "String"), ("hold_no", "UInt32"))
     ),
+    _LABELS: TableKey(
+        (("org", "String"), ("namespace", "String")), defaults={"declassify_role": "admin"}
+    ),
     "loom.revoked_tokens": TableKey((("jti", "String"),)),
     "loom.collections": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
     "loom.knowledge_source_rules": TableKey(
@@ -1121,11 +1257,12 @@ REDO: Final[Mapping[str, Redo]] = {
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
-        "source opened, resumed or kept",
+        "source opened, resumed, kept or designated the org's identity source",
         "Document sources",
         "a namespace admin sets the source's access again, or resumes it "
         "(`knowledge.source.update`); a source whose removal the restore made again is added "
-        "again (`knowledge.source.add`)",
+        "again (`knowledge.source.add`); an org admin designates the org's identity source "
+        "again (`org.set_identity_source`)",
     ),
     "knowledge_group_members": Redo(
         "source group member added",
@@ -1556,6 +1693,9 @@ def _rules(table: str, row: Mapping[str, Any]) -> list[tuple[str, FieldRule]]:
     if table == "loom.runtime_overrides":
         rule = override_rule(row)
         return [("value", rule)] if rule is not None else []
+    for (kind_table, column, value), rules in ROW_KINDS.items():
+        if kind_table == table and canon(row.get(column)) == value:
+            return list(rules.items())
     return [(f, r) for (t, f), r in GOVERNED_FIELDS.items() if t == table]
 
 
@@ -1642,19 +1782,21 @@ def classify(
     """Compare a key's stored row (`old`, None for a new row) with the committed one
     (`new`, None for a removal), field by field through `canon`; a column `new` omits is
     committed as its column default (`_committed`), and a key of `old` the inventory does
-    not name is a read alias. A table with a row rule records a created or removed row by
-    that rule alone. Elsewhere a new row records only what it widens against the defaults,
-    and a removed one only what it restricts: a new row restricts nothing that existed. A
-    `per_value` field set to a value its rule does not list, on a new row too, records
-    nothing and is returned in `unlisted`; one that says what kind of row it is
-    (`row_kind`) records its value's effect on a new row, a restriction too. `default`:
-    what a runtime override reads as with no row or a cleared one."""
+    not name is a read alias. A row whose rules (its table's, or its `ROW_KINDS` entry's)
+    include a row rule records a created or removed row by that rule alone. Elsewhere a
+    new row records only what it widens against the defaults, and a removed one only what
+    it restricts: a new row restricts nothing that existed. A `per_value` field set to a
+    value its rule does not list, on a new row too, records nothing and is returned in
+    `unlisted`; one that says what kind of row it is (`row_kind`) records its value's
+    effect on a new row, a restriction too. `default`: what a runtime override reads as
+    with no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
     unlisted: list[tuple[str, str]] = []
     new = _committed(table, old, new)
     rules = _rules(table, new if new is not None else old or {})
-    row_rule = dict(rules).get("")
+    by_name = dict(rules)
+    row_rule = by_name.get("")
     created, removed = old is None, new is None
     for name, rule in rules:
         if (created or removed) and table != "loom.runtime_overrides":
@@ -1672,7 +1814,7 @@ def classify(
                 continue
             effects, fragment = effect_of(rule, not created, not removed)
             if rule.carries_row:
-                fragment = {**fragment, "row": _row_record(table, side)}
+                fragment = {**fragment, "row": _row_record(table, side, by_name)}
         else:
             change = _field_change(table, name, rule, old, new, default)
             if change is None:
@@ -1705,22 +1847,26 @@ def _unlisted(rule: FieldRule, value: Any) -> bool:
     return rule.kind == "per_value" and value is not None and value not in rule.values
 
 
-def _carried(table: str, name: str) -> bool:
-    """Whether a row record carries the column: a write-once one, or a set whose added
-    members restrict (the documents a keep-out entry holds back)."""
-    rule = GOVERNED_FIELDS.get((table, name))
+def _carried(table: str, name: str, rule: FieldRule | None) -> bool:
+    """Whether a row record carries the column, `rule` its rule for the row: a write-once
+    one, or a set whose added members restrict (the documents a keep-out entry holds
+    back, the readers an over-cap row names)."""
     return ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE or (
         rule is not None and rule.kind == "set_diff" and rule.added_restricts
     )
 
 
-def _row_record(table: str, row: Mapping[str, Any] | None) -> dict[str, Any]:
-    """The columns a keep-out entry's row record carries (`_carried`). A value longer than
-    _CARRIED_MAX as JSON is carried by its SHA-256 and length, and then the longest ones
-    the same way until the whole fits _ROW_RECORD_MAX."""
+def _row_record(
+    table: str, row: Mapping[str, Any] | None, rules: Mapping[str, FieldRule]
+) -> dict[str, Any]:
+    """The columns a row record carries (`_carried`), `rules` the row's rules by field. A
+    value longer than _CARRIED_MAX as JSON is carried by its SHA-256 and length, and then
+    the longest ones the same way until the whole fits _ROW_RECORD_MAX."""
     if row is None:
         return {}
-    out = {name: canon(value) for name, value in row.items() if _carried(table, name)}
+    out = {
+        name: canon(value) for name, value in row.items() if _carried(table, name, rules.get(name))
+    }
     sizes = {name: len(_text(value)) for name, value in out.items()}
     total = sum(sizes.values())
     for name in sorted(sizes, key=sizes.__getitem__, reverse=True):

@@ -64,7 +64,12 @@ from server.core.datetimes import naive_utc_now
 from server.core.ttl_cache import TtlCache
 from server.core.webhook_secrets import webhook_secret_org_prefix
 from server.memory.app.webhooks import url_schemes
-from server.memory.domain.webhook_events import backoff_seconds, event_body
+from server.memory.domain.webhook_events import (
+    ERASURE_NOTICE,
+    REMOVED_REASON,
+    backoff_seconds,
+    event_body,
+)
 from server.memory.store import pg_webhook_jobs as pg_hooks
 from server.memory.store import webhooks as store
 from server.memory.store.rows import next_version
@@ -84,7 +89,6 @@ SECRET_DEADLINE = timedelta(days=store.KEEP_DAYS) - timedelta(hours=12)
 # not a setting: derived from the tables' 3-day TTL (store.KEEP_DAYS)
 DELIVERY_DEADLINE = timedelta(days=store.KEEP_DAYS) - timedelta(hours=6)
 USER_AGENT = "loom-memory-webhook/1"
-REMOVED_REASON = "the webhook was removed"
 # Under the Postgres authority, events a pass deletes once enqueued 3 days ago.
 _SWEEP_PER_PASS = 1000  # not a setting: the rest are deleted on the next passes
 
@@ -319,9 +323,14 @@ async def _skip(row: Mapping[str, Any], started: datetime) -> tuple[str, datetim
     # The pass read the registrations once; a webhook.remove since then stops its sends.
     if await store.webhook_removed_since(_hook(row), started):
         return REMOVED_REASON, None
-    # memory.erased names no key; any other event names the memory it is about.
-    # Read right before the POST: only an erasure during the POST can let it out.
-    if row["memory_key"] and not await store.keys_with_history([_key(row)]):
+    # memory.erased names no key, and a notice names a source; any other event names the
+    # memory it is about. Read right before the POST: only an erasure during the POST can
+    # let it out.
+    if (
+        row["event_type"] != ERASURE_NOTICE
+        and row["memory_key"]
+        and not await store.keys_with_history([_key(row)])
+    ):
         return "the memory was erased", None
     return None
 

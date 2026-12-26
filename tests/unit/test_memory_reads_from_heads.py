@@ -95,8 +95,9 @@ def _postgres(monkeypatch: pytest.MonkeyPatch, **answers: Any) -> list[tuple[Any
 async def test_canonicals_under_postgres_are_the_active_heads_read_in_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    attestation = {"verified_by": "human:r", "verified_sha256": "c" * 64}
     heads = [
-        _head(_mid(1), "k1", tags=["t"], valid_at=datetime(2025, 5, 6)),
+        _head(_mid(1), "k1", tags=["t"], valid_at=datetime(2025, 5, 6), **attestation),
         _head(_mid(5), "k5", namespace="n2", sensitivity="high"),
     ]
     calls = _postgres(monkeypatch, active_heads_by_ids=heads)
@@ -109,9 +110,12 @@ async def test_canonicals_under_postgres_are_the_active_heads_read_in_scope(
     assert (one.memory_key, one.value, one.tags, one.version) == ("k1", "value of k1", ("t",), 3)
     assert (one.agent, one.user_id, one.session_id) == ("a", "u", "s")
     assert (one.source_class, one.content_sha256) == ("user", "c" * 64)
+    # the attestation a seated canonical names whether it binds the text by
+    assert (one.verified_by, one.verified_sha256) == ("human:r", "c" * 64)
     assert (one.created_at, one.valid_at) == ("2026-01-02 03:04:05", "2025-05-06 00:00:00")
     # No valid_at: '', which the substitute serves as it does ClickHouse's epoch.
     assert (five.sensitivity, five.valid_at) == ("high", "")
+    assert (five.verified_by, five.verified_sha256) == ("", "")  # stored sparse, unattested
     wanted = [_mid(1), _mid(5)]
     assert calls == [("active_heads_by_ids", "o", ["n", "n2"], wanted, ("scope", OWN_SESSION))]
 

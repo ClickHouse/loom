@@ -109,7 +109,12 @@ async def handle_namespace_guide_set(input: NamespaceGuideSetInput) -> Namespace
         # An end user's personal collection needs no guide, and only their user
         # erasure removes it.
         raise ValidationError("a personal collection (col-me-…) has no guide")
-    await refuse_non_person(input.org, input.namespace, text=review_policy.GUIDE_REVIEW_REQUIRED)
+    await refuse_non_person(
+        input.org,
+        input.namespace,
+        text=review_policy.GUIDE_REVIEW_REQUIRED,
+        writer_text=review_policy.GUIDE_ADMIN_REQUIRED,
+    )
     if not _every_replica_erases_guides():
         raise OverloadedError(
             "not every replica serves namespace guides yet; retry once the rollout is done",

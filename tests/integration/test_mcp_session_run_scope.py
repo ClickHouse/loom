@@ -479,16 +479,19 @@ async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_o
             return bool(note["found"])
 
         await _op(c, token, session, "memory.get_by_id", memory_id=memory_id)
-        await _op(
+        # Repeating FACT would read the original during duplicate detection, adding
+        # a receipt of KEY under the named run as well as the session's run.
+        written = await _op(
             c,
             token,
             session,
             "memory.set",
             namespace=ns,
             memory_key=NOTE,
-            value=FACT,
+            value="A restore drill checks the latest archive against the orders ledger.",
             run_id=run_id,
         )
+        assert written["status"] == "active", written
         await eventually(named_read, description="the run's own row reads back")
 
         async def read_while_open() -> list[Any]:

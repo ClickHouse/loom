@@ -788,7 +788,9 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     revision, pending edit and rejection is reset, because a procedure proven
     by other agents in another namespace is unproven here — exactly what the
     per-agent record and the `authored` status will then say. Lineage is kept
-    in `forked_from`."""
+    in `forked_from`. A source with a default label is refused
+    (`namespace_labels.refuse_labelled_source`): the copy would carry no label."""
+    from server.auth import namespace_labels
     from server.memory.app.write import handle_memory_set
     from server.memory.domain.procedure_graph import (
         ProcedureGraph,
@@ -799,6 +801,9 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
 
     from_org = input.from_org or input.org
     caller = await _assert_can_read_namespace(from_org, input.from_namespace)
+    await namespace_labels.refuse_labelled_source(
+        from_org, input.from_namespace, input.namespace, destination_org=input.org
+    )
 
     source, _, _ = await _load_procedure_value(
         from_org,

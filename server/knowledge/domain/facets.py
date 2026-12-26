@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, ge
 
 from pydantic import Field, model_validator
 
+from server.core.field_classes import CLASS_PATTERN
 from server.core.hashing import canonical_json, sha256_text
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import (
@@ -99,12 +100,17 @@ DROP_REASONS: Final = (
     "dictionary_unavailable",
 )
 # Counted per item beside the drops: a template rule whose item matched no generation,
-# and a stored rule of a kind this build does not read.
+# a stored rule of a kind this build does not read, and a value a worker's row declares
+# under a field no rule's id names.
 TEMPLATE_UNMATCHED: Final = "template_unmatched"
 RULE_UNKNOWN: Final = "rule_unknown"
+UNDECLARED: Final = "undeclared"
 # The prefix of an item's facet counts on its derivation record (`facet:<reason>`) and
 # of its facet drops in a profile preview (`facet:<rule id>:<reason>`).
 COUNT_PREFIX: Final = "facet:"
+# The derivation record's count of the values a worker's row declares under a field no
+# rule's id names.
+UNDECLARED_COUNT: Final = f"{COUNT_PREFIX}{UNDECLARED}"
 STACK_LINES_MAX: Final = 400  # not a setting: the lines of a stack section read
 FRAME_CHARS_MAX: Final = 1_000  # not a setting: a frame's characters kept before normalising
 _SIGNATURE_CHARS: Final = 16
@@ -338,6 +344,10 @@ class FacetRule(ClosedModel):
     # False: the first value only; the rest are dropped (`multi`).
     multi: bool = True
     rule: Rule
+    # The field class whose values read `masked` to a reader of the source's namespace
+    # whose access does not include it (docs/architecture/sharing.md, Field classes).
+    # Left out of the rule's JSON when unset, so a rule without one digests as before.
+    field_class: str | None = Field(None, pattern=CLASS_PATTERN, exclude_if=lambda v: v is None)
 
 
 def parse_rule(value: Mapping[str, Any]) -> FacetRule | None:

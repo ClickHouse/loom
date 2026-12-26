@@ -1,15 +1,11 @@
 """Store calls an integration test makes in its own process, against the server's stores.
 
-`stores` connects the process's ClickHouse client and, on leaving, waits for the work a
-call left to run after it, as a server's shutdown does (`after_write`, then the intents
-and graph projection ends it finished), then disconnects the client and closes the
-Postgres pool a call opened on this event loop (under the Postgres authority): such work
-still running after the close would open the pool again.
-`run` awaits one call inside it on a loop of its own, for a test that is not async. A pool
-left on a loop makes the next loop's `pg.close_pool` refuse ("Another event loop still
-owns Postgres state"), so every in-process store call of a test goes through one of them,
-and the suite closes the pool a test left on the shared loop at its teardown (conftest),
-after `drain` under the Postgres authority.
+`stores` and `drain` come from `_stores`, which says what they wait for and close. `run`
+awaits one call inside `stores` on a loop of its own, for a test that is not async. A pool
+left on a loop makes the next loop's `pg.close_pool` refuse ("Another event loop still owns
+Postgres state"), so every in-process store call of a test goes through one of them, and the
+suite closes the pool a test left on the shared loop at its teardown (conftest), after
+`drain` under the Postgres authority.
 
 `served` is the server itself in this process, inside `stores`: the real operations,
 gates, handlers and request tail over HTTP and MCP. `listening` is that server on a port,
@@ -29,40 +25,20 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
-from fastapi import FastAPI
 
-from server.core import pg
-from server.core.ch import get_client
-from server.memory.app import after_write, graph_write_marks, intent_marks
+from server.transport.request_scope import HTTPApplication
+from tests.integration._stores import drain, stores
 
+__all__ = ["BASE_URL", "drain", "listening", "run", "served", "stores"]
 
-@contextlib.asynccontextmanager
-async def stores() -> AsyncIterator[Any]:
-    """This process's ClickHouse client, connected as a server's is."""
-    ch = get_client()
-    await ch.connect()
-    try:
-        yield ch
-    finally:
-        try:
-            await drain()
-            await ch.disconnect()
-        finally:
-            if pg.enabled():
-                await pg.close_pool()
-
-
-async def drain() -> None:
-    """Wait for the work calls left to run after them, as a server's shutdown does."""
-    await after_write.drain()
-    await intent_marks.drain()
-    await graph_write_marks.drain(timeout_s=5.0)
+# The base URL of the client `served` yields.
+BASE_URL = "http://test"
 
 
 @contextlib.asynccontextmanager
 async def _app(
     monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
-) -> AsyncIterator[FastAPI]:
+) -> AsyncIterator[HTTPApplication]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
     server that requires a token, in this process, beside this process's ClickHouse
     client; every replica runs this build's migrations. `live_hosts` lists the hosts a
@@ -89,7 +65,7 @@ async def _app(
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     async with stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         yield app
@@ -103,7 +79,7 @@ async def served(
     """A client of `_app`, which takes the same arguments."""
     async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             yield client
 
 

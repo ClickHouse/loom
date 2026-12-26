@@ -405,7 +405,7 @@ async def test_a_record_of_a_person_an_erasure_keeps_out_is_refused(records: Rec
         [_person("ada", " ADA@Example.com "), _person("grace", "grace@example.com")],
         kind="person",
     )
-    assert (out.written, out.refused) == (1, {"person_excluded": 1})
+    assert (out.written, out.refused, out.refused_rows) == (1, {"person_excluded": 1}, (0,))
     assert sorted(records.rows) == ["grace"]
 
 
@@ -544,9 +544,9 @@ async def test_a_key_another_origin_owns_live_is_refused_and_a_retired_one_taken
 ) -> None:
     await records.put([_record("billing"), _record("search")], origin="stream:directory")
     records.rows["search"] = records.rows["search"] | {"state": "retired"}
-    out = await records.put([_record("billing"), _record("search")])
+    out = await records.put([_record("search"), _record("billing")])
     assert out.refused_foreign_origin == ("billing",)
-    assert out.refused == {"foreign_origin": 1}
+    assert (out.refused, out.refused_rows) == ({"foreign_origin": 1}, (1,))
     assert out.written == 1 and records.rows["search"]["origin"] == ORIGIN
     assert records.rows["billing"]["origin"] == "stream:directory"
 
@@ -554,6 +554,7 @@ async def test_a_key_another_origin_owns_live_is_refused_and_a_retired_one_taken
 async def test_a_key_given_twice_in_one_write_is_counted_once(records: Records) -> None:
     out = await records.put([_record("billing"), _record("billing", names=["Other"])])
     assert out.written == 1 and out.refused == {"duplicate_key": 1}
+    assert out.refused_rows == (1,)
     assert records.rows["billing"]["names"] == []
 
 

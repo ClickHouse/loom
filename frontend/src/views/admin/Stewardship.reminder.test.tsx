@@ -138,7 +138,7 @@ async function open(
     });
   });
   const view = render(<StewardshipPanel />);
-  await screen.findByText("No stewards yet", undefined, WAIT);
+  await screen.findByText("No review owners yet", undefined, WAIT);
   await settle();
   return view;
 }
@@ -346,14 +346,14 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(screen.queryByText(/Weekly reminder/)).toBeNull();
     expect(screen.queryByText(WHO_SEES)).toBeNull();
     // The register under it is drawn as before.
-    expect(screen.getByText(/Fallback steward/)).toBeInTheDocument();
+    expect(screen.getByText(/Backup owner/)).toBeInTheDocument();
   });
 
   // Fails when a failed read of the setting hides the register, or cannot be retried.
   it("a failed read of the setting says so with Retry and leaves the register", async () => {
     await open(null);
     expect(screen.getByText("The reminder setting could not be read.")).toBeInTheDocument();
-    expect(screen.getByText(/Fallback steward/)).toBeInTheDocument();
+    expect(screen.getByText(/Backup owner/)).toBeInTheDocument();
     stored = { ...base, reminder_inbox: "ops" };
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await settle();

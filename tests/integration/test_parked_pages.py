@@ -1,12 +1,13 @@
 """A relevance search cut by its reply budget continues from a parked list of the hits it
 left out, against a running server: following `cut.next` until it is absent serves every
 hit of the uncut answer once, in its order, by relevance and by date, and a page runs no
-search. A hit that changed, was excluded or deleted between the call and the page, or
-held the words of a person erased in between, is counted `changed_since_page`; a page
-past its lifetime is answered `page_expired`, over HTTP and over MCP, and no source's
-access bound changes that lifetime. A page presented by another caller or in another
-namespace, and one whose caller lost a grant, are the tenant-isolation cases of
-`test_cross_principal_leakage.py`, which reuses the helpers here.
+search. A hit that changed, was excluded or deleted between the call and the page, held
+the words of a person erased in between, or took a label removal that lapsed for the
+caller, is counted `changed_since_page`; a page past its lifetime is answered
+`page_expired`, over HTTP and over MCP, and no source's access bound changes that
+lifetime. A page presented by another caller or in another namespace, and one whose caller
+lost a grant, are the tenant-isolation cases of `test_cross_principal_leakage.py`, which
+reuses the helpers here.
 """
 
 from __future__ import annotations
@@ -649,6 +650,97 @@ async def test_a_person_erased_between_the_call_and_its_page_is_withheld_and_the
         return [str(r[0]) for r in rows] if len(rows) >= len(served) else []
 
     assert await eventually(receipts, description="the page's receipts land") == sorted(served)
+
+
+@pytest.mark.slow
+async def test_a_removal_that_lapses_between_the_call_and_its_page_withholds_its_document(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """One document a cut `search.query` left out takes a label removal that lapses for a
+    caller who does not hold the removed namespace (the seed of `test_label_lapse_reads`)
+    between the call and its page. That caller's page serves none of it, counts it
+    `changed_since_page`, serves the others in order, and its keyed chunk read tests
+    `reach_removed`. A caller who holds the removed namespace is served every document its
+    own cut left out: the seed's newer row is not what withholds it."""
+    from tests.integration._op_timing import Statement
+    from tests.integration.test_label_lapse_reads import (
+        _ADOPTED_S,
+        _ENTRY,
+        _carry,
+        _removals,
+        _removals_tested,
+        _skip_under_postgres,
+        _unconditioned,
+    )
+
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("parked-lapse"), uuid.uuid4().hex[:6]
+    ns, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    readers = {
+        name: mint_test_token(org=org, namespaces=held, roles=["viewer"], subject=f"{name}-{tag}")
+        for name, held in (("lacking", [ns]), ("holding", [ns, removed]))
+    }
+    body = {
+        "org": org,
+        "namespace": ns,
+        "query": QUERY,
+        "sections": ["knowledge"],
+        "search_mode": "lexical",
+        "namespace_scope": "this",
+        "top_k": 30,
+    }
+    async with _client(control_plane_url, writer) as http:
+        uris = await _documents(http, org, ns, 10)
+    cuts: dict[str, dict[str, Any]] = {}
+    for name, token in readers.items():
+        async with _client(control_plane_url, token) as http:
+
+            async def whole(http: httpx.AsyncClient = http) -> dict[str, Any] | None:
+                out = await _post(http, "search.query", body)
+                return out if _documents_of(out) == uris else None
+
+            full = await eventually(whole, max_wait=30, description="every document is searchable")
+            head = _compact({**full, "knowledge": {"results": full["knowledge"]["results"][:3]}})
+            cuts[name] = await _post(http, "search.query", {**body, "reply_chars": head + 600})
+    kept = {name: len(_documents_of(cut)) for name, cut in cuts.items()}
+    assert all(cut["truncated"] for cut in cuts.values()) and 0 < kept["lacking"] < 8, kept
+    lapsed = uris[kept["lacking"] + 1]  # a dropped document, neither the first nor the last
+    _carry(ch_client, org, ns, lapsed, _ENTRY.format(removed=removed))
+    _removals(ch_client, org, ns, removed)
+
+    request_id = f"parked-lapse-{uuid.uuid4().hex[:12]}"
+    async with _client(control_plane_url, readers["lacking"]) as http:
+
+        async def hidden() -> bool:
+            at = {"org": org, "namespace": ns, "source_uri": lapsed}
+            return not (await _post(http, "knowledge.get", at))["found"]
+
+        await eventually(hidden, max_wait=_ADOPTED_S, description="the lapsed document hidden")
+        arguments = {**cuts["lacking"]["cut"]["next"]["arguments"], "reply_chars": _WHOLE_PAGE}
+        page = await _post(http, "search.query", arguments, request_id=request_id)
+    async with _client(control_plane_url, readers["holding"]) as http:
+        holder = await _rest(http, "search.query", cuts["holding"])
+    assert "abstain_code" not in page and "cut" not in page
+    assert _documents_of(page) == [u for u in uris[kept["lacking"] :] if u != lapsed]
+    assert _withheld(page) == 1 and lapsed not in json.dumps(page)
+    assert _documents_of(holder) == uris[kept["holding"] :] and _withheld(holder) == 0
+
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT log_comment, query_kind, tables, query FROM system.query_log"
+        " WHERE event_date >= yesterday() AND type = 'QueryFinish'"
+        " AND startsWith(log_comment, {tag:String}) AND has(tables, 'loom.chunks')",
+        parameters={"tag": f"search.query {request_id}"},
+    ).result_rows
+    chunk_reads = [
+        Statement(kind, frozenset(tables), query)
+        for comment, kind, tables, query in rows
+        if "search.page" in comment
+    ]
+    assert any(_removals_tested(s) for s in chunk_reads), rows
+    left = [s.query[:200] for s in chunk_reads if not (_removals_tested(s) or _unconditioned(s))]
+    assert left == []
 
 
 async def test_a_cut_search_by_date_continues_from_its_page_and_not_a_cursor(

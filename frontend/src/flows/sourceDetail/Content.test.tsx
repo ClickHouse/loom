@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as grants from "../../api";
 import * as api from "../../api/knowledgeSources";
 import {
   type ExtractorListing,
@@ -14,6 +15,10 @@ import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import { EXTRACTORS_SINCE } from "./Content";
 
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listGrants: vi.fn(),
+}));
 vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   inspectKnowledgeSource: vi.fn(),
@@ -72,6 +77,9 @@ const LIST: KnowledgeSourceList = {
   ],
 };
 
+/** The field classes the deployment defines: the built-in ones and a custom one. */
+const DEFINED = ["contact", "customer_id", "region", "security_posture"];
+
 /** The source's standing for each role of the matrix. */
 const CALLERS: Record<TestRole, SourceCaller> = {
   viewer: { subject: "viewer", admin: false, writer: false, platformAdmin: false, closed: false },
@@ -125,6 +133,8 @@ beforeEach(() => {
   vi.mocked(api.setSourceProfile).mockReset();
   vi.mocked(api.listKnowledgeSources).mockReset();
   vi.mocked(api.listKnowledgeSources).mockResolvedValue(LIST);
+  vi.mocked(grants.listGrants).mockReset();
+  vi.mocked(grants.listGrants).mockResolvedValue({ rows: [], defined_field_classes: DEFINED });
 });
 afterEach(() => cleanup());
 
@@ -151,12 +161,34 @@ describe("Content", () => {
     }
   });
 
-  it("holds no profile for a worker source", async () => {
+  it("holds no profile for a source worker's own registration", async () => {
     render(dialog(CALLERS.admin, { ...DETAIL, kind: "mcp", credential_mode: "worker", profile: undefined }));
     expect(await screen.findByRole("heading", { name: "Content" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Link profile" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Reference extractors" })).not.toBeInTheDocument();
     expect(api.listKnowledgeSources).not.toHaveBeenCalled();
+  });
+
+  it("holds the link profile of a source assigned to a worker subject, with no extractors or strip rules", async () => {
+    const profile = { ...DETAIL.profile, boilerplate: [] };
+    const assigned = {
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:rows",
+      managed_by: "admin",
+      profile,
+    };
+    const { baseElement } = render(dialog(CALLERS.admin, assigned));
+    expect(await screen.findByRole("heading", { name: "Link profile" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Field rules" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Boilerplate" })).not.toBeInTheDocument();
+    // The list answer gives the editor its default extractors; it lists none of the copies'.
+    await waitFor(() => expect(api.listKnowledgeSources).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("heading", { name: "Reference extractors" })).not.toBeInTheDocument();
+    await applyChange();
+    await waitFor(() => expect(api.setSourceProfile).toHaveBeenCalledTimes(1));
+    expect(await axeViolations(baseElement)).toEqual([]);
   });
 
   it("lists each extractor's version, origin and counters since that version first ran", async () => {
@@ -260,6 +292,31 @@ describe("Content", () => {
     const plain = await screen.findByRole("list", { name: EXTRACTORS_SINCE });
     expect(within(plain).queryByRole("link")).toBeNull();
     expect(plain).not.toHaveTextContent("links are");
+  });
+
+  it("offers a facet rule every field class the deployment defines, and no picker without them", async () => {
+    const customer = { id: "customer", field: "customer", type: "keyword", rule: { kind: "field", path: "customer" } };
+    const facets = { ...DETAIL, profile: { ...DETAIL.profile, facets: [customer] } };
+    const edit = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for customer" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+      await screen.findByRole("textbox", { name: "Rule JSON" });
+    };
+    render(dialog(CALLERS.admin, facets));
+    await edit();
+    await userEvent.click(await screen.findByLabelText("Field class"));
+    // Click UI's Select items carry no option role; each item is its label.
+    expect(await screen.findByText("region")).toBeInTheDocument();
+    expect(grants.listGrants).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team" },
+      expect.objectContaining({ limit: 1 }),
+    );
+    cleanup();
+    // An older server answers no defined classes.
+    vi.mocked(grants.listGrants).mockResolvedValue({ rows: [] });
+    render(dialog(CALLERS.admin, facets));
+    await edit();
+    expect(screen.queryByLabelText("Field class")).not.toBeInTheDocument();
   });
 
   it("lists no extractor for an older server, and says when the list could not be read", async () => {

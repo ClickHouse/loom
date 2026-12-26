@@ -11,6 +11,7 @@ dominating.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -175,6 +176,27 @@ async def test_fails_open_on_clickhouse_error(monkeypatch) -> None:
         embedder=_StubEmbedder(),
     )
     assert out == {}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_entity_is_logged_by_its_length(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An entity-follow search names an entity drawn from rows' text. Fails when the
+    failure's warning prints the entity."""
+    _patch_client(monkeypatch, _StubCH(RuntimeError("CH down")))
+    with caplog.at_level(logging.WARNING, logger=_ann_entity_boosts.__module__):
+        await _ann_entity_boosts(
+            org="o",
+            namespaces=["ns"],
+            agent="a",
+            user_id="u",
+            query_entities=["Jane Roe"],
+            embedder=_StubEmbedder(),
+        )
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "entity boost failed for an entity of 8 characters: CH down" in logged
+    assert "Roe" not in logged
 
 
 @pytest.mark.asyncio

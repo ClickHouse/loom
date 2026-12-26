@@ -112,7 +112,7 @@ class _Directory(IdentityDirectory):
     repositories each audience grant names. It subclasses the real directory on purpose,
     so its org-readable repositories come from the real `org_readable_code_namespaces`,
     run over the `config_entries` and `restricted_set` the `org` fixture patches; that
-    method reads no instance state."""
+    method reads no instance state. It counts the walks of trunks' branches."""
 
     def __init__(
         self,
@@ -121,13 +121,18 @@ class _Directory(IdentityDirectory):
     ) -> None:
         self.branches, self.granted = branches, granted or {}
         self.asked: list[tuple[str, ...]] = []
+        self.walks = 0
 
     def inheriting_branches(self, org: str, trunks: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        self.walks += 1
         return {trunk: self.branches[trunk] for trunk in trunks if trunk in self.branches}
 
     async def audience_granted(self, org: str, grants: Collection[str]) -> frozenset[str]:
         self.asked.append(tuple(grants))
         return frozenset(ns for g in grants for ns in self.granted.get(g, set()))
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return next((t for t, branches in self.branches.items() if namespace in branches), "")
 
 
 @pytest.fixture
@@ -330,6 +335,34 @@ def test_a_person_reads_the_repositories_their_groups_and_public_are_granted(
     monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
     capped = _reads("user:alice")
     assert "repo-pub" in capped and "repo-team" not in capped
+
+
+def _asked(audience: str, names: list[str]) -> frozenset[str]:
+    return asyncio.run(reach.audience_reads(ORG, names, reach.parse_audience(audience)))
+
+
+@pytest.mark.parametrize("audience", ["public", "everyone", "group:g"])
+def test_an_audience_asked_of_some_namespaces_answers_as_its_whole_reach(
+    org: dict[str, Any], audience: str
+) -> None:
+    """Fails when `audience_reads` answers a namespace otherwise than the audience's whole
+    reach does, or walks every trunk's branches to answer."""
+    org["directory"] = _Directory(
+        {"repo-open": ("repo-open@release",), "repo-team": ("repo-team@release",)},
+        {"group:g": {"repo-team"}, "public": {"repo-pub"}},
+    )
+    org["grants"] = {PUBLIC: {"col-p": 1}, EVERYONE: {"col-k": 1}, "group:g": {"col-p": 1}}
+    names = ["col-p", "col-p-child", "col-k", "repo-open", "repo-open@release", "team"]
+    names += ["repo-team", "repo-team@release", "repo-pub"]
+    asked = _asked(audience, names)
+    assert org["directory"].walks == 0
+    assert asked == frozenset(names) & _reads(audience)
+
+
+def test_a_person_and_the_caller_alone_are_read_whole(org: dict[str, Any]) -> None:
+    for audience in ("user:alice", ""):
+        with pytest.raises(ValueError):
+            _asked(audience, ["col-p"])
 
 
 # ── resolve ───────────────────────────────────────────────────────────────
@@ -636,6 +669,76 @@ def test_two_requests_never_share_a_cut_and_a_request_s_tasks_do() -> None:
         return list(await asyncio.gather(request(True), request(False)))
 
     assert asyncio.run(both()) == [True, False]
+
+
+def _ticks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from server.observability import metrics
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    return ticks
+
+
+def _read_in(reached: reach.Reach, *, metered: bool) -> None:
+    """The bound block's shared read of its audience's namespaces, in a task of its own
+    (`audience_namespaces`), whose refusal is swallowed here."""
+
+    async def request() -> None:
+        with reach.bound(reached, metered=metered):
+            try:
+                await reach.audience_namespaces(ORG, reached.audience)
+            except BackendUnavailableError:
+                pass
+
+    asyncio.run(request())
+
+
+def test_an_unmetered_block_ticks_no_unreadable_directory(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the server's own read under an audience (`metered=False`) ticks
+    `unreadable` for a directory it could not read: the shared read runs in a task whose
+    context is copied as it starts."""
+    ticks = _ticks(monkeypatch)
+    org["restricted"] = None
+    _read_in(_group(), metered=False)
+    assert ticks == []
+    _read_in(_group(), metered=True)
+    assert ticks == ["unreadable"]
+
+
+def test_an_unmetered_block_ticks_no_groups_capped(
+    org: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the server's own read for a person past the group cap ticks
+    `groups_capped`."""
+    ticks = _ticks(monkeypatch)
+    org["groups"] = {"alice": ["group:g", "group:h"]}
+    monkeypatch.setattr(settings, "knowledge_identity_max_groups_per_reader", 1)
+    alice = reach.Reach(org=ORG, audience=reach.parse_audience("user:alice"))
+    _read_in(alice, metered=False)
+    assert ticks == []
+    _read_in(alice, metered=True)
+    assert ticks == ["groups_capped"]
+
+
+def test_a_block_bound_inside_an_unmetered_one_is_unmetered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a block bound inside the server's own read, metered by default, ticks
+    `loom.read.audience`, or when the unmetered block leaves the request it ran in
+    unmetered."""
+    ticks = _ticks(monkeypatch)
+    with reach.bound(_group(), metered=False):
+        with reach.bound(_group()):
+            reach.note_withheld("col-k")
+        reach.note_withheld("col-k")
+    assert ticks == []
+    with reach.bound(_group()):
+        with reach.bound(_group(), metered=False):
+            pass
+        reach.note_withheld("col-k")
+    assert ticks == ["withheld"]
 
 
 def test_a_shared_read_s_failure_is_retrieved_once_its_awaiter_was_cancelled(

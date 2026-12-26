@@ -223,6 +223,11 @@ FIXED_FIELDS = (
     "block_types",
     "known_as_of",
     "live_sources",
+    # `linked_to`, `not_linked` and `facets` keep documents by their links or facet
+    # values before ranking: filters.
+    "linked_to",
+    "not_linked",
+    "facets",
     # The fixture promotes no definition, so `glossary` would add nothing to measure.
     "glossary",
     "glossary_namespaces",
@@ -249,6 +254,12 @@ FIXED_FIELDS = (
     "fields",
     "format",
     "exclude",
+    # `expand` adds each hit's links after ranking, `facet_counts` counts facet values over
+    # the filtered items and `facet_values` caps the values each lists: reply shape, which
+    # moves no hit.
+    "expand",
+    "facet_counts",
+    "facet_values",
 )
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.

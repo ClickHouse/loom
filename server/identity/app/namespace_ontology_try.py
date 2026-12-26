@@ -159,12 +159,12 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     # Each field of the entry is the register's field of the same name. The status and the
     # description go apart: the register replaces both, and a preview keeps the stored ones
     # where the entry leaves them out.
-    register = NamespaceRegisterOntologyInput(
-        org=input.org,
-        namespace=input.namespace,
-        **sent.model_dump(exclude={"status", "description"}),
-    )
-    row, view, live = await preview_entry(
+    fields = sent.model_dump(exclude={"status", "description", "cardinality"})
+    # a cardinality left out is the register's default, which keeps a seed relation's own
+    if sent.cardinality is not None:
+        fields["cardinality"] = sent.cardinality
+    register = NamespaceRegisterOntologyInput(org=input.org, namespace=input.namespace, **fields)
+    row, view, live, layer_effect = await preview_entry(
         register, status=sent.status, description=sent.description
     )
     # each kept ref where its live row found the code, marked as agents read it; only an
@@ -195,6 +195,7 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
             code_refs=shown,
             code_refs_declared=declared,
         ),
+        layer_effect=layer_effect,
     )
 
 

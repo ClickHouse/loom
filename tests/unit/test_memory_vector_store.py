@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors.index import warm
 from server.memory.store import vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -46,7 +47,12 @@ class _Local:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        tables = ("memory_embeddings", "memory_vectors", "memory_vector_state")
+        tables = (
+            "memory_embeddings",
+            "memory_vectors",
+            "memory_vectors_staging",
+            "memory_vector_state",
+        )
         run(["SET enable_quantized_codec = 1", *(ddl(t) for t in tables)], "SELECT 1", path=path)
 
     def run(self, sql: str, **params: Any) -> list[dict[str, Any]]:
@@ -168,21 +174,27 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     ch.row("far", 1, turn=0.5)
     ch.row("promoted", 1, agent="_shared", scope="shared")
     ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
+    ch.run(repo.FILL_STAGING, **_params("", _all()["upto"]), rows=9)
     ch.run(
-        "INSERT INTO loom.memory_vectors SELECT * FROM loom.memory_vectors "
+        "INSERT INTO loom.memory_vectors_staging SELECT * FROM loom.memory_vectors_staging "
         "WHERE memory_key = 'own' SETTINGS materialize_skip_indexes_on_insert = 0"
     )  # a dead row of the own key beside its head
     of = repo._stored_params("o", "n", "m", ("private", "a", "u", "s", "own", 2))
-    rows = ch.run(repo.NEAREST_KEYS, **of, c=160, k=20)
+    rows = ch.run(repo.NEAREST_KEYS_STAGING, **of, c=160, k=20)
     assert [(r["memory_key"], int(r["version"])) for r in rows] == [("near", 1), ("far", 1)]
-    exact = ch.run(repo.EXACT_NEIGHBOURS, **of, dim=WIDTH, k=10)
+    # The staged keys the exact scan keeps are those of the vector's scope alone: three
+    # in the private partition, the shared one's left unread.
+    one_scope = " SETTINGS max_rows_in_set = 3, set_overflow_mode = 'throw'"
+    exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING + one_scope, **of, dim=WIDTH, k=10)
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
-    stored = ch.run(repo.CANDIDATES_OF_STORED, **of, c=160)
-    assert {r["scope_name"] for r in stored} == {"private"}
-    sampled = ch.run(repo.SAMPLE, org="o", ns="n", model="m", n=30)
+    # The warm-up reads the graphs of both partitions on the one server, which answers
+    # once with its clock's time.
+    warmed = ch.run(warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})"), **of, c=160)
+    assert len(warmed) == 1 and float(warmed[0]["at"]) > 0
+    sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=30)
     assert len(sampled) == 5 and {r["scope_name"] for r in sampled} == {"private", "shared"}
     held = ch.run(
-        repo.HELD_KEYS,
+        repo.HELD_KEYS_STAGING,
         org="o",
         ns="n",
         model="m",

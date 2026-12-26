@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -42,11 +42,11 @@ def _live(mid: str, key: str, session: str, *, pinned: bool = False) -> dict:
 
 
 def test_older_rows_with_the_same_key_retire_behind_the_new_one() -> None:
-    new = [{"memory_id": "n1", "memory_key": "apple_ceo"}]
+    new = [{"memory_id": "n1", "memory_key": "fabrikam_ceo"}]
     live = [
-        _live("o1", "apple_ceo", "chunk-00000"),
-        _live("n1", "apple_ceo", "chunk-00005"),  # the new row itself
-        _live("o2", "abb_group_ceo", "chunk-00009"),  # another key: untouched
+        _live("o1", "fabrikam_ceo", "chunk-00000"),
+        _live("n1", "fabrikam_ceo", "chunk-00005"),  # the new row itself
+        _live("o2", "quarrow_group_ceo", "chunk-00009"),  # another key: untouched
     ]
     victims = same_key_victims(new, live)
     assert [(v["memory_id"], v["superseded_by"], v["session_id"]) for v in victims] == [
@@ -101,12 +101,38 @@ def test_undecided_set_batch_retires_nothing() -> None:
 
     def batch(**kw: object) -> list[dict]:
         write = MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v", **kw)
-        return _same_key_batch(write, "n1")
+        return _same_key_batch(write, "n1", expires_at=None)
 
     live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
     assert same_key_victims(batch(**_IDEA), live) == []
     assert [v["memory_id"] for v in same_key_victims(batch(**_RULE), live)] == ["o1"]
     assert [v["memory_id"] for v in same_key_victims(batch(**_IDEA, pinned=True), live)] == ["o1"]
+
+
+@pytest.mark.parametrize("end", ["expires_at", "valid_to"])
+def test_a_row_past_its_end_neither_retires_a_row_nor_is_retired(end: str) -> None:
+    """No search serves it: retired behind it, the live row of the key would leave every read,
+    and it says what held until its end whatever a later row says."""
+    over, later = {end: datetime(2020, 1, 1)}, {end: datetime(2100, 1, 1)}
+    new = {"memory_id": "n1", "memory_key": "k"}
+    old = _live("o1", "k", "s1")
+    assert same_key_victims([new | over], [old]) == []
+    assert same_key_victims([new], [old | over]) == []
+    # The newest new row of a key decides.
+    assert same_key_victims([new, {**new, "memory_id": "n2"} | over], [old]) == []
+    assert [v["memory_id"] for v in same_key_victims([new | later], [old | later])] == ["o1"]
+
+
+def test_a_set_batch_carries_the_ends_of_its_row() -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _same_key_batch
+
+    expiry, end = datetime(2100, 1, 1), datetime(2020, 1, 1, tzinfo=UTC)
+    write = MemorySetInput(
+        org="o", namespace="n", agent="a", memory_key="k", value="v", valid_to=end
+    )
+    (row,) = _same_key_batch(write, "n1", expires_at=expiry)
+    assert (row["expires_at"], row["valid_to"]) == (expiry, end)
 
 
 async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,15 +161,17 @@ async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.Monk
     live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
     # The revision's own tags decide, not the row's: an idea revised still reads undecided,
     # and one whose revision a user said reads decided.
-    await _revision_supersession("o", existing, '"v"', _IDEA["tags"], None, "newest_wins", [])
-    await _revision_supersession("o", existing, '"v"', _RULE["tags"], None, "newest_wins", [])
+    for tags in (_IDEA["tags"], _RULE["tags"]):
+        await _revision_supersession(
+            "o", existing, '"v"', tags, None, "newest_wins", [], expires_at=None, valid_to=None
+        )
     assert same_key_victims(batches[0], live) == []
     assert [v["memory_id"] for v in same_key_victims(batches[1], live)] == ["o1"]
 
 
 def test_variant_suffixes_fold_back_onto_the_attribute_key() -> None:
     assert (
-        strip_variant_suffix("andy_warhol_death_location_alternate") == "andy_warhol_death_location"
+        strip_variant_suffix("lise_ambry_death_location_alternate") == "lise_ambry_death_location"
     )
     assert strip_variant_suffix("user_pr_status_update") == "user_pr_status"
     assert strip_variant_suffix("user_employer_new") == "user_employer"
@@ -151,28 +179,28 @@ def test_variant_suffixes_fold_back_onto_the_attribute_key() -> None:
     assert strip_variant_suffix("user_employer_former") == "user_employer_former"
     assert strip_variant_suffix("user_current") == "user_current"
     facts = [
-        ExtractedFact("apple_ceo_updated", "Apple's CEO is Tim Cook."),
-        ExtractedFact("apple_ceo", "Apple's CEO is Tim Cook."),
+        ExtractedFact("fabrikam_ceo_updated", "Fabrikam's CEO is Rex Holt."),
+        ExtractedFact("fabrikam_ceo", "Fabrikam's CEO is Rex Holt."),
     ]
     out = strip_variant_suffixes(facts)
-    assert [f.memory_key for f in out] == ["apple_ceo", "apple_ceo"]
+    assert [f.memory_key for f in out] == ["fabrikam_ceo", "fabrikam_ceo"]
     assert out[1] is facts[1]  # untouched facts are the same object
 
 
 def test_in_batch_collision_keeps_the_later_statement() -> None:
     facts = [
-        {"key": "amy_winehouse_death_location", "value": "Amy Winehouse died in Camden Town."},
-        {"key": "hines_ward_position", "value": "Hines Ward plays wide receiver."},
-        {"key": "amy_winehouse_death_location", "value": "Amy Winehouse died in Sofia."},
+        {"key": "tess_moran_death_location", "value": "Tess Moran died in Camden Town."},
+        {"key": "teo_fenwick_position", "value": "Teo Fenwick plays wide receiver."},
+        {"key": "tess_moran_death_location", "value": "Tess Moran died in Sofia."},
         {"key": "", "value": "no key"},
     ]
     kept, dropped = keep_latest_per_key(facts)
     assert [f["value"] for f in kept] == [
-        "Hines Ward plays wide receiver.",
-        "Amy Winehouse died in Sofia.",
+        "Teo Fenwick plays wide receiver.",
+        "Tess Moran died in Sofia.",
         "no key",
     ]
-    assert dropped == ["amy_winehouse_death_location"]
+    assert dropped == ["tess_moran_death_location"]
     kept2, dropped2 = keep_latest_per_key(kept)
     assert kept2 == kept and dropped2 == []
     _ = replace  # ExtractedFact is a dataclass; replace is what strip_variant_suffixes uses
@@ -304,6 +332,13 @@ def test_only_entries_that_wrote_a_live_row_project_graph_facts() -> None:
     ]
     _index(state)
     assert projected() == (["user_city"], ["user_city"])
+    # Nor does a row with a label or removals: no graph read applies them.
+    state.memory_rows = [
+        {"memory_id": "id-user_city", "version": 1, "label_set_id": 7},
+        {"memory_id": "id-user_city", "version": 2, "reach_removed": ["ops#5:everyone"]},
+    ]
+    _index(state)
+    assert projected() == ([], [])
 
 
 async def test_follow_pairs_past_the_cap_or_in_a_failed_follow_go_to_the_repair(
@@ -1287,6 +1322,7 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
         _head("s2"),  # the writer's own
         _head("s3", status="superseded"),
         _head("s4", sensitivity="high"),
+        _head("s5", valid_to=datetime(2020, 1, 1)),
     ]
 
     async def _live(org: str, namespace: str, keys: list[str], *, scope: object) -> list:
@@ -1304,8 +1340,8 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
         org="o", namespace="n", memory_rows=[writer], ch=ch
     )
     assert held == {"user/pref/editor"}
-    # Held only by the writer's own session, a superseded row, a 'high' row and another
-    # user's: no one else holds it.
+    # Held only by the writer's own session, a superseded row, a 'high' row, a row past its
+    # end and another user's: no one else holds it.
     heads[0]["user_id"] = "someone-else"
     held = await key_supersession.keys_held_elsewhere(
         org="o", namespace="n", memory_rows=[writer], ch=ch
@@ -1313,7 +1349,8 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
     assert held == set()
     heads[0]["user_id"] = "u"
     live = await key_supersession._live_same_key_rows("o", "n", ["user/pref/editor"], ch=ch)
-    assert [r["session_id"] for r in live] == ["s1", "s2", "s4"]
+    assert [r["session_id"] for r in live] == ["s1", "s2", "s4", "s5"]
+    assert [r["valid_to"] for r in live] == [None, None, None, datetime(2020, 1, 1)]
     assert live[0]["memory_id"] == str(uuid.uuid5(uuid.NAMESPACE_OID, "s1"))
     assert live[0]["value"] == "vim"
 
@@ -1392,14 +1429,24 @@ async def test_an_idea_another_session_holds_owes_no_same_key_judgement(
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize(("row", "held"), [(_IDEA, set()), (_RULE, {"user/pref/editor"})])
-async def test_the_same_key_read_leaves_out_an_idea(row: dict, held: set[str]) -> None:
+@pytest.mark.parametrize(
+    ("row", "valid_to", "held"),
+    [
+        (_IDEA, "NULL", set()),
+        (_RULE, "NULL", {"user/pref/editor"}),
+        (_RULE, "'2020-01-01 00:00:00'", set()),
+    ],
+    ids=["idea", "rule", "ended"],
+)
+async def test_the_same_key_read_leaves_out_an_idea_and_a_row_past_its_end(
+    row: dict, valid_to: str, held: set[str]
+) -> None:
     from server.memory.app import key_supersession
 
     insert = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_type, value, tags) VALUES ('o', 'n', 'a', 'u', 's1', 'user/pref/editor',"
-        f" '{row['memory_type']}', 'vim', {row['tags']})"
+        f" memory_type, value, tags, valid_to) VALUES ('o', 'n', 'a', 'u', 's1',"
+        f" 'user/pref/editor', '{row['memory_type']}', 'vim', {row['tags']}, {valid_to})"
     )
 
     async def _clickhouse(sql: str, params: dict) -> list:
@@ -1412,6 +1459,48 @@ async def test_the_same_key_read_leaves_out_an_idea(row: dict, held: set[str]) -
     assert found == held
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("shadow", "unheld", "readable", "held"),
+    [
+        pytest.param(False, (), (), True, id="a-scope-that-narrows-nothing"),
+        pytest.param(False, ("r9#0",), (), False, id="a-removal-the-request-lacks"),
+        pytest.param(False, ("r8#0",), (), True, id="a-narrowed-scope-that-reads-the-row"),
+        pytest.param(True, (), (7,), True, id="a-readable-shadow-row"),
+        pytest.param(True, (), (8,), False, id="a-shadow-row-of-another-label"),
+    ],
+)
+async def test_the_proposal_guard_counts_only_the_facts_the_request_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    shadow: bool,
+    unheld: tuple[str, ...],
+    readable: tuple[int, ...],
+    held: bool,
+) -> None:
+    """Fails when another identity's fact the request does not read (a removal it does not
+    hold, a shadow label set it may not read) refuses a proposal, which tells the caller
+    the fact exists, or when a fact the request reads, under either name, stops refusing
+    it."""
+    import server.memory.store as memory_repo
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    stored = naming.shadow_of("n") if shadow else "n"
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unread = {"n": unheld} if unheld else {}
+        return LabelScope(targets=targets, unheld=unread, shadows={stored: readable})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, reach_removed, label_set_id) VALUES ('o', '{stored}', 'a',"
+        " 'u', 's1', 'user/pref/editor', 'preference', 'vim', ['r9#0'], 7)"
+    )
+    ch = clickhouse_local.LocalCH(clickhouse_local.ddl("memory"), insert)
+    assert await memory_repo.key_holds_established_fact("o", "n", "user/pref/editor", ch=ch) is held
+
+
 async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1421,6 +1510,7 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
     from datetime import timedelta
 
     import server.memory.store as memory_repo
+    from server.core import pg
     from server.core.datetimes import naive_utc_now
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
     from server.memory.store import pg_memory
@@ -1444,14 +1534,23 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
             if h["memory_key"] in keys and row_in_read_scope(scope, h["user_id"], h["session_id"])
         ]
 
+    sent: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _holds_fact(sql: str, *args: object) -> bool:
+        sent.append((sql, args))
+        return any(h["status"] in LIVE_STATUSES for h in heads)
+
     async def _no_clickhouse(*_a: object, **_k: object) -> object:
         raise AssertionError("read ClickHouse under Postgres")
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "live_key_heads", _live)
+    monkeypatch.setattr(pg, "fetchval", _holds_fact)
     ch = type("CH", (), {"query_all": _no_clickhouse, "query_one": _no_clickhouse})()
     key = "user/pref/editor"
     assert await memory_repo.key_holds_established_fact("o", "n", key, ch=ch)
+    ((sql, args),) = sent
+    assert "FROM loom.memory_current" in sql and args[:3] == ("o", key, list(LIVE_STATUSES))
     accepted = [h for h in heads if h["status"] == "active"]
     for h in accepted:
         h["status"] = "superseded"

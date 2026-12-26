@@ -135,6 +135,25 @@ def refusal(row: Any, action: str, *, op: str, mode: str, hidden: bool = False) 
     )
 
 
+def key_refusal(key: str, *, op: str) -> HTTPException:
+    """423 LOCKED for a write that would replace a locked row the caller may not read: it
+    names the key the caller sent and nothing of the row (no mode, reason, holder or id).
+    It names no unlock: memory.unlock reads the key through the caller's label scope, which
+    does not reach the row."""
+    return HTTPException(
+        status_code=423,
+        detail={
+            "code": "LOCKED",
+            "message": (
+                f"{op} refused: memory {key!r} holds a locked row this write would replace. "
+                "Leave the key as it is, or store the fact under its own key."
+            ),
+            "memory_key": key,
+            "refused_action": "value",
+        },
+    )
+
+
 def refuses(row: Any, action: LockAction) -> bool:
     """Whether the lock in force on `row` refuses `action`; a missing row (None) is unlocked."""
     mode = effective_mode(row)

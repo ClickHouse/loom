@@ -441,11 +441,17 @@ async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: An
 async def test_a_bot_replaced_into_another_org_leaves_one_row_its_issuer_finds(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first, second = unique_org("bot-a"), unique_org("bot-b")
+    first, second, third = unique_org("bot-a"), unique_org("bot-b"), unique_org("bot-c")
     name = f"bot-{uuid.uuid4().hex[:8]}"
     bot = _machine(_bot(first, name))
     await machines.save(bot, by="cli:test", active=True)
-    await machines.save({**bot, "org": second}, by="cli:test", active=True)
+    await machines.save({**bot, "org": second}, by="cli:test", active=True, replaces=first)
+    rows = await admin.fetch("SELECT org FROM loom.machine_identities WHERE name = $1", name)
+    assert [r["org"] for r in rows] == [second]
+    # A save that read the name in no org, or in one it has left, deletes nothing.
+    for read in (None, first):
+        with pytest.raises(machines.Moved, match="moved to another org"):
+            await machines.save({**bot, "org": third}, by="cli:test", active=True, replaces=read)
     rows = await admin.fetch("SELECT org FROM loom.machine_identities WHERE name = $1", name)
     assert [r["org"] for r in rows] == [second]
     found = await machines.get(name)
@@ -626,6 +632,8 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
                 "role": "admin",
                 "granted_by": "test",
                 "granted_at": _now(),
+                "expires_at": None,
+                "reason": "",
             }
         ]
     )

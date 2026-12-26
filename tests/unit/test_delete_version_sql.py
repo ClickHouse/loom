@@ -31,6 +31,7 @@ from server.memory.domain.delete_marks import delete_version_trace, removes_a_ve
 from server.memory.store import key_write_lock
 from server.memory.store.refusals import check_clickhouse as check_consent
 from server.memory.store.rows import build_first_version_row
+from tests.unit.ch_fake import write_attempt
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 pytestmark = [
@@ -1925,7 +1926,8 @@ async def _tombstone_held_back(
     async def times_out_queued(table: str, rows: list[dict[str, Any]], settings=None) -> None:
         if table == "loom.memory" and removes_a_version(rows[0]["source_trace"]):
             queued.append((table, rows, settings))
-            raise RuntimeError("timeout")
+            with write_attempt():  # a send the client counts: it may still land
+                raise RuntimeError("timeout")
         await insert(table, rows, settings=settings)
 
     async def commit_late() -> None:

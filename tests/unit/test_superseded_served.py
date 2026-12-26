@@ -262,6 +262,15 @@ async def test_successor_statement_scopes_both_reads() -> None:
     assert sql.count("user_id = {scope_uid:String}") == 2
     assert sql.count("session_id = {scope_sid:String}") == 2
     assert params["scope_uid"] == "u" and params["scope_sid"] == "s"
+    # the successors' FINAL read takes the keys that hold a named id, found without FINAL
+    successors = sql.split("LEFT JOIN", 1)[1]
+    keys, judged = successors.split("PREWHERE", 1)[1].split("tombstoned_at IS NULL", 1)
+    assert "FINAL" not in keys and "memory_id IN (SELECT toUUIDOrZero(superseded_by)" in keys
+    assert "superseded_by != ''" in keys  # a version that names nothing adds no id to look for
+    assert "{scope_uid:String}" not in keys and "{scope_uid:String}" in judged
+    # one snapshot for the key set and the read, whose granules no cached condition skips
+    assert "enable_shared_storage_snapshot_in_query = 1" in sql
+    assert "use_query_condition_cache = 0" in sql
 
 
 @pytest.mark.asyncio
@@ -328,6 +337,10 @@ def test_superseded_label_and_memory_line() -> None:
     assert ss.superseded_label(_row("k", "superseded")) == "[superseded]"
     old = _row("k", "superseded", superseded_at="2026-09-10 12:00:00", superseded_by="k_v2")
     assert ss.superseded_label(old) == "[superseded 2026-09-10; replaced by k_v2]"
+    # In a search at another time the field is the day of the key's next version, not the
+    # day the fact was replaced.
+    then = _row("k", "superseded", superseded_at="2026-10-05 12:00:00", matched_on="vector")
+    assert ss.superseded_label(then) == "[superseded]"
     line = rendering._memory_line(old, nonce="abcd1234")
     assert "[superseded 2026-09-10; replaced by k_v2] <<memory k abcd1234>>\nthe value" in line
     cur = rendering._memory_line(_row("k"), nonce="abcd1234")
@@ -396,6 +409,7 @@ def _score_row(key: str, status: str) -> dict[str, Any]:
         "tags": [],
         "entities": [],
         "source_trace": "",
+        "source_class": "",
         "verified_by": "",
         "verified_sha256": "",
         "content_sha256": "",

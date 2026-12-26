@@ -53,6 +53,7 @@ async def _set(ns: str, key: str, value: str, **more: Any) -> Any:
     from server.memory.app.write import handle_memory_set
 
     fields = {"org": ORG, "namespace": ns, "agent": AGENT, "memory_key": key, "value": value}
+    fields["wait_for_verdict"] = True  # the list reads its search document
     return await handle_memory_set(MemorySetInput(**fields | more))
 
 

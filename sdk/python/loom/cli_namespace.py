@@ -19,15 +19,14 @@ of the org, for an org admin.
 
 `show` prints the settings a namespace's row holds, one line a field, each value as the
 token that sets it: the owner, the tags, the visibility, the retention, the review rule,
-the curator's mode, the reminder inbox, the proposal rule, the user-correction switch,
-the link-suggestion switch and the coverage sweep first, then every other field the
-server answers.
+the memory protection rule, the automatic clean-up, the curator's mode, the reminder
+inbox, the proposal rule, the user-correction switch, the link-suggestion switch and the
+coverage sweep first, then every other field the server answers.
 
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
-reads the row and sends the stored owner and tags with only the fields that differ, so
-every other setting keeps its value. It is a dry run until `--apply`, which sends a
-person's change (`protected_prefixes`, `document_review`, `memory_protection` or
-`classification`) only once the person at the terminal agrees.
+reads the row and changes only the settings that differ. A dry run writes nothing.
+`--apply` sends a person's change (`protected_prefixes`, `document_review`, `memory_protection`,
+`writer_proposals` or `classification`) only once the person at the terminal agrees.
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read
@@ -85,7 +84,7 @@ from loom.cli_output import notes
 from loom.cli_proposals import _age
 from loom.cli_skill import _shown
 from loom.cli_suites import _ask
-from loom.errors import LoomError
+from loom.errors import LoomError, NotAppliedError
 from loom.token import TokenClaims, role_on, role_satisfies
 
 OP = "namespace.list_mine"
@@ -115,6 +114,7 @@ POLICY_FIELDS = (
     "retention_days",
     "review_policy",
     "memory_protection",
+    "writer_proposals",
     "clean_up_auto",
     "curator_mode",
     "reminder_inbox",
@@ -125,19 +125,35 @@ POLICY_FIELDS = (
 )
 # The fields of `namespace.register` that `set` takes no token for: the org is `--org`,
 # the namespace is the first argument, and the op merges `tag_registry` entry by entry.
-NOT_SET = ("org", "namespace", "tag_registry")
+# The command takes the expected owner from the row it read.
+NOT_SET = ("org", "namespace", "tag_registry", "expected_owner_email")
 # The fields whose change `namespace.register` previews: a run without --apply sends their
 # dry run alone, and --apply sends them with the preview_sha256 that dry run printed.
-PREVIEWED_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+OPT_OUT_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+LABEL_PREVIEWED = ("default_label", "working_for")
+PREVIEWED_FIELDS = (*OPT_OUT_FIELDS, *LABEL_PREVIEWED)
+# The label settings `namespace.get` serves in `label_settings`, and what each holds there
+# while it holds its default (`label_settings` is null then).
+LABEL_DEFAULTS: dict[str, Any] = {
+    "default_label": [],
+    "working_for": [],
+    "declassify_role": "admin",
+    "label_person_writes": False,
+    "declassify_review": False,
+}
+# The note `namespace.get` names in `degraded` when it could not read the label settings:
+# its `label_settings` null then says nothing of what is stored.
+LABELS_UNREAD = "namespace.get: label_settings_unread"
 # The tokens that confirm a previewed change: sent as given, never compared with the row.
 CONFIRM_FIELDS = ("preview_sha256", "dry_run")
 _NEEDS_PREVIEW = (
-    "an attribution_opt_out_add or attribution_opt_out_remove change needs the "
-    "preview_sha256 its dry run prints: run the command without --apply first"
+    "an attribution_opt_out_add, attribution_opt_out_remove, default_label or working_for "
+    "change needs the preview_sha256 its dry run prints: run the command without --apply first"
 )
 _CONFIRMS_NOTHING = (
-    "preview_sha256 and dry_run confirm an attribution_opt_out_add or "
-    "attribution_opt_out_remove change; give one, or leave them out"
+    "preview_sha256 and dry_run confirm an attribution_opt_out_add, "
+    "attribution_opt_out_remove, default_label or working_for change; give one, or leave "
+    "them out"
 )
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
@@ -186,7 +202,10 @@ _TAKEN_UP_NOTE = (
 # What `set` prints as the stored value of a field the `namespace.get` answer lacks.
 _NOT_SERVED = "(not served)"
 _GUIDE_UNDO = "undo available"
-_CATEGORY_UNDO = "no undo: corrected by registering it again"
+# When an applied category draft can be undone, and the operation that undoes it.
+_CATEGORY_UNDO_WHEN = "available while no memory is filed under it"
+_CATEGORY_UNDO = f"undo {_CATEGORY_UNDO_WHEN}"
+REMOVE_CATEGORY_OP = "namespace.remove_category"
 
 _LIST_DOC = """The namespaces you reach, and whether each is in your sessions.
 
@@ -245,10 +264,11 @@ it; the answer also holds fields no setting changes, such as `own` and `guide_re
 classification=restricted --apply` changes it, and never back. A text is printed as it
 is; an empty text, a number, a switch, a list, an object and `null` are printed as JSON,
 the form `name:=json` takes. First come the owner, the tags, the visibility, the
-retention, the review rule, the curator's mode, the reminder inbox, the proposal rule,
-the user-correction switch, the link-suggestion switch and the coverage sweep; then,
-after a blank line, every other field the server answers, in its order. A field the
-server does not serve prints no line.
+retention, the review rule, the memory protection rule, the automatic clean-up, the
+curator's mode, the reminder inbox, the proposal rule, the user-correction switch, the
+link-suggestion switch and the coverage sweep; then, after a blank line, every other
+field the server answers, in its order. A field the server does not serve prints no
+line.
 
 `--json` prints the operation's answer. The caller is a viewer of the namespace.
 
@@ -271,8 +291,9 @@ key of an object. The names are the fields of `namespace.register`:
 
 The command reads the namespace's row with `namespace.get` and prints each setting
 given with its stored value and the new one. With `--apply` it sends one
-`namespace.register`: the stored owner and tags, and only
-the fields that differ from the stored row, so every other setting keeps its value.
+`namespace.register` to change the fields that differ from the stored row.
+When changing `writer_proposals`, a transfer since the read stops the save.
+Read the new owner before retrying.
 When nothing differs it sends nothing. It creates no namespace.
 
 What the settings `loom namespace show` prints first take:
@@ -284,6 +305,8 @@ What the settings `loom namespace show` prints first take:
                     deployment's retention
   review_policy     `off` or `independent`; only a signed-in person who administers
                     the namespace changes it
+  writer_proposals  `off` or `required`. With `required`, writers and agents submit
+                    shared memories for an admin to review. An admin can save directly.
   memory_protection `off` or `people`: with `people` only a person changes a memory
                     a person pinned or verified; only a signed-in person who
                     administers the namespace changes it
@@ -314,8 +337,8 @@ keeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken onl
 the inherited value. It is refused for every other setting, where the operation reads
 a null as "keep the stored value". `tag_registry` is not set here: the operation adds or
 replaces an entry and removes none, so it goes through `loom call namespace.register`.
-`protected_prefixes`, `document_review` and `memory_protection` are a person's changes:
-`--apply` asks the person at the terminal before it sends one, and without a terminal
+Only a person changes `protected_prefixes`, `document_review`, `writer_proposals` or
+`memory_protection`. `--apply` asks for confirmation at the terminal. Without one it
 sends nothing and exits 2. `classification=restricted` is one too, and permanent: after
 it, a read or write needs a token that names the namespace and a direct grant of the
 caller's own, so grants that are not direct, tokens whose namespace claim is `*` and
@@ -338,15 +361,35 @@ counts and the line that applies the change: the same command with
 and exits 2; a namespace that changed since the dry run is refused, and its dry run is
 run again.
 
-`--json` prints the row a dry run would send, the server's answer to an attribution
-opt-out dry run (the apply line goes to standard error), and with `--apply` the
-operation's answer. The caller is an admin of the namespace; a refusal is printed as the
-server gave it.
+A namespace's label settings are changed the same way. An org admin sets the default
+label, the namespaces every row here is labelled with, so a reader is served its rows
+only while it reads each of them too, and the bots the namespace works for:
+
+  loom namespace set support default_label=hr
+  loom namespace set support default_label:='["hr","finance"]' working_for=triage-bot
+
+Without `--apply` the command sends their dry run and prints who loses reach: the people
+and groups granted here who read every namespace of the stored label and not every one of
+the new label (past 200 people, those checked one by one, admins first), the rows a
+namespace taken out of it withholds, the namespace's admins who lose its administration,
+and whether you keep reach; then the line that applies it with its `preview_sha256`.
+`default_label:='[]'` clears the label, and the bots with it, since they need one. A
+namespace admin sets `label_person_writes` and `declassify_review` (`true` or `false`)
+with `--apply` alone; `declassify_role` is `admin` on a namespace. A label setting the
+namespace already holds is printed under "already held, not sent". A default label that
+names a namespace you cannot read is changed only by an org admin who reads it: the
+command sends nothing and exits 2.
+
+`--json` prints the row a dry run would send, the server's answer to a previewed dry
+run (the apply line goes to standard error), and with `--apply` the operation's answer.
+The caller is an admin of the namespace; a refusal is printed as the server gave it.
 
 Exit codes: 0 when the dry run was printed, the change was applied or nothing differed;
-1 when the namespace has no row, the server refused the call or did not apply a changed
-field, or the person at the terminal said no; 2 for a usage error, before any request,
-or a person's change with no terminal.
+1 when the namespace has no row, a label setting is given while the server could not read
+the stored ones, the server refused the call or did not apply a changed field, or the
+person at the terminal said no; 2 for a usage error, before any request,
+a default label change while the label names a namespace you cannot read, or a person's
+change with no terminal.
 """
 
 _TUNE_DOC = """Read the drafts of changes to a namespace's settings, and apply the ones you choose.
@@ -386,22 +429,25 @@ draft's reject instead, which registers the name tombstoned with what was drafte
 it is not drafted again; it takes `--only` and ontology drafts alone.
 
 The command applies at most 20 guide and category drafts in one call. A guide draft has
-an undo, which the result prints as the two calls to make; a category draft has none
-and is corrected by registering the category again. An ontology draft is undone with
+an undo, which the result prints as the two calls to make. A category draft has one
+while no memory is filed under the category, which the result prints as the
+`loom call namespace.remove_category` to run. An ontology draft is undone with
 `loom ontology`. Every other draft's line names the operation and the role that apply
 it.
 
 `--json` prints the operation's answer. With `--from` it prints
 `{"tune_apply": ..., "register_ontology": [...]}`: in a dry run the bodies `--apply`
-would send, with `--apply` the answers, each refused register as its name and error;
+would send, with `--apply` the answers, each refused register as its name and error,
+with `stored` true for one the server stored without a field it does not apply;
 `tune_apply` is null when no guide or category draft is chosen. Reading takes a viewer
 of the namespace, applying a guide or category draft a writer, an ontology draft an
 admin.
 
 Exit codes: 0 when the drafts or the dry run were printed, or every chosen draft is
 `applied` or `noop` or registered; 1 when the server refused the call, a chosen draft is
-`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused; 2
-for a usage error, before any request.
+`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused or
+stored without a field the server does not apply; 2 for a usage error, before any
+request.
 """
 
 _TAKE_UP_DOC = """Take a namespace up: record your visit to it.
@@ -494,7 +540,8 @@ namespace or the server refused the call, 2 for a usage error.
 
 
 class _Usage(Exception):
-    """A mistake in the command line that an action finds before any request; exit 2."""
+    """A mistake in the command line, or a change the command cannot make, that an action
+    finds before it sends a change; exit 2."""
 
 
 def _action(actions: Any, name: str, help: str, description: str) -> argparse.ArgumentParser:
@@ -520,15 +567,15 @@ def _set_parser(actions: Any) -> None:
         p,
         sends=f"send the changed settings with {REGISTER_OP}",
         dry_run=(
-            "print what --apply would send, send nothing; with attribution_opt_out_add or "
-            "attribution_opt_out_remove, send their dry run (dry_run: true), which writes "
-            "nothing"
+            "print what --apply would send, send nothing; with attribution_opt_out_add, "
+            "attribution_opt_out_remove, default_label or working_for, send their dry run "
+            "(dry_run: true), which writes nothing"
         ),
     )
     _common(
         p,
-        "print the row a dry run would send, the answer to an attribution_opt_out_add or "
-        "attribution_opt_out_remove dry run, or the operation's answer",
+        "print the row a dry run would send, the answer to a previewed dry run, or the "
+        "operation's answer",
     )
     p.set_defaults(tokens_op=REGISTER_OP)
 
@@ -647,18 +694,55 @@ async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
     return stored
 
 
+def _compared(stored: Mapping[str, Any], given: Mapping[str, Any]) -> dict[str, Any]:
+    """The stored row with its label settings under the names `namespace.register` takes
+    them by, so a label setting given compares with its stored value. Raises ValueError,
+    before anything is sent, when one is given and the answer could not read them
+    (`LABELS_UNREAD`): there is no stored value to compare it with."""
+    if "label_settings" not in stored:
+        return dict(stored)
+    if any(name in given for name in LABEL_DEFAULTS) and any(
+        str(note).startswith(LABELS_UNREAD) for note in stored.get("degraded") or ()
+    ):
+        raise ValueError(
+            "Loom couldn't read the namespace's label settings, so the ones given cannot be "
+            "compared with them; nothing was sent. Try again in a minute."
+        )
+    labels = stored["label_settings"] or {}
+    return {
+        **stored,
+        **{name: _as_stored(name, labels.get(name, held)) for name, held in LABEL_DEFAULTS.items()},
+    }
+
+
+def _hidden_label(stored: Mapping[str, Any]) -> int:
+    """How many namespaces of the stored default label the caller is not shown."""
+    labels = stored.get("label_settings") or {}
+    return int(labels.get("default_label_hidden") or 0)
+
+
+def _as_stored(name: str, value: Any) -> Any:
+    """`value` as the server stores `name`: a label list of names de-duplicated and sorted,
+    so a list given in another order or with a repeat compares equal to the stored one."""
+    if name in LABEL_PREVIEWED and isinstance(value, list):
+        if all(isinstance(v, str) for v in value):
+            return sorted(set(value))
+    return value
+
+
 def register_row(
     org: str, namespace: str, stored: Mapping[str, Any], changes: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The `namespace.register` row that changes `changes` on a stored row. The owner is
-    required, and it rides with every write beside the stored tags."""
-    return {
-        "org": org,
-        "namespace": namespace,
-        "owner_email": stored["owner_email"],
-        "tags": list(stored.get("tags") or []),
-        **changes,
-    }
+    """The registration that applies the changes the person saw."""
+    row = {"org": org, "namespace": namespace, "owner_email": stored["owner_email"]}
+    if "writer_proposals" in changes:
+        if "writer_proposals" not in stored:
+            raise _Usage("This server does not serve the proposal rule for writers.")
+        # The owner or tags may have changed during the confirmation prompt.
+        row["expected_owner_email"] = stored["owner_email"]
+    else:
+        row["tags"] = list(stored.get("tags") or [])
+    return {**row, **changes}
 
 
 def _say(text: str, answer: object = None) -> None:
@@ -916,7 +1000,7 @@ def _refused_setting(args: argparse.Namespace, given: Mapping[str, Any]) -> None
                 f'"keep the stored value"; only {", ".join(NULL_INHERITS[:-1])} and '
                 f"{NULL_INHERITS[-1]} take null, which returns them to the inherited value"
             )
-        if value == [] and name in PREVIEWED_FIELDS:
+        if value == [] and name in OPT_OUT_FIELDS:
             raise _Usage(f"{name}:=[] changes nothing: name at least one person")
 
 
@@ -1019,7 +1103,7 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
     async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any, list[str]]:
         async with _session(args, base_url) as agent:
             stored = await stored_row(agent, args.namespace)
-            changed, held = _changes(stored, given)
+            changed, held = _changes(_compared(stored, given), given)
             after = {name: value for name, (_, value) in changed.items()}
             body = register_row(str(agent.org), args.namespace, stored, after)
             restrict = "classification" in changed
@@ -1086,24 +1170,111 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _label_lines(preview: Mapping[str, Any]) -> list[str]:
+    """The counts of a default label or working_for change: who loses reach, the rows a
+    namespace taken out withholds, the admins who lose administration, what the bots a
+    working_for change names read in their runs for people, and the caller."""
+
+    def n(key: str) -> int:
+        return int(preview.get(key) or 0)
+
+    persons, groups = n("persons_losing"), n("groups_losing")
+    judged, holders = n("persons_judged"), n("grant_holders")
+    if persons or groups:
+        people = "1 person" if persons == 1 else f"{persons} people"
+        lines = [f"{people} and {_plural(groups, 'group')} lose reach"]
+    else:
+        lines = ["Nobody checked loses reach" if judged < holders else "Nobody loses reach"]
+    if judged < holders:
+        lines.append(
+            f"Checked {judged} of {holders} people one by one, admins first: more may lose reach."
+        )
+    if rows := n("rows_withheld"):
+        lines.append(f"{_plural(rows, 'row')} {'is' if rows == 1 else 'are'} withheld")
+    if total := n("admins_losing_total"):
+        named = [str(a) for a in preview.get("admins_losing") or ()]
+        more = f" (and {total - len(named)} more)" if total > len(named) else ""
+        lines.append(f"Admins who lose its administration: {', '.join(named)}{more}")
+    if preview.get("working_for_rows") is not None:
+        capped = "+" if preview.get("working_for_delegators_capped") else ""
+        lines += [
+            f"Rows in this namespace: {n('working_for_rows')}",
+            f"Rows not written by these bots: {n('working_for_rows_not_by_named_bots')}",
+            "Delegators of these bots with no grant here: "
+            f"{n('working_for_delegators_without_grant')}{capped}",
+        ]
+    if preview.get("caller_keeps") is False:
+        lines.append("You lose reach to this namespace and its administration.")
+    else:
+        lines.append("You keep reach.")
+    return lines
+
+
+def _print_dry_run(
+    args: argparse.Namespace, given: Mapping[str, Any], held: list[str], answer: Mapping[str, Any]
+) -> None:
+    """Print a previewed change's dry run: the counts of each preview the server answered,
+    the label settings already held, and the command that applies it."""
+    opt_out, labels = answer.get("attribution_preview"), answer.get("label_preview")
+    value = next(str(p.get("preview_sha256") or "") for p in (opt_out, labels) if p)
+    apply = _apply_line(args, given, value)
+    held_line = [f"already held, not sent: {', '.join(held)}"] if held else []
+    if args.json:
+        # Standard output holds the answer alone.
+        print(_json(answer))
+        print("\n".join([*held_line, f"apply: {apply}"]), file=sys.stderr)
+        return
+    lines = [f"dry run of {REGISTER_OP} for {_line(args.namespace)}:"]
+    lines += _preview_lines(opt_out) if opt_out else []
+    lines += _label_lines(labels) if labels else []
+    _say("\n".join([*lines, *held_line, f"apply: {apply}"]), answer)
+
+
+def _relabelled(
+    compared: Mapping[str, Any], given: Mapping[str, Any]
+) -> tuple[dict[str, tuple[str, Any]], list[str]]:
+    """The default label and bots given, compared with the stored row as `_changes` does. The
+    bots need a label, so emptying it clears the stored bots in the same change."""
+    labels = {n: _as_stored(n, given[n]) for n in LABEL_PREVIEWED if n in given}
+    if labels.get("default_label") == [] and compared.get("working_for"):
+        labels.setdefault("working_for", [])
+    return _changes(compared, labels)
+
+
 def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[str, Any]) -> int:
-    """`set` with an attribution opt-out change: without --apply its dry run, which sends
-    the previewed fields alone; with --apply the change confirmed by `preview_sha256`,
-    with the other settings given."""
-    previewed = {n: v for n, v in given.items() if n in PREVIEWED_FIELDS}
+    """`set` with a previewed change: without --apply its dry run, which sends the
+    previewed fields alone; with --apply the change confirmed by `preview_sha256`, with
+    the other settings given. A label setting the row already holds is not sent; when
+    nothing previewed is left, the other settings given go as any `set`."""
     others = {n: v for n, v in given.items() if n not in PREVIEWED_FIELDS + CONFIRM_FIELDS}
     sha = given.get("preview_sha256")
     if not args.dry_run and not sha:
         raise _Usage(_NEEDS_PREVIEW)
 
-    async def go() -> tuple[dict[str, tuple[str, Any]], list[str], dict[str, Any]]:
+    async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
         async with _session(args, base_url) as agent:
             stored = await stored_row(agent, args.namespace)
-            org = str(agent.org)
+            org, compared = str(agent.org), _compared(stored, given)
+            if "default_label" in given and (hidden := _hidden_label(stored)):
+                # The names it is not shown can be neither compared nor sent back.
+                raise _Usage(
+                    f"the default label also names {_plural(hidden, 'namespace')} you cannot "
+                    "read, so only an org admin who reads them changes it; nothing was sent"
+                )
+            relabelled, held = _relabelled(compared, given)
+            previewed = {n: given[n] for n in OPT_OUT_FIELDS if n in given}
+            previewed |= {n: v for n, (_, v) in relabelled.items()}
+            if not previewed:
+                return previewed, {}, held, None
             if args.dry_run:
                 body = register_row(org, args.namespace, stored, {**previewed, "dry_run": True})
-                return {}, [], await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
-            changed, held = _changes(stored, others)
+                answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+                if not (answer.get("attribution_preview") or answer.get("label_preview")):
+                    # The namespace holds every value sent: another change set it since
+                    # the row was read.
+                    return {}, {}, [*held, *previewed], None
+                return previewed, {}, held, answer
+            changed, kept = _changes(compared, others)
             after = {name: value for name, (_, value) in changed.items()}
             # `dry_run` is left at its default: a server a release behind, which writes
             # the call, would name it as not applied.
@@ -1113,28 +1284,39 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
                 tokenless = agent.transport.token_claims() is None
                 require_terminal("loom namespace set", reason, tokenless=tokenless)
             answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
-            return changed, held, answer
+            return previewed, changed, [*held, *kept], answer
 
-    changed, held, answer = asyncio.run(go())
-    # A server that reads the lists answers `attribution_preview` for a list that names
-    # someone; the transport raised `NotAppliedError` for one that ignored them.
-    preview = answer["attribution_preview"]
-    if args.dry_run:
-        apply = _apply_line(args, given, str(preview.get("preview_sha256") or ""))
-        if args.json:
-            print(_json(answer))
-            print(f"apply: {apply}", file=sys.stderr)
+    previewed, changed, held, answer = asyncio.run(go())
+    if answer is None:
+        # Every label setting given is held: the others go as any `set` does. Under --json
+        # standard output holds the answer alone.
+        print(
+            f"already held, not sent: {', '.join(held)}",
+            file=sys.stderr if args.json else sys.stdout,
+        )
+        if not others:
             return 0
-        head = f"dry run of {REGISTER_OP} for {_line(args.namespace)}:"
-        _say("\n".join([head, *_preview_lines(preview), f"apply: {apply}"]), answer)
+        return _set(argparse.Namespace(**{**vars(args), "token_fields": others}), base_url)
+    if args.dry_run:
+        # The apply line also names the bots cleared with an emptied label, which the command
+        # adds itself.
+        implied = {n: v for n, v in previewed.items() if n not in given}
+        _print_dry_run(args, {**given, **implied}, held, answer)
         return 0
+    # A server that reads the previewed fields answers the preview of each one the call
+    # changes; the transport raised `NotAppliedError` for one that ignored them.
+    opt_out, labels = answer.get("attribution_preview"), answer.get("label_preview")
     if args.json:
         print(_json(answer))
     else:
         shown = {**changed, **{n: ("(previewed)", v) for n, v in previewed.items()}}
-        maps = int(preview.get("meeting_maps") or 0)
-        rewrite = f"{_plural(maps, 'stored meeting map')} {'is' if maps == 1 else 'are'} rewritten."
-        _say("\n".join([*_set_lines(args.namespace, shown, held, answer), rewrite]), answer)
+        lines = _set_lines(args.namespace, shown, held, answer)
+        if opt_out:
+            maps = int(opt_out.get("meeting_maps") or 0)
+            verb = "is" if maps == 1 else "are"
+            lines.append(f"{_plural(maps, 'stored meeting map')} {verb} rewritten.")
+        lines += _label_lines(labels) if labels else []
+        _say("\n".join(lines), answer)
     ignored = answer.get("ignored_args")
     sent = {*changed, *previewed}
     return 1 if isinstance(ignored, list) and any(name in sent for name in ignored) else 0
@@ -1374,7 +1556,7 @@ def _chosen_lines(at: int, draft: Mapping[str, Any]) -> list[str]:
         f"  name      {_line(named.get('name', ''))}",
         f"  current   {_line(current or '(none)')}",
         f"  proposed  {_line(named.get('description', ''))}",
-        f"  {_CATEGORY_UNDO}",
+        f"  undo: {_CATEGORY_UNDO_WHEN}",
     ]
 
 
@@ -1392,14 +1574,38 @@ def _undo_line(undo: Mapping[str, Any]) -> str:
     )
 
 
+def _category_undo_line(
+    undo: Mapping[str, Any], draft: Mapping[str, Any], namespace: str, session: Sequence[str]
+) -> str:
+    """The call that removes the category an applied draft registered: the draft's name
+    at the digest the answer carries."""
+    sent = _how(draft).get("args")
+    fields = {
+        "namespace": namespace,
+        "name": str(sent.get("name") or "") if isinstance(sent, Mapping) else "",
+        "if_match_sha256": str(undo.get("if_match_sha256") or ""),
+    }
+    words = ["loom", "call", REMOVE_CATEGORY_OP, *(token(n, v) for n, v in fields.items())]
+    return f"undo: {cli_output.printed_command(words, session)}"
+
+
 def _results(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     found = answer.get("results")
     return [r for r in found if isinstance(r, Mapping)] if isinstance(found, list) else []
 
 
-def render_applied(answer: Mapping[str, Any], namespace: str, chosen: Sequence[int]) -> str:
+def render_applied(
+    answer: Mapping[str, Any],
+    namespace: str,
+    chosen: Sequence[int],
+    drafts: Sequence[Mapping[str, Any]],
+    session: Sequence[str],
+) -> str:
     """What `namespace.tune_apply` did: the statuses it counts, in the server's words,
-    then one line a result in the order sent, under the draft's index in the file."""
+    then one line a result in the order sent, under the draft's index in the file, and
+    under an applied draft the undo its result names. `drafts` are the file's, which
+    `chosen` indexes from 1; `session` is the `--org`, `--server` and `--profile` this
+    command was given."""
     counted = [f"{answer[s]} {s}" for s in _STATUSES if (answer.get(s) or 0) > 0]
     lines = [f"{TUNE_APPLY_OP} for {_line(namespace)}: {', '.join(counted) or 'no result'}"]
     results = _results(answer)
@@ -1414,8 +1620,13 @@ def render_applied(answer: Mapping[str, Any], namespace: str, chosen: Sequence[i
         if code or detail:
             cells.append(_line(f"{code}: {detail}" if code and detail else code or detail))
         lines.append("  ".join(cells))
+        under = " " * (index + 6)
         if isinstance(undo := r.get("undo"), Mapping):
-            lines.append(f"{' ' * (index + 6)}{_undo_line(undo)}")
+            lines.append(f"{under}{_undo_line(undo)}")
+        if isinstance(removal := r.get("undo_category"), Mapping):
+            lines.append(
+                f"{under}{_category_undo_line(removal, drafts[at - 1], namespace, session)}"
+            )
     return "\n".join(lines)
 
 
@@ -1468,7 +1679,8 @@ def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
                     ],
                     **{n: inputs[n] for n in ("min_rows", "max_category_proposals") if n in inputs},
                 }
-            # An ontology draft's write as drafted: the register replaces the entry.
+            # An ontology draft's write as drafted: the register refuses it once the
+            # namespace stores the name.
             registers = [
                 _register_body(drafts[at - 1], args.reject)
                 for at in chosen
@@ -1491,9 +1703,13 @@ def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
 
 def _register_line(args: argparse.Namespace, body: Mapping[str, Any], done: object) -> str:
     """One ontology draft's line: what a dry run would send (`done` None), what was
-    sent, or why the server refused it."""
+    sent, with the fields the server stored it without, or why the server refused it."""
     name = _line(body.get("name"))
     said = name if args.reject else f"{name} ({_line(body.get('status'))})"
+    # A server a release behind stores the register without the draft's precondition.
+    if isinstance(done, NotAppliedError) and done.stored:
+        without = cli_output.not_applied_line(done.fields, cli_output.stored_without(done.fields))
+        return f"{'rejected' if args.reject else 'registered'} {said}; {without}"
     if isinstance(done, LoomError):
         message = done.detail.get("message") or str(done)
         verb = "reject" if args.reject else "register"
@@ -1506,7 +1722,12 @@ def _register_line(args: argparse.Namespace, body: Mapping[str, Any], done: obje
 def _registered_json(done: dict[str, Any] | LoomError, body: Mapping[str, Any]) -> object:
     if isinstance(done, LoomError):
         message = done.detail.get("message") or str(done)
-        return {"name": body.get("name"), "error": {"code": done.code, "message": message}}
+        stored = {"stored": True} if isinstance(done, NotAppliedError) and done.stored else {}
+        return {
+            "name": body.get("name"),
+            **stored,
+            "error": {"code": done.code, "message": message},
+        }
     return done
 
 
@@ -1544,7 +1765,8 @@ def _applied(args: argparse.Namespace, drafts: Sequence[Mapping[str, Any]], sent
     if not args.json:
         lines = []
         if sent.answer is not None:
-            lines.append(render_applied(sent.answer, args.namespace, sent.applied))
+            session = cli_output.session_words(args)
+            lines.append(render_applied(sent.answer, args.namespace, sent.applied, drafts, session))
         lines += [
             _register_line(args, b, d) for b, d in zip(sent.registers, sent.registered, strict=True)
         ]
@@ -1716,8 +1938,8 @@ _RUNNERS: dict[str, Callable[[argparse.Namespace, str | None], int]] = {
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom namespace <action>`: prints its text and returns the exit code. A
-    mistake in the command line that an action finds is exit 2 before any request; a
-    request that fails raises, as every command's does."""
+    mistake in the command line that an action finds is exit 2 before any change is sent;
+    a request that fails raises, as every command's does."""
     try:
         return _RUNNERS[args.action](args, base_url)
     except _Usage as e:

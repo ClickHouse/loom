@@ -113,7 +113,8 @@ its code namespace, comes back with the definition, marked if that code changed 
 On conceptual questions over the ClickHouse repository, the right file was among the files
 Claude Code ended on for 96.4% of runs with the plugin, against 91.4% without it. The
 session's model cost was $0.076 per question against $0.096
-([results](benchmarks/results.md#with-and-without-loom)).
+([results](benchmarks/results.md#with-and-without-loom)). Only the sessions without
+Loom requested other agents, so the cost difference cannot isolate the effect of the index.
 
 ### Does Loom work with Gemini CLI?
 
@@ -189,8 +190,10 @@ know rather than hand back the nearest weak match. The reason is in the response
 
 A write close in meaning to an existing memory is marked `conflicted` and linked to it; a
 close write against a pinned memory, or another text under its key, is refused with
-`409 PINNED_CONFLICT` whatever agent sends it; a write matching a
-blacklist pattern gets `422 BLACKLISTED`. Resolve conflicts in the dashboard's Review queue or
+`409 PINNED_CONFLICT` whatever agent sends it, except that a new key's close write answered
+`pending` is stored and marked `conflicted` with the pinned memory
+([a verdict reached after the answer](features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer));
+a write matching a blacklist pattern gets `422 BLACKLISTED`. Resolve conflicts in the dashboard's Review queue or
 with `conflicts.resolve`. See [conflicts and refusal](features/memory/conflicts-and-refusal.md).
 
 ### Can I use Loom just for myself?

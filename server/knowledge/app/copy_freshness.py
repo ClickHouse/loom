@@ -84,7 +84,7 @@ from server.core.ch import (
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.naming import is_reserved_name
+from server.core.naming import is_reserved_name, shadow_of, target_of
 from server.core.read_envelope import WithheldReason
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import coverage_tally
@@ -305,8 +305,9 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
 @dataclass(frozen=True)
 class Withheld:
     """What one request leaves out of the documents and chunks it reads. A caller asks
-    `namespaces`, `hides_address` (through `kept` when it holds addresses alone) or `sql`,
-    never the fields, so a field a later change adds is honoured by every caller."""
+    `namespaces`, `hides_address` (through `kept` when it holds addresses alone), `sql` or
+    `past_bound_only`, never the fields, so a field a later change adds is honoured by
+    every caller."""
 
     # (namespace, source id) of each source past the bound.
     pairs: frozenset[tuple[str, str]] = frozenset()
@@ -328,8 +329,8 @@ class Withheld:
     # counts as past its bound, and a strict reader refuses their addresses (`kept`).
     unread_clocks: frozenset[str] = frozenset()
     # The namespaces the request's audience cut, each one the caller reads: a counted
-    # search reads them beside its own to count their rows, and every row of them is left
-    # out (`search._held_where`).
+    # search reads them beside its own to count their rows, and every row of them, and of
+    # their derived shadows, is left out (`search._held_where`).
     audience: frozenset[str] = frozenset()
 
     def __bool__(self) -> bool:
@@ -361,11 +362,11 @@ class Withheld:
 
     def hides_address(self, namespace: str, source_uri: str, *, tags: Collection[str]) -> bool:
         """Whether the address is left out, given `tags`, those its document's stored rows
-        carry: any address of a namespace the audience cut; a copy address of an unread
-        namespace or under the prefix of a source past the bound; any other, a document of
-        a native source withheld there, or one with a `source:` tag where the withhold
-        cards were not read."""
-        if namespace in self.audience:
+        carry: any address of a namespace the audience cut or of its shadow; a copy address
+        of an unread namespace or under the prefix of a source past the bound; any other, a
+        document of a native source withheld there, or one with a `source:` tag where the
+        withhold cards were not read."""
+        if target_of(namespace) in self.audience:
             return True
         if is_copy_address(source_uri):
             return namespace in self.unread or (namespace, copy_source_id(source_uri)) in self.pairs
@@ -383,12 +384,19 @@ class Withheld:
         return term
 
     def _audience_sql(self, params: dict[str, Any]) -> str:
-        """A row of a namespace the audience cut, bound in `params` as `aud_wh`; ''
-        when it cut none."""
+        """A row of a namespace the audience cut or of its derived shadow, bound in
+        `params` as `aud_wh`; '' when it cut none."""
         if not self.audience:
             return ""
-        params["aud_wh"] = sorted(self.audience)
+        params["aud_wh"] = sorted({*self.audience, *map(shadow_of, self.audience)})
         return "has({aud_wh:Array(String)}, namespace)"
+
+    def past_bound_only(self) -> Withheld:
+        """The copies of sources past the bound alone: what a read of candidates ahead of
+        the search legs leaves out. Unread stamps, a native withhold and the audience cut
+        stay candidates, since each leg applies the whole withhold and may read what this
+        read could not."""
+        return Withheld(pairs=self.pairs)
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its

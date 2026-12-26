@@ -239,7 +239,10 @@ A key that never existed, a key of another namespace or user, and a key dropped 
 of the first two reasons, or as a `high` key past its expiry under no window, answer
 alike, coverage included. `memory.history` applies the same rules: it lists a revision,
 a delete aside, only where a read of that version would serve it or answer with its
-marker.
+marker. A key can hold a row today in the namespace and one in its derived shadow
+([reading a shadow](../../architecture/labels.md#reading-a-shadow)): the rules judge the
+row a read with no time field serves, a served row before a newer one, under either
+memory authority.
 
 `memory.get_by_id` finds the id's namespace as a read with no time field does, so it
 leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
@@ -478,7 +481,12 @@ The search reads the version history of the addressed namespace and nothing else
    fused candidates the guards did not judge. A row of the block that the guards
    turn down once its text is read (the erasure fence hides it, or its version has left
    the history) takes none of the `top_k` places: the next kept candidates are served
-   in its place, from one further read of at most `top_k` of them.
+   in its place, from one further read of at most `top_k` of them. A hit served that
+   only the words leg returned, whose text has its stored vector (the vector leg ranked
+   it past its limit, or its
+   [codes-first](../../architecture/clickhouse.md#vector-storage) shortlist left it
+   out), is then given that vector's distance from one more read of each kind among the
+   hits served, a statement per form field's worth of them, and keeps its place.
 5. **A key whose history is behind its row** is no candidate, since the legs rank
    versions of the history. One statement reads the rows in the request's scope that the
    history holds no version of, at most 1,000 of them, and the coverage lists `pending`
@@ -487,15 +495,20 @@ The search reads the version history of the addressed namespace and nothing else
 
 Each hit carries, beside the fields of a hit of today's search:
 
-| Field                                                   | Meaning                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `matched_on`                                            | `vector` (the stored vector of a text unchanged since) or `words`. A `words` hit has `similarity` 0. |
-| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                           |
-| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.  |
-| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                        |
-| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.            |
+| Field                                                   | Meaning                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `matched_on`                                            | `vector`: the similarity is that of the stored vector of a text unchanged since, whichever leg returned the hit. `words`: none was measured (the text has no stored vector, a shared copy has none at its version, or the search ranked no vector, as in `lexical` mode), and `similarity` is 0. |
+| `version`, `recorded_at`, `actor`                       | The version served, when it was recorded and who wrote it.                                                                                                                                                                                                                                       |
+| `since`, `superseded_at`                                | `current` when the key still holds that text, else `changed` and when the next version replaced it.                                                                                                                                                                                              |
+| `valid_from`, `valid_to`, `valid_basis`, `status_dated` | When the content holds and whether its writer stated it, as on a read by key.                                                                                                                                                                                                                    |
+| `withheld`                                              | `refused` on a hit whose text a later deletion withholds; its `content_excerpt` is empty.                                                                                                                                                                                                        |
 
-Every field of a hit comes from the version row, never from today's row.
+Every field of a hit comes from the version row, never from today's row, but these: a
+measured `similarity` and `distance` are those of today's stored vector of a text
+unchanged since (`todays` names `vectors`), and `matched_on` says whether one was
+measured; `rank_score` is the fusion's, and under `explain` its `score_components` say
+when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
+say what happened to the key afterwards.
 
 The answer's `coverage` has the shape described above, and three things are particular
 to a search:
@@ -591,9 +604,14 @@ filters (`session_ids`, `source_classes`, `formats`, `block_types`).
 vectors.
 
 **`memory.ask`** writes its answer from the hits of that search alone: no knowledge
-document, typed record, precedent or cached answer is read, and none is written. With
-no hit, or with the text of every hit withheld, it abstains without calling a model.
-`source` is `synthesized`, `retrieval_only` or `abstained`.
+document, typed record, precedent or cached answer is read, and none is written. A hit
+names whether an attestation binds the text of the version it serves (`verified`), and
+while `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on the model is not given an
+`external` hit no attestation covers, as an answer from today's memory holds one out; the
+hit stays in `results`. A shared copy at another time names `imported`, so it is never held
+there. With no hit, or with the text of every hit withheld, or held out as above, it
+abstains without calling a model. `source` is `synthesized`, `retrieval_only` or
+`abstained`.
 
 **`search.query`** returns the memory section and, at a record time, its knowledge
 section: the addressed namespace's passages as `knowledge.search` with the same
@@ -640,8 +658,11 @@ LOOM_PAST_TIME_KEYS=5000 pytest tests/integration/test_past_time_search_scale.py
 
 `memory.changes` lists the keys whose newest version differs between two record times,
 with the kind of each change (`added`, `revised`, `retired`, `deleted` or `restored`),
-the two versions and no text. Its `coverage` block has the shape described above, and
-`counts` holds the changed keys of each kind over the whole window on every page
+the two versions, the writer's `source_trace` and no memory text. Its `coverage` block
+has the shape described above, and `counts` holds the changed keys of each kind over the
+whole window on every page. A page never holds a key that a read by key would not serve,
+and the counts hold one only when its head changes while the read runs, or, with no
+retention window in force, when a `high` key's own expiry passes between two pages
 ([what changed between two times](./history-and-provenance.md#what-changed-between-two-times-memorychanges)).
 `memory.history` takes `since`, `until` and `cursor` to page one key's revisions in a
 period.
@@ -986,8 +1007,8 @@ time field leaves as the record of a read: an exposure-ledger row of the keys se
 item a read by key or a search served with its text, marked with the record time the
 answer was read at; and a `memory.sensitive_read` audit row for each served value of a
 `high` key.
-`memory.changes` serves no text and leaves the exposure-ledger row of the keys a page
-named; `namespace.history_coverage` leaves nothing.
+`memory.changes` serves no memory text and leaves the exposure-ledger row of the keys a
+page lists; `namespace.history_coverage` leaves nothing.
 
 ## Consistency
 
@@ -1120,15 +1141,17 @@ no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
 Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
-every request. A server that does not read the time fields, such as an older build
-during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
-check keeps that row from being read as the answer for the time asked. The error is
-retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
-`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
-is a string that is empty for now. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call. The Python client
-applies the same check to `run.reliance` sent with `include_content`, `keys` or
-`request_id`, and to `run.list` sent with `served_key`.
+every request, and `memory.get`, `memory.get_by_id`, `memory.list`, `memory.history`,
+`memory.record.query` and `memory.record.history` on every read of the present. A server
+that does not read the time fields, such as an older build during a rolling upgrade,
+serves today's row and names the field in `ignored_args`; the check keeps that row from
+being read as the answer for the time asked. The error is retryable. `namespace.rollback`
+and `memory.search_trace`, whose answers have no `coverage` block, are not checked, and
+neither is `tracker.duplicate_check`, whose `as_of` is a string that is empty for now. The
+Java and .NET clients take the two time fields on their typed `get` and reach every other
+op through their generic call. The Python client applies the same check to `run.reliance`
+sent with `include_content`, `keys` or `request_id`, and to `run.list` sent with
+`served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

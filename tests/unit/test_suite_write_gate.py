@@ -29,7 +29,7 @@ from server.memory.store import refusals, write_fence
 from server.memory.store import suite_gate as gate_read
 from server.memory.store.rows import MemoryRow, identity_key
 from tests.unit.test_memory_admission_point import PG_MEMORY, WRITE_FENCE, calls, function
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 REFUSALS = ROOT / "server/memory/store/refusals.py"
@@ -107,7 +107,7 @@ def test_new_served_content_under_a_required_key_is_held() -> None:
             [new],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(new, state="missing"),
         )
@@ -118,7 +118,7 @@ def test_new_served_content_under_a_required_key_is_held() -> None:
         [new],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(new, state="satisfied"),
     )
@@ -134,7 +134,7 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
         [same],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(same, state="failed"),
     )
@@ -142,7 +142,7 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
         [same],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=SuiteAnswer(),
     )
@@ -155,7 +155,7 @@ def test_an_answered_uncovered_key_is_written() -> None:
         [new],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(new, state=None),
     )
@@ -171,14 +171,19 @@ def test_a_candidate_the_read_did_not_answer_refuses() -> None:
             [new],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=SuiteAnswer(),
         )
     first = store.build_memory_version_row(_row(memory_key="fresh", value=_NEW))
     with pytest.raises(BackendUnavailableError):
         admit(
-            [first], {}, writer="human:test", rules={}, protection=frozenset(), suite=SuiteAnswer()
+            [first],
+            {},
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=SuiteAnswer(),
         )
 
 
@@ -276,7 +281,12 @@ def test_a_tombstone_a_rejection_and_a_proposal_are_never_held() -> None:
         assert gate.pairs([row]) == []
         heads = {} if row is proposal else _heads(head)
         admit(
-            [row], heads, writer="human:test", rules={}, protection=frozenset(), suite=SuiteAnswer()
+            [row],
+            heads,
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=SuiteAnswer(),
         )
 
 
@@ -291,7 +301,7 @@ def test_a_row_made_served_from_a_status_that_is_not_served_is_checked(status: s
             [served_again],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(served_again),
         )
@@ -302,7 +312,7 @@ def test_a_row_made_served_from_a_status_that_is_not_served_is_checked(status: s
             [restored],
             _heads(gone),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(restored),
         )
@@ -323,7 +333,7 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
         [older, newer],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(older),
     )
@@ -334,7 +344,7 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
             [newer, served_last, older],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(served_last),
         )
@@ -354,13 +364,18 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field() -> None:
     wrong = SuiteAnswer(frozenset({by_column}), {by_column: Check(_SUITE, _REVISION, "satisfied")})
     with pytest.raises(BackendUnavailableError):
         admit(
-            [new], _heads(head), writer="human:test", rules={}, protection=frozenset(), suite=wrong
+            [new],
+            _heads(head),
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=wrong,
         )
     admit(
         [new],
         _heads(head),
         writer="human:test",
-        rules={},
+        rules=RULE_OFF,
         protection=frozenset(),
         suite=_answer(new, state="satisfied"),
     )
@@ -378,7 +393,7 @@ def test_the_suite_check_runs_after_the_review_permit() -> None:
             [activated],
             _heads(head),
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_answer(activated),
         )
@@ -654,7 +669,12 @@ async def test_a_write_whose_only_passing_set_has_a_drifted_case_is_held_naming_
     answer = await suite_holds.read_required(org, ns, [(key, sha)], ch=None)
     with pytest.raises(ChecksRequiredError) as refused:
         admit(
-            [new], _heads(head), writer="human:test", rules={}, protection=frozenset(), suite=answer
+            [new],
+            _heads(head),
+            writer="human:test",
+            rules=RULE_OFF,
+            protection=frozenset(),
+            suite=answer,
         )
     (entry,) = refused.value.to_detail()["held"]
     assert (entry["state"], entry["passed"], entry["failed"], entry["drifted"]) == (

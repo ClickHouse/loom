@@ -1429,6 +1429,43 @@ async def test_a_trunk_before_its_first_index_computes_nothing(worker_cfg) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_trunk_bound_to_a_tracker_on_loom_s_store_reads_nothing(
+    worker_cfg, monkeypatch
+) -> None:
+    """That binding reads only for a signed-in caller, and the table serves every reader of
+    the trunk: the pass reads neither its record nor a fix and logs no error."""
+    from dataclasses import replace
+
+    from server.tracker.app import registry_sources
+    from tests.unit import _tracker_loom as tl
+
+    tl.bind(monkeypatch, replace(tl.loom_row(namespace=QA), org=ORG))
+    monkeypatch.setattr(binding, "tracker_namespace_for", lambda org, ns: QA)
+    calls: list[Any] = []
+
+    async def _runner(req):
+        calls.append(req)
+        return _out(req.pr_number)
+
+    repo = _GapsRepo(stamps={})
+    result = wk.BackportGapsResult()
+    try:
+        await wk._run(
+            result,
+            now=NOW,
+            repo=repo,
+            code_repo=_CodeRepo([101]),
+            # a read of the record would fail and be logged
+            source_factory=lambda org, ns: _WantedSource([], fail=True),
+            runner=_runner,
+        )
+    finally:
+        registry_sources.reset_for_tests()
+    assert calls == [] and repo.inserted == [] and result.errors == []
+    assert result.namespaces == 0 and result.statements == 0
+
+
+@pytest.mark.asyncio
 async def test_pass_caps_and_budgets_and_a_failing_fix_does_not_end_it(
     worker_cfg, monkeypatch
 ) -> None:

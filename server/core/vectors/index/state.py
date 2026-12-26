@@ -53,16 +53,17 @@ import functools
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import instances, pg
+from server.core import instances, naming, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
+from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
@@ -74,6 +75,7 @@ from server.core.vectors.index.domain import (
     DROP_PENDING,
     FILL_STARTED_AT,
     FILL_TIME_LIMIT_SECONDS,
+    GRAPH,
     GRAPH_BYTES,
     HNSW,
     METHOD,
@@ -85,12 +87,14 @@ from server.core.vectors.index.domain import (
     RESET,
     RESET_ERASURE,
     RESET_RESTORE,
+    SERVING,
     STATE_CACHE_SECONDS,
     HeldBytes,
     IndexSpec,
     IndexState,
     build_targets,
     index_state,
+    keeps_old_graph,
     slot_value,
     writable_slot,
 )
@@ -111,6 +115,12 @@ _PENDING_DETAIL = (
 )
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
+# A `build` row, not `ready`, of a build that keeps the graph it replaces serving
+# (`domain.keeps_old_graph`): its graph's figures are under `GRAPH`.
+_KEEPS_OLD_GRAPH = (
+    f"(value != '{READY}' AND JSONExtractString(detail, '{SERVING}') = '{HNSW}' "
+    f"AND JSONType(detail, '{GRAPH}') = 'Object')"
+)
 # The close of a purge window opened now.
 _WINDOW_END = "now64(3, 'UTC') + toIntervalSecond({window:UInt32})"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
@@ -321,9 +331,12 @@ def sql(spec: IndexSpec) -> StateSql:
         graph_bytes_held=(
             "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
             "sumIf(bytes, org = {org:String} AND namespace = {ns:String}) AS namespace_bytes "
-            f"FROM (SELECT org, namespace, JSONExtractUInt(detail, '{GRAPH_BYTES}') AS bytes "
+            f"FROM (SELECT org, namespace, if({_KEEPS_OLD_GRAPH}, "
+            f"JSONExtractUInt(detail, '{GRAPH}', '{GRAPH_BYTES}'), "
+            f"JSONExtractUInt(detail, '{GRAPH_BYTES}')) AS bytes "
             f"FROM {t} FINAL "
-            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
+            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
+            f"OR {_KEEPS_OLD_GRAPH}) "
             f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         ),
@@ -361,8 +374,9 @@ async def read_state(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest row of every slot of the org's namespaces, each with the `model` and
-    `total` of its detail; from Postgres, each one's namespace, slot, value, and the
-    `reason`, `model` and `total` of its detail."""
+    `total` of its detail; from Postgres, each one's namespace, slot, value, the `reason`,
+    `model` and `total` of its detail and whether it serves a graph beside a build
+    (`keeps_old_graph`)."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -517,7 +531,8 @@ async def write_build(
 ) -> None:
     """The namespace's `build` row, newer than the one it holds: `detail`, over the
     times of the held row named in `keep`, with ClickHouse's clock under each key of
-    `stamp`."""
+    `stamp`. A derived shadow keeps no index state (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_build(
             org, namespace, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -547,7 +562,9 @@ async def write_method(
     actor: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `method` row, newer than the one it holds."""
+    """The namespace's `method` row, newer than the one it holds; none for a derived
+    shadow (`_refuse_shadow`)."""
+    _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_method(org, namespace, value, actor=actor)
         return
@@ -629,7 +646,12 @@ async def write_slot(
 ) -> None:
     """The namespace's `slot` row, newer than the one it holds, in the layers of
     `write_build`: an `ivf` build's `generation`, `copy` and `table` rows. A slot of
-    the index's own (`vi.SLOTS`) has its own writer, and is refused here."""
+    the index's own (`vi.SLOTS`) has its own writer, and is refused here, and so is a
+    derived shadow's row (`_refuse_shadow`) unless the write empties it, keeping and
+    stamping nothing, as `clear_slots` does: a build that does not know shadows may have
+    written one."""
+    if value or detail != "{}" or keep or stamp:
+        _refuse_shadow(namespace)
     if in_postgres(spec):
         await pg_state.write_slot(
             org, namespace, slot, value, detail=detail, keep=keep, stamp=stamp, actor=actor
@@ -655,8 +677,7 @@ async def clear_slots(
 ) -> None:
     """Empty every row of `slots` across the deployment, one newer row each (value ''
     and detail `{}`): each reads as no row."""
-    with own_write_reads():
-        held = await read_slots(spec, slots, ch=ch)
+    held = await read_slots(spec, slots, ch=ch)
     for row in held:
         if row["value"] or row["detail"]:
             await write_slot(
@@ -671,6 +692,14 @@ async def clear_slots(
             )
 
 
+def _refuse_shadow(namespace: str) -> None:
+    """A derived shadow is searched by scan and never indexed, clustered or copied: with no
+    state, no index, cluster or copy holds one of its rows, so none mixes into its
+    target's."""
+    if naming.is_shadow(namespace):
+        raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
+
+
 # --- The cached state of an org ---
 
 
@@ -682,6 +711,30 @@ class SlotVectors(NamedTuple):
     total: int
 
 
+class SlotValues(dict[tuple[str, str], str]):
+    """The value of each `(namespace, slot)` of an org's state as this release reads it
+    (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
+    graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`, which parses the
+    detail of no other slot's row)."""
+
+    def __init__(
+        self,
+        values: Mapping[tuple[str, str], str] | None = None,
+        serving_graphs: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        super().__init__(values or {})
+        self.serving_graphs = frozenset(serving_graphs)
+
+    @classmethod
+    def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
+        """The values of an org's state rows, as `read_state` returns them."""
+        keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
+        return cls(
+            dict(zip(keys, map(slot_value, rows), strict=True)),
+            (key for key, row in zip(keys, rows, strict=True) if keeps_old_graph(row)),
+        )
+
+
 @dataclass(frozen=True)
 class _State:
     """What one read of an org's state holds."""
@@ -691,14 +744,11 @@ class _State:
     width: int  # the declared index's vector width; 0 with no such namespace or index
 
     @functools.cached_property
-    def values(self) -> dict[tuple[str, str], str]:
+    def values(self) -> SlotValues:
         """The value of each `(namespace, slot)` as this release reads it
-        (`slot_value`), built at the first lookup of this read: a caller on a request's
+        (`SlotValues`), built at the first lookup of this read: a caller on a request's
         path asks for its own namespaces and walks no row of the org."""
-        return {
-            (str(r.get("namespace") or ""), str(r.get("slot") or "")): slot_value(r)
-            for r in self.rows
-        }
+        return SlotValues.of_rows(self.rows)
 
     @functools.cached_property
     def by_namespace(self) -> dict[str, dict[str, str]]:
@@ -775,23 +825,33 @@ def forget(spec: IndexSpec, org: str) -> None:
     _verified.pop((spec, org), None)
 
 
+async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
+    """One read of the org's state, kept for the cache period unless the process forgot
+    the org's state meanwhile; the store's error when it cannot be read."""
+    now = time.monotonic()
+    forgets = _forgets.get((spec, org))
+    # A fresh read is of rows another replica may just have written or deleted.
+    with own_write_reads() if fresh else nullcontext():
+        rows = await read_state(spec, org)
+    indexed = indexed_in(rows)
+    width = await declared_width(spec) if indexed else 0
+    state = _State(rows, indexed, width)
+    if _forgets.get((spec, org)) == forgets:
+        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
+    return state
+
+
 async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | None:
     """The org's state, from the cache unless `fresh`; None when it cannot be read."""
-    now = time.monotonic()
     hit = _cache.get((spec, org))
-    if not fresh and hit is not None and hit[0] > now:
+    if not fresh and hit is not None and hit[0] > time.monotonic():
         return hit[1]
-    forgets = _forgets.get((spec, org))
     from server.core.ch import get_client
 
     if getattr(get_client(), "_client", "absent") is None:
         return None  # no connection yet: as unreadable as a failed read
     try:
-        # A fresh read is of rows another replica may just have written or deleted.
-        with own_write_reads() if fresh else nullcontext():
-            rows = await read_state(spec, org)
-        indexed = indexed_in(rows)
-        width = await declared_width(spec) if indexed else 0
+        return await _read(spec, org, fresh=fresh)
     except Exception as e:  # noqa: BLE001 — an unreadable state is "no index", never an error
         log.warning(
             "vector index state unreadable for org %s; no index: %s",
@@ -799,10 +859,6 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
             error_summary(e),
         )
         return None
-    state = _State(rows, indexed, width)
-    if _forgets.get((spec, org)) == forgets:
-        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
-    return state
 
 
 async def state_rows(
@@ -815,15 +871,19 @@ async def state_rows(
     return None if state is None else state.rows
 
 
-async def slot_values(
-    spec: IndexSpec, org: str, *, fresh: bool = False
-) -> dict[tuple[str, str], str] | None:
+async def slot_values(spec: IndexSpec, org: str) -> SlotValues | None:
     """The value of each `(namespace, slot)` of `org`'s state, built once for the read
     that is kept; None when the state cannot be read, which no caller may take for a
-    state that turns anything on. `fresh` reads them now, with sequential consistency,
-    for a caller that writes what it read next."""
-    state = await _state(spec, org, fresh=fresh)
+    state that turns anything on."""
+    state = await _state(spec, org)
     return None if state is None else state.values
+
+
+async def fresh_slot_values(spec: IndexSpec, org: str) -> SlotValues:
+    """`slot_values` read now, with sequential consistency, for a caller that writes what
+    it read next. A state that cannot be read raises the store's error, so a Postgres
+    that did not answer is 503 POSTGRES_UNAVAILABLE."""
+    return (await _read(spec, org, fresh=True)).values
 
 
 async def namespace_slots(spec: IndexSpec, org: str, namespace: str) -> dict[str, str] | None:

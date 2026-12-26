@@ -758,6 +758,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "derived_from": _A_ADDRESS,
         "derived_from_run": _A_KEY,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "files": _A_ADDRESS,
         "labels": _A_SCOPE,
         "memory_key": _A_KEY,
@@ -789,6 +790,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "derived_from": _A_ADDRESS,
         "derived_from_run": _A_KEY,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "files": _A_ADDRESS,
         "labels": _A_SCOPE,
         "memory_key": _A_KEY,
@@ -820,12 +822,14 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "memory.update": {
         "concepts": _A_LABEL,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "memory_key": _A_KEY,
         "tags": _A_LABEL,
     },
     "memory.update_by_id": {
         "concepts": _A_LABEL,
         "entities": _A_LABEL,
+        "entity_types": _A_LABEL,
         "memory_id": _A_KEY,
         "tags": _A_LABEL,
     },
@@ -1710,6 +1714,7 @@ _SAMPLE_REST: dict[str, dict[str, Any]] = {
 _UNSAMPLED = {
     "org.issuers.set": "reads the issuer its handler wrote",
     "org.scim.revoke": "reads the token its handler found",
+    "org.set_identity_source": "reads the sources its handler designated and ended",
     "org.sso.delete": "reads the connection its handler removed",
     "org.sso.set": "reads the connection its handler wrote",
     "knowledge.suites.add_draft:case.origin[].namespace": "refuses an origin entry that "

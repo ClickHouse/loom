@@ -642,7 +642,7 @@ async def handle_memory_set_from_messages(
     kept = kept and await _without_private_echoes(kept)
     if kept is None:
         return MemorySetFromMessagesOutput(ignored_args=ignored)
-    out = await _set_from_messages(kept, rule_agent, learnings_on)
+    out = await _set_from_messages(kept, rule_agent, learnings_on, replayed)
     out.ignored_args = [*out.ignored_args, *ignored]
     if out.dropped_private:
         # Told to a caller who reads the notes, as every count of them is.
@@ -733,6 +733,7 @@ async def _set_from_messages(
     input: MemorySetFromMessagesInput,
     rule_agent: str,
     learnings_on: bool,
+    replayed: bool,
 ) -> MemorySetFromMessagesOutput:
     """Extract memorable facts from raw messages and bulk-write them (or queue them).
 
@@ -741,7 +742,8 @@ async def _set_from_messages(
     there is no extractor: the pipeline runs with an extract step that asks no model
     (`pipeline._step_llm_extract`), a record request keeps its turns and writes nothing
     else (`_record_unextracted`), and a deferred request is queued and replayed the same
-    way.
+    way. `replayed` marks the queue's replay of a window for the pipeline
+    (`WorkflowState.queued`).
     """
     detect_updates_override.set(input.detect_updates)
     last_value_updates_linked.set(0)
@@ -832,6 +834,7 @@ async def _set_from_messages(
         max_tokens=input.max_tokens,
         extra_tags=list(input.extra_tags or []),
         source_class=input.source_class,
+        queued=replayed,
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,

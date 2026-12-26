@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom). Loom Lite, for one user with no Docker, requires the pinned chdb-core and Pillow releases on PyPI."
+description = "ClickHouse Loom: memory for coding agents, linked to your code. The server stores shared memory, a code index, documents, decision records, and run history in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one user with no Docker runs Loom Lite (clickhouse-loom-lite), which installs this wheel."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
@@ -195,10 +195,19 @@ code = [
   "tree-sitter-php>=0.25",
   "tree-sitter-scala>=0.26.15",
 ]
-# scripts/scip_harness only (protobuf parse of scip-clang and SemanticDB output). Never a
+# scripts/scip_harness only (SCIP decoding and caller ownership). Never a
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",
+  "tree-sitter>=0.25",
+  "tree-sitter-cpp>=0.23",
+  "tree-sitter-python>=0.23",
+  "tree-sitter-typescript>=0.23",
+  "tree-sitter-javascript>=0.23",
+  "tree-sitter-go>=0.23",
+  "tree-sitter-java>=0.23",
+  "tree-sitter-kotlin>=1.1",
+  "tree-sitter-scala>=0.26.15",
 ]
 # Local CPU embedder extras, for LOOM_EMBEDDING_MODEL=local*: the image installs
 # them and the released stack embeds with them. fastembed pulls in onnxruntime
@@ -268,6 +277,8 @@ pythonpath = ["extractor"]
 strict_markers = true
 markers = [
   "slow: takes more than a few seconds; runs in the integration job, never in unit",
+  "bench: runs a bench harness end to end on containers and a server it starts itself; skips unless LOOM_BENCH_STACKS=1, and under tests/integration also needs LOOM_CH_HOST, which it does not use",
+  "undeclared: an integration case or file whose clients declare no session protection, run before any mirror is made and skipped on Lite (tests/integration/_session_protection.py)",
   "lite_differs(reason): needs what Loom Lite does not have by design; skips under the Lite harness (tests/integration/_lite_server.py)",
   "destructive: stops merges, drops or rewrites shared objects; needs a disposable ClickHouse",
   "provider: calls a real LLM or embedding provider; skips without its key",
@@ -279,7 +290,7 @@ markers = [
   "doctor_models_read: a unit test that runs loom doctor's read of the saved model configurations (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
   "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",
-  "label_state: a unit test that runs the reads of an org's namespace label state and removal entries (off by default in unit)",
+  "label_state: a unit test that runs the reads of an org's namespace label state, removal entries and label sets (off by default in unit)",
   "registry_rows: a unit test that runs the gate's repository registry read (off by default in unit)",
   "deleted_value_check: a unit test that runs a write's read of the refusal policy for the values it is about to write (off by default in unit)",
   "suite_gate: a unit test that runs a write's read of the required regression suites (off by default in unit)",
@@ -294,7 +305,7 @@ markers = [
   "document_drafts: a unit test that runs the reads of loom.document_drafts (off by default in unit)",
   "legal_holds: a unit test that runs the read of a namespace's active legal holds (off by default in unit)",
   "retirement_records: a unit test that runs the writes of the removal records a source's retirement makes (off by default in unit)",
-  "source_controls: a unit test that runs the statements of a source's retention, change, governance and card rows (off by default in unit)",
+  "source_controls: a unit test that runs the statements of a source's retention, change, governance, card and unread rows (off by default in unit)",
   "authority_copy: a unit test of an erasure or a redaction reaching a `loom authority migrate` pre-copy (off by default in unit)",
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
@@ -302,6 +313,8 @@ markers = [
   "stamp_clauses: a unit test that runs the read of which retention TTL clauses read their stamps, and the record of the table defaults (off by default in unit)",
   "relink_cursor: a unit test that runs a graph read's read of the relink worker's cursor (off by default in unit)",
   "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",
+  "address_history: a unit test that runs the record and the read of the person address history (off by default in unit)",
+  "copy_rows: a unit test whose chunk writes insert their copy rows on the client it installs (dropped by default in unit)",
 ]
 
 [tool.mypy]
@@ -470,6 +483,7 @@ exclude = [
   "server/code/domain/extract/registration.py",
   "server/code/domain/extract/spans.py",
   "server/code/domain/extract/tokenize.py",
+  "server/code/domain/extract/tree_walk.py",
   "server/code/domain/extract/treesitter.py",
   "server/code/domain/extract/ts_config.py",
   "server/code/domain/extract/ts_receivers.py",

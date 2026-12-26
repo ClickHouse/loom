@@ -51,6 +51,7 @@ async def test_namespace_defaults_fill_unpinned_fields_only(
                 value=f"Deploy window {i}: Tuesday and Thursday, never Friday (rule {i}).",
                 memory_type="semantic",
                 tags=["kind:rule", f"n:{i}"],
+                wait_for_verdict=True,  # the searches below read it
             )
 
         # unpinned: the namespace's knobs, named on the plan

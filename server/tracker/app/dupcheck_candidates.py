@@ -87,7 +87,7 @@ async def candidates(
             before=wall,
             errors=errors,
         ),
-        tsim._similar_record(src, sim_input, q, item),
+        tsim._similar_record(src, sim_input, q.number, item),
         _fix_in_flight_leg(
             src, input.org, input.namespace, draft_paths, q, wall, status, meta, errors=errors
         ),

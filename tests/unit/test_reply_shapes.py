@@ -28,13 +28,14 @@ from server.memory.app.search.handler import handle_memory_search
 from server.operations.base import MCP_HIDDEN
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, PINNERS, shape_of
+from server.transport.reply_budget import PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked
@@ -150,6 +151,14 @@ NO_MODEL_CALL = {
         "server.memory.app.link_suggestions.model_missing",
         "server.memory.app.link_suggestions._client",
     ): "builds the suggestion model's client only to tell whether a key is set",
+    (
+        "server.tracker.app.loom_reads.similar",
+        "server.memory.app.loom_search.handler.handle_search",
+    ): (
+        "sends a search that reads the knowledge section alone with the query rewrite off and "
+        "no reranker (`similar_request`, pinned by tests/unit/test_tracker_loom_reads.py); the "
+        "memory and tracker sections, which ask models, are not run"
+    ),
 }
 # The ops that continue by replaying a read that costs more than a keyed read, each with
 # why the replay stands: a page costs what the first call cost, an answer that changed
@@ -178,9 +187,13 @@ REPLAYS_A_COSTLY_READ = {
         "id, so a replay over the same categories ranks them alike; it embeds the query again"
     ),
     "tracker.similar": (
-        "fuses its legs in an order that ends on each item's source id, so a replay over the "
-        "same items ranks them alike; it reads the tracker again, and its vector leg embeds "
-        "the query text again unless the item's stored vector serves"
+        "over a tracker database, fuses its legs in an order that ends on each item's source "
+        "id, so a replay over the same items ranks them alike; it reads the tracker again, "
+        "and its vector leg embeds the query text again unless the item's stored vector "
+        "serves. On a binding over Loom's store, each page runs the knowledge search again "
+        "and embeds the query again; the search orders its hits by `relevance_key`, which "
+        "ends on no unique key, so a replay may reorder tied hits, and the page then says "
+        "`set_changed`"
     ),
 }
 # The searches that rank what they read, which an op that replays one is listed for.
@@ -260,7 +273,7 @@ DECLARED = {
     ),
     "skill.get": (
         "items",
-        ("files", "unserved_files", "operations", "evidence", "history"),
+        ("files", "unserved_files", "operations", "evidence", "history", "approvals"),
         ("include_files", "path", "history", "include_evidence"),
     ),
     "conversation.search": ("items", ("hits",), ("top_k",)),
@@ -476,6 +489,18 @@ def test_every_narrow_name_is_an_input_field():
     assert set(NARROW_HINTS) <= {n for op in ALL_OPERATIONS for n in op.input_model.model_fields}
 
 
+def test_a_field_that_shortens_one_lists_items_names_a_list_the_shape_cuts():
+    """Fails when `narrow_items` names a field the shape does not offer or a list it does not
+    cut, or when a shape that offers `snippet_chars` does not say which list it shortens."""
+    for op in ALL_OPERATIONS:
+        if (shape := op.reply_shape) is None:
+            continue
+        shortens = dict(shape.narrow_items)
+        assert set(shortens) <= set(shape.narrow), op.name
+        assert set(shortens.values()) <= set(shape.paths), op.name
+        assert ("snippet_chars" in shape.narrow) == ("snippet_chars" in shortens), op.name
+
+
 def _offset_shape_problems(op) -> list[str]:
     """What breaks the offset rule for `op`: an `offset` shape exactly when its input takes
     `ReplyResume` (`knowledge.get`, which pages itself, takes it with no such shape), and
@@ -642,10 +667,13 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.kind == "items"
     ]
     # A declared `items` shape names its paths, but that of an op that is never replayed,
-    # which is cut where its reply is largest, as the default is.
+    # which is cut where its reply is largest, as the default is, and the default itself
+    # with what the answer holds beside its rows (`spare`).
     for name in declared_items:
         shape = BY_NAME[name].reply_shape
-        assert shape is not None and (shape.paths or name in NOT_REPLAYED), name
+        assert shape is not None
+        default = dataclasses.replace(shape, spare=(), spare_left_out="") == DEFAULT_SHAPE
+        assert shape.paths or name in NOT_REPLAYED or default, name
 
 
 def test_the_wire_maximum_is_the_ceiling_setting_maximum():

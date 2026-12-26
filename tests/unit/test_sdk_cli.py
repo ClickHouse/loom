@@ -237,6 +237,20 @@ def test_with_no_default_the_call_names_no_namespace_and_says_to_pass_one(
     assert said in err and err.endswith("; pass --namespace\n")
 
 
+def test_a_call_in_another_org_from_a_token_with_no_default_says_it_has_none(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when a token with no default namespace, calling in another org, is said to
+    have its default namespace in the org the server answers for it."""
+    _signed_in(monkeypatch, sub="ada@example.test", org="agt", namespaces=["*"], roles=["admin"])
+    wire.queue = [(200, {"org": "agt", "namespace": "", "readable": ["agt-team"]})]
+    cli.main([*SET, "--org", "oth"])
+    assert "namespace" not in wire.seen[1][2]
+    err = capsys.readouterr().err
+    assert err.endswith(": this token has no default namespace; pass --namespace\n")
+    assert "is in org" not in err
+
+
 def test_a_call_in_another_org_or_that_names_its_namespace_gets_no_default(
     wire, capsys, monkeypatch
 ) -> None:
@@ -1040,12 +1054,75 @@ def test_token_create_sends_the_toolset_and_prints_the_setups_that_mount_it(wire
 
 
 def test_token_create_personal_posts_to_the_personal_route(wire) -> None:
+    wire.body = {"token": "jwt", "live_accounts": True}
     argv = ["token", "create", "--personal", "--namespace", "app", "--namespace", "app-notes"]
     assert cli.main(argv) == 0
     assert wire.seen[0][1:] == (
         "/v1/me/personal_tokens.create",
-        {"namespaces": ["app", "app-notes"], "ttl_days": None},
+        {"namespaces": ["app", "app-notes"], "ttl_days": None, "live_accounts": True},
     )
+
+
+def test_a_personal_mint_without_live_accounts_prints_the_token_then_says_so(wire, capsys) -> None:
+    """Fails when a personal token a server a release behind minted without the claim
+    (its answer has no `live_accounts`) is not printed, or nothing says it searches no
+    connected account live: the token list does not show the claim."""
+    wire.body = {"token": "jwt", "name": "laptop"}
+    assert cli.main(["token", "create", "--personal"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: live_accounts; the token was made without it; "
+        "it searches no connected account live; make another once the server is upgraded\n"
+    )
+
+
+def test_a_personal_mint_without_a_toolset_or_live_accounts_names_both(wire, capsys) -> None:
+    """The guide's own command against a server a release behind: one line names both
+    fields and what each missing means."""
+    wire.body = {"token": "jwt"}
+    argv = ["token", "create", "--personal", "--toolset", "coding+context", "--namespace", "app"]
+    assert cli.main(argv) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: toolset, live_accounts; the token was made without "
+        "them; add ?toolset=<name> to the MCP URL above; it searches no connected account "
+        "live; make another once the server is upgraded\n"
+    )
+
+
+def test_token_create_personal_can_turn_its_live_accounts_off(wire) -> None:
+    assert cli.main(["token", "create", "--personal", "--no-live-accounts"]) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/personal_tokens.create",
+        {"namespaces": "*", "ttl_days": None, "live_accounts": False},
+    )
+
+
+def test_the_sdk_refuses_live_accounts_on_a_standard_token_before_a_call(wire) -> None:
+    async def go() -> None:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            with pytest.raises(ValueError, match="personal token only"):
+                await agent.account.create_token(live_accounts=False)
+            await agent.account.create_token(personal=True, live_accounts=False)
+        finally:
+            await agent.close()
+
+    asyncio.run(go())
+    assert [(path, body.get("live_accounts")) for _, path, body in wire.seen] == [
+        ("/v1/me/personal_tokens.create", False)
+    ]
+
+
+def test_no_live_accounts_without_personal_is_refused_before_a_call(wire, capsys) -> None:
+    """Only a personal token reads connected accounts live: the flag on a Standard token
+    would do nothing, so the parser refuses it and nothing is sent."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["token", "create", "--no-live-accounts"])
+    assert exc.value.code == 2 and wire.seen == []
+    assert "--no-live-accounts applies only with --personal" in capsys.readouterr().err
 
 
 def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsys) -> None:
@@ -1063,7 +1140,13 @@ def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsy
     assert "try again" not in err
 
 
-@pytest.mark.parametrize("body", [{"token": "jwt", "toolset": None}, {"token": "jwt"}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"token": "jwt", "toolset": None, "live_accounts": True},
+        {"token": "jwt", "live_accounts": True},
+    ],
+)
 def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict[str, Any]) -> None:
     """Fails when an answer whose toolset echo is null or absent returns as if applied, or
     when the error loses the token, which no later call shows again."""
@@ -1088,6 +1171,45 @@ def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict
     assert (err.fields, err.stored, err.answer) == (("toolset",), True, body)
     assert not err.retryable
     assert wire.seen[0][1] == "/v1/me/personal_tokens.create"
+
+
+@pytest.mark.parametrize(
+    ("asked", "body", "dropped"),
+    [
+        (True, {"token": "jwt"}, ("live_accounts",)),
+        (None, {"token": "jwt"}, ("live_accounts",)),
+        (True, {"token": "jwt", "live_accounts": False}, ("live_accounts",)),
+        (True, {"token": "jwt", "live_accounts": True}, ()),
+        (False, {"token": "jwt"}, ()),
+    ],
+)
+def test_a_personal_token_asked_to_read_live_accounts_raises_unless_the_answer_says_so(
+    wire, asked: bool | None, body: dict[str, Any], dropped: tuple[str, ...]
+) -> None:
+    """Fails when a server a release behind, which mints a personal token without the
+    claim and echoes none, answers `live_accounts=True` as if applied: the token list does
+    not show the claim, so the caller would never learn its agent reads no connected
+    account live. Asked off, a token without the claim is what was asked."""
+    from loom.errors import NotAppliedError
+
+    wire.body = body
+
+    async def go() -> NotAppliedError | None:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            await agent.account.create_token(personal=True, live_accounts=asked)
+        except NotAppliedError as e:
+            return e
+        finally:
+            await agent.close()
+        return None
+
+    err = asyncio.run(go())
+    if not dropped:
+        assert err is None
+        return
+    assert err is not None
+    assert (err.fields, err.stored, err.answer) == (dropped, True, body)
 
 
 def test_create_token_takes_any_toolset_the_answer_names(wire) -> None:
@@ -1782,7 +1904,11 @@ def test_op_help_falls_back_to_the_installed_table(
     printed = capsys.readouterr()
     assert len(wire.seen) == len(answers) and "PARTIAL" not in printed.out
     lines = printed.out.splitlines()
-    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent, stable)", ""]
+    assert lines[:3] == [
+        "memory.set",
+        "POST /v1/memory.set (role writer, idempotent, contract 1 (stable))",
+        "",
+    ]
     fields = {line.split()[0]: line for line in lines[3:]}
     assert list(fields) == list(ops.MemorySetBody.__annotations__)
     assert "required" in fields["memory_key"].split() and "required" in fields["value"].split()
@@ -1815,6 +1941,40 @@ def test_op_help_names_role_and_audit_and_escapes_a_refusals_text(
     assert cli._offline_help("free.keys") == (
         "free.keys\nPOST /v1/free.keys (role viewer, read, stable)"
     )
+
+
+def test_op_help_prints_the_contract_of_a_pinned_op() -> None:
+    """The installed table carries each pinned op's contract, which the offline help prints
+    as the op reference does."""
+    for name, words in (
+        ("knowledge.get", "contract 1 (stable)"),
+        ("search.query", "contract 1 (stable)"),
+    ):
+        assert (
+            cli._offline_help(name).splitlines()[1]
+            == f"POST /v1/{name} (role viewer, read, {words})"
+        )
+    assert ops.OPS["knowledge.get"].contract == 1
+
+
+def test_op_help_prints_the_same_contract_online_as_offline(wire, capsys) -> None:
+    """Fails when the op line `help.get` serves from the reference of a pinned op names
+    another contract than the installed table's op line does."""
+    from scripts.codegen.docs_reference import contract_words, render_group
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    words = contract_words(op.contract, op.maturity)
+    # The op's section of the generated group page, as `help.get` serves it.
+    section = "## " + render_group("knowledge", [op]).split("\n## ", 1)[1]
+    wire.queue = [(200, _served(section))]
+    assert cli.main(["call", "knowledge.get", "--help"]) == 0
+    printed = capsys.readouterr()
+    assert printed.err == "" and wire.seen[0][1] == "/v1/help.get"
+    (online,) = [line for line in printed.out.splitlines() if line.startswith("`POST /v1/")]
+    offline = cli._offline_help("knowledge.get").splitlines()[1]
+    assert words == "contract 1 (stable)"
+    assert online.endswith(f" · {words}") and offline.endswith(f", {words})")
 
 
 def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:

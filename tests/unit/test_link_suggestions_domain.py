@@ -106,3 +106,45 @@ def test_content_sha256_changes_with_reason_and_quote() -> None:
     assert ls.content_sha256(_row(quote="another quote")) != base
     assert ls.content_sha256(_row(target_sha256="c" * 64)) != base
     assert ls.content_sha256(_row(state="rejected", owners=["human:bo"])) == base
+
+
+# A stored row of a prompt, all but its class.
+_PROMPT_ROW: dict[str, Any] = {
+    "label": "S1",
+    "key": "k",
+    "memory_id": "",
+    "sha256": "",
+    "value": "",
+    "kind": "",
+    "status": "",
+    "pending_kind": "",
+    "pending_status": "",
+    "said_by": "",
+    "user_id": "-",
+    "session_id": "-",
+    "held": False,
+    "stage": "",
+    "key_shared": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("classes", "stored"),
+    [
+        (("extracted", "asserted", "observed", "derived"), "derived"),
+        (("extracted", "external"), "external"),
+        (("external", "imported"), "imported"),
+        (("extracted", ""), "imported"),
+        (("unknown",), "imported"),
+    ],
+)
+def test_prompt_class_is_the_strictest_copied_class(classes: tuple[str, ...], stored: str) -> None:
+    """Fails when a suggestion is not stored with the strictest copied class of its
+    prompt's rows, or when a row whose stored class is '' (written before rows stored
+    one) or unknown counts as Loom's own text rather than as copied."""
+    assert ls.prompt_class(ls.PromptRow(**_PROMPT_ROW, source_class=c) for c in classes) == stored
+
+
+def test_a_prompt_row_built_without_a_class_reads_as_copied() -> None:
+    """Fails when a PromptRow that names no class reads as Loom's own text."""
+    assert ls.prompt_class([ls.PromptRow(**_PROMPT_ROW)]) == "imported"

@@ -313,6 +313,10 @@ candidate does. Field lists:
 - **A path must name real node ids** of the stored graph.
 - **The graph keeps the last 50 traces**; aggregate run statistics survive truncation.
 - **Forked procedures start without evidence.**
+- **A labelled namespace forks no procedure out.** With sign-in on, `procedure.fork` from a
+  namespace with a [default label](../../architecture/labels.md#default-label) into another
+  namespace is refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: the fork
+  carries no label.
 
 ## Related
 

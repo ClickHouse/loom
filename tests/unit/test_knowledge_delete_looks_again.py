@@ -28,18 +28,19 @@ from server.knowledge.app import writes as kh
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
-from tests.unit.test_knowledge_write_overtaken import URI, _Writes
+from tests.unit.document_store_fake import DocumentWrites
+from tests.unit.test_knowledge_write_overtaken import URI
 
 pytestmark = pytest.mark.overtaken_check
 
 OTHER = "doc-b"
 
 
-class _Deletes(_Writes):
-    """`_Writes` with the seams a delete uses. A tombstone retires the chunk versions
-    stored when its retirement runs, then its row lands, in that order; versions come
-    from one counter, so a write that stamped first is the older one; and a chunk insert
-    that landed on another replica reaches a chunk read only when that read is
+class _Deletes(DocumentWrites):
+    """`DocumentWrites` with the seams a delete uses. A tombstone retires the chunk
+    versions stored when its retirement runs, then its row lands, in that order; versions
+    come from one counter, so a write that stamped first is the older one; and a chunk
+    insert that landed on another replica reaches a chunk read only when that read is
     sequentially consistent."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
@@ -91,7 +92,9 @@ class _Deletes(_Writes):
         kw["retire_older"] = set(kw.get("retire_older", ())) - set(tombstones)
         return await super().insert_many(rows, **kw)
 
-    async def count_active_for_doc(self, org: str, namespace: str, uri: str) -> int:
+    async def count_active_for_doc(
+        self, org: str, namespace: str, uri: str, *, label_set_id: int | None = None
+    ) -> int:
         return self._counted(uri, None)
 
     async def count_active_by_uri(

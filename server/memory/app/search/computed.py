@@ -14,7 +14,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import (
@@ -83,10 +83,14 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
 
 
 def _computes(input: MemorySearchInput) -> bool:
-    """False under `reviewed_only` or a date window: a computed row is no memory row, and
-    one placed in the window would hold a checked row's place until the last guard
-    dropped it."""
-    return not getattr(input, "reviewed_only", False) and not date_window.asked(input)
+    """False under `reviewed_only`, a date window or an entity type: a computed row is no
+    memory row, and one placed in the window would hold a checked row's place until the
+    last guard dropped it."""
+    return (
+        not getattr(input, "reviewed_only", False)
+        and not date_window.asked(input)
+        and not type_check.asked(input)
+    )
 
 
 def aggregate_refused(input: MemorySearchInput) -> bool:
@@ -111,6 +115,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     if ctx.query_shape in ("aggregational", "temporal_diff") and not ctx.stated_value_update:
         try:
             from server.memory.app.retrieval import fetch_derived_aggregate
+            from server.memory.domain.probation import held_out
 
             intent = ctx.parser_derived_intent
             if intent is None and not ctx.llm_free:
@@ -150,6 +155,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
                         rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                 )
@@ -171,6 +177,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
                         rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                     broadened = agg is not None
@@ -294,6 +301,7 @@ async def _floor_and_computed_evidence(
         _noise_floor(input, run.ns_calibration),
         top_k=int(input.top_k),
         mode=_floor_mode(input),
+        chosen=input.min_similarity is not None,
     )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts

@@ -4,13 +4,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
 
+import anyio
 import pytest
 
+from server.memory.app import projection_failures as pf
 from server.memory.app import run_retention as rr
+from server.memory.app.expiry import FailedMirrors
+from server.memory.domain import protection
+from server.memory.store import protection_gate
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_rows import memory_head
 
@@ -76,6 +82,7 @@ class _Existing:
         self.org, self.namespace, self.memory_id = "o", "n", "m1"
         self.agent, self.user_id, self.session_id = "a", "-", "-"
         self.memory_key = "fact"
+        self.tags = ["review"]
         self.version = 1
 
 
@@ -101,6 +108,7 @@ def test_keep_is_a_no_op_and_touches_nothing(monkeypatch) -> None:
             demote_factor=0.5,
             demote_floor=0.05,
             expire_days=7,
+            source_operation="run.complete",
         )
     )
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 0}
@@ -116,19 +124,19 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
     mirrored: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_write(
-        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None, **_: Any
     ) -> int:
         changed = update(_Existing(0.8))
         versions.append(changed["version"])
         written.append((ids, _overrides(changed)))
         return len(ids)
 
-    async def fake_mirror(row: Any, **overrides: Any) -> None:
+    async def fake_mirror(row: Any, *, failed: FailedMirrors, **overrides: Any) -> None:
         # The mirror is a versioned re-emit with the changed columns.
-        mirrored.append({**overrides, "key": row.memory_key})
+        mirrored.append({**overrides, "key": row.memory_key, "for": failed.source_operation})
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
-    monkeypatch.setattr(memory_apply, "_mirror", fake_mirror)
+    monkeypatch.setattr(memory_apply, "mirror", fake_mirror)
     ch = _FakeCH(
         [
             _row(memory_id="m1", memory_key="fact"),
@@ -148,12 +156,15 @@ def test_demote_writes_scaled_confidence_and_mirrors_it(monkeypatch) -> None:
             demote_factor=0.5,
             demote_floor=0.05,
             expire_days=7,
+            source_operation="run.complete",
         )
     )
     assert counts.as_dict() == {"retained": 2, "demoted": 1, "expiring": 0}
     assert written == [(["m1"], {"confidence": 0.4})]
     # at the memory row's version: a later write's search row is left as it is
-    assert mirrored == [{"confidence": 0.4, "version": versions[0], "key": "fact"}]
+    assert mirrored == [
+        {"confidence": 0.4, "version": versions[0], "key": "fact", "for": "run.complete"}
+    ]
     # The run's rows are selected by run_id; the shared check saw only unlocked keys.
     sql, params = ch.calls[0]
     assert "run_id = {rid:String}" in sql and params["rid"] == "r1"
@@ -169,18 +180,18 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
     mirrored: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_write(
-        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None, **_: Any
     ) -> int:
         changed = update(_Existing(0.8))
         versions.append(changed["version"])
         written.append(_overrides(changed))
         return len(ids)
 
-    async def fake_mirror(row: Any, **overrides: Any) -> None:
-        mirrored.append(overrides)
+    async def fake_mirror(row: Any, *, failed: FailedMirrors, **overrides: Any) -> None:
+        mirrored.append({**overrides, "for": failed.source_operation})
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
-    monkeypatch.setattr(memory_apply, "_mirror", fake_mirror)
+    monkeypatch.setattr(memory_apply, "mirror", fake_mirror)
     ch = _FakeCH([_row(memory_id="m1", memory_key="fact")], shared=[])
     counts = _run(
         rr.apply(
@@ -193,6 +204,7 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
             demote_factor=0.5,
             demote_floor=0.05,
             expire_days=7,
+            source_operation="run.complete",
         )
     )
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 1}
@@ -203,7 +215,9 @@ def test_expire_sets_expiry_and_demote_post_action(monkeypatch) -> None:
             "expire_reason": "run r1 completed (retain=expire)",
         }
     ]
-    assert mirrored == [{"expires_at": T0 + timedelta(days=7), "version": versions[0]}]
+    assert mirrored == [
+        {"expires_at": T0 + timedelta(days=7), "version": versions[0], "for": "run.complete"}
+    ]
 
 
 def test_apply_is_fail_open() -> None:
@@ -223,6 +237,7 @@ def test_apply_is_fail_open() -> None:
             demote_factor=0.5,
             demote_floor=0.05,
             expire_days=7,
+            source_operation="run.complete",
         )
     )
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 0}
@@ -283,6 +298,7 @@ def test_apply_with_no_ids_reads_nothing() -> None:
             demote_factor=0.5,
             demote_floor=0.05,
             expire_days=7,
+            source_operation="run.complete",
             memory_ids=[],
         )
     )
@@ -307,7 +323,7 @@ def _head(n: int, **cols: Any) -> Any:
 
 
 class _Store:
-    """The store under `apply` and the real `_mirror`: the heads by id, the columns
+    """The store under `apply` and the real `mirror`: the heads by id, the columns
     written to each key's memory row, and each key's embeddings re-emit (refused for
     the keys in `refuses`)."""
 
@@ -323,7 +339,7 @@ class _Store:
         return [_row(memory_id=mid, memory_key=h.memory_key) for mid, h in self.heads.items()]
 
     async def write_versions_by_ids(
-        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None, **_: Any
     ) -> int:
         for mid in ids:
             changed = update(self.heads[mid])
@@ -342,31 +358,38 @@ class _Store:
 
 
 def _retain(monkeypatch: pytest.MonkeyPatch, store: _Store, mode: str) -> rr.Counts:
-    """`apply` in `mode` over the store's heads, at T0, with the real `_mirror`."""
+    """`apply` in `mode` over the store's heads, at T0, with the real `mirror`."""
     from server.memory import store as memory_repo
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", store.write_versions_by_ids)
     monkeypatch.setattr(
         memory_repo, "reemit_embedding_rows_for_keys", store.reemit_embedding_rows_for_keys
     )
-    counts: rr.Counts = _run(
-        rr.apply(
-            org="o",
-            namespace="n",
-            run_id="r1",
-            mode=mode,
-            ch=_FakeCH(store.run_rows(), shared=[]),
-            now=T0,
-            demote_factor=0.5,
-            demote_floor=0.05,
-            expire_days=7,
-        )
-    )
+    counts: rr.Counts = _run(_apply(store, mode))
     return counts
+
+
+async def _apply(store: _Store, mode: str) -> rr.Counts:
+    return await rr.apply(
+        org="o",
+        namespace="n",
+        run_id="r1",
+        mode=mode,
+        ch=_FakeCH(store.run_rows(), shared=[]),
+        now=T0,
+        demote_factor=0.5,
+        demote_floor=0.05,
+        expire_days=7,
+        source_operation="run.complete",
+    )
 
 
 def _identity(key: str) -> tuple[str, ...]:
     return ("o", "n", "a", "-", "s1", key)
+
+
+async def _nothing(*_: Any, **__: Any) -> None:
+    return None
 
 
 def test_demote_reemits_each_revised_keys_embeddings_at_the_demoted_confidence(
@@ -437,6 +460,7 @@ def test_one_keys_refused_reemit_keeps_the_count_and_the_other_keys_mirrors(
 ) -> None:
     """Fails when one key's mirror failure stops the loop (the later keys keep their
     old embeddings rows) or zeroes the count of memory rows already revised."""
+    monkeypatch.setattr(pf, "insert_projection_failures", _nothing)
     store = _Store([_head(1), _head(2), _head(3)], refuses=frozenset({"k2"}))
     mirror_log = "server.memory.app.apply"
     with caplog.at_level(logging.WARNING, logger=mirror_log):
@@ -447,6 +471,74 @@ def test_one_keys_refused_reemit_keeps_the_count_and_the_other_keys_mirrors(
     # The failed key is named in the log, once.
     (warning,) = [r.getMessage() for r in caplog.records if r.name == mirror_log]
     assert "embeddings mirror failed for k2" in warning
+
+
+@pytest.mark.parametrize("mode", ["demote", "expire"])
+def test_a_refused_mirror_is_recorded_for_the_repair(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Search reads the vector row's own expiry and confidence: the keys whose mirror was
+    refused are recorded as demotes, which the repair replays by copying each head, in
+    one failure for the run's rows rather than one waited insert per key."""
+    recorded: list[list[dict[str, Any]]] = []
+
+    async def record(rows: Any, **_: Any) -> None:
+        recorded.append(rows)
+
+    monkeypatch.setattr(pf, "insert_projection_failures", record)
+    store = _Store([_head(1), _head(2), _head(3)], refuses=frozenset({"k1", "k3"}))
+    _retain(monkeypatch, store, mode)
+    [[failure]] = recorded
+    assert (failure["projection"], failure["source_operation"], failure["memory_keys"]) == (
+        pf.EXPIRY_MIRROR,
+        "run.complete",
+        ["k1", "k3"],
+    )
+    assert json.loads(failure["payload"])["items"] == [
+        [list(_identity(k)), store.versions[k], "demote"] for k in ("k1", "k3")
+    ]
+
+
+@pytest.mark.parametrize("mode", ["demote", "expire"])
+def test_a_retention_cancelled_mid_mirror_still_records_the_refused_mirrors(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A retention cancelled while it mirrors its rows still records the mirrors refused
+    before: anyio cancels again at each await, so the record runs to its end outside the
+    cancelled call rather than at an insert the cancel stops."""
+    from server.memory import store as memory_repo
+
+    recorded: list[list[dict[str, Any]]] = []
+
+    async def record(rows: Any, **_: Any) -> None:
+        await asyncio.sleep(0.01)  # the insert waits on the server
+        recorded.append(rows)
+
+    store = _Store([_head(1), _head(2), _head(3)], refuses=frozenset({"k1"}))
+    scopes: list[anyio.CancelScope] = []
+
+    async def reemit(items: list[tuple[tuple[str, ...], dict[str, Any]]], **kw: Any) -> int:
+        if items[0][0][-1] == "k2":
+            scopes[0].cancel()  # the caller goes away while k2's mirror is in flight
+            await asyncio.sleep(1)
+        return await store.reemit_embedding_rows_for_keys(items, **kw)
+
+    async def cancelled() -> bool:
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await _apply(store, mode)
+        return scope.cancelled_caught
+
+    monkeypatch.setattr(pf, "insert_projection_failures", record)
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", store.write_versions_by_ids)
+    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", reemit)
+    assert _run(cancelled())
+    assert sorted(store.written) == ["k1", "k2", "k3"] and store.reemitted == {}
+    [[failure]] = recorded
+    assert (failure["source_operation"], failure["memory_keys"]) == ("run.complete", ["k1"])
+    assert json.loads(failure["payload"])["items"] == [
+        [list(_identity("k1")), store.versions["k1"], "demote"]
+    ]
 
 
 @pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])
@@ -460,11 +552,45 @@ def test_the_count_is_the_rows_written_whatever_the_mirror_does(
     async def broken_mirror(row: Any, **overrides: Any) -> None:
         raise AttributeError("the mirror read a field its row lacks")
 
-    monkeypatch.setattr(memory_apply, "_mirror", broken_mirror)
+    monkeypatch.setattr(memory_apply, "mirror", broken_mirror)
     store = _Store([_head(1), _head(2)])
     counts = _retain(monkeypatch, store, mode)
     assert sorted(store.written) == ["k1", "k2"]
     assert getattr(counts, counted) == 2
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])
+def test_a_row_verified_since_the_run_was_read_is_retained_and_the_rest_are_revised(
+    monkeypatch: pytest.MonkeyPatch, mode: str, counted: str
+) -> None:
+    """The commit refuses the batch for it, and the next pass leaves it as the first would
+    have left a row read verified. Each pass reads current: a lagging replica would hand the
+    next one the row the commit refused."""
+    store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.8)])
+    write, tries = store.write_versions_by_ids, []
+
+    async def verified_meanwhile(
+        org: str, ids: list[str], update: Any, *, skip: Any, **kw: Any
+    ) -> int:
+        assert kw["strong"]
+        kept = [mid for mid in ids if not skip(store.heads[mid])]
+        tries.append(len(kept))
+        if len(tries) == 1:
+            for mid in kept:
+                update(store.heads[mid])
+            store.heads[ids[0]] = _head(1, confidence=0.8, verified_by="human:ann", verified_at=T0)
+            raise protection.refusal(store.heads[ids[0]], "verification", "expire")
+        return await write(org, kept, update, **kw)
+
+    async def nothing_beside(_keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(store, "write_versions_by_ids", verified_meanwhile)
+    monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", nothing_beside)
+    counts = _retain(monkeypatch, store, mode)
+    assert tries == [2, 1]
+    assert (list(store.written), list(store.reemitted)) == (["k2"], [_identity("k2")])
+    assert (counts.retained, getattr(counts, counted)) == (1, 1)
 
 
 def test_run_complete_threads_retain_and_the_server_default(monkeypatch) -> None:

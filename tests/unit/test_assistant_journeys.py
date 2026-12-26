@@ -1,10 +1,11 @@
 """Journeys through the assistant that span several parts of Loom, each run in order in one
-test, through the Python SDK, against the answers each step's op serves.
+test, through the Python SDK.
 
-The assistant's own answers are the contract snapshot's streams
-(`snapshots/assistant_contract.json`, which `run_answer` plays through the runtime); every
-other op's answer is a fixture under `tests/fixtures/journeys/`, which
-`test_assistant_journey_fixtures.py` validates against that op's output model.
+A step whose surface another part of Loom owns answers as a fixture under
+`tests/fixtures/journeys/`, which `test_assistant_journey_fixtures.py` validates against
+that op's output model. The assistant's own answers are the contract snapshot's streams
+(`snapshots/assistant_contract.json`, which `run_answer` plays through the runtime), or,
+where the chat route, the answer's gate and its tools run as served, a scripted model's.
 """
 
 from __future__ import annotations
@@ -18,17 +19,28 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI
+from loom import AssistantAnswer
 from loom.agent import Agent
 from loom.errors import AnswerAlreadyStarted, LoomError
 from starlette.testclient import TestClient
 
 import server.auth.revocation as rev
 from server.assistant.app import outcomes as app_outcomes
+from server.assistant.app import routes, tools
 from server.assistant.domain import outcomes
-from server.auth import authz, consent
+from server.auth import authz, consent, reach
 from server.auth import routes as auth_routes
+from server.auth.jwt import mint_token, verify_token
+from server.llm import agent as models
+from server.operations.base import Role
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit._assistant_script import ScriptedModel, unlabelled
 from tests.unit.delegation_tokens import BOT, delegation_token
+from tests.unit.test_assistant_answer_set_app import fleet as fleet  # the fixture
+from tests.unit.test_assistant_authorization import client as client  # the fixture
+from tests.unit.test_assistant_authorization import world as world  # the fixture
+from tests.unit.test_assistant_citation_fields import HIT
 
 HERE = Path(__file__).resolve().parent
 CONTRACT = HERE / "snapshots" / "assistant_contract.json"
@@ -56,6 +68,14 @@ STATUS = {
     "UNKNOWN_ARGUMENT": 422,
     "VALIDATION_FAILED": 422,
 }
+
+PUBLIC_DOCS, FINANCE = "acme-public-docs", "acme-finance"
+REFUNDS = {**HIT, "source_uri": "kb://refunds.md", "section": "Refunds", "title": "Refunds"}
+SHIPPING = {**HIT, "source_uri": "kb://shipping.md", "section": "Shipping", "title": "Shipping"}
+ANSWER = (
+    "Refunds take a week [doc:kb://refunds.md § Refunds]; orders ship in two days "
+    "[doc:kb://shipping.md § Shipping]."
+)
 
 
 def _fixture(name: str) -> Any:
@@ -188,3 +208,146 @@ def test_a_bot_delegates_a_question_and_maps_every_outcome_by_code(
         assert hit["created_at"] == "2025-11-20T14:00:00+00:00"
 
     asyncio.run(journey())
+
+
+def _recorded(op: str, name: str) -> dict[str, Any]:
+    """The answer `op` recorded as `name`, held to the op's output model so it cannot drift
+    from it."""
+    body = json.loads((JOURNEYS / f"{name}.json").read_text())
+    assert body["op"] == op
+    OPERATIONS_BY_NAME[op].output_model.model_validate(body["answer"])
+    return dict(body["answer"])
+
+
+def _agent(token: str, transport: httpx.AsyncBaseTransport) -> Agent:
+    agent = Agent(org=ORG, namespace=PUBLIC_DOCS, agent="journey", api_key=token)
+    agent.transport._client = httpx.AsyncClient(
+        base_url="http://loom.test",
+        headers={"Authorization": f"Bearer {token}"},
+        transport=transport,
+    )
+    return agent
+
+
+def _share_outside_the_org() -> None:
+    """The collection's admin runs the public grant's dry run, then confirms it with the
+    dry run's hash, as the collection's Share dialog does."""
+    sent: list[dict[str, Any]] = []
+
+    def recorded(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/grants.create"
+        body = json.loads(request.content)
+        sent.append(body)
+        confirmed = bool(body.get("preview_sha256"))
+        name = "public_grant_confirmed" if confirmed else "public_grant_dry_run"
+        return httpx.Response(200, json=_recorded("grants.create", name))
+
+    async def share() -> tuple[dict[str, Any], dict[str, Any]]:
+        admin = _agent("admin-token", httpx.MockTransport(recorded))
+        grant = {"namespace": PUBLIC_DOCS, "subject": "public", "role": "viewer"}
+        try:
+            dry = await admin.call("grants.create", {**grant, "dry_run": True})
+            sha = dry["preview"]["preview_sha256"]
+            return dry, await admin.call("grants.create", {**grant, "preview_sha256": sha})
+        finally:
+            await admin.close()
+
+    dry, confirmed = asyncio.run(share())
+    assert [b.get("dry_run", False) for b in sent] == [True, False]
+    assert sent[1]["preview_sha256"] == dry["preview"]["preview_sha256"]
+    assert dry["granted"] is False and confirmed["granted"] is True
+    # The grant opened what its dry run said it would.
+    preview, applied = dry["preview"], confirmed["applied"]
+    assert confirmed["previewed"]["items_without_removals"] == preview["items_without_removals"]
+    assert {k: v for k, v in preview.items() if k != "preview_sha256"} == applied
+
+
+@pytest.mark.parametrize(
+    "finance_grant",
+    [None, Role.VIEWER],
+    ids=["the bot cannot read it", "the public cannot read it"],
+)
+def test_a_public_answer_bot_cites_only_the_public_collection(
+    client: Any,
+    world: Any,
+    fleet: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    finance_grant: Role | None,
+) -> None:
+    """A bot whose token reads the public collection answers the public, over that
+    collection and one more it names: every citation comes from the public collection,
+    and the other namespace reads as missing, whether the bot or only the public cannot
+    read it."""
+    _share_outside_the_org()
+
+    # The bot enters as its token: viewer on the public collection alone.
+    token = mint_token(
+        subject="sa:public-answers",
+        org=ORG,
+        namespaces=[PUBLIC_DOCS],
+        roles=["viewer"],
+        is_service_account=True,
+    )
+    bot = verify_token(token)
+    monkeypatch.setattr(routes, "verify_bearer_header", AsyncMock(return_value=bot))
+    # Its grant on the one other namespace it names.
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=finance_grant))
+
+    # The public principal reads the collection its grant names.
+    async def public_reads(_org: str, audience: reach.Audience) -> frozenset[str]:
+        assert audience.kind == "public"
+        return frozenset({PUBLIC_DOCS})
+
+    monkeypatch.setattr(reach, "_namespaces", public_reads)
+    searched: list[dict[str, Any]] = []
+
+    # Each read answers as one read for the public does: echoing it.
+    async def request(_self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_knowledge_search":
+            return {"results": [], "audience": "public"}
+        searched.append(args)
+        hits = [{**hit, "namespace": PUBLIC_DOCS} for hit in (REFUNDS, SHIPPING)]
+        return {"results": hits, "audience": "public"}
+
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
+    monkeypatch.setattr(models, "model_for", lambda *_: ScriptedModel([ANSWER]))
+    monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+
+    http, rows = client
+    asked: list[dict[str, Any]] = []
+
+    async def record(request: httpx.Request) -> None:
+        asked.append(json.loads(request.content))
+
+    async def ask() -> AssistantAnswer:
+        transport = httpx.ASGITransport(app=http.app)
+        agent = _agent(token, transport)
+        agent.transport._client.event_hooks["request"].append(record)
+        try:
+            return await agent.assistant.ask(
+                "How long do refunds take, and how fast do orders ship?",
+                namespaces=[PUBLIC_DOCS, FINANCE],
+                audience="public",
+            )
+        finally:
+            await agent.close()
+
+    answer = asyncio.run(ask())
+    (sent,) = asked
+    assert sent["loom"] == {"namespaces": [PUBLIC_DOCS, FINANCE], "audience": "public"}
+    # The answer token reads the public collection alone, for the public.
+    assert world.minted.namespaces == [PUBLIC_DOCS] and world.minted.aud_principal == "public"
+    assert searched and all(a["namespace"] == PUBLIC_DOCS for a in searched)
+    assert all("namespaces" not in a for a in searched)
+    assert [(c.ref, c.verified, c.namespace) for c in answer.citations] == [
+        ("kb://refunds.md", True, PUBLIC_DOCS),
+        ("kb://shipping.md", True, PUBLIC_DOCS),
+    ]
+    assert (answer.namespaces_read, answer.namespaces_unread_count, answer.audience) == (
+        (PUBLIC_DOCS,),
+        1,
+        "public",
+    )
+    assert FINANCE not in repr(answer)
+    (row,) = rows
+    assert (row["turn"].bot, row["turn"].audience) == ("public-answers", "public")

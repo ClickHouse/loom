@@ -182,8 +182,10 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         key = (str(r.get("qualified_name") or ""), int(r.get("start_line") or 0))
         cur = best.get(key)
         parsed = str(r.get("tier")) != "scip"
+        # a row `_prefer_scip` joined can carry the parser's signature under the compiler's tier
+        signature_tier = r.get("signature_tier") or r.get("tier")
         if cur is None:
-            best[key] = {**r, "signature_tier": r.get("tier"), "parsed": parsed}
+            best[key] = {**r, "signature_tier": signature_tier, "parsed": parsed}
             order.append(key)
             continue
         cur["parsed"] |= parsed
@@ -193,12 +195,12 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             cur.update({k: v for k, v in r.items() if k != "tier"})
             cur["tier"] = tier
             if "signature" in r:
-                cur["signature_tier"] = r.get("tier")
+                cur["signature_tier"] = signature_tier
         elif str(r.get("tier")) == "scip":
             cur["tier"] = "scip"
             if not cur.get("signature") and r.get("signature"):
                 cur["signature"] = r["signature"]
-                cur["signature_tier"] = r.get("tier")
+                cur["signature_tier"] = signature_tier
     # A class/struct row with no extent is a forward declaration, a `using`
     # alias or a compiler-only sighting (types_for_paths excludes the same
     # rows): it declares nothing a reader can open. Functions keep their
@@ -224,9 +226,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     the parser says `DB::f` — so also collapse a parser row onto a compiler
     row when both sit in the same file, carry the same bare name and the
     compiler row's definition line falls inside the parser row's span. The
-    parser span (end_line) and name (`parser_name`, which the file's registrations
-    use) are carried onto the surviving compiler row, whose own span is a single
-    line. Without this, one real definition read as
+    parser span (end_line), signature (the compiler's is a placeholder) and name
+    (`parser_name`, which the file's registrations use) are carried onto the surviving
+    compiler row, whose own span is a single line. Without this, one real definition read as
     `ambiguous: true` to a bot that cannot supply further qualification."""
     best: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     order: list[tuple[str, str, str, str]] = []
@@ -264,6 +266,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if s_start == t_start or (t_start <= s_start <= t_end):
                 if int(s.get("end_line") or 0) <= s_start < t_end:
                     s["end_line"] = t_end
+                # a row already joined has its own parser row's signature
+                if t.get("signature") and "tier_ids" not in s:
+                    s["signature"], s["signature_tier"] = t["signature"], t["tier"]
                 # The parser id survives on the compiler row: parser-tier
                 # edges point at it, and a graph walk seeded by the compiler
                 # id alone would lose the callers only the parser saw.

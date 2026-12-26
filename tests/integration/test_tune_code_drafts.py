@@ -186,6 +186,8 @@ async def test_the_domain_types_draft_entity_types_with_refs_that_register(
         "name": "ledger",
         "description": "The books a payment is posted to.",
         "code_refs": [f"{indexed.rid}:app/ledger.py#app.ledger::Ledger"],
+        # Either write is refused once the namespace stores an entry of this kind and name.
+        "if_match_sha256": "absent",
     }
     assert ledger.apply.args == {**args, "status": "accepted"}
     assert ledger.reject is not None and ledger.reject.args == {**args, "status": "tombstoned"}

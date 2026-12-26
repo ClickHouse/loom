@@ -1,7 +1,9 @@
 // A skill's Fetches tab: what the request ledger holds of the skill over the window
 // picked, in the server's own sentences, one row a revision that was fetched and, for an
 // administrator of the namespace, who fetched it. A fetch is an answered read of the
-// skill's text: the tab says "fetched", and nothing about what a session did with it.
+// skill's text: the tab says "fetched", and nothing about what a session did with it. A
+// read the dashboard, the assistant or a command that shows a skill made is a look: the
+// server lists it with the fetches, and the tab says "looked at".
 import { lazy, Suspense, useId, useState } from "react";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import {
@@ -36,6 +38,11 @@ const OVER: Record<string, string> = {
   mcp: "over MCP",
   http: "over HTTP (the command, an SDK or a job)",
 };
+
+/** The server's inspectors; tests/unit/test_inspector_consumers.py holds this copy to them.
+ *  Each a string: `UI_CONSUMER` is declared in the boot module `src/api.ts`, so importing it here would
+ *  add an export to the index chunk. */
+const INSPECTOR_CONSUMERS: ReadonlySet<string> = new Set(["loom-ui", "loom-assistant", "loom-cli-inspect"]);
 
 const WINDOWS = SKILL_USAGE_WINDOWS.map((days) => ({ value: String(days), label: windowLabel(days) }));
 
@@ -128,8 +135,8 @@ interface SubjectsRead {
   error: unknown;
 }
 
-/** Who fetched each revision over `days`. The request is an administrator's: nobody else's
- *  page makes it, and the server refuses it to anyone else. */
+/** Who fetched each revision over `days`, and who looked at it. The request is an
+ *  administrator's: nobody else's page makes it, and the server refuses it to anyone else. */
 function WhoFetched({ namespace, name, days }: { namespace: string; name: string; days: number }) {
   const identity = useIdentity();
   const heading = useId();
@@ -171,7 +178,9 @@ function WhoFetched({ namespace, name, days }: { namespace: string; name: string
               className="flex flex-wrap items-baseline gap-x-1 wrap-anywhere"
             >
               <span className="font-mono">{s.subject || "no sign-in"}</span>
-              <span>fetched revision {s.revision} between</span>
+              <span>
+                {INSPECTOR_CONSUMERS.has(s.consumer) ? "looked at" : "fetched"} revision {s.revision} between
+              </span>
               <ListTime time={s.first_at} quiet />
               <span>and</span>
               <ListTime time={s.last_at} quiet />

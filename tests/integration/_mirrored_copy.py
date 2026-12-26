@@ -56,11 +56,12 @@ async def document(
     """Write a document's row and its one chunk, the whole text with its place in it,
     published, as `actor`, with `metadata` and `source_class`, for `user_id` alone when
     it names one, and answer the row. The chunk is embedded as `embed`, or as its own
-    text, so a search for that text finds it."""
+    text, and its copy row written first, so a search for that text finds it."""
     from server.core import pg
     from server.core.ch import get_client
     from server.embedding import get_embedder
     from server.knowledge.store import pg_documents
+    from tests.integration import _copy_vectors
 
     embedder = get_embedder()
     assert embedder.model_name.startswith("fake-"), "This fixture uses only fake embeddings"
@@ -86,8 +87,7 @@ async def document(
     ch = get_client()
     vector = await embedder.embed(embed or content)
     await ch.insert("loom.documents", [row])
-    await ch.insert(
-        "loom.chunks",
+    await _copy_vectors.stored(
         [
             {
                 "org": org,
@@ -105,7 +105,7 @@ async def document(
                 "source_class": source_class,
                 "user_id": user_id,
             }
-        ],
+        ]
     )
     if pg.enabled():
         await pg_documents.commit([row], over={}, targets={uri: 1}, chunked={uri})
@@ -128,9 +128,11 @@ async def install(
     item: dict[str, Any] | None = None,
     kind_options: dict[str, Any] | None = None,
     public_uri: str = "",
+    config: dict[str, Any] | None = None,
 ) -> MirroredCopy:
-    """Register the source `name` of `kind`, with its one `item` and `kind_options`, and
-    its mirror and write the copy at `public_uri` under `access`, embedded as `embed`, or
+    """Register the source `name` of `kind`, with its one `item` and `kind_options`, or with
+    its `config` and no item (a recording source), and its mirror and write the copy at
+    `public_uri` under `access`, embedded as `embed`, or
     as its own text, with `tags` beside its `source-id:` tag, as `actor` (the sync
     worker's own copy, which a removal of the source reaches, needs its) with `metadata`
     and `source_class` (the sync's copy says where it came from with both)."""
@@ -151,7 +153,10 @@ async def install(
             kind=kind,
             source_id=copy.source,
             created_at=now,
-            items=[item or {"type": "file", "id": "synthetic-file"}],
+            items=[item]
+            if item
+            else ([] if config else [{"type": "file", "id": "synthetic-file"}]),
+            config=config or {},
             kind_options=kind_options or {},
             access="mirrored",
             active=True,

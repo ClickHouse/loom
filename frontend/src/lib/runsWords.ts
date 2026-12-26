@@ -12,7 +12,7 @@ export const servedByRequest = (id: string) => `Served by request ${shortRequest
 export const REQUEST_LINK = "What this request served";
 export const LOOK_FOR_REQUEST = "Look for a request with this id";
 export const REQUEST_LOADING = "Loading what this request served";
-export const REQUEST_NOTHING = "This request served nothing that was recorded.";
+export const REQUEST_NOTHING = "This request served nothing that was recorded, or nothing that you may list.";
 export const REQUEST_FAILED = "The request could not be read.";
 export const RETRY = "Retry";
 export const REQUEST_RELEASE_BEHIND =

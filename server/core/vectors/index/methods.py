@@ -20,7 +20,9 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
 - a stored `default` is a cleared override: the class default, with no fallback to the
   namespace-wide row;
 - `codes_first` on a table without a Quantized codec reads as `exact`;
-- `hnsw` serves once its `build` row says `ready`, and the scan serves until then;
+- `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
+  unless the build keeps the graph it replaces serving until it moves its own parts
+  in (`state.SlotValues.serving_graphs`);
 - `ivf` always serves: at the generation its `generation` row names, or, with none, as
   one cluster, a scan of the whole coded copy. Its phase is its `build` row's.
 
@@ -34,11 +36,11 @@ change asks for (`knowledge.vector_search_set`), after `plan` read what the chan
 writes; `classes_present` and `scopes_of` are what the status reads to list a
 namespace's classes and scopes.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read. No
-search reads it: `knowledge.search` takes a namespace whose `method` row says `hnsw` to
-its index (`state.indexed_namespaces`), one whose row says `ivf` and whose coded copy is
-complete to its clusters (`vector_index_read.plan`), and scans every other, a namespace
-with no row among them, so a value `method_for` serves as the scan is scanned there too.
+Memory's write-time conflict check reads `method_for` to pick its candidate read. The
+document read plan (`vector_index_read.plan`) reads the org's slots once and ranks each
+namespace of a search by `method_from` over them. A build begins only for a namespace
+whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so the plan ranks
+a namespace whose `hnsw` or `ivf` is the class default by its scan.
 """
 
 from __future__ import annotations
@@ -49,7 +51,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Literal, TypeGuard, get_args
 
-from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
@@ -60,7 +61,7 @@ from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     Method,
     VectorClass,
-    columns_of,
+    scanned_columns,
 )
 from server.settings import settings
 
@@ -110,9 +111,6 @@ _BARE: Final = frozenset({"documents", "memory"})
 _CLASS_KINDS: Final = frozenset({"table", "copy"})
 # The slot kinds a scope of its own holds rows of.
 _SCOPE_KINDS: Final[tuple[SlotKind, ...]] = ("method", "build")
-STATE_UNREAD: Final = (
-    "The vector search method could not be read, so it was not changed. Try again in a minute."
-)
 
 Scan = Literal["exact", "codes_first"]
 Reason = Literal[
@@ -188,8 +186,8 @@ def scan_method(table: str, column: str = "embedding") -> Scan:
 
 
 def class_scan(cls: VectorClass) -> Scan:
-    """The scan method of the class's base column."""
-    return scan_method(*columns_of(cls)[0])
+    """The scan method of the column the class's scans read (`scanned_columns`)."""
+    return scan_method(*scanned_columns(cls)[0])
 
 
 def class_default(cls: VectorClass) -> Method:
@@ -250,13 +248,15 @@ async def method_for(
     """The method of (class, namespace, scope) from the state rows of `spec`, the plane's
     spec whose state table holds the class's slots. An unreadable state serves the
     class's scan, which is always correct."""
-    return _resolve(await state.slot_values(spec, org), ns, cls, scope)
+    return method_from(await state.slot_values(spec, org), ns, cls, scope)
 
 
-def _resolve(
-    values: Mapping[tuple[str, str], str] | None, ns: str, cls: VectorClass, scope: str
+def method_from(
+    values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
 ) -> MethodState:
-    """`method_for` over the values of one read of the state; None for an unread one."""
+    """`method_for` over an org's slot values as `state.slot_values` read them, for a
+    caller that resolves many namespaces from one read; None, an unread state, serves
+    the class's scan."""
     scan = class_scan(cls)
     if values is None:
         return MethodState(
@@ -290,10 +290,14 @@ def _resolve(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build = values.get((ns, slot("build", cls, scope)), "")
+        build_slot = (ns, slot("build", cls, scope))
+        build = values.get(build_slot, "")
         if build != vi.READY:
-            serving = scan
             phase, reason = _NOT_READY.get(build, _QUEUED)
+            if build_slot in values.serving_graphs:
+                reason = None  # the graph the build replaces serves until its swap
+            else:
+                serving = scan
     elif method == "ivf":
         phase = _IVF_PHASES.get(values.get((ns, slot("build", cls, scope)), ""), "queued")
         generation = generation_of(values.get((ns, slot("generation", cls, scope)), ""))
@@ -420,11 +424,10 @@ async def plan(
     clearing its override: the `method` row then holds the word `default`, which
     `method_for` reads as the class default (`method`), a later change of it included.
     The state is read now, with sequential consistency, so a row another replica wrote
-    a moment ago, a set's own included, is in it; one that cannot be read raises."""
-    values = await state.slot_values(spec, org, fresh=True)
-    if values is None:
-        raise BackendUnavailableError(STATE_UNREAD, operation="vector_search.switch")
-    current = _resolve(values, ns, cls, scope)
+    a moment ago, a set's own included, is in it; one that cannot be read raises the
+    store's error (`state.fresh_slot_values`)."""
+    values = await state.fresh_slot_values(spec, org)
+    current = method_from(values, ns, cls, scope)
     effective: Method = (
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
     )

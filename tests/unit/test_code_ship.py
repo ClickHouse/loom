@@ -382,8 +382,10 @@ async def test_each_reason_for_a_complete_snapshot_gives_one(
     live = ["src/a.py", "src/b.py", "src/side.py"]
     assert [r["path"] for r in body if "path" in r] == live
     assert _live_paths(body) == live
-    # the records are the rows this instance holds, doc lines and contract facets included
-    record = fmt.PathSnapshot.model_validate(body[0])
+    # the records are the rows this instance holds, doc lines and contract facets included,
+    # read from the line as the serving deployment reads it
+    record, problem = fmt.parse_line(json.dumps(body[0]).encode())
+    assert problem == "" and isinstance(record, fmt.PathSnapshot)
     assert record.chunks[0].doc_lines == [1] and record.contracts
 
 
@@ -421,7 +423,10 @@ async def test_a_shape_or_format_that_differs_is_refused_before_a_part_is_cut(
     world.serving.entry.update(shape=shape, format_version=1)
     assert await code_ship.ship(world.run) == code_ship.REFUSED
     err = capsys.readouterr().err
-    assert "format_version: this instance writes 2 and the serving deployment reads 1" in err
+    assert (
+        f"format_version: this instance writes {fmt.FORMAT_VERSION} "
+        "and the serving deployment reads 1"
+    ) in err
     assert (
         "shape.embed_exclude: this instance's entry has [] (embed_exclude, else "
         'LOOM_CODE_EMBED_EXCLUDE), the serving entry has ["tests/**"] '
@@ -635,6 +640,25 @@ async def test_under_clickhouse_alone_a_path_written_before_a_read_is_sent_again
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
 
 
+@pytest.mark.parametrize(("seconds", "accepted"), [(0, False), (59, False), (60, True)])
+def test_the_ingest_pass_deadline_that_sizes_the_read_slack_is_at_least_a_minute(
+    seconds: int, accepted: bool
+) -> None:
+    """At 0 the supervisor would cap the pass at its own default while the read slack under
+    ClickHouse alone, two of these deadlines, would be 0. Fails while the field takes any
+    value."""
+    from pydantic import ValidationError
+
+    from server.settings.catalog import CodeSettings
+
+    if accepted:
+        loaded = CodeSettings(code_ingest_max_pass_seconds=seconds)
+        assert loaded.code_ingest_max_pass_seconds == seconds
+    else:
+        with pytest.raises(ValidationError, match="code_ingest_max_pass_seconds"):
+            CodeSettings(code_ingest_max_pass_seconds=seconds)
+
+
 async def test_in_postgres_mode_a_path_is_sent_again_only_within_the_clock_slack(
     world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -718,7 +742,7 @@ async def test_an_unread_registry_exits_75_and_an_entry_not_shipped_from_here_2(
 
     addressed = "" if configured == "none" else "o"
     monkeypatch.setattr(settings, "code_org", addressed)
-    monkeypatch.setattr(settings, "code_namespace", addressed and "code-o")
+    monkeypatch.setattr(settings, "code_namespace", "code-o" if addressed else "")
     entries = [{"namespace": "code-a", "repo": "acme/a"}] if configured == "another" else []
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
     monkeypatch.setattr(repos, "_config_errors", {})
@@ -749,6 +773,66 @@ async def test_a_ship_whose_connect_refuses_its_org_exits_2(
     args = SimpleNamespace(to="https://serving.example", paths_file="")
     assert await code_ship._ship_command(args) == code_ship.REFUSED
     assert "loom code ship: refusing: this cell does not hold org o" in capsys.readouterr().err
+
+
+def _denied() -> Exception:
+    e = Exception("permission denied for table cell_first")
+    e.sqlstate = "42501"  # type: ignore[attr-defined]
+    return e
+
+
+async def _ship_reading_cell_state(monkeypatch: pytest.MonkeyPatch, read: Any) -> int:
+    """A ship under the Postgres authority with LOOM_CELL unset whose cell state read, made
+    as it connects, answers `read`, or raises it."""
+
+    async def state() -> tuple[str, str]:
+        if isinstance(read, BaseException):
+            raise read
+        return read
+
+    async def connect(ch: Any, args: Any) -> None:
+        await _ch.check_unset_cell()
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(_ch, "_read_state", state)
+    monkeypatch.setenv(code_ship.SHIP_TOKEN_ENV, "token")
+    monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: SimpleNamespace(label="o/repo"))
+    monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
+    monkeypatch.setattr(_ch, "connect_code_plane", connect)
+    return await code_ship._ship_command(
+        SimpleNamespace(to="https://serving.example", paths_file="")
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [TimeoutError(), pg.PostgresUnavailableError("Postgres is unavailable")],
+    ids=["timeout", "unavailable"],
+)
+async def test_a_ship_whose_postgres_does_not_answer_at_its_start_exits_75(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], read: Exception
+) -> None:
+    """The cell state read is retried when Postgres does not answer, as a Postgres failure
+    later in the run is, and the line says so without refusing. Fails while every failed
+    read exits 2."""
+    assert await _ship_reading_cell_state(monkeypatch, read) == code_ship.RETRY
+    err = capsys.readouterr().err
+    assert "loom code ship: this deployment's cell state could not be read" in err
+    assert "try again" in err and "refusing" not in err
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_denied(), ("partial", ""), ("enforced", "eu-1")],
+    ids=["denied", "partial", "enforced"],
+)
+async def test_a_ship_whose_cell_state_refuses_it_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], read: Any
+) -> None:
+    """A missing grant, or a cell state that refuses the command, is refused."""
+    assert await _ship_reading_cell_state(monkeypatch, read) == code_ship.REFUSED
+    assert "loom code ship: refusing: this deployment" in capsys.readouterr().err
 
 
 async def test_a_ship_takes_the_served_models_label_without_building_its_embedder(

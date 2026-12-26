@@ -50,7 +50,8 @@ def test_render_empty_when_nothing_has_content() -> None:
 
 
 class _CH:
-    """Rows keyed by run_id; records the predicates each query used."""
+    """Rows keyed by run_id, each read in the namespace "ns"; records the predicates each
+    query used."""
 
     def __init__(self, by_run: dict[str, list[dict[str, Any]]]) -> None:
         self.by_run = by_run
@@ -62,7 +63,7 @@ class _CH:
         params = params or {}
         self.queries.append((sql, params))
         run = params["run"] if "run_id = {run:String}" in sql else params.get("norun", SENTINEL)
-        return list(self.by_run.get(run, []))
+        return [{"namespace": "ns", **r} for r in self.by_run.get(run, [])]
 
 
 def _load(ch: _CH, **kw: Any) -> sp.ScratchpadBlocks | None:
@@ -124,8 +125,8 @@ def test_load_run_only_reads_agent_scope_rows() -> None:
     )
     out = _load(ch, run_id="cc-1")
     assert out is not None and out.block_keys == ["scratchpad", "session:loom"]
-    run_sql, _ = ch.queries[0]
-    assert "session_id" not in run_sql and "agent" not in run_sql  # run id is the scope
+    _, run_params = ch.queries[0]
+    assert not {"agent", "uid", "sid"} & run_params.keys()  # run id is the scope
     _, wide_params = ch.queries[1]
     assert wide_params["sid"] == SENTINEL
 
@@ -133,8 +134,8 @@ def test_load_run_only_reads_agent_scope_rows() -> None:
 def test_load_open_axes_are_not_filtered() -> None:
     ch = _CH({SENTINEL: [{"block_key": "k", "content": "v"}]})
     _load(ch, session_id="s1", agent="*", user_id=SENTINEL)
-    sql, params = ch.queries[0]
-    assert "agent =" not in sql and "user_id =" not in sql
+    _, params = ch.queries[0]
+    assert not {"agent", "uid"} & params.keys()
     _load(ch, session_id="s1", agent="claude-code", user_id="u7")
     sql, params = ch.queries[1]
     assert "agent = {agent:String}" in sql and params["agent"] == "claude-code"
@@ -206,6 +207,11 @@ def test_search_output_model_has_the_fields() -> None:
 # ----------------------------------------------------------- context.pack
 
 
+def _block(key: str, content: str) -> SimpleNamespace:
+    """A rendered block with the row the pack notes for the run's record."""
+    return SimpleNamespace(block_key=key, content=content, _row={"namespace": "ns"})
+
+
 def test_context_pack_for_a_run_also_renders_the_session_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -219,11 +225,11 @@ def test_context_pack_for_a_run_also_renders_the_session_blocks(
     async def fake_render(inp: Any) -> Any:
         seen_runs.append(inp.run_id)
         if inp.run_id == "cc-1":
-            blocks = [SimpleNamespace(block_key="scratchpad", content="- 10:00Z picked RRF")]
+            blocks = [_block("scratchpad", "- 10:00Z picked RRF")]
         else:
             blocks = [
-                SimpleNamespace(block_key="session:loom", content="goal: ship 0442"),
-                SimpleNamespace(block_key="scratchpad", content="older copy"),
+                _block("session:loom", "goal: ship 0442"),
+                _block("scratchpad", "older copy"),
             ]
         rendered = "\n".join(
             f'<working-memory block="{escape(b.block_key, quote=True)}">{escape(b.content)}</working-memory>'

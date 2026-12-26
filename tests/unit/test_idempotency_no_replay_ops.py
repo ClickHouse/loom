@@ -5,10 +5,10 @@ same key, so an op whose answer must not be stored declares `replays=False`: a r
 runs it again. These are the writes whose answer carries an invite link, a consent's
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-or a status that asks the caller to retry, and the admin reads that are idempotent but
-keep no replay for the same reasons. An op whose answer is such a read only when it is
-sent with `dry_run` declares `dry_run_replays=False`: its dry run runs again and its
-other calls keep their replay.
+or a status that asks the caller to retry, and the admin reads and the audited viewer
+read that are idempotent but keep no replay for the same reasons. An op whose answer is
+such a read only when it is sent with `dry_run` declares `dry_run_replays=False`: its dry
+run runs again and its other calls keep their replay.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Any, Literal, get_args, get_origin
 
 import pytest
 
+from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 # The answer statuses that ask the caller to send the call again.
@@ -45,6 +46,9 @@ NO_REPLAY_WRITES = {
     "knowledge.source.push_confirm": "a pending challenge",
     "knowledge.source.worker.claim": "work a source worker holds, kept out of every store",
     "knowledge.source.worker.put": "work a source worker holds, kept out of every store",
+    "knowledge.source.worker.put_identities": (
+        "work a source worker holds, kept out of every store"
+    ),
     "knowledge.source.worker.renew": "a share of an upstream budget that ends within seconds",
     "grants.invite": "an invite link",
     "grants.accept_invite": "the role its caller holds now",
@@ -54,6 +58,7 @@ NO_REPLAY_WRITES = {
     "assistant.ask": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
+    "instance.absorb": "other orgs' rows",
     "knowledge.source.worker_enroll": "a status that asks for a retry",
     "knowledge.source.worker_link": "a status that asks for a retry",
     "knowledge.source.worker_preview": "a status that asks for a retry",
@@ -88,6 +93,23 @@ def test_a_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> 
     op = OPERATIONS_BY_NAME[name]
     assert op.idempotent and not op.read_only and not op.audit
     assert not op.replays, f"{name} answers {NO_REPLAY_READS[name]}"
+
+
+# Viewer reads that leave an audit row, so are not read-only, and keep no replay, and what
+# each answer holds.
+NO_REPLAY_AUDITED_READS = {
+    "knowledge.synthesize": "a read under the caller's access now",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_AUDITED_READS))
+def test_an_audited_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> None:
+    """It only reads, so it is idempotent: its 5xx answers stay retryable and SDKs retry it.
+    A keyed call stores no answer. The audit row keeps it from being read-only."""
+    op = OPERATIONS_BY_NAME[name]
+    assert op.idempotent and op.audit and op.required_role is Role.VIEWER
+    assert not op.read_only
+    assert not op.replays, f"{name} answers {NO_REPLAY_AUDITED_READS[name]}"
 
 
 # Each op whose dry run keeps no replay while its other calls keep one, and what the dry
@@ -131,13 +153,23 @@ def test_a_write_that_answers_a_retry_status_keeps_no_replay() -> None:
     assert asks_retry == []
 
 
+# Each write that keeps no payload in any diagnostic and still replays a keyed resend, and
+# what its stored answer holds: no argument, and nothing its diagnostics leave out.
+PRIVATE_REPLAYS = {
+    "knowledge.source.worker.put_batch": (
+        "each document's status and copy address, never its text: a batch sent again "
+        "answers as the first did and writes nothing"
+    ),
+}
+
+
 def test_a_write_that_keeps_no_payload_keeps_no_replay() -> None:
-    kept = [
+    kept = {
         op.name
         for op in ALL_OPERATIONS
         if op.retains_no_payload and not op.read_only and op.replays
-    ]
-    assert kept == []
+    }
+    assert kept == set(PRIVATE_REPLAYS)
 
 
 def test_the_catalogue_names_the_ops_whose_resend_runs_again() -> None:

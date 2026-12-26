@@ -1,13 +1,14 @@
 """Source freshness for the alert (`source_freshness.publish`, the gauges
 `loom.knowledge.source.success_age_seconds` and `loom.knowledge.source.behind`): each
 counted source is dated by its last successful turn, or its registration before any, and
-measured against its freshness bound; paused sources and statuses this build does not know
-are left out; the count is read at scrape, by kind alone; and the snapshot is cleared when
-this process stops running the sync worker."""
+measured against its freshness bound; paused sources, those their environment tier holds
+and statuses this build does not know are left out; the count is read at scrape, by kind
+alone; and the snapshot is cleared when this process stops running the sync worker."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -99,6 +100,22 @@ def test_paused_sources_and_unknown_statuses_are_left_out() -> None:
     assert _behind() == {"gdrive": 1}
 
 
+def test_a_source_held_for_its_tier_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a source its environment tier holds, which no turn syncs until a person
+    acts, raises the behind alert: `loom.knowledge.source.tier_held` counts it."""
+    monkeypatch.setattr(settings, "environment_tier", "production")
+    held = dataclasses.replace(_src("held"), tier="staging")
+    late = _src("late")
+    states = {
+        name: _state(status="blocked", last_synced_at=_ago(10), last_ok_at=_ago(BOUND + 60))
+        for name in (held.name, late.name)
+    }
+    snapshot = _publish([held, late], states)
+    assert snapshot.oldest_by_kind == {"gdrive": _ago(BOUND + 60).timestamp()}
+    assert len(snapshot.deadlines_by_kind["gdrive"]) == 1
+    assert _behind() == {"gdrive": 1}
+
+
 def test_publish_reads_no_store_and_counts_a_budget_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when publishing reads the states or the budgets again, or leaves out a source
     a budget pause keeps past its bound."""
@@ -161,11 +178,12 @@ def test_an_ok_turn_records_when_it_ended_and_a_failed_one_keeps_it() -> None:
     """Fails when a failed turn moves the time a source last succeeded, or an ok one
     does not record it."""
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, source_sync.TurnResult(), "2026-03-02T12:00:00+00:00")
+    ok = source_sync.TurnResult()
+    source_sync._record_turn(detail, ok, "2026-03-02T12:00:00+00:00", transcribing=False)
     assert detail["last_ok_at"] == "2026-03-02T12:00:00+00:00"
     failed = source_sync.TurnResult()
     failed.fail("failed", "http_500")
-    source_sync._record_turn(detail, failed, "2026-03-02T12:10:00+00:00")
+    source_sync._record_turn(detail, failed, "2026-03-02T12:10:00+00:00", transcribing=False)
     assert detail["last_ok_at"] == "2026-03-02T12:00:00+00:00"
     assert detail["last_synced_at"] == "2026-03-02T12:10:00+00:00"
 
@@ -178,7 +196,7 @@ def test_a_turn_over_an_older_build_s_ok_state_keeps_when_it_succeeded() -> None
     detail: dict[str, Any] = {"status": "ok", "last_synced_at": stamped}
     limited = source_sync.TurnResult()
     limited.fail("rate_limited", "rate_limited")
-    source_sync._record_turn(detail, limited, _ago(60).isoformat())
+    source_sync._record_turn(detail, limited, _ago(60).isoformat(), transcribing=False)
     assert (detail["status"], detail["last_ok_at"]) == ("rate_limited", stamped)
     upgraded = _src("upgraded")
     snapshot = _publish([upgraded], {upgraded.name: _state(**detail)})

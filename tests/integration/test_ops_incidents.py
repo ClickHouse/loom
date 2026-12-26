@@ -193,13 +193,12 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     """The real operations, gates and handlers on a server that requires a token, in this
     process, beside this process's ClickHouse client, with no limiter error recorded."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.core import limiter_errors
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -207,7 +206,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     monkeypatch.setattr(limiter_errors, "_totals", {})
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

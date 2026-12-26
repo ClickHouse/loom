@@ -20,8 +20,8 @@ import pytest
 
 from tests.integration import _in_process
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
+from tests.integration._catalog import person, private_channel
 from tests.integration._resources import unique_org
-from tests.integration.test_catalog import _Mirrored, _person
 
 # Each native kind, with a description of two sentences.
 SOURCES = (
@@ -126,8 +126,7 @@ async def test_a_mirrored_sources_private_item_is_no_hit_and_its_card_follows_th
 
     org, ns = unique_org("catalog-search-mirror"), "team"
     member = f"member-{uuid.uuid4().hex[:6]}"
-    fixture = _Mirrored(org, ns, member)
-    await fixture.install()
+    await private_channel(org, ns, member)
     src = await sources.get_source(org, ns, "private")
     assert src is not None
     await catalog_admin.insert_add_card(src, {"item_descriptions": {"channel:p": PRIVATE_ITEM}})
@@ -138,9 +137,9 @@ async def test_a_mirrored_sources_private_item_is_no_hit_and_its_card_follows_th
     assert not any("plans" in name or "plans" in line for _, name, line in stored)
     assert not any(PRIVATE_ITEM in line for _, _, line in stored)
 
-    m = _person(org, ns, member, "viewer")
-    a = _person(org, ns, "admin-a", "admin")
-    n = _person(org, ns, "viewer-n", "viewer")
+    m = person(org, ns, member, "viewer")
+    a = person(org, ns, "admin-a", "admin")
+    n = person(org, ns, "viewer-n", "viewer")
     for reader in (m, a, n):
         hits = await _search(served, reader, org, ns, "plans")
         assert not any(hit["type"] == "item" for hit in hits), hits
@@ -198,12 +197,16 @@ async def test_no_document_is_written_at_a_card_address(served: Any, mint_test_t
     entry = {"source_uri": uri, "content": "Refunds take five days."}
     for op, body in (
         ("knowledge.add", entry),
-        ("knowledge.upsert", entry),
+        # A bot's upsert that declares no derivation is refused `derivation_required` before
+        # the address is checked; text from outside Loom declares `labels: []`.
+        ("knowledge.upsert", {**entry, "labels": []}),
         ("knowledge.bulk_add", {"entries": [entry]}),
     ):
         r = await post(served, writer, op, {"org": org, "namespace": ns, **body})
         assert r.status_code == 422, (op, r.text[:300])
-        assert r.json()["detail"]["code"] == "VALIDATION_FAILED" and "catalog://" in r.text
+        detail = r.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "card_address"), op
+        assert "catalog://" in detail["message"], detail
     listed = await post(served, writer, "knowledge.list", {"org": org, "namespace": ns})
     assert listed.status_code == 200 and uri not in listed.text, listed.text[:300]
 

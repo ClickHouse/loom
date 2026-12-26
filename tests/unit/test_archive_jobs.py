@@ -276,6 +276,7 @@ def test_the_open_states_are_the_active_ones_and_cancelling() -> None:
     assert aj.OPEN - aj.ACTIVE == {"cancelling"}
     assert aj.ACTIVE <= aj.KNOWN and aj.HOLDING <= aj.KNOWN and aj.STALLS <= aj.KNOWN
     assert aj.ENDED <= set(aj.JOB_STATES)
+    assert aj.UNDOING <= aj.ACTIVE and aj.UNDOING <= aj.STALLS and not aj.UNDOING & aj.ENDED
     assert set(aj.DECISION_KINDS) < set(aj.ROW_KINDS)
     assert {s for s in aj.KNOWN if aj.is_active(s)} == aj.ACTIVE
     assert {s for s in aj.KNOWN if aj.is_open(s)} == aj.OPEN
@@ -313,6 +314,37 @@ def test_a_state_a_later_build_writes_is_active_and_open_until_it_stalls() -> No
 )
 def test_which_states_hold_their_upload_parts(state: str, held: bool) -> None:
     assert aj.holds_parts(state) is held
+
+
+def test_an_undo_s_figures_read_back_from_the_job_s_counts() -> None:
+    figures = aj.UndoCounts(documents=5, removed=3, held=1, rewritten=1, outcome="undone")
+    assert aj.UndoCounts.of({"documents": 9, "undo": figures.to_json()}) == figures
+    assert aj.UndoCounts.of({"documents": 9}) is None
+    # A figure that is no whole number, or an outcome that is no text, reads as none.
+    bad = {
+        "undo": {"documents": "5", "removed": True, "held": 1.5, "rewritten": None, "outcome": 1}
+    }
+    assert aj.UndoCounts.of(bad) == aj.UndoCounts()
+
+
+@pytest.mark.parametrize(
+    ("documents", "removed", "held", "rewritten"), [(5, 3, 1, 1), (5, 5, 0, 0), (2, 2, 1, 0)]
+)
+def test_what_an_undo_neither_removed_nor_found_held_was_rewritten(
+    documents: int, removed: int, held: int, rewritten: int
+) -> None:
+    assert aj.undo_balance(documents, removed, held) == rewritten
+
+
+def test_an_undo_s_count_is_the_one_its_preview_stored() -> None:
+    counted = replace(_decision("undo_preview"), preview='{"as_of": "x", "documents": 4}')
+    assert aj.undo_documents(counted) == 4
+    assert aj.undo_documents(_decision("undo")) == 0
+    assert aj.undo_values("ai_1", "s1") == {
+        "op": "archive_undo",
+        "job_id": "ai_1",
+        "source_id": "s1",
+    }
 
 
 def test_a_new_job_id_has_the_job_id_shape() -> None:

@@ -27,7 +27,7 @@ from server.auth import (
     pg_sso_links,
     revocation,
 )
-from server.core import cell, ch, pg, pg_grants, pg_registry
+from server.core import cell, ch, pg, pg_grants, pg_registry, principals
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.scim_tokens import tokens
@@ -297,7 +297,7 @@ class _Decision:
     async def ancestors(self, subject: str) -> list[str]:
         from server.auth import service_accounts
 
-        name = subject.lower().removeprefix("sa:").partition(":")[0]
+        name = principals.bot_of(subject.lower())
         if not name:
             raise _Refused
         if pg.enabled():

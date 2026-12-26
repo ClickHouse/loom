@@ -43,7 +43,7 @@ DryRunField = Annotated[
         default=False,
         description=(
             "Answer the preview of the call's previewed changes (the attribution opt-out "
-            "list) with its `preview_sha256`, and write nothing."
+            "list, `default_label`, `working_for`) with its `preview_sha256`; write nothing."
         ),
     ),
 ]

@@ -327,11 +327,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
-        "knowledge.source.import_archive": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
-        ),
         "knowledge.source.live": (
-            "Requires a protected live result view; the dashboard reads stored copies"
+            "an agent or a script reads one selected resource by its exact id inside its "
+            "task and keeps the text itself; Loom stores no copy, so no page has a document "
+            "to show. A person sees the source, how it is read and who reads it in Library → "
+            "Sources, and a registration's preview checks every selected resource through "
+            "the owner's account"
         ),
         "knowledge.source.worker.claim": (
             f"{WORKER_PROTOCOL}: no person opens a turn; the Sources page shows each "
@@ -345,6 +346,15 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
         ),
+        "knowledge.source.worker.put_batch": (
+            f"{WORKER_PROTOCOL}: no person uploads a source's documents; the Documents page "
+            "shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.put_identities": (
+            f"{WORKER_PROTOCOL}: no person sends a source's users and groups; "
+            "knowledge.source.list and knowledge.source.inspect answer the identity clock in "
+            "the source's sync state"
+        ),
         "knowledge.source.worker.renew": (
             f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
             "shows each source's upstream rate"
@@ -352,21 +362,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
-        ),
-        "knowledge.source.worker_approve": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_enroll": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
-        ),
-        "knowledge.source.worker_link": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-        "knowledge.source.worker_profiles": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_unlink": (
-            "Experimental source worker setup; the dashboard has no team source view yet"
         ),
     },
     {"live.query": AGENT_READ},

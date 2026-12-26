@@ -61,6 +61,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("live", "source", "list"), None),
     ("sdk", ("live", "source", "rotate"), None),
     ("sdk", ("live", "source", "remove"), None),
+    ("sdk", ("live", "catalogue", "confirm"), None),
     ("sdk", ("live", "query"), None),
     ("sdk", ("compliance", "export"), None),
     ("sdk", ("compliance", "declassify"), None),
@@ -69,6 +70,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("erasure", "export"), "--json"),
     ("sdk", ("parity", "run"), None),
     ("sdk", ("memory", "import"), None),
+    ("sdk", ("namespace", "set"), None),
     # `loom token create` calls `/v1/me/*` routes, not an op, and always prints JSON;
     # tests/unit/test_sdk_cli.py holds its exits.
     ("sdk", ("docs", "search"), "--whole"),

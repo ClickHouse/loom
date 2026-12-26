@@ -194,8 +194,9 @@ async def test_an_unreadable_and_a_missing_memory_answer_the_same_note(
     """`private` holds `plan`, and the author has no role on it. Fails if the two notes
     differ in code or wording beyond the pair the caller sent, if the answer is a 403,
     or if one readable memory still builds a draft."""
-    await bench.memory("plan", "Not the author's to read.", namespace=bench.private)
+    # The readable fact must not inherit a label from the private namespace.
     await bench.memory("kept", "Readable.")
+    await bench.memory("plan", "Not the author's to read.", namespace=bench.private)
     asked = [(bench.cited, "kept"), (bench.private, "plan"), (bench.cited, "plan")]
     answer = await bench.draft(bench.author, *asked)
     assert (answer["ok"], answer["draft"], answer["evidence"]) == (False, "", [])

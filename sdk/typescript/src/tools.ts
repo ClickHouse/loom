@@ -254,7 +254,15 @@ const SPECS = [
       "Append a line to the working notes that are loaded at the start of every turn: the current plan, an open question, a decision taken.",
     parameters: {
       type: "object",
-      properties: { addition: { type: "string", description: "The line to add" } },
+      properties: {
+        addition: { type: "string", description: "The line to add" },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+        },
+      },
       required: ["addition"],
       additionalProperties: false,
     },
@@ -474,6 +482,7 @@ export class AgentTools implements ToolSource {
         const source = optText(a, "source_resource_id");
         const r = await this.agent.remember(text(a, "memory_key"), text(a, "value"), {
           ...this.scope,
+          wait_for_verdict: true, // a model acts on the receipt and reads no row again
           ...(memoryType ? { memory_type: memoryType } : {}),
           ...(Array.isArray(a.files) ? { files: a.files } : {}),
           ...(Array.isArray(a.tags) ? { tags: a.tags } : {}),
@@ -545,7 +554,12 @@ export class AgentTools implements ToolSource {
         return { content: r.content ?? "", next_offset: r.next_offset ?? -1, matched_lines: r.matched_lines };
       }
       case "loom_note": {
-        const r = await this.agent.call("working_memory.append", { addition: text(a, "addition") }, this.scope);
+        const labels = Array.isArray(a.labels) ? { labels: a.labels } : {};
+        const r = await this.agent.call(
+          "working_memory.append",
+          { addition: text(a, "addition"), ...labels },
+          this.scope,
+        );
         return { noted: true, version: r.version, fill_ratio: r.fill_ratio };
       }
       default: {

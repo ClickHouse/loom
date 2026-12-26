@@ -18,7 +18,7 @@ import pytest
 from server.auth import reach as auth_reach
 from server.knowledge.app import live_search
 from server.live.app import broker, registrations, search_ops
-from server.live.domain import cards, jsonrows
+from server.live.domain import cards, jsonrows, mapped
 from server.live.domain.model import (
     EngineAnswer,
     Leg,
@@ -136,8 +136,9 @@ class _Sources:
         monkeypatch.setattr(registrations, "active_spec", active_spec)
         monkeypatch.setattr(search_ops, "_runner", lambda _engine: upstream)
 
-    def add(self, name: str, *ops: Operation, namespace: str = "team") -> None:
+    def add(self, name: str, *ops: Operation, namespace: str = "team", tier: str = "") -> None:
         reg = clickhouse_registration(name, namespace=namespace, active_spec=f"spec-{name}")
+        reg = replace(reg, tier=tier)
         self.regs.append(reg)
         self.specs[(namespace, name)] = Spec(
             digest=reg.active_spec,
@@ -256,6 +257,27 @@ async def test_a_source_leaves_out_what_the_caller_or_the_words_cannot_use(
     assert sources.spec_reads == ["logs"]
 
 
+async def test_under_an_audience_an_operation_kept_to_a_subject_or_a_role_is_passed_over(
+    sources: _Sources,
+) -> None:
+    """The caller is bob and holds every role, but an audience that narrows the search
+    reads as a viewer and is no subject: the operations kept to bob or to admins are
+    passed over for the open one."""
+    sources.add(
+        "logs",
+        _op("timeout_admins", title="Timeout lines", audience=("role:admin",)),
+        _op("timeout_bob", title="Timeout lines", audience=("subject:bob@example.com",)),
+        _op("plain", title="Lines"),
+    )
+    bob = reach(subject="bob@example.com")
+    alone = await search_ops.search_legs("acme", ["team"], "timeout", bob)
+    assert _ids(alone) == [("logs", "timeout_admins")]
+    cut = replace(bob, audience="group:g", narrowed=True)
+    assert _ids(await search_ops.search_legs("acme", ["team"], "timeout", cut)) == [
+        ("logs", "plain")
+    ]
+
+
 async def test_an_unreadable_caller_reads_no_registration(
     sources: _Sources, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -308,6 +330,27 @@ async def test_the_legs_run_together_capped_and_fill_the_budget_by_rank(
     # The rows' bytes were held while the legs ran, and every one is given back.
     assert min(upstream.held) > 0
     assert broker._RESULTS.reserved == 0
+
+
+async def test_a_source_held_for_its_tier_leaves_the_cap_and_the_budget_to_the_others(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the leg of a source held for its environment tier, which serves nothing,
+    takes a place under the source cap or a share of the row budget, or runs."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    monkeypatch.setattr(settings, "knowledge_live_search_max_sources", 1)
+    monkeypatch.setattr(settings, "knowledge_live_search_max_hits", 100)
+    # Ranked first by name, and held: a production source on a staging deployment.
+    sources.add("alpha", _op("find"), tier="production")
+    sources.add("beta", _op("find"))
+    upstream.rows = {name: [_row(n) for n in range(12)] for name in ("alpha", "beta")}
+    rows, legs = await search_ops.search("acme", ["team"], "timeout", top_k=10)
+    assert [(leg.registration.source_name, leg.max_rows) for leg in upstream.legs] == [("beta", 10)]
+    assert [(r.source_name, r.state, r.reason, r.rows) for r in legs] == [
+        ("beta", "searched", None, 10),
+        ("alpha", "unavailable", "tier_mismatch", 0),
+    ]
+    assert {r.source for r in rows} == {"beta"} and len(rows) == 10
 
 
 async def test_one_window_bounds_choosing_the_legs_and_running_them(
@@ -397,6 +440,25 @@ async def test_a_body_free_search_reads_no_excerpt(
     [row], _ = await search_ops.search("acme", ["team"], "timeout", top_k=5, bodies=False)
     assert upstream.legs[0].fields == cards.SEARCH_COLUMNS
     assert row.content == ""
+
+
+async def test_a_mapped_search_reads_its_hits_from_the_columns_its_item_roles_name(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach
+) -> None:
+    columns = (("link", "String"), ("subject", "String"), ("sender", "String"), *HIT_COLUMNS[3:])
+    roles = mapped.MappedItemRoles(id="link", title="subject", url="link")
+    sources.add("mail", replace(_op(columns=columns), body={"item": roles}))
+    link = "https://mail.example.com/m1"
+    upstream.rows = {
+        "mail": [
+            {"link": link, "subject": "Checkout timeout", "sender": "a", "content": "at 9:00"},
+            {"link": "", "subject": "No link", "sender": "b", "content": ""},
+        ]
+    }
+    [row], [leg] = await search_ops.search("acme", ["team"], "timeout", top_k=5)
+    assert upstream.legs[0].fields == ("link", "subject", "link", "content")
+    assert (row.id, row.title, row.url, row.content) == (link, "Checkout timeout", link, "at 9:00")
+    assert (leg.rows, leg.withheld) == (1, {"unplaceable": 1})
 
 
 def test_a_leg_that_did_not_search_serves_none_of_its_rows() -> None:

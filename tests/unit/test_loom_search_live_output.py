@@ -46,17 +46,29 @@ def test_live_search_requires_an_explicit_boolean_and_is_absent_by_default() -> 
 
 
 def test_live_results_bound_every_private_field_and_do_not_become_served_keys() -> None:
+    from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.served_reads import search_query_keys
 
     hit = {**_hit(), "id": "memory_key/private-live-only", "content": "x" * 200}
+    indexed = _MemorySearchHit(
+        namespace="scope",
+        memory_key="indexed-key",
+        memory_type="semantic",
+        content_excerpt="stored excerpt",
+        distance=0.12,
+        similarity=0.88,
+    )
     output = SearchOutput.model_validate(
         {
-            "memory": {"results": [{"memory_key": "indexed-key", "namespace": "scope"}]},
+            "memory": {"results": [indexed.model_dump()]},
             "live": {"results": [hit]},
             "coverage": SEARCHED,
         }
     )
-    expected = {**hit, "live": True, "source_class": "external"}
+    # Usage reads the kept search models alongside the wire rows.
+    output._memory_hits = [indexed]
+    # A live hit is read through the asker's own connected account: only the asker sees it.
+    expected = {**hit, "live": True, "source_class": "external", "audience_label": "personal"}
     assert output.model_dump(mode="json")["live"] == {"live": True, "results": [expected]}
     request = SearchInput(org="org", namespace="scope", query="question")
     assert search_query_keys(request, output) == [("scope", "indexed-key")]
@@ -72,6 +84,7 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
     for invalid in (
         {"results": [{**_hit(), "provider": "unknown"}]},
         {"results": [{**_hit(), "live": False}]},
+        {"results": [{**_hit(), "audience_label": "internal"}]},
         {"results": [{**_hit(), "credential": "never serialize"}]},
         {"results": [_hit()], "proof": "never serialize"},
         {"results": [_hit()], "live": False},

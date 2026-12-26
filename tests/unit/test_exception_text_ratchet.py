@@ -127,9 +127,14 @@ BASELINE = {
     "server/identity/app/delegation.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
+    # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
+    # quotes none of the URL, which can carry a password.
+    "server/identity/app/instance_transfers.py": 1,
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,
+    # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
+    "server/identity/app/public_grant.py": 1,
     # AuthUnavailable's wait, an integer, and BotFlagsPending's Loom-written text, which
     # names the bot's flags this server does not enforce.
     "server/identity/app/scim_groups.py": 2,
@@ -160,6 +165,10 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # DeliveryRefused, WebhookRefused and HintStoreUnavailable texts: Loom-written check
+    # names, logged or kept in a refusal the route answers without its text, never a
+    # header, the body or a secret.
+    "server/knowledge/app/source_push.py": 3,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,
@@ -170,14 +179,28 @@ BASELINE = {
     # other text.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
-    "server/knowledge/app/source_sync_recording.py": 3,
-    "server/knowledge/app/sources.py": 5,
+    # _without_transcript's wait on an unreadable media route: the Loom-written text of a
+    # capabilities read's ExtractorUnavailable: an exception's type, or of the service's answer
+    # its status or 20 characters of its encoding header, as source_sync.py's wait keeps it.
+    "server/knowledge/app/source_sync_recording.py": 4,
+    # _check_key_patterns: compile_caller_regex's refusal of the caller's own key pattern,
+    # Loom-written around RE2's fragment of that pattern, as reference_rules.py's.
+    "server/knowledge/app/source_unfurl.py": 1,
+    # _store_refusals' PermissionMissing: Loom-written, it names the read a github
+    # installation lacks and how to grant it, and quotes nothing the upstream answered.
+    "server/knowledge/app/sources.py": 6,
     "server/knowledge/app/upload_routes.py": 3,
+    # A put's recording options (`MediaOptionsInvalid`) and its transcript's form
+    # (`TranscriptInvalid`): Loom-written, each names a field or a path and quotes no value.
+    "server/knowledge/app/worker_originals.py": 2,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
     # a string check: `_target`'s ValueError is one of two Loom-written words, and the
     # word only picks the counter a dropped value is counted under.
     "server/knowledge/domain/declared_links.py": 1,
+    # a string check: the ValueError of a person or an address is compared with one
+    # Loom-written word, which only picks the reason the value is dropped under.
+    "server/knowledge/domain/facets.py": 1,
     # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
     "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
@@ -185,6 +208,9 @@ BASELINE = {
     # fragment of that pattern
     "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
+    # Unmapped.parameter: the name of a property in the caller's own spec, quoted in the
+    # refusal's `field` and `detail`.
+    "server/live/app/engines/mapped.py": 1,
     # PromqlUnreadable: Loom-written, fixed words with a bracket and a position in the
     # template's own query, or Loom's own length bound, and none of the query's other text.
     "server/live/domain/promql.py": 2,

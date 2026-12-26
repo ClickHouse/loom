@@ -1808,7 +1808,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     async def down(*_: object, **__: object) -> dict[Any, Any]:
         raise pg.PostgresUnavailableError()
 
-    async def held(_org: str, _namespace: str, keys: list[str], **_: object) -> set[str]:
+    async def held(_org: str, _namespaces: list[str], keys: list[str], **_: object) -> set[str]:
         return set(keys)  # the sample judgement, before the citation read, was answered
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -1956,9 +1956,9 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     from server.memory.store import pg_memory
 
     async def _live_keys(
-        org: str, namespace: str, keys: list[str], *, deleted: bool = False
+        org: str, namespaces: list[str], keys: list[str], *, deleted: bool = False
     ) -> set[str]:
-        return {(org, namespace, tuple(keys), deleted)}  # type: ignore[arg-type]
+        return {(org, tuple(namespaces), tuple(keys), deleted)}  # type: ignore[arg-type]
 
     monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -1970,7 +1970,7 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     # One statement for the batch: each key once, in a stable order, a deleted head counted.
     held = await finding_evidence.keys_held("o", "ns", ["b", "a", "b"])
-    assert held == {("o", "ns", ("a", "b"), True)}
+    assert held == {("o", ("ns",), ("a", "b"), True)}
 
 
 @pytest.mark.asyncio
@@ -1987,7 +1987,7 @@ async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
     tombstoned = {"kept": False, "deleted": True}  # the authority's heads; none of `gone`
 
     async def _live_keys(
-        _org: str, _namespace: str, keys: list[str], *, deleted: bool = False
+        _org: str, _namespaces: list[str], keys: list[str], *, deleted: bool = False
     ) -> set[str]:
         return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
 

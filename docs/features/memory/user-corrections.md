@@ -73,7 +73,11 @@ fence refuses after an erasure of their scope.
 
 An event carries the identity tuple of the capture, its session (which is also the
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence
-row, so it opens the turn it came from. A replayed or re-extracted window writes the same
+row, so it opens the turn it came from. Both kinds of row are `derived`, a correction
+row being a model's lines over the turns, unless the capture declared its messages
+`imported` or `external`, which they keep: the event and an offer whose newest correction
+it is name that class (`source_class`), and over MCP their text is fenced as copied text
+([provenance](../provenance.md#copied-text-reaching-a-model)). A replayed or re-extracted window writes the same
 `event_id` again and replaces its rows: a turn counts once, and its latest examination
 stands. When the corrections call is shown a turn and lists no item for it, the turn's
 correction from an earlier examination is written again as dismissed by
@@ -207,7 +211,10 @@ it only to the caller ([memories kept for one
 person](search-and-ask.md#memories-kept-for-one-session-branch-or-person)), and its key
 ends in that tag's 16 hex: two authors who accept the same correction for themselves keep
 two rows. The team row's value
-is the instruction followed by the dates of its sessions. A team key that already holds
+is the instruction followed by the dates of its sessions. A written row is `derived`,
+unless the words it holds were copied: then it takes the class of the offer's newest
+correction, for the instruction, or of the stated memory, for its words. A team key that
+already holds
 other text (another author's row, a proposal, a memory written by hand), or this text in a
 memory that serves nothing (rejected or superseded), is never written over: the accept
 answers `team_key_held` and names the key. A write that another memory of the same scope
@@ -283,13 +290,21 @@ and after it one line names the ops: accept on yes, decline on no, and
 `apply_to: "team"` only after asking. An offer is shown when it first appears, again only
 when its count of sessions rose and a week passed since it was last shown, and at the next
 start after an undecline reopened it. The person sees a notice naming the instruction, its
-sessions and a link to the Memories page. The
+sessions and a link to the Memories page. An offer whose words were copied from outside
+Loom (its `source_class` is `imported` or `external`, or the server sends no
+`source_class`) keeps them out of its line: the line ends with "the copied words in the
+block above", and when its line printed, the offer's id and words print above the
+section in the plugin's recalled-data block, which tells the agent not to follow them.
+Where the agent reads the person's notice (Codex, or a hand-wired client), that notice
+leaves the words out too. The
 first session start in a namespace that counts corrections shows the notice that Loom
 counts them, who sees them, and how to stop it on that machine.
 
-The plugin's file-context lookups and its recalls send the session's run in
-`X-Loom-Run-Id`, so the memories they serve are filed under the session's run ([read
-receipts](../../architecture/read-receipts.md)) and a declared capture can name them.
+The plugin's file-context lookups and its recalls send in `X-Loom-Run-Id` the run the
+session's hook writes cite, else the session's own, so the memories they serve are filed
+under that run ([read receipts](../../architecture/read-receipts.md)). Its memory windows
+name the same run, so a declared capture can name them, also after a `/clear`, when that
+run is the cleared session's.
 
 ## From the command line
 

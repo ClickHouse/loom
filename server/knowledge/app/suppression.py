@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from server.core.ch import sequential_reads
@@ -23,11 +23,15 @@ from server.erasure.domain.person_hash import key_prefix, run_hashes, text_names
 from server.erasure.domain.speaker_match import SuppressionEntry, match_turn_map
 from server.knowledge.app import legal_holds
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain.discussion import DiscussionItem
+from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_controls import SUPPRESSION_UNREADABLE
 from server.knowledge.domain.speaker_text import neutral_title_time, remove_turns
 from server.observability import audit
+
+# A keep-out test (`keep_out.version_held`, `keep_out.holders`) of one document version:
+# (org, the entries that erased it whole, its address hash, title, text) -> its answer.
+type _KeepOutTest[T] = Callable[[str, Sequence[SuppressionEntry], str, str, str], T]
 
 SUPPRESSED_EVENT = "speaker.suppressed"
 # Why a drop happened, on each of its audit rows: a fixed string, never the person.
@@ -94,13 +98,18 @@ class Suppressor:
     def hits(self, item: DiscussionItem) -> tuple[SuppressionEntry, ...]:
         """The entries whose person a speaker key or the title of `item` names, in
         creation order; a limited entry only at an address it holds."""
+        return self.named_in(item.turn_map, item.title, item.meta.address)
+
+    def named_in(self, turn_map: TurnMap, title: str, address: str) -> tuple[SuppressionEntry, ...]:
+        """The entries whose person a speaker key of `turn_map`, its topic or `title`
+        names, in creation order; a limited entry only when it holds `address`."""
         if not self.entries:
             return ()
-        found = self._keyed(item.turn_map.speaker_keys())
+        found = self._keyed(turn_map.speaker_keys())
         if self.by_title_token:
-            for h in run_hashes(self.org, f"{item.title} {item.turn_map.topic}"):
+            for h in run_hashes(self.org, f"{title} {turn_map.topic}"):
                 found.update(self.by_title_token.get(h, ()))
-        return self._applying(found, item.meta.address)
+        return self._applying(found, address)
 
     def named_by(self, keys: Iterable[str], address: str) -> tuple[SuppressionEntry, ...]:
         """The entries whose person one of the speaker `keys` names, in creation order; a
@@ -113,9 +122,26 @@ class Suppressor:
         """The entry that keeps this version of the document at `address` out, else None
         (`keep_out.version_held`): the text is read once for every entry that erased the
         document whole, and never for an address no entry did."""
+        return await self._held(keep_out.version_held, None, address, title, text)
+
+    async def holders(self, address: str, title: str, text: str) -> tuple[SuppressionEntry, ...]:
+        """Every entry that keeps this version of the document at `address` out
+        (`keep_out.holders`), read as `kept_out_by` reads."""
+        return await self._held(keep_out.holders, (), address, title, text)
+
+    async def _held[T](
+        self, test: _KeepOutTest[T], unheld: T, address: str, title: str, text: str
+    ) -> T:
         at = address_sha256(address)
         erased = [self.entries[i] for i in self.by_added.get(at, ())]
-        return await _held_off_loop(self.org, erased, at, title, text)
+        return await _held_off_loop(test, unheld, self.org, erased, at, title, text)
+
+    async def held_pages(self, address: str, texts: Sequence[str]) -> list[bool]:
+        """Which of `texts`, the pages a source's write quotes after a version of the
+        document at `address`, would keep that version out, each read alone
+        (`kept_out_by`): such a page is not quoted, and the version, whose own text was
+        read first, is written without it."""
+        return [await self.kept_out_by(address, "", text) is not None for text in texts]
 
     def _keyed(self, keys: Iterable[str]) -> set[int]:
         found: set[int] = set()
@@ -173,6 +199,7 @@ class Suppressor:
                 turn_ids=m.turn_ids,
                 participants=m.participants,
                 retitle_at=retitle_at,
+                unfurled=None,  # stored only as a write's item, before a page is quoted after it
             )
             if (r.text, r.title, r.turn_map) == (current.text, current.title, current.turn_map):
                 continue
@@ -204,33 +231,58 @@ def _retitles(entry: SuppressionEntry, item: DiscussionItem, address: str) -> bo
     return text_names_person(text, entry.person.needles) is not None
 
 
-async def _held_off_loop(
-    org: str, erased: Sequence[SuppressionEntry], at: str, title: str, text: str
-) -> SuppressionEntry | None:
-    """`keep_out.version_held` of the entries that erased the document at address hash
-    `at` whole, in a worker thread: hashing every form a long text may write takes
-    seconds (about 1.7 s a megabyte), which the event loop must not wait out. No entry,
-    no thread."""
+async def _held_off_loop[T](
+    test: _KeepOutTest[T],
+    unheld: T,
+    org: str,
+    erased: Sequence[SuppressionEntry],
+    at: str,
+    title: str,
+    text: str,
+) -> T:
+    """`test` (`keep_out.version_held` or `keep_out.holders`) of the entries that erased
+    the document at address hash `at` whole, in a worker thread: hashing every form a long
+    text may write takes seconds (about 1.7 s a megabyte), which the event loop must not
+    wait out. No entry, no thread: `unheld`, its answer when nothing holds the version."""
     if not erased:
-        return None
-    return await asyncio.to_thread(keep_out.version_held, org, erased, at, title, text)
+        return unheld
+    return await asyncio.to_thread(test, org, erased, at, title, text)
 
 
 async def kept_out_by_store(
     org: str, namespace: str, address: str, title: str, text: str
 ) -> SuppressionEntry | None:
     """The active entry of `namespace` that keeps this version of the document at
-    `address` out, else None, for a write that reads no suppressor (a source worker's put,
-    a move or an upload of a document that is no meeting or chat): one read of the
-    entries that erased the document whole, and none of the text when no entry did.
+    `address` out, else None, for a write that reads no suppressor (a move or an upload of
+    a document that is no meeting or chat): one read of the entries that erased the
+    document whole (`erased_whole_at`), and none of the text when no entry did.
+    SuppressionUnreadable as there."""
+    return await (await erased_whole_at(org, namespace, address)).kept_out_by(address, title, text)
+
+
+async def erased_whole_at(org: str, namespace: str, address: str) -> Suppressor:
+    """`erased_whole` for the one document at `address`, from the read keyed by its hash.
     SuppressionUnreadable on a failed read or an undecodable entry."""
-    at = address_sha256(address)
     try:
         with sequential_reads():
-            erased = await speaker_entries.erased_whole_at(org, namespace, at)
+            erased = await speaker_entries.erased_whole_at(org, namespace, address_sha256(address))
     except Exception as e:  # any failed read stops the write, never lets it through
         raise SuppressionUnreadable(namespace) from e
-    return await _held_off_loop(org, erased, at, title, text)
+    return Suppressor.of(org, erased)
+
+
+async def erased_whole(org: str, namespace: str, addresses: Sequence[str]) -> Suppressor:
+    """The entries of `namespace` that erased a document at one of `addresses` whole, from
+    one read, as a `Suppressor` of those alone: its `kept_out_by` and `held_pages` read a
+    version of any of those documents with no further read, and the text of only those an
+    entry erased. SuppressionUnreadable as `erased_whole_at`."""
+    ats = [address_sha256(address) for address in addresses]
+    try:
+        with sequential_reads():
+            erased = await speaker_entries.erased_whole_among(org, namespace, ats)
+    except Exception as e:  # any failed read stops the write, never lets it through
+        raise SuppressionUnreadable(namespace) from e
+    return Suppressor.of(org, erased)
 
 
 async def suppressor(org: str, namespace: str) -> Suppressor:
@@ -429,6 +481,8 @@ __all__ = [
     "audit_dropped",
     "audit_rows",
     "entry_ids",
+    "erased_whole",
+    "erased_whole_at",
     "kept_out_by_store",
     "record_held",
     "suppressor",

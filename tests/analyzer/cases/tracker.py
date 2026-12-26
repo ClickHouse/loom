@@ -10,12 +10,20 @@
 - The tracker record's own vectors: the pass's digest scan
   and keyed rows, the leg's stored-vector point read, the cosine scan with its
   wall and exclusion, and the namespace stats.
+- The tracker registry: the keyed read of the store a binding reads now.
 
-The remote statements of `TrackerSource` run at the QA service, not here; the
-corpus holds loom's side."""
+- A tracker binding on Loom's store: an item read by ref over both families with their
+  facets, a derived table read by a facet value, a list read by one facet column, and a
+  read of the `edges` projection (strong links, `moved` aliases and readable ends), each
+  under the plain label condition and under one that admits the read namespace's shadow.
+
+The statements of `TrackerSource` over an external database run at that database, not
+here; the corpus holds loom's side."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Any
 
@@ -26,6 +34,7 @@ LINKS_MODULE = "server.tracker.store.links"
 DAILY_MODULE = "server.tracker.store.daily"
 GAPS_MODULE = "server.code.store.backport_gaps"
 EMBED_MODULE = "server.tracker.store.embed"
+REGISTRY_MODULE = "server.tracker.app.registry_sources"
 
 
 async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -95,6 +104,17 @@ async def _embed(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.namespace_stats(ORG, NS)
 
 
+async def _active_store(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.tracker.app import registry_sources
+
+    # past this process's copy, and none left behind
+    registry_sources.forget_active(ORG, "issues")
+    try:
+        await registry_sources.active_store(ORG, "issues")
+    finally:
+        registry_sources.forget_active(ORG, "issues")
+
+
 async def _feed_clock(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core.rmt_carry import measure_send_clock
     from server.tracker.store.github_feed import clock
@@ -103,12 +123,156 @@ async def _feed_clock(ch: RecordingCH, c: dict[str, Any]) -> None:
     await measure_send_clock(ch)
 
 
+# The tracker namespace of the binding on Loom's store, and the spec it reads with: the
+# code-host defaults, a facet column a list reads by and a derived release table.
+LOOM_TRACKER = "qa-n"
+LOOM_SPEC = {
+    "read_namespaces": [NS],
+    "columns": {
+        "state": "state",
+        "merged_at": "merged_at",
+        "base_branch": "base_ref",
+        "primary_component": "component",
+    },
+    "tables": {
+        "release_items": {
+            "family": "issue",
+            "explode": "release",
+            "columns": {
+                "release_version": "explode",
+                "issue_number": "item:number",
+                "issue_repo": "item:container",
+                "status": "facet:release_status",
+                "issue_state": "facet:state|upper",
+            },
+        }
+    },
+}
+
+
+@contextmanager
+def _loom_binding(shadows: bool) -> Iterator[None]:
+    """The binding registered, the app's gate over it with the caller's view of the read
+    namespace, the namespace's relation registry (no derived rule) and the extractor
+    versions serving strong links (none) given, and the label loader admitting the read
+    namespace's shadow when `shadows`; every piece put back after."""
+    from server.auth import authz
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.identity.app import namespace_classification
+    from server.identity.domain import relations
+    from server.knowledge.app import link_audits
+    from server.knowledge.app.item_links_read import StrongOnly
+    from server.settings import settings
+    from server.tracker.app import loom_gate, registry_sources
+    from server.tracker.app.source import _AppGate
+    from server.tracker.domain import sources as tracker_sources
+    from server.tracker.domain import store_loom
+    from server.tracker.domain.relation_names import RelationNames
+    from server.tracker.domain.sources import DbSource
+    from server.tracker.store import source as store_source
+    from server.tracker.store.source import base
+
+    class Gate(_AppGate):
+        async def active_binding(self, cfg: Any) -> Any:
+            return cfg  # the keyed read of the binding's store is its own case
+
+        async def relations(self, org: str, namespace: str) -> RelationNames:
+            return RelationNames.of(relations.index(()))
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
+        return True
+
+    async def is_restricted(org: str, namespace: str) -> bool:
+        return False
+
+    async def downgrade_for(org: str, namespaces: Any) -> StrongOnly:
+        return StrongOnly(frozenset())
+
+    async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index(())
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = {naming.shadow_of(t): (3,) for t in targets or ()} if shadows else {}
+        return LabelScope(targets=targets, shadows=held)
+
+    def reset(rows: list[DbSource] | None) -> None:
+        tracker_sources.reset_for_tests()
+        store_loom.reset_for_tests()
+        store_source.reset_cache_for_tests()
+        registry_sources.reset_for_tests(rows)
+
+    spec = store_loom.filled(store_loom.StoreSpec.model_validate(LOOM_SPEC))
+    row = DbSource(
+        org=ORG,
+        name="code",
+        host="",
+        port=0,
+        secure=True,
+        database="",
+        user="",
+        password="",
+        namespaces={LOOM_TRACKER: {"repos": ["acme/widgets"], "restricted": False}},
+        store="loom",
+        store_spec_json=spec.stored,
+    )
+    kept = (
+        base._gate,
+        authz.row_reach,
+        namespace_classification.is_restricted,
+        link_audits.downgrade_for,
+        loom_gate.load_relations,
+    )
+    kept_loader = label_scope._loader
+    settings.tracker_self_service_enabled = True
+    settings.tracker_live_serve = True
+    settings.tracker_sources_json = ""
+    settings.tracker_credentials_json = ""
+    reset([row])
+    base.install_gate(Gate())
+    authz.row_reach = row_reach  # type: ignore[assignment]
+    namespace_classification.is_restricted = is_restricted  # type: ignore[assignment]
+    link_audits.downgrade_for = downgrade_for  # type: ignore[assignment]
+    loom_gate.load_relations = load_relations  # type: ignore[assignment]
+    label_scope._loader = load
+    try:
+        yield
+    finally:
+        (
+            base._gate,
+            authz.row_reach,
+            namespace_classification.is_restricted,
+            link_audits.downgrade_for,
+            loom_gate.load_relations,
+        ) = kept
+        label_scope._loader = kept_loader
+        reset(None)
+
+
+async def _loom_store(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.tracker.store.source import TrackerSource
+
+    with _loom_binding(c["shadows"]):
+        source = TrackerSource(ORG, LOOM_TRACKER)
+        await source.items_by_number(ORG, LOOM_TRACKER, [7])
+        await source.release_items(ORG, LOOM_TRACKER, "26.1")
+        await source.open_issues_by_component(ORG, LOOM_TRACKER, "Formats")
+        await source.duplicate_gold(ORG, LOOM_TRACKER, limit=5)
+
+
 def cases() -> list[Case]:
     return [
         Case("tracker_links", LINKS_MODULE, _links, {"limit": [10]}),
+        Case(
+            "tracker_loom_store",
+            "server.tracker.domain.store_loom",
+            _loom_store,
+            {"shadows": (False, True)},
+        ),
         Case("tracker_embed", EMBED_MODULE, _embed, {"walled": (False, True)}),
         Case("code_backport_gaps", GAPS_MODULE, _gaps, {"wanted": (False, True)}),
         Case("tracker_daily_repo.readers", DAILY_MODULE, _readers, {"hours": (False,)}),
+        Case("tracker_registry.active_store", REGISTRY_MODULE, _active_store),
         Case(
             "tracker_feed.receiving_clock",
             "server.tracker.store.github_feed",

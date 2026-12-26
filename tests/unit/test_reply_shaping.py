@@ -184,6 +184,25 @@ def test_the_callers_private_notes_are_projected_and_never_a_table():
     assert whole is not None and whole("memory.private_results", [note]) == (None, [note])
 
 
+def test_a_projection_keeps_each_hits_audience_label():
+    """Fails when `fields` leaves a hit of any section without its label: a client that
+    checks each hit before it repeats it could repeat none of them."""
+    payload = _payload()
+    payload["memory"]["private_results"] = [{"memory_key": "n1", "audience_label": "personal"}]
+    payload["live"] = {"results": [{"id": "p1", "url": "https://wiki.example.com/p1"}]}
+    paths = [*HIT_LISTS["search.query"], "memory.private_results"]
+    for path, hits in lists_at(payload, paths):
+        for i, hit in enumerate(hits):
+            hit.setdefault("audience_label", f"{path}#{i}")
+    out = shaped(payload, "search.query", _search(fields=["content_excerpt"]))
+    projected = lists_at(out, paths)
+    assert [path for path, _ in projected] == paths
+    for path, hits in projected:
+        assert hits and all("audience_label" in hit for hit in hits), path
+    assert out["memory"]["private_results"][0]["audience_label"] == "personal"
+    assert out["tracker"]["results"][1]["audience_label"] == "tracker.results#1"
+
+
 def test_shaping_leaves_the_reply_unchanged_when_nothing_is_asked():
     payload = _payload()
     assert shaped(payload, "search.query", _search()) is payload
@@ -820,7 +839,7 @@ def test_a_field_only_the_live_sections_op_results_carry_is_unknown():
 
 
 def test_every_hit_field_of_every_section_is_a_known_name():
-    assert set(_SearchHit.model_fields) <= SEARCH_HIT_FIELDS
+    assert read_projection.wire_names(_SearchHit) <= SEARCH_HIT_FIELDS
     assert read_projection.resolve_names(SEARCH_HIT_FIELDS, ["title", "memory_key"]) == {
         "title",
         "memory_key",

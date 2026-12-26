@@ -541,6 +541,9 @@ _WORKERS: tuple[_Worker, ...] = (
         900,
         behind_interval="copy_rule_runs_behind_interval_seconds",
     ),
+    # Always on: recounts the label removal summary, an estimate no read is decided by.
+    # A pass with no entry due a count is one statement an org.
+    _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -591,7 +594,8 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_S",
         runs_under="postgres",
     ),
-    # Always on: the exports and imports a platform admin queued over the API, one a pass.
+    # Always on: the exports, imports and absorbs a platform admin queued over the API, one a
+    # pass.
     _Worker(
         "instance_transfers",
         "server.cli.instance_jobs",
@@ -669,6 +673,13 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.sensitivity_sweep",
         "sensitivity_sweep_enabled",
         "sensitivity_sweep_interval_seconds",
+    ),
+    _Worker(
+        "conversation_embed_repair",
+        "server.knowledge.workers.conversation_embed_repair",
+        "conversation_embed_repair_enabled",
+        "conversation_embed_repair_interval_seconds",
+        max_pass_live="max_pass_seconds",
     ),
     _Worker(
         "conversation_titler",
@@ -1083,6 +1094,18 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
+    # Refreshes each entity catalogue an approved live source spec declares once it is
+    # due by knowledge_entity_catalog_refresh_s, checked every minute: the operation's
+    # rows become entity records of the declared identity columns only. Removals run
+    # first: a catalogue two complete reads missed, a refresh apart, is marked removed.
+    _Worker(
+        "entity_catalog",
+        "server.knowledge.workers.entity_catalog",
+        None,
+        60,
+        # no run starts that could not finish inside it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
     # deletes or keeps the mined decisions whose document left every read; a delete for a
     # provider's terms first purges the rows any writer derived from the decision. A
@@ -1095,19 +1118,29 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
-    # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
-    # method is `ivf`, then back-fills every other namespace's copy, most searched
-    # first, in the same build slots, then splits the oversized clusters of each
-    # clustered copy and assigns its rows of no cluster, counting each hourly. Once
-    # every copy is ready a pass reads the state table and the copy rows, the
-    # back-fill's order once a day, and each ready copy's rows written since its last
-    # check hourly.
+    # method is `hnsw`, then clusters and checks the coded copy of each whose method is
+    # `ivf`, then counts every namespace's copy once a day, then splits the oversized
+    # clusters of each clustered copy and assigns its rows of no cluster, counting each
+    # hourly.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Empties the vectors the chunk rows still hold for namespaces whose vector is in the
+    # copy (loom.chunk_ivf), one partition a pass, once every replica runs the migration
+    # that moves them there and while the column is plain, a purge's interval after the
+    # last clear finished; one read of the heartbeats while a replica is older, none for
+    # an hour after a pass found nothing left. It runs at the background traffic class
+    # the supervisor binds every worker to.
+    _Worker(
+        "chunk_vector_clear",
+        "server.knowledge.workers.chunk_vector_clear",
+        None,
+        300,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Completes each namespace's postings, checks them hourly and removes the postings
@@ -1498,7 +1531,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
-    "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "knowledge_pg_retention_sweep": (
+        "deletes rows past their retention, by age, and adds and drops the published "
+        "document copies' hourly partitions"
+    ),
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
     "identity_pg_retention_sweep": "deletes rows past their retention, by age",
     "code_pg_retention_sweep": "deletes rows past their retention, by age",
@@ -1510,7 +1546,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
-    "knowledge_source_retire": "finishes queued source deletions",
+    "knowledge_source_retire": (
+        "finishes queued source deletions and retires a removed org identity source's evidence"
+    ),
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"
@@ -1518,6 +1556,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     ),
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
+    ),
+    "chunk_vector_clear": (
+        "empties chunk vectors every namespace's copy already holds; removes no row"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
@@ -1551,11 +1592,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "security_canary": _picks("server.insights.app.security_canary.takes_org"),
     "knowledge_ingest": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.ingest.run_pass",
+        ("server.knowledge.app.ingest_jobs.offered", "server.knowledge.workers.ingest.run_pass"),
     ),
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.transcribe._fill",
+        "server.knowledge.app.ingest_jobs.offered",
     ),
     "projection_repair": _picks(
         (
@@ -1608,6 +1649,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
+    "label_upkeep": _picks(
+        ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
+        (
+            "server.memory.workers.label_upkeep._pass",
+            "server.memory.workers.label_upkeep.backlog_pass",
+        ),
+    ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,
     # and the check sends one an org holds back to wait a pass.
@@ -1638,6 +1686,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.app.entity_suggest_pass.run",
     ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "conversation_embed_repair": _picks(
+        "server.knowledge.workers.conversation_embed_repair.run_pass",
+        "server.knowledge.workers.conversation_embed_repair._takes",
+    ),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
         "server.knowledge.workers.conversation_titler.run_pass",
@@ -1742,6 +1794,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.mode_advice.run_pass",
         )
     ),
+    "entity_catalog": _picks("server.knowledge.workers.entity_catalog.run_pass"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
     # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
@@ -1759,14 +1812,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    # The `ivf` pass and the copy back-fill check the orgs of the state the `hnsw` pass
-    # read; they read none.
+    # The `ivf` pass and the copy count check the orgs of the state the `hnsw` pass read;
+    # they read none.
     "knowledge_vector_index": _picks(
         "server.core.vectors.index.build.run_once",
         (
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
-            "server.knowledge.app.vector_copy_backfill.run_once",
+            "server.knowledge.app.vector_copy_state._write",
             "server.knowledge.app.vector_ivf_maintenance.run_once",
         ),
     ),
@@ -2059,7 +2112,11 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "overlapping pass finds it failed"
     ),
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
-    "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
+    "server.core.hourly_partitions.add_partition": "(c) DDL: two passes at once are harmless",
+    "server.core.hourly_partitions.drop_partitions": (
+        "(b, c) DDL under a session advisory lock: a second pass at once skips the drops, "
+        "and a later one finds each partition gone"
+    ),
     "server.memory.store.pg_journal.drop_past": (
         "(b, c) DDL and its carry-forward, under a session advisory lock: a second pass at "
         "once skips the drops, and a later one finds each partition gone"

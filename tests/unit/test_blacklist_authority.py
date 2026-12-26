@@ -1124,6 +1124,8 @@ class _Embedder:
 class _Input:
     namespace = NS
     memory_key = "k"
+    # memory.bulk_set reads its entries before the pass the test replaces: none to read.
+    entries: tuple[Any, ...] = ()
 
     def model_copy(self) -> _Input:
         return self

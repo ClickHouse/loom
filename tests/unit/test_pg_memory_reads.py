@@ -235,13 +235,21 @@ async def test_parked_heads_page_by_namespace_and_seq(fake: _PG) -> None:
             "memory_id": mid,
             "content": _sealed(value="v"),
             "content_key": CONTENT_KEY,
+            "reach_removed": ["m#0:everyone"],
+            "input_namespaces": ["n#1"],
+            "label_set_id": None,
         }
     ]
-    heads = await pg_memory.parked_heads("o", "n", after=("n", 3), limit=10)
-    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v")]
+    heads = await pg_memory.parked_heads("o", ["n", "n~derived"], after=("n", 3), limit=10)
+    # With the label columns the sweep judges the head by (`label_scope.admits`), the
+    # entries a capped shadow's head is judged by among them.
+    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v", 0, ("m#0:everyone",), ("n#1",))]
     sql, args = fake.only()
-    assert args == ("o", 10, "n", "n", 3)
-    assert "d.namespace = $3" in sql and "(d.namespace, d.seq) > ($4, $5::bigint)" in sql
+    for column in ("reach_removed", "input_namespaces", "label_set_id"):
+        assert f"'{column}'" in sql and f" AS {column}" in sql, column
+    assert args == ("o", 10, ["n", "n~derived"], "n", 3)
+    assert "d.namespace = ANY($3::text[])" in sql
+    assert "(d.namespace, d.seq) > ($4, $5::bigint)" in sql
 
 
 @pytest.mark.asyncio
@@ -249,7 +257,7 @@ async def test_parked_heads_of_an_org_read_every_namespace(fake: _PG) -> None:
     await pg_memory.parked_heads("o", None, after=None, limit=10)
     sql, args = fake.only()
     assert args == ("o", 10) and "d.namespace =" not in sql
-    assert await pg_memory.parked_heads("o", NUL, after=None, limit=10) == []
+    assert await pg_memory.parked_heads("o", [NUL], after=None, limit=10) == []
     assert await pg_memory.parked_heads(NUL, None, after=None, limit=10) == []
 
 
@@ -619,6 +627,36 @@ async def test_live_key_heads_keep_one_status_in_the_statement(fake: _PG) -> Non
     assert args == ("o", "n", ["k"]) and "status" not in sql
 
 
+async def test_the_proposal_guard_reads_both_names_through_the_label_scope(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proposal guard's one statement: whether any identity's live head of the key in
+    an accepted status is one the request reads, under the target or a shadow label set it
+    may read, without a removal it does not hold. A key Postgres cannot store is held by no
+    head, and nothing is sent."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.memory.domain.temporal_sql import LIVE_STATUSES
+
+    shadow = naming.shadow_of("n")
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": ("r9#0",)}, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake.rows = [{"exists": True}]
+    assert await pg_memory.holds_readable_fact("o", "n", "k") is True
+    sql, args = fake.only()
+    assert sql.startswith("SELECT EXISTS (SELECT 1 FROM loom.memory_current WHERE org = $1")
+    assert args == ("o", "k", list(LIVE_STATUSES), ["n"], shadow, [7], ["r9#0"])
+    assert "user_id" not in sql
+    fake.rows, fake.calls = [{"exists": False}], []
+    assert await pg_memory.holds_readable_fact("o", "n", "k") is False
+    fake.calls.clear()
+    assert await pg_memory.holds_readable_fact("o", "n", NUL) is False
+    assert fake.calls == []
+
+
 async def test_live_sibling_heads_bind_the_suffix_and_each_base_once(fake: _PG) -> None:
     """The held-key read's sibling leg: the suffix and the sorted base keys bound, the
     heads of every identity read without their rows, and a base Postgres cannot store
@@ -663,6 +701,20 @@ async def test_head_versions_answer_by_identity_and_never_bind_an_unstorable_key
     fake.calls.clear()
     assert await pg_memory.head_versions([("o", "n", "a", "u", "s", NUL)]) == {}
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_consolidated_heads_read_every_label_column_a_head_is_judged_by(
+    fake: _PG,
+) -> None:
+    """Fails when a summary's entries are left out: in a capped shadow a head is judged by
+    the entries its request holds (`label_scope.admits`), so a summary the caller reads
+    would be judged unread."""
+    await pg_memory.consolidated_heads("o", ["n", "n~derived"], "k")
+    sql, args = fake.only()
+    for column in ("input_namespaces", "reach_removed", "label_set_id"):
+        assert f"'{column}'" in sql and f" AS {column}" in sql, column
+    assert args == ("o", ["n", "n~derived"], "src:k")
 
 
 @pytest.mark.asyncio
@@ -985,15 +1037,16 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
     when a deleted head counts: a key every identity of the namespace holds costs one
     index entry, not one head per identity."""
     fake.rows = [{"memory_key": "a"}]
-    assert await pg_memory.live_keys("o", "n", ["a", "b", NUL], deleted=deleted) == {"a"}
+    assert await pg_memory.live_keys("o", ["n"], ["a", "b", NUL], deleted=deleted) == {"a"}
     sql, args = fake.only()
-    assert args == ("o", "n", ["a", "b"])
+    assert args == ("o", ["n"], ["a", "b"])
     assert sql == (
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
-        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
+        "AND c.namespace = ANY($2::text[]) "
         f"AND c.memory_key = w.memory_key{test})"
     )
     fake.calls.clear()
-    assert await pg_memory.live_keys("o", "n", [NUL], deleted=deleted) == set()
-    assert await pg_memory.live_keys(NUL, "n", ["a"], deleted=deleted) == set()
+    assert await pg_memory.live_keys("o", ["n"], [NUL], deleted=deleted) == set()
+    assert await pg_memory.live_keys(NUL, ["n"], ["a"], deleted=deleted) == set()
     assert fake.calls == []

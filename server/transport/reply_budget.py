@@ -26,8 +26,7 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
   and a continuation skips past its entries with the items they ride beside. Before it
   cuts, it leaves out what its items carry beside their own fields (`ReplyShape.shed`),
   a step at a time from the last item, and sends a reply that then fits uncut unless its
-  parker names the rest. What an answer holds beside the op's rows for this caller alone
-  (`ReplyShape.spare`) is put back after the fit, as far as the budget has room for it.
+  parker names the rest.
 - `rows` drops trailing rows into `cut.dropped`, with no continuation.
 - `ranges` cuts its text field, at the top level or nested (`document.text`), and leaves
   out the fields that describe the span it held (`ReplyShape.derived`).
@@ -39,6 +38,10 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
 
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`).
+
+Under any kind, what an answer holds beside the op's rows for its caller alone
+(`ReplyShape.spare`: a search's private notes, a code answer's lessons) is left out of the
+fit and put back after it, as far as the budget has room for it.
 
 A shape that resumes by `OFFSET` continues a cut by replaying the call: its `cut.next`
 is the call with the `ReplyResume` fields (`read_envelope.offset_next`), which name the
@@ -127,6 +130,7 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
@@ -264,11 +268,21 @@ def connection_chars() -> int | None:
     return _CONNECTION.get()
 
 
-def reply_budget(requested: int | None, connection: int | None, *, mcp: bool) -> ReplyBudget:
+def reply_budget(
+    requested: int | None,
+    connection: int | None,
+    *,
+    mcp: bool,
+    sent_form: Callable[[Any], Any] | None = None,
+    sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> ReplyBudget:
     """The lowest of the call's `reply_chars`, the connection's and, over MCP, the live
     `mcp_reply_max_chars`, read per call. A tie names the call, then the connection. With no
     bound at all (HTTP without `reply_chars`) there is no budget. Over MCP the budget says
-    the reply is sent fenced (`ReplyBudget.fences_copied_text`)."""
+    the reply is sent fenced (`ReplyBudget.fences_copied_text`) with the coverage sentence
+    on a line of its own (`ReplyBudget.writes_coverage_line`), and holds how the reply
+    writes an answer before it sends it and what it adds from the request (`sent_form`,
+    `sent_adds`, `ReplyBudget.as_sent`)."""
     ceiling = settings.mcp_reply_max_chars if mcp else None
     named: tuple[tuple[int | None, BoundBy], ...] = (
         (requested, "call"),
@@ -280,7 +294,15 @@ def reply_budget(requested: int | None, connection: int | None, *, mcp: bool) ->
         return ReplyBudget()
     chars, bound_by = min(bounds, key=lambda bound: bound[0])
     clamped = requested if requested is not None and chars < requested else None
-    return ReplyBudget(chars, bound_by, clamped, fences_copied_text=mcp)
+    return ReplyBudget(
+        chars,
+        bound_by,
+        clamped,
+        fences_copied_text=mcp,
+        writes_coverage_line=mcp,
+        sent_form=sent_form,
+        sent_adds=sent_adds,
+    )
 
 
 def shape_of(op: Operation) -> ReplyShape | None:
@@ -291,11 +313,6 @@ def shape_of(op: Operation) -> ReplyShape | None:
     return DEFAULT_SHAPE if op.read_only else None
 
 
-# The shape of a read op that declares none: an `items` shape with no paths, which a fit
-# resolves on the reply (`_measured_shape`) to the reply's largest top-level list, or its
-# longest top-level text when that is larger, continued by replaying the call. A declared
-# `items` shape names its paths.
-DEFAULT_SHAPE: Final = ReplyShape(kind="items", resume=OFFSET)
 # The top-level fields a default cut never shortens: the envelope's, the notes the
 # transport adds and an answer's own continuation.
 _NOT_CUT: Final = frozenset({*Envelope.model_fields, "degraded", "did_you_mean", "next"})
@@ -520,7 +537,7 @@ class _Fit:
             min_reply_chars=size + MIN_MARGIN_CHARS,
             bound_by=self.bound_by,
             chars=self.chars,
-            narrow=self.shape.narrow,
+            narrow=self.shape.narrow_for(self.payload),
             hints=NARROW_HINTS,
         )
 
@@ -1460,7 +1477,7 @@ async def fit_answer(
         cut_by = resolved_shape(own, shape, measure)
         carried, filed = _team_counts(fitted, own, cut_by, getattr(input_obj, "namespace", ""))
     if spare:
-        fitted = _with_spare(fitted, spare, shape.spare[0], op.name, budget.chars, measure)
+        fitted = _with_spare(fitted, spare, shape, op.name, budget.chars, measure)
     # The items the reply carried any of, which the ledger row counts (`out_served_n`).
     request_work.narrow_reply_carried(op.name, carried)
     if cut is not None and budget.chars is not None:
@@ -1474,20 +1491,30 @@ async def fit_answer(
 
 
 def _with_spare(
-    fitted: Fitted, spare: dict[str, Any], path: str, op: str, chars: int | None, measure: Measure
+    fitted: Fitted,
+    spare: dict[str, Any],
+    shape: ReplyShape,
+    op: str,
+    chars: int | None,
+    measure: Measure,
 ) -> Fitted:
     """`fitted`, an answer fitted without its `spare` parts, with those parts put back: all
-    of them, or, where `chars` has no room, the first items of the list at `path` that fit
-    and the fields about it, `degraded` saying that some are missing. A budget with no room
-    for that note either gets `fitted` as it is: nothing of the answer's own gives way."""
+    of them, or, where `chars` has no room, the first items of the shape's `spare` list that
+    fit and the fields about it, saying that some are missing: in its `spare_left_out`
+    count, else in `degraded`. A budget with no room for that either gets `fitted` as it is:
+    nothing of the answer's own gives way."""
     whole = with_values(fitted.payload, spare)
     if chars is None or measure.whole(whole) <= chars:
         return dataclasses.replace(fitted, payload=whole)
+    path, left_out = shape.spare[0], shape.spare_left_out
     items = spare.get(path, [])
     about = {field: value for field, value in spare.items() if field != path}
 
     def holding(n: int) -> dict[str, Any]:
-        held = {**about, path: items[:n]} if n else about
+        held = {**about, path: items[:n]} if n else {**about}
+        if left_out:
+            held[left_out] = int(about.get(left_out) or 0) + len(items) - n
+            return with_values(fitted.payload, held)
         return degradations.noted(with_values(fitted.payload, held), op, "private_notes_unread")
 
     n, payload = 0, fitted.payload

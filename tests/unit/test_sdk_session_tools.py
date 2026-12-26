@@ -175,7 +175,8 @@ async def test_session_offload_fetch_note_and_async_context_manager() -> None:
                 "content": "x",
                 "next_offset": -1,
             },
-            "working_memory.append": {"block_key": "main", "version": 2},
+            # A server that labels the block, so the label fields a note sends are applied.
+            "working_memory.append": {"block_key": "main", "version": 2, "label_checked": True},
             "memory.set_from_messages": {"written": []},
         }
     )
@@ -194,6 +195,9 @@ async def test_session_offload_fetch_note_and_async_context_manager() -> None:
             and calls[1][1]["context_lines"] == 2
         )
         assert (await s.note("plan: billing first"))["version"] == 2
+        assert not {"labels", "derived_from_run"} & set(calls[2][1])
+        await s.note("the user's words", labels=[], derived_from_run="run-1")
+        assert (calls[3][1]["labels"], calls[3][1]["derived_from_run"]) == ([], "run-1")
         await s.append({"role": "user", "content": "bye"})
     assert calls[-1][0] == "memory.set_from_messages"  # __aexit__ flushed
     await a.close()
@@ -282,7 +286,12 @@ async def test_tools_execute_runs_each_verb_under_the_scope() -> None:
                 "next_offset": -1,
                 "matched_lines": 1,
             },
-            "working_memory.append": {"block_key": "main", "version": 1, "fill_ratio": 0.01},
+            "working_memory.append": {
+                "block_key": "main",
+                "version": 1,
+                "fill_ratio": 0.01,
+                "label_checked": True,
+            },
         }
     )
     tools = a.tools(user_id="u1", session_id="s1")
@@ -327,6 +336,9 @@ async def test_tools_execute_runs_each_verb_under_the_scope() -> None:
         await tools.execute("loom_read_parked", {"blob_key": "blob/1", "pattern": "FAILED"})
     ) == {"content": "line", "next_offset": -1, "matched_lines": 1}
     assert json.loads(await tools.execute("loom_note", {"addition": "plan"}))["noted"] is True
+    await tools.execute("loom_note", {"addition": "the user's words", "labels": []})
+    noted = [b for op, b in calls if op == "working_memory.append"]
+    assert "labels" not in noted[0] and noted[1]["labels"] == []
     await a.close()
 
 

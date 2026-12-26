@@ -1,5 +1,4 @@
 import {
-  memo,
   type MutableRefObject,
   useCallback,
   useDeferredValue,
@@ -33,12 +32,15 @@ import {
   registerCategory,
   registerOntologyTerm,
   registerRecordSchema,
+  setInherited,
   setProfileSchema,
   STALE_STATES,
   termMoved,
   type Category,
   type ConfirmAnswer,
   type DerivedRulesRead,
+  type InheritedAction,
+  type InheritedAnswer,
   type OntologyEntry,
   type OntologyList,
   type OntologyStatus,
@@ -53,41 +55,45 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
+import { isOpAbsent } from "../lib/opAbsent";
 import { humanizeError } from "../lib/errorWords";
-import { callReason, roleReason } from "../lib/callReason";
-import { openAssistantSoon, useDock } from "../lib/assistantDock";
+import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
-import { NO_STATED_DATE, NOT_ANSWERED, RECORDED, SINCE } from "../lib/pastTimeWords";
+import { NO_STATED_DATE, NOT_ANSWERED, pastCoverage, RECORDED, SINCE } from "../lib/pastTimeWords";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
-import {
-  Alert,
-  ChoiceGroup,
-  type ChoiceOption,
-  ListRow,
-  ListTime,
-  Loading,
-  Panel,
-  SectionHeading,
-  Unavailable,
-} from "../components/ui";
-import { BusyButton } from "../components/ui/BusyButton";
-import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import { EmptyState } from "../components/EmptyState";
+import { Alert, ListTime, Loading, Panel, SectionHeading, Unavailable } from "../components/ui";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
-import { EntityKindEditor, entityKindNamed, entitySummary } from "./EntityKindEditor";
-import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
-import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
+import { EntityKindEditor } from "./EntityKindEditor";
+import { TermDialog, pastCap, statusWord, termKey } from "../flows/TermDialog";
+import { docsCount, docsText, shortCommit } from "../lib/docsText";
 import { DerivedRuleDialog } from "../flows/DerivedRuleDialog";
 import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
-import { CodeRefChip, namesakeRepos, refParts } from "./structure/CodeRefChip";
+import { namesakeRepos } from "./structure/CodeRefChip";
+import { copyFields, undoOf } from "./structure/InheritedActions";
+import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
 import { movedWords } from "./structure/MovedNotice";
-import { StaleTermPanel, confirmedLine, lastConfirmation } from "./structure/StaleTermPanel";
+import { type RowAction, type Settled, TermRow, isStale } from "./structure/TermRows";
 import { TryPrompt } from "./structure/TryPrompt";
+import { type Placed, treeOrder } from "./structure/treeOrder";
+import { VerbsOutsidePanel } from "./structure/VerbsOutsidePanel";
+import { ExportDialog } from "./structure/ExportDialog";
+import {
+  AddTermButton,
+  DraftFromCode,
+  type Filter,
+  type Origin,
+  VocabularyToolbar,
+  filterOf,
+  fromOrigin,
+  originOf,
+} from "./structure/VocabularyToolbar";
 
 /**
  * Settings → Structure: what a namespace declares about the shape of its memory. The
@@ -103,6 +109,9 @@ export function StructureTab() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
+  // Each re-read of the vocabulary, which follows a change there, re-reads the derived rules:
+  // a relation registered or retired changes the steps a rule may follow.
+  const [vocabularyReads, setVocabularyReads] = useState(0);
   return (
     <div className="max-w-4xl space-y-6">
       <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
@@ -110,8 +119,10 @@ export function StructureTab() {
       <Vocabulary
         registerReason={why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
+        inheritedReason={why("namespace.set_inherited_ontology")}
+        onReread={() => setVocabularyReads((n) => n + 1)}
       />
-      <DerivedRules registerReason={why("namespace.register_ontology")} />
+      <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
@@ -398,7 +409,7 @@ const CARD_WIDE = "[@media(max-width:768px)]:min-w-0 [@media(max-width:768px)]:b
  *  each with when its version was recorded, a mark where it states no date and what
  *  happened to it since; and the fields where a newer record disagreed with the one it
  *  superseded, where a disagreement opens the superseded record's versions. The two times
- *  are kept in the address. An answer for a time that carries no coverage is not shown:
+ *  are kept in the address. An answer for a time that carries no coverage of it is not shown:
  *  it is today's. */
 function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () => void }) {
   const identity = useIdentity();
@@ -411,7 +422,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
         known_as_of: time.knownAsOf,
         as_of: time.asOf,
       });
-      if (then && !answer.coverage) throw new Error(NOT_ANSWERED);
+      if (then && !pastCoverage(answer.coverage)) throw new Error(NOT_ANSWERED);
       return answer;
     },
     `${time.knownAsOf ?? ""}|${time.asOf ?? ""}`,
@@ -448,7 +459,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
       className="w-full max-w-[880px]"
     >
       <div className="mb-3">
-        <PastTimeControl time={time} onChange={setTime} coverage={then ? rows?.coverage : null} />
+        <PastTimeControl time={time} onChange={setTime} coverage={then ? pastCoverage(rows?.coverage) : null} />
       </div>
       <SectionState error={records.error} loading={rows === null} things="records" onRetry={records.refresh} />
       {rows?.rows.length === 0 && (
@@ -667,43 +678,33 @@ function ProfileSchemaPanel({ setReason, clearReason }: { setReason: Reason; cle
 
 // ─── Team vocabulary ───────────────────────────────────────────────────
 
-type Filter = "live" | "stale" | "retired";
-/** The filters, Possibly stale with its count. */
-const filters = (stale: number): ChoiceOption<Filter>[] => [
-  { value: "live", label: docsText("ui.structure.filter.live") },
-  { value: "stale", label: docsText("ui.trust.possibly_stale", { n: fmtInt(stale) }) },
-  { value: "retired", label: docsText("ui.structure.filter.retired") },
-];
-/** The filter the address names (`?filter=stale`, `?filter=retired`), else the default. */
-const filterOf = (value: string | null): Filter => (value === "stale" || value === "retired" ? value : "live");
-/** An accepted term a ref of which was renamed, changed or removed since it was confirmed. */
-const isStale = (e: OntologyEntry) => e.status === "accepted" && e.possibly_stale === true;
-
-/** The term confirmed last: its row keeps the sentence, and the commits it covers, until the
- *  person's next action in the page reads the list again. */
-interface Settled {
-  key: string;
-  sentence: string;
-  commits: string[];
-}
-
 /** Find's comparison: case, `-`, `_` and spaces folded. */
 const findable = (text: string) => text.toLowerCase().replace(/[-_\s]+/g, "");
 /** Whether Find's folded `query` is in a term's name or one of its aliases. */
 const found = (e: OntologyEntry, query: string) =>
   [e.name, ...(e.aliases ?? [])].some((n) => findable(n).includes(query));
 
-/** The rows `filter` lists, the pending terms before the accepted ones by default, narrowed
- *  by Find's folded `query`. `kept`, the term confirmed last, stays under Possibly stale until
- *  the list is read again. */
-function termsUnder(entries: OntologyEntry[], filter: Filter, query: string, kept?: string): OntologyEntry[] {
+/** The rows `filter` and `origin` list, the pending terms before the accepted ones by
+ *  default, each entity type under its parent type whatever its status, siblings by name
+ *  (`treeOrder`), narrowed by Find's folded `query`, each with the parent types above it
+ *  among the rows (none off the default filter). `kept`, the term confirmed last, stays
+ *  under Possibly stale until the list is read again. */
+function termsUnder(
+  entries: OntologyEntry[],
+  filter: Filter,
+  origin: Origin,
+  query: string,
+  kept?: string,
+): Placed<OntologyEntry>[] {
+  const from = origin === "all" ? entries : entries.filter((e) => fromOrigin(e, origin));
   const all =
     filter === "retired"
-      ? entries.filter((e) => e.status === "tombstoned")
+      ? from.filter((e) => e.status === "tombstoned")
       : filter === "stale"
-        ? entries.filter((e) => isStale(e) || termKey(e) === kept)
-        : [...entries.filter((e) => e.status === "pending"), ...entries.filter((e) => e.status === "accepted")];
-  return query ? all.filter((e) => found(e, query)) : all;
+        ? from.filter((e) => isStale(e) || termKey(e) === kept)
+        : [...from.filter((e) => e.status === "pending"), ...from.filter((e) => e.status === "accepted")];
+  const listed = query ? all.filter((e) => found(e, query)) : all;
+  return filter === "live" ? treeOrder(listed) : listed.map((entry) => ({ entry, depth: 0 }));
 }
 
 /** Why a worklist link's term has no row under `filter`. */
@@ -716,12 +717,12 @@ function notListed(term: string, filter: Filter): string {
 
 /**
  * A worklist link (`?term=<kind>/<name>`, with its `filter`): `arrive` is called with the
- * link's filter, its term and whether that filter lists the term, on a list read after the
- * link. A tab already open read its list before the link, maybe before the term was flagged,
- * so the link has it read again. Once the row `arrive` revealed is drawn, its open button
- * takes the focus, which makes it the list's current row; then, as for a term not listed,
- * the address drops the term, so a reload keeps the filter and moves the focus nowhere.
- * Answers the term until it is dropped.
+ * link's filter, its term and whether that filter lists the term (from any origin), on a
+ * list read after the link. A tab already open read its list before the link, maybe before
+ * the term was flagged, so the link has it read again. Once the row `arrive` revealed is
+ * drawn, its open button takes the focus, which makes it the list's current row; then, as
+ * for a term not listed, the address drops the term, so a reload keeps the filter and moves
+ * the focus nowhere. Answers the term until it is dropped.
  */
 function useTermLink(
   data: OntologyEntry[] | null,
@@ -742,7 +743,7 @@ function useTermLink(
   useEffect(() => {
     if (!term || data === null || data === over.current) return;
     const filter = filterOf(urlParam("filter"));
-    const listed = termsUnder(data, filter, "").some((e) => termKey(e) === term);
+    const listed = termsUnder(data, filter, "all", "").some((p) => termKey(p.entry) === term);
     arrive(filter, term, listed);
     if (listed) landing.current = term;
     else setViewParam("term", null);
@@ -767,8 +768,7 @@ const NO_LIST: OntologyList = { entries: NO_TERMS, delivery: null };
 /** How the rows are told apart, and each one's open button found. */
 const TERM_ROWS = { key: termKey, rows: openButtonRows };
 
-/** A status write a row makes, and how its toast words the answer. */
-type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pending";
+/** The status each row action writes. */
 const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   accept: "accepted",
   reject: "tombstoned",
@@ -777,60 +777,52 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   restore_pending: "pending",
 };
 
-/** Draft from code: the Assistant opens on a tune card of entity types drafted from the
- *  domain types in the namespace's indexed repositories alone, read with no model call, its
- *  controls offering the memories' drafts too. The server drafts from code for any reader,
- *  but accepting or rejecting a draft takes an admin, so the button is an admin's, as the
- *  card's own toggle is. The card's code loads with the panel's, not with this page. */
-function DraftFromCode() {
-  const namespace = useIdentity().namespace;
-  const whoami = useStore((s) => s.whoami);
-  const roleRead = useNamespaceRoleRead(namespace);
-  // While an answer comes in, no card joins the conversation.
-  const answering = useDock((s) => s.working);
-  const reason =
-    roleReason("admin", roleRead, whoami, namespace) ??
-    (answering ? docsText("ui.structure.draft_from_code_answering") : null);
-  const start = () =>
-    void import("./assistant/cards/cardStore")
-      .then((m) => {
-        m.startCodeDrafts(namespace, roleRead, whoami);
-        openAssistantSoon();
-      })
-      .catch((e: unknown) => toastError("Couldn't open the Assistant", e));
-  return (
-    <Unavailable reason={reason} tip={docsText("ui.structure.draft_from_code_tip")}>
-      <Button type="secondary" htmlType="button" onClick={start}>
-        {docsText("ui.structure.draft_from_code")}
-      </Button>
-    </Unavailable>
-  );
-}
-
 /**
  * The team vocabulary: every term of every kind, the accepted and pending ones by default,
  * the possibly stale and the retired and rejected ones under their own filters, which the
- * address keeps. Find narrows the rows by name and alias. The rows are one tab stop, drawn a
- * step at a time; a row's name opens TermDialog, and its button and menu change its status
- * at once, a retire or a reject with an Undo. A possibly stale row shows what changed behind
- * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
- * said in the list's status line and in the row, and the list is read again only at the
- * person's next action, or at once, said in the status line alone, when the answer comes
- * after its panel closed. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
- * read after the link, with the focus on it, and the address then drops the term
- * (`useTermLink`). When a row leaves the list under the focus, the focus goes to the row
- * after it, else the one before, else the heading (the filter, under Possibly stale). The
- * heading says when delivery to agents is off or some terms are past its limit, a delivered
- * term's row says so, and Try a prompt, under the list, shows what a prompt delivers.
+ * address keeps, as it keeps Origin, which lists the namespace's own terms or the seed's
+ * alone. While the namespace sets no term of its own, a first-run block above the seed
+ * relations offers Add term and Draft from code. Find narrows the rows by name and alias.
+ * The rows are one tab stop, drawn a step at a time; a row's name opens TermDialog, and its
+ * button and menu change its status at once, a retire or a reject with an Undo. A possibly
+ * stale row shows what changed behind a disclosure, open under its filter, where Still
+ * accurate confirms it; the confirmation is said in the list's status line and in the row,
+ * and the list is read again only at the person's next action, or at once, said in the
+ * status line alone, when the answer comes after its panel closed. A worklist link
+ * (`?term=<kind>/<name>`) opens at its row in a list read after the link, with the focus on
+ * it, and the address then drops the term (`useTermLink`). When a row leaves the list under
+ * the focus, the focus goes to the row after it, else the one before, else the heading (the
+ * filter, under Possibly stale). The heading says when delivery to agents is off or some
+ * terms are past its limit, a delivered term's row says so, and Try a prompt, under the
+ * list, shows what a prompt delivers.
  */
-function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason; confirmReason: Reason }) {
+function Vocabulary({
+  registerReason,
+  confirmReason,
+  inheritedReason,
+  onReread,
+}: {
+  registerReason: Reason;
+  confirmReason: Reason;
+  inheritedReason: Reason;
+  /** Called at each re-read of the list. */
+  onReread: () => void;
+}) {
   const identity = useIdentity();
-  const { data, setData, error, refresh } = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const section = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const { data, setData, error } = section;
+  const refresh = () => {
+    section.refresh();
+    onReread();
+  };
   const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter")));
+  const [origin, setOrigin] = useState<Origin>(() => originOf(urlParam("origin")));
   const [find, setFind] = useState("");
   const query = findable(useDeferredValue(find).trim());
   // The term the dialog edits: null for a new one, undefined while it is closed.
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
+  // The stored verb a new relation is added for, from the verbs panel.
+  const [forVerb, setForVerb] = useState<string | null>(null);
   // The entity type whose entity kind the editor is open on.
   const [kindOf, setKindOf] = useState<OntologyEntry | null>(null);
   // A row drawn past Show more: the term "Open {other}" opened.
@@ -844,24 +836,36 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
   const [settled, setSettled] = useState<Settled | null>(null);
+  const [exporting, setExporting] = useState(false);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const vocab = data ?? NO_LIST;
-  const { entries, delivery } = vocab;
+  const { entries, delivery, warnings = [] } = vocab;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const decisions = useMemo(() => decisionSpellings(entries), [entries]);
-  const rows = useMemo(
+  const placed = useMemo(
     // A derived rule is listed under Derived rules, and edited there.
     () =>
       termsUnder(
         entries.filter((e) => !e.derived),
         filter,
+        origin,
         query,
         settled?.key,
       ),
-    [entries, filter, query, settled],
+    [entries, filter, origin, query, settled],
   );
+  const rows = useMemo(() => placed.map((p) => p.entry), [placed]);
+  // How far each subtype row is indented: the parent types above it among the rows. A row
+  // not in it is top-level, as every row is off the default filter.
+  const depths = useMemo(
+    () => new Map(placed.filter((p) => p.depth > 0).map((p) => [termKey(p.entry), p.depth])),
+    [placed],
+  );
+  // The first-run block keys on what the namespace sets, as every namespace lists the seed
+  // relations: it shows while each listed term is a seed relation the namespace stores no row of.
+  const firstRun = data !== null && entries.every((e) => e.origin === "seed" && e.sha256 === "absent");
   const heading = () => document.getElementById(headingId);
   const revealed = rows.find((e) => termKey(e) === reveal) ?? null;
   const { shown, list, moreLabel, showMore } = useShowMore<OntologyEntry>(
@@ -894,14 +898,27 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   // the list: the list's own sentence then takes its place.
   const changeFilter = (next: Filter) => {
     settle();
-    if (termsUnder(entries, next, query).length === 0) setNotice("");
+    if (termsUnder(entries, next, origin, query).length === 0) setNotice("");
     setFilter(next);
     setViewParam("filter", next === "live" ? null : next);
   };
+  const showOrigin = (next: Origin) => {
+    setOrigin(next);
+    setViewParam("origin", next === "all" ? null : next);
+  };
+  const changeOrigin = (next: Origin) => {
+    settle();
+    if (termsUnder(entries, filter, next, query).length === 0) setNotice("");
+    showOrigin(next);
+  };
   const changeFind = (text: string) => {
     settle();
-    if (termsUnder(entries, filter, findable(text.trim())).length === 0) setNotice("");
+    if (termsUnder(entries, filter, origin, findable(text.trim())).length === 0) setNotice("");
     setFind(text);
+  };
+  const add = () => {
+    setForVerb(null);
+    setEditing(null);
   };
 
   // The row the focus was last in, and its place: when a re-read takes it out from under
@@ -931,10 +948,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   }, [shown]);
 
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
-  // a term its filter does not list is said so.
+  // a term its filter does not list is said so. Find, and an Origin that hides the term, are
+  // dropped.
   const linked = useTermLink(data?.entries ?? null, refresh, list, (next, term, listed) => {
     setFilter(next);
     setFind("");
+    const e = data?.entries.find((x) => termKey(x) === term);
+    if (e && !fromOrigin(e, origin)) showOrigin("all");
     if (listed) {
       setReveal(term);
       setDisclosed((d) => new Map(d).set(term, true));
@@ -1043,19 +1063,42 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     [identity, refresh, settle],
   );
 
-  // A shadowed decision relation's own namespace row, retired from the row's menu once
-  // confirmed. The write sends no relation field, so the stored ones stay and the register
-  // takes it by its status; it clears the description and cardinality, never shown here.
-  // It names no digest: the row listed is the seed's, not the namespace's.
-  const retireOwn = useCallback(
+  // How a seed term's change says it failed: one refused because the term changed after the
+  // list was read says who changed it and reads the list again, so a retry sends the new
+  // digest; a server without the op says it does not support the change yet.
+  const inheritedFailed = useCallback(
+    (name: string, sent: InheritedAction | "copy") => (err: unknown) => {
+      const moved = termMoved(err);
+      if (moved) {
+        toast(movedWords("ui.structure.moved_row", moved, name), "info");
+        return refresh();
+      }
+      if (isOpAbsent(err))
+        return toast(
+          docsText(
+            sent.endsWith("memory_facts")
+              ? "ui.structure.memory_facts_unsupported"
+              : "ui.structure.inherited_unsupported",
+          ),
+          "info",
+        );
+      toastError(docsText("ui.structure.change_failed", { name }), err);
+    },
+    [refresh],
+  );
+
+  // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
+  // confirmed, over the row as the list read it: the row follows the seed again and keeps its
+  // description and memory-facts use.
+  const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
       const name = e.name;
       if (busy.current.has(key)) return;
       const asked = await confirmAction({
-        title: docsText("ui.structure.relation_retire_title", { name }),
-        message: docsText("ui.structure.relation_retire_body", { name }),
-        confirmLabel: docsText("ui.structure.retire"),
+        title: docsText("ui.structure.relation_drop_copy_title", { name }),
+        message: docsText("ui.structure.relation_drop_copy_body", { name }),
+        confirmLabel: docsText("ui.structure.inherited.follow"),
         danger: true,
       });
       if (!asked || busy.current.has(key)) return;
@@ -1063,23 +1106,76 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       try {
-        await registerOntologyTerm(identity, {
-          kind: e.kind,
-          name,
-          description: "",
-          cardinality: "",
-          status: "tombstoned",
-        });
-        toast(docsText("ui.structure.relation_retired_own", { name }), "ok");
+        await setInherited(identity, e, "follow");
+        toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();
       } catch (err) {
-        toastError(docsText("ui.structure.change_failed", { name }), err);
+        inheritedFailed(name, "follow")(err);
       } finally {
         busy.current.delete(key);
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle],
+    [identity, refresh, settle, inheritedFailed],
+  );
+
+  // A seed term's change: Use for memory facts asks first, with what a dry run says it
+  // changes. Each change toasts with an Undo that sends back the state the answer's
+  // `previous` carried, and says how it failed as `inheritedFailed` does.
+  const actInherited = useCallback(
+    async (e: OntologyEntry, action: InheritedAction) => {
+      const key = termKey(e);
+      if (busy.current.has(key)) return;
+      settle();
+      busy.current.add(key);
+      setBusyKeys(new Set(busy.current));
+      const words = { name: e.name, namespace: identity.namespace };
+      const failed = (sent: InheritedAction | "copy") => inheritedFailed(e.name, sent);
+      // A pending copy shown again is pending, not applying.
+      const doneText = (sent: InheritedAction | "copy", entry?: OntologyEntry) =>
+        docsText(
+          `ui.structure.inherited_done.${sent === "show" && entry?.status === "pending" ? "show_pending" : sent}`,
+          words,
+        );
+      const done = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
+        toast(doneText(sent, entry), "ok");
+        refresh();
+      };
+      // Over the term as this change left it, so an Undo after a later change is refused.
+      const undoOfAnswer = (answer: InheritedAnswer) => {
+        const back = undoOf(action, answer.previous);
+        if (back === "copy")
+          return () =>
+            void registerOntologyTerm(identity, answer.entry, copyFields(answer.previous))
+              .then(() => done("copy"))
+              .catch(failed("copy"));
+        if (!back) return null;
+        return () =>
+          void setInherited(identity, answer.entry, back)
+            .then((undone) => done(back, undone.entry))
+            .catch(failed(back));
+      };
+      try {
+        if (action === "use_for_memory_facts" && !(await memoryFactsConfirmed(identity, e))) return;
+        const answer = await setInherited(identity, e, action);
+        if (!answer.written) toast(docsText("ui.structure.unchanged", { name: e.name }), "info");
+        else {
+          const undo = undoOfAnswer(answer);
+          toast(
+            doneText(action, answer.entry),
+            "ok",
+            undo ? { action: { label: docsText("ui.structure.undo"), run: undo } } : undefined,
+          );
+        }
+        refresh();
+      } catch (err) {
+        failed(action)(err);
+      } finally {
+        busy.current.delete(key);
+        setBusyKeys(new Set(busy.current));
+      }
+    },
+    [identity, refresh, settle, inheritedFailed],
   );
 
   // "Open {other}" in the dialog's name check, or Reload after a save refused because the
@@ -1104,6 +1200,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     );
     refresh();
     changeFilter(other.status === "tombstoned" ? "retired" : "live");
+    if (!fromOrigin(other, origin)) showOrigin("all");
     if (!found(other, findable(find.trim()))) setFind("");
     setReveal(termKey(other));
     setEditing(undefined);
@@ -1146,7 +1243,9 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         ? docsText("ui.structure.empty_retired")
         : filter === "stale"
           ? docsText("ui.structure.empty_stale")
-          : docsText(registerReason ? "ui.structure.empty_viewer" : "ui.structure.empty");
+          : origin === "all"
+            ? docsText("ui.structure.empty_live")
+            : docsText(`ui.structure.empty_origin.${origin}`, { namespace: identity.namespace });
   return (
     <Panel>
       <SectionHeading
@@ -1163,33 +1262,46 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       {delivery?.enabled && delivery.capped > 0 && (
         <p className="m-0 mt-1 text-xs text-text-muted">{docsCount("ui.structure.delivery_capped", delivery.capped)}</p>
       )}
-      <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
-        <div className="w-56">
-          <TextField id="structure-find" label={docsText("ui.structure.find")} value={find} onChange={changeFind} />
-        </div>
-        <div ref={filterBox}>
-          <ChoiceGroup
-            inline
-            label={docsText("ui.structure.filter")}
-            value={filter}
-            onChange={changeFilter}
-            options={filters(staleCount)}
-          />
-        </div>
-        <Unavailable reason={registerReason}>
-          <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing(null)}>
-            {docsText("ui.structure.add")}
-          </Button>
-        </Unavailable>
-        <DraftFromCode />
-      </div>
+      {warnings.map((w) => (
+        <p key={w.code} className="m-0 mt-1 text-xs text-warning">
+          {w.text}
+        </p>
+      ))}
+      <VocabularyToolbar
+        namespace={identity.namespace}
+        find={find}
+        onFind={changeFind}
+        filter={filter}
+        onFilter={changeFilter}
+        staleCount={staleCount}
+        origin={origin}
+        onOrigin={changeOrigin}
+        filterBox={filterBox}
+        registerReason={registerReason}
+        onAdd={add}
+        onExport={() => setExporting(true)}
+      />
+      {exporting && <ExportDialog scope={identity} onExported={setNotice} onClose={() => setExporting(false)} />}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
+      {firstRun && (
+        <EmptyState
+          icon="book"
+          title={docsText("ui.structure.empty", { namespace: identity.namespace })}
+          actions={
+            <>
+              <AddTermButton primary reason={registerReason} onAdd={add} />
+              <DraftFromCode />
+            </>
+          }
+        />
+      )}
       {/* Until the list is drawn, the arrival of a worklist link waits for the term's row. */}
       {linked && <span hidden data-focus-pending={`term:${linked}`} />}
       {/* Each sentence its own node, so a list emptied under a kept sentence says only that. */}
       <p role="status" className="m-0 mt-2 text-sm text-text-muted">
         {notice && <span>{notice} </span>}
-        {data !== null && rows.length === 0 && <span>{empty}</span>}
+        {/* An empty list is said by the first-run block. */}
+        {data !== null && entries.length > 0 && rows.length === 0 && <span>{empty}</span>}
       </p>
       {rows.length > 0 && (
         <p className="m-0 text-xs text-text-muted">
@@ -1205,20 +1317,23 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
               key={termKey(e)}
               scope={identity}
               entry={e}
+              depth={depths.get(termKey(e)) ?? 0}
               namesakes={namesakes}
               decisions={decisions}
               registerReason={registerReason}
               confirmReason={confirmReason}
+              inheritedReason={inheritedReason}
               busy={busyKeys.has(termKey(e))}
               expanded={disclosed.get(termKey(e)) ?? filter === "stale"}
               settled={settled?.key === termKey(e) ? settled : null}
               onEdit={edit}
               onEditKind={editKind}
               onAct={act}
+              onInherited={actInherited}
               onToggle={toggle}
               onConfirmed={confirmed}
               onChanged={refresh}
-              onRetireOwn={retireOwn}
+              onDropCopy={dropCopy}
             />
           ))}
         </ul>
@@ -1235,6 +1350,18 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
         >
           {moreLabel}
         </Button>
+      )}
+      {/* An admin's, once the list is read: adding a term for a verb takes the register's role. */}
+      {!registerReason && data !== null && (
+        <VerbsOutsidePanel
+          scope={identity}
+          listed={data}
+          onAdd={(stored) => {
+            settle();
+            setForVerb(stored);
+            setEditing(null);
+          }}
+        />
       )}
       {/* After a list is read: its refs name the repositories a file path can be in. */}
       {data !== null && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
@@ -1254,7 +1381,11 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
           entry={editing}
           entries={entries}
           delivery={delivery}
-          onClose={() => setEditing(undefined)}
+          verb={editing === null ? forVerb : null}
+          onClose={() => {
+            setEditing(undefined);
+            setForVerb(null);
+          }}
           onSaved={saved}
           onOpenOther={openOther}
           onCloseAutoFocus={afterDialog}
@@ -1279,11 +1410,16 @@ export function pathWords(path: readonly { relation: string; direction: string; 
  * The namespace's derived rules: relations computed at read from a path of stored
  * relations. Each row shows the rule's path, the facet it returns and its status, and,
  * when its path is longer than this deployment's limit, that reads skip it. Add and Edit
- * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role.
+ * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role. The
+ * rules and their relations are read again each time the vocabulary is (`vocabularyReads`).
  */
-function DerivedRules({ registerReason }: { registerReason: Reason }) {
+function DerivedRules({ registerReason, vocabularyReads }: { registerReason: Reason; vocabularyReads: number }) {
   const identity = useIdentity();
   const { data, error, refresh } = useSection<DerivedRulesRead>((signal) => listDerivedRules(identity, { signal }));
+  // Read again with the vocabulary, so the Add rule dialog offers the relations it holds.
+  useEffect(() => {
+    if (vocabularyReads) refresh();
+  }, [vocabularyReads]);
   // The rule the dialog edits: null for a new one, undefined while it is closed.
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1386,306 +1522,6 @@ function DerivedRules({ registerReason }: { registerReason: Reason }) {
     </Panel>
   );
 }
-
-/** One term's row: its kind, name (the open button, which edits it), status, whether it is
- *  possibly stale, whether agents are told it, and a relation's origin, inverse and last
- *  change; its description, usage notes, aliases, last confirmation and code refs (each with
- *  its state) in full; a possibly stale term's "What changed" panel, or the sentence of the
- *  confirmation that settled it; and the status changes its status allows: one inline, and a
- *  pending term's Reject in the row's menu, as every row list keeps one action beside its
- *  open button. A decision relation's row is Loom's: no edit and no status change, and when
- *  the namespace's own row of its name is shadowed, that row's Retire in the menu. A
- *  namespace relation named as a decision relation's inverse says that links no longer use
- *  it, and one that lists a decision relation's spelling says which spelling links read as
- *  Loom's. */
-const TermRow = memo(function TermRow({
-  scope,
-  entry: e,
-  namesakes,
-  decisions,
-  registerReason,
-  confirmReason,
-  busy,
-  expanded,
-  settled,
-  onEdit,
-  onEditKind,
-  onAct,
-  onToggle,
-  onConfirmed,
-  onChanged,
-  onRetireOwn,
-}: {
-  scope: { org: string; namespace: string };
-  entry: OntologyEntry;
-  namesakes: ReadonlySet<string>;
-  /** The decision relations' names and inverses (`decisionSpellings`). */
-  decisions: ReadonlySet<string>;
-  registerReason: Reason;
-  confirmReason: Reason;
-  busy: boolean;
-  /** "What changed" is open. */
-  expanded: boolean;
-  /** The confirmation of this term the page has not read the list again after. */
-  settled: Settled | null;
-  onEdit: (e: OntologyEntry) => void;
-  /** Opens the entity kind editor on an entity type. */
-  onEditKind: (e: OntologyEntry) => void;
-  onAct: (e: OntologyEntry, action: RowAction) => void;
-  onToggle: (key: string) => void;
-  onConfirmed: (e: OntologyEntry, answer: ConfirmAnswer, drawn: boolean) => void;
-  onChanged: () => void;
-  onRetireOwn: (e: OntologyEntry) => void;
-}) {
-  const name = e.name;
-  const key = termKey(e);
-  const panelId = useId();
-  const openButton = useRef<HTMLButtonElement>(null);
-  // "What changed", or the sentence in its place, is in the row.
-  const drawsChange = settled !== null || isStale(e);
-  const drewChange = useRef(drawsChange);
-  // A re-read that no longer flags the term (another admin confirmed it) removes "What
-  // changed" from under the focus: the row's open button takes it.
-  useLayoutEffect(() => {
-    const dropped = !document.activeElement || document.activeElement === document.body;
-    if (drewChange.current && !drawsChange && dropped) openButton.current?.focus();
-    drewChange.current = drawsChange;
-  }, [drawsChange]);
-  const followedRefs = new Map((e.refs ?? []).map((r) => [r.declared, r]));
-  const confirmation = lastConfirmation(e.refs);
-  // A relation from a server that serves the relation fields.
-  const relation = e.kind === "relation_verb" && e.origin !== undefined;
-  const reserved = relation && e.reserved;
-  // A shadowed namespace relation's inverse and aliases that links read as a decision
-  // relation's; none when its name is one, which takes the whole relation out of links.
-  const lost =
-    relation && e.shadowed && !reserved && !decisions.has(name)
-      ? [e.inverse ?? "", ...(e.aliases ?? [])].filter((s) => decisions.has(s))
-      : [];
-  const [action, label, named]: [RowAction, DocsTextKey, DocsTextKey] =
-    e.status === "pending"
-      ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
-      : e.status === "accepted"
-        ? ["retire", "ui.structure.retire", "ui.structure.retire_named"]
-        : e.rejected
-          ? ["restore_pending", "ui.structure.restore_pending", "ui.structure.restore_pending_named"]
-          : ["restore", "ui.structure.restore", "ui.structure.restore_named"];
-  // An entity type's entity kind, added or edited from the row's menu beside a pending term's
-  // Reject, so the row keeps one inline action. On a type whose name no entity address can
-  // hold, the item is unavailable with that reason: no field of the editor could fix it.
-  const menu: RowMenuItem[] = [
-    ...(e.kind === "entity_type"
-      ? [
-          {
-            label: docsText(e.entity ? "ui.structure.entity_edit" : "ui.structure.entity_add"),
-            reason: registerReason ?? (entityKindNamed(e.name) ? null : docsText("ui.structure.entity_name_invalid")),
-            onSelect: () => onEditKind(e),
-          },
-        ]
-      : []),
-    // A decision relation takes no status change: its menu retires the namespace's own row
-    // of its name, when that row is shadowed.
-    ...(reserved && e.shadowed
-      ? [
-          {
-            label: docsText("ui.structure.relation_retire_own"),
-            danger: true,
-            reason: registerReason,
-            disabled: busy,
-            onSelect: () => onRetireOwn(e),
-          },
-        ]
-      : []),
-    ...(!reserved && e.status === "pending"
-      ? [
-          {
-            label: docsText("ui.structure.reject"),
-            reason: registerReason,
-            disabled: busy,
-            onSelect: () => onAct(e, "reject"),
-          },
-        ]
-      : []),
-  ];
-  return (
-    <li>
-      <ListRow
-        trailing={
-          <div className="list-row-control flex shrink-0 items-center gap-2">
-            {!reserved && (
-              <Unavailable reason={registerReason}>
-                <BusyButton
-                  type="secondary"
-                  htmlType="button"
-                  busy={busy}
-                  aria-label={docsText(named, { name })}
-                  data-restore={action.startsWith("restore") ? termKey(e) : undefined}
-                  onClick={() => onAct(e, action)}
-                >
-                  {docsText(label)}
-                </BusyButton>
-              </Unavailable>
-            )}
-            {menu.length > 0 && <RowMenu name={name} items={menu} />}
-          </div>
-        }
-      >
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span className="w-24 text-xs text-text-muted">{kindLabel(e.kind)}</span>
-          {reserved ? (
-            // Not an open button: the focus lands here when a name check brings the row up.
-            <span
-              data-key={key}
-              data-focus-key={`term:${key}`}
-              tabIndex={-1}
-              className="min-w-0 break-all font-mono text-sm text-text"
-            >
-              {name}
-            </span>
-          ) : (
-            <Unavailable reason={registerReason}>
-              <button
-                ref={openButton}
-                type="button"
-                data-row-open=""
-                data-key={key}
-                // A worklist link's arrival focuses it, and Back returns to it.
-                data-focus-key={`term:${key}`}
-                aria-label={docsText("ui.structure.edit", { name })}
-                className="list-row-open min-w-0 break-all font-mono text-sm text-text"
-                onClick={() => onEdit(e)}
-              >
-                {name}
-              </button>
-            </Unavailable>
-          )}
-          {relation && (
-            <Badge
-              text={docsText(e.origin === "seed" ? "ui.structure.relation_seed" : "ui.structure.relation_namespace")}
-              state="neutral"
-              size="sm"
-            />
-          )}
-          {e.status !== "accepted" && (
-            <Badge text={statusWord(e)} state={e.status === "pending" ? "warning" : "neutral"} size="sm" />
-          )}
-          {isStale(e) && <Badge text={docsText("ui.label.possibly_stale")} state="warning" size="sm" />}
-          {e.delivered && <span className="text-xs text-text-muted">{docsText("ui.structure.delivered")}</span>}
-          {e.kind === "entity_type" && e.entity && (
-            <Badge text={docsText("ui.structure.entity_kind")} state="info" size="sm" />
-          )}
-          {relation && e.inverse && (
-            <span className="font-mono text-xs text-text-muted">
-              {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}
-            </span>
-          )}
-          {relation && (
-            <span className="text-xs text-text-muted">
-              {e.origin === "seed" ? (
-                docsText("ui.structure.relation_no_change")
-              ) : (
-                <>
-                  {docsText("ui.structure.relation_updated")} <ListTime time={e.updated_at} quiet />
-                  {e.created_by && ` ${docsText("ui.structure.relation_by", { creator: e.created_by })}`}
-                </>
-              )}
-            </span>
-          )}
-        </div>
-        {e.description && <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">{e.description}</p>}
-        {e.kind === "entity_type" && e.entity && (
-          <p className="m-0 mt-1 break-all font-mono text-xs text-text-muted">{entitySummary(e.entity)}</p>
-        )}
-        {reserved && <p className="m-0 mt-1 text-xs text-text-muted">{docsText("ui.structure.relation_reserved")}</p>}
-        {relation && e.shadowed && (
-          <p className="m-0 mt-1 text-xs">
-            {reserved
-              ? docsText("ui.structure.relation_shadowed", { name })
-              : lost.length > 0
-                ? docsText("ui.structure.relation_alias_shadowed", { spellings: lost.join(", ") })
-                : docsText("ui.structure.relation_spelling_shadowed", { name })}
-          </p>
-        )}
-        {e.usage_notes && (
-          <p className="m-0 mt-1 whitespace-pre-wrap break-words text-xs">
-            <span className="text-text-muted">{docsText("ui.structure.row_notes")}</span> {e.usage_notes}
-          </p>
-        )}
-        {!!e.aliases?.length && (
-          <p className="m-0 mt-1 break-words text-xs text-text-muted">
-            {docsText("ui.structure.row_aliases", { aliases: e.aliases.join(", ") })}
-          </p>
-        )}
-        {/* Kept when the term is flagged again, so its reviewer reads why it was last kept. */}
-        {confirmation && <p className="m-0 mt-1 break-words text-xs text-text-muted">{confirmedLine(confirmation)}</p>}
-        {(e.code_refs.length > 0 || e.code_refs_hidden > 0) && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            {e.code_refs.length > 0 && (
-              <ul aria-label={docsText("ui.structure.refs")} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                {e.code_refs.map((shown, i) => (
-                  // The id form: two repositories can share an owner/name, and so a shown ref.
-                  <li key={e.code_refs_declared[i] ?? shown} className="max-w-full">
-                    <CodeRefChip
-                      shown={shown}
-                      declared={e.code_refs_declared[i] ?? ""}
-                      namesake={namesakes.has(refParts(shown).repo)}
-                      followed={followedRefs.get(e.code_refs_declared[i] ?? "")}
-                    />
-                  </li>
-                ))}
-              </ul>
-            )}
-            {e.code_refs_hidden > 0 && (
-              <span className="text-xs text-text-muted">
-                {docsText("ui.structure.refs_hidden", { n: fmtInt(e.code_refs_hidden) })}
-              </span>
-            )}
-          </div>
-        )}
-        {settled ? (
-          // In place of the panel until the list is read again: the sentence takes the focus,
-          // and the commits, which a screen reader would spell out, sit outside it.
-          <div className="list-row-control mt-2">
-            <p data-settled="" tabIndex={-1} className="m-0 text-sm">
-              {settled.sentence}
-            </p>
-            {settled.commits.length > 0 && (
-              <p className="m-0 text-xs text-text-muted">
-                {docsText("ui.structure.commits_read", { commits: settled.commits.join(", ") })}
-              </p>
-            )}
-          </div>
-        ) : (
-          isStale(e) && (
-            <div className="list-row-control mt-2">
-              <Button
-                type="secondary"
-                htmlType="button"
-                iconLeft={expanded ? "chevron-down" : "chevron-right"}
-                aria-expanded={expanded}
-                aria-controls={expanded ? panelId : undefined}
-                aria-label={docsText("ui.structure.what_changed_named", { name })}
-                onClick={() => onToggle(key)}
-              >
-                {docsText("ui.structure.what_changed")}
-              </Button>
-              {expanded && (
-                <StaleTermPanel
-                  id={panelId}
-                  scope={scope}
-                  entry={e}
-                  roleReason={confirmReason}
-                  onConfirmed={onConfirmed}
-                  onChanged={onChanged}
-                />
-              )}
-            </div>
-          )
-        )}
-      </ListRow>
-    </li>
-  );
-});
 
 // ─── Categories ────────────────────────────────────────────────────────
 

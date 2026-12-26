@@ -65,6 +65,7 @@ from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.api.models_procedure import ProcedureReviseInput
 from server.memory.app.provenance import deciding_actor
+from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import correction_trace
 from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
@@ -686,7 +687,7 @@ async def handle_knowledge_corrections_apply(
             # actor of each row the accept writes and of each promotion: the token's,
             # else the single user deciding from the HTTP op transport, whom no token
             # names (`deciding_actor`).
-            with pipeline_actor(deciding_actor()):
+            with pipeline_actor(deciding_actor()), review_policy.require_publication():
                 row, checks = await _accept(await admitted(), caller, started_s)
     except leases.ClaimExpired as e:
         # The outcomes stored so far stay; the same call goes on from the resume read.
@@ -694,7 +695,7 @@ async def handle_knowledge_corrections_apply(
             "the accept ran out of its time; send it again to go on", retry_after_s=1
         ) from e
     return KnowledgeCorrectionsApplyOutput(
-        correction=await corrections.served_to(row, caller, checks),
+        correction=await corrections.served_to(row, caller, checks, written=True),
         outcomes=corrections.served_outcomes(row),
         reports=corrections.served_reports(row),
     )

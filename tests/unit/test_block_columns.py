@@ -14,6 +14,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server.cli import doctor
 from server.core.schema import block_columns as bc
 from server.core.schema import migrate as _migrate
+from server.core.schema import preflight
 from server.core.schema import table_rebuild as tr
 from server.storage import retention_state
 
@@ -328,8 +329,13 @@ def test_the_twin_is_created_with_the_settings_a_files_create_gets() -> None:
 
 
 class _Async:
-    def __init__(self, lightweight: str, carriers: list[str]) -> None:
-        self.lightweight, self.carriers = lightweight, carriers
+    """A server whose replicas run `versions`: unless a case names others, a release that
+    takes a lightweight UPDATE of a stamp."""
+
+    def __init__(
+        self, lightweight: str, carriers: list[str], versions: tuple[str, ...] = ("26.11.18.10",)
+    ) -> None:
+        self.lightweight, self.carriers, self.versions = lightweight, carriers, versions
         self.catalog_reads = 0
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
@@ -337,6 +343,10 @@ class _Async:
         return {"value": self.lightweight}
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if sql == preflight.replicas_sql("version()", reachable=True):
+            return [{"version()": version} for version in self.versions]
+        if sql == preflight.replicas_sql("version()", cluster=""):
+            return [{"version()": self.versions[0]}]  # this server, read beside a cluster
         assert sql == bc.CARRIERS_SQL and params == {"db": "loom"}
         self.catalog_reads += 1
         return [{"name": name} for name in self.carriers]
@@ -344,7 +354,7 @@ class _Async:
 
 async def test_a_restamp_patches_only_a_table_that_carries_the_pair() -> None:
     ch = _Async("1", ["memory", "memory_embeddings"])
-    tables = await retention_state.lightweight_tables(ch)
+    tables = await retention_state.restamp_patches(ch)
     assert tables == {"loom.memory", "loom.memory_embeddings"}
     assert not retention_state.rewrite_path("loom.memory", tables)
     # Created without the columns, and the vector table whatever it carries.
@@ -354,8 +364,80 @@ async def test_a_restamp_patches_only_a_table_that_carries_the_pair() -> None:
 
 async def test_a_server_without_lightweight_updates_patches_no_table() -> None:
     ch = _Async("0", ["memory"])
-    assert await retention_state.lightweight_tables(ch) == frozenset()
+    assert await retention_state.restamp_patches(ch) == frozenset()
     assert ch.catalog_reads == 0
+
+
+@pytest.mark.parametrize(
+    "versions",
+    [("26.12.2.9",), ("26.11.18.10", "26.12.7.8"), ("27.1.1.1",)],
+    ids=["refusing", "one-replica-upgraded", "later"],
+)
+async def test_a_restamp_patches_no_table_once_a_replica_refuses_a_patch_of_a_stamp(
+    versions: tuple[str, ...],
+) -> None:
+    """Fails when a restamp is sent as a lightweight UPDATE to a server one of whose
+    replicas refuses it: every pass of the table would then end on that refusal."""
+    ch = _Async("1", ["memory"], versions)
+    tables = await retention_state.restamp_patches(ch)
+    assert tables == frozenset()
+    assert retention_state.rewrite_path("loom.memory", tables)
+    assert ch.catalog_reads == 0
+    # The table still takes a lightweight UPDATE of a column no TTL reads.
+    assert await retention_state.lightweight_tables(ch) == {"loom.memory"}
+
+
+async def test_a_replica_that_does_not_answer_does_not_stop_the_restamps_path_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the release read of a restamp needs every replica to answer: one
+    unreachable replica would then fail every table's pass and the admission answers,
+    though only a replica that answers can run the statement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_cluster", "prod")
+    sent: list[str] = []
+
+    class Replicas(_Async):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append(sql)
+            return await super().query_all(sql, params)
+
+    tables = await retention_state.restamp_patches(Replicas("1", ["memory"]))
+    assert tables == {"loom.memory"}
+    assert "clusterAllReplicas('prod', system.one)" in sent[0]
+    assert sent[0].endswith("SETTINGS skip_unavailable_shards = 1")
+    # A read that verifies every replica still refuses to skip one.
+    assert preflight.replicas_sql("version()").endswith("SETTINGS skip_unavailable_shards = 0")
+
+
+async def test_the_release_read_of_a_restamp_takes_this_server_beside_the_listed_replicas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the release read of a restamp leaves this server out. A cluster need not
+    list it, and it runs the statement: a patch then goes to a release that refuses it at
+    every pass, and the read has no row to take the newest of once every listed replica is
+    down."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_cluster", "prod")
+
+    class Listed(_Async):
+        """`versions[0]` is this server's; the cluster lists the others."""
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if sql == preflight.replicas_sql("version()", reachable=True):
+                return [{"version()": version} for version in self.versions[1:]]
+            return await super().query_all(sql, params)
+
+    patches = retention_state.restamp_patches
+    takes, refuses = "26.11.18.10", "26.12.7.8"
+    # No listed replica answers.
+    assert await patches(Listed("1", ["memory"], (takes,))) == {"loom.memory"}
+    assert await patches(Listed("1", ["memory"], (refuses,))) == frozenset()
+    # One that takes a patch answers.
+    assert await patches(Listed("1", ["memory"], (takes, takes))) == {"loom.memory"}
+    assert await patches(Listed("1", ["memory"], (refuses, takes))) == frozenset()
 
 
 def test_the_doctor_names_a_table_that_kept_its_layout(monkeypatch: pytest.MonkeyPatch) -> None:

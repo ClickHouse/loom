@@ -774,6 +774,17 @@ def test_an_oriented_read_is_counted_with_no_label(monkeypatch) -> None:
     m.record_oriented_read()  # no instrument: nothing is raised
 
 
+def test_a_type_filtered_read_is_counted_by_how_it_filters(monkeypatch) -> None:
+    # Fails when the count carries the type or the namespace: a series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_type_filter_reads", counter)
+    m.record_type_filter(kind="set")
+    assert counter.calls == [(1, {"kind": "set"})]
+    assert set(counter.calls[0][1]) <= _ALLOWED_KEYS
+    monkeypatch.setattr(m, "_type_filter_reads", None)
+    m.record_type_filter(kind="anchored")  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",
@@ -851,6 +862,37 @@ def test_governance_removals_count_by_kind_cause_and_reason_only(monkeypatch) ->
     asked = {"kind": "slack", "cause": "rule", "reason": "legal"}
     assert removed.calls == [(497, unasked), (2, asked)]
     assert deferred.calls == [(3, unasked), (1, asked)]
+
+
+def test_archive_imports_count_by_outcome_reason_and_state_only(monkeypatch) -> None:
+    messages, documents, jobs, seconds = _Recorder(), _Recorder(), _Recorder(), _Recorder()
+    monkeypatch.setattr(m, "_archive_messages", messages)
+    monkeypatch.setattr(m, "_archive_documents", documents)
+    monkeypatch.setattr(m, "_archive_jobs", jobs)
+    monkeypatch.setattr(m, "_archive_job_seconds", seconds)
+    m.record_archive_import(outcome="written", reason="", messages=12, documents=3)
+    m.record_archive_import(outcome="skipped", reason="secret_refused", messages=2)
+    m.record_archive_import(outcome="written", reason="", messages=0)
+    m.record_archive_job(state="done", seconds=42.5)
+    m.record_archive_job(state="failed", seconds=-1.0)  # a clock that stepped back
+    assert messages.calls == [
+        (12, {"outcome": "written", "reason": ""}),
+        (2, {"outcome": "skipped", "reason": "secret_refused"}),
+    ]
+    assert documents.calls == [(3, {})]
+    assert jobs.calls == [(1, {"state": "done"}), (1, {"state": "failed"})]
+    assert seconds.calls == [(42.5, {"state": "done"}), (0.0, {"state": "failed"})]
+
+
+def test_archive_import_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_archive_messages", Broken())
+    monkeypatch.setattr(m, "_archive_jobs", Broken())
+    m.record_archive_import(outcome="written", reason="", messages=1, documents=1)
+    m.record_archive_job(state="done", seconds=1.0)
 
 
 def test_store_check_counts_by_mode_and_verdict_only(monkeypatch) -> None:
@@ -1039,6 +1081,19 @@ def test_an_incomplete_answer_counts_each_reason_once(monkeypatch) -> None:
     ]
     assert {k for _, a in rec.calls for k in a} == {"loom.operation", "reason"}
     assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
+
+
+def test_a_section_not_ready_counts_apart_from_a_cut(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(
+        legs=[
+            LegCoverage(leg="mentor", state="cut_off", reason="not_ready"),
+            LegCoverage(leg="memories", state="cut_off", reason="deadline"),
+        ]
+    )
+    m.record_coverage("context.pack", cov)
+    assert [a["reason"] for _, a in rec.calls] == ["leg_not_ready", "leg_cut_off"]
 
 
 def test_a_source_note_counts_under_its_reason_and_a_failed_recheck_counts_nothing(

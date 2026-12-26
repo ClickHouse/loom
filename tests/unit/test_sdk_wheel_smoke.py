@@ -1,4 +1,4 @@
-"""The SDK wheel smoke test fails loudly: a wheel missing py.typed or the
+"""The SDK wheel smoke test fails loudly: a wheel missing py.typed, the SCIP converter or the
 license, or a `loom` imported from the source tree, is exit 1, and the
 mocked-transport exercise passes against the in-repo SDK."""
 
@@ -12,6 +12,8 @@ import pytest
 
 from scripts.gates import sdk_wheel_smoke as smoke
 
+CONVERTER = "loom/_scip_harness/scip_to_delta.py"
+
 
 def _wheel(tmp_path: Path, *names: str) -> str:
     path = tmp_path / "clickhouse_loom-0-py3-none-any.whl"
@@ -22,16 +24,16 @@ def _wheel(tmp_path: Path, *names: str) -> str:
 
 
 def test_complete_wheel_passes(tmp_path: Path) -> None:
-    smoke.check_wheel(
-        _wheel(tmp_path, "loom/py.typed", "clickhouse_loom-0.dist-info/licenses/LICENSE")
-    )
+    license_file = "clickhouse_loom-0.dist-info/licenses/LICENSE"
+    smoke.check_wheel(_wheel(tmp_path, "loom/py.typed", CONVERTER, license_file))
 
 
 @pytest.mark.parametrize(
     "names,missing",
     [
         (("clickhouse_loom-0.dist-info/licenses/LICENSE",), "py.typed"),
-        (("loom/py.typed",), "LICENSE"),
+        (("loom/py.typed",), "scip_to_delta.py"),
+        (("loom/py.typed", CONVERTER), "LICENSE"),
     ],
 )
 def test_incomplete_wheel_fails(tmp_path: Path, names: tuple[str, ...], missing: str) -> None:

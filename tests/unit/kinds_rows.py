@@ -92,4 +92,5 @@ def head(memory_type: str, tags: tuple[str, ...] | list[str] = (), **identity: A
         version=1,
         sensitivity="",
         text="Ledger writes are slow because of the row lock",
+        source_class="",
     )

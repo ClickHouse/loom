@@ -223,7 +223,7 @@ LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python agent_m
 `Agent(org, namespace, agent)` stamps the identity tuple on every call; `user_id` is the per-call scope.
 
 1. `Agent.probe()` — the deployment serves `memory.set/search/ask/outcome`, and whether it has ops this SDK version does not know.
-2. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+2. `namespace.register` — the throwaway namespace, with no owner, unless `LOOM_NAMESPACE` names one; a refusal ends the run.
 3. `memory.set` ×3 — three facts from two conversations; dedup, conflict detection and validity are the server's job.
 4. `memory.search` — semantic search with similarity per hit.
 5. `Agent.call("memory.ask", …)` — a grounded answer that cites `[memory_key]`, or `abstain=True` when the memories do not say.
@@ -257,7 +257,7 @@ LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python documen
 
 Run it with a real embedder: the stock `local` one, or a provider's. A `fake-ngram-*` embedder ranks by character n-grams, so the checks would pass or fail by chance. The off-topic check also needs a knowledge floor that suits the embedder. With the `local` embedder (bge-small), the off-topic question below scored 0.34 to 0.43 against these passages, above the default floor of 0.30, so the run below sets `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY=0.5` on the server. The on-topic passages scored 0.88 and 0.89.
 
-1. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+1. `namespace.register` — the throwaway namespace, with no owner, unless `LOOM_NAMESPACE` names one; a refusal ends the run.
 2. `knowledge.add` ×2 — two short Markdown documents, each with its own `source_uri` and `title`.
 3. `knowledge.search` per subject — each hit printed as a citation: `source_uri#chunk_idx`, the section and the passage's first line. The top hit has to be the document the question is about.
 4. `search.query` with an off-topic question — `knowledge.search` alone still returns its nearest chunks, so this goes through `search.query`, which drops knowledge hits below the similarity floor (`LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, 0.30). No passage has to come back.
@@ -296,7 +296,7 @@ LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python built_f
 
 It needs a model provider on the server: without one `knowledge.synthesize` abstains and the script stops with exit 1.
 
-1. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+1. `namespace.register` — the throwaway namespace, with no owner, unless `LOOM_NAMESPACE` names one; a refusal ends the run.
 2. `knowledge.add` ×2 — the two source documents.
 3. `knowledge.synthesize`, then `knowledge.upsert` of the page with `derived_from` (each source and the revision the summary read, from `cited_chunks`; `knowledge.get` gives the revision of a source whose chunk reads 0) and `expected_revision: 0`, which stores the page only when nothing is live at its address.
 4. `knowledge.upsert` of one source with new text — the page is marked at once.
@@ -320,7 +320,7 @@ Erasing a `user_id` takes an org admin. `loom mint-token --roles` takes `viewer`
 loom mint-token --platform-admin --subject sa:support-example --org acme --ttl-days 1
 ```
 
-1. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+1. `namespace.register` — the throwaway namespace, with no owner, unless `LOOM_NAMESPACE` names one; a refusal ends the run.
 2. `memory.set` ×4 — two facts for each of two customers, under the same keys: `user_id` is the scope. Both customer ids are new on every run.
 3. `memory.search` narrowed to each customer — only that customer's facts come back.
 4. `memory.update_by_id` — the first customer's plan is revised in place, then read back with `memory.get`.
@@ -410,6 +410,41 @@ after the revoke, channel:support: 0 passage(s)
   refused: the context this reply was drafted from was discarded
 all checks passed
 ```
+
+## migrate_agent_framework.py
+
+Publish an agent framework's generated report and read it back whole: the report step of
+the [migration guide](../../../docs/guides/migrate-agent-framework.md#worked-example), whose
+code is this file's `publish_report`.
+
+```bash
+LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python migrate_agent_framework.py
+```
+
+1. `knowledge.upsert` ×2 through `publish_report`: the report, with `labels: []` because it
+   came from outside Loom, and the idempotency key `report:<source_uri>`. The second call
+   answers as the first, and the first answers `label_checked: true` with no
+   `input_namespaces`.
+2. `knowledge.get` of the report: revision 1, complete, the text as sent.
+3. `knowledge.bulk_delete` in a `finally`, so the report is gone even when a check fails.
+
+The namespace is `LOOM_NAMESPACE`, or a new `py-example-*` one, which the script registers
+first with no owner. The script exits 1 when a check fails.
+`tests/unit/test_sdk_example_migrate_agent_framework.py` runs `main()` against a scripted
+server: the ops it sends, its exit code, and the report deleted when a check or a call
+fails. `tests/integration/test_migration_guide_example.py` loads `publish_report` and runs
+the guide's worked example against a server; no live output is attached.
+
+The file also holds the code of the guide's steps 11 and 12, which needs a bot and a
+deployment set up for it, so `main()` does not run it: `answer_in_conversation` answers
+under a conversation's audience, `stage_one` and `stage_two` label what two stages of one
+workflow write with what the first read, and `answer_with_citations` stores an answer
+that a person's erasure finds through what it cites.
+`tests/integration/test_migration_guide_audience.py`,
+`tests/integration/test_migration_guide_labels.py` and
+`tests/integration/test_migration_guide_provenance.py` run them against a server, and
+`chat_app/tests/core/test_journey_team_channel.py` runs `answer_in_conversation` beside the
+chat app.
 
 ## multi_agent_handoff.py
 

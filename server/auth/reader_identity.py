@@ -1,6 +1,6 @@
 """The person a verified credential may read mirrored document lists as, the bot that
-reads them through the identity labels its row declares, and whether an address a
-mapping names is a person's."""
+reads them through the identity labels its row declares, whether an address a mapping
+names is a person's, and the identity its per-item reads are attributed to."""
 
 import logging
 import time
@@ -51,11 +51,11 @@ def reader_subject(auth: AuthInfo | None) -> str:
 def signed_in_subject(auth: AuthInfo | None) -> str:
     """The subject of a person's own sign-in session, issued at a known time in one org;
     '' for any other token, one reading as its creator included. The one token a
-    person's connected account is read or driven from (`connected_accounts.own_subject`,
-    the live broker's `connected` and `obo` legs). Wider than
-    `sessions.is_primary_session`, which an act only the person may take requires: it
-    admits a third-party client's sign-in session (`first_party` false) and a token made
-    from a session (`parents`)."""
+    person's connected account is driven from (`connected_accounts.own_subject`); a live
+    read of it may also come from their personal agent token (`live_accounts_subject`).
+    Wider than `sessions.is_primary_session`, which an act only the person may take
+    requires: it admits a third-party client's sign-in session (`first_party` false) and a
+    token made from a session (`parents`)."""
     subject = reader_subject(auth)
     if (
         auth is None
@@ -66,6 +66,45 @@ def signed_in_subject(auth: AuthInfo | None) -> str:
     ):
         return ""
     return subject
+
+
+def live_accounts_subject(auth: AuthInfo | None) -> str:
+    """The creator of a personal agent token that carries the signed `live_accounts`
+    claim, issued at a known time in one org: the person whose connected accounts it reads
+    live and as whom its `obo` legs run (`connected_accounts.reading_subject`,
+    `leg_identity.identity_for`); '' for any other token. The token reads as its creator
+    (`reader_subject`, so no acting-for, end user or agent principal), is a service
+    account's made from another token, and is no delegation token, whose bot reads under
+    the person's consent instead. A person's own sign-in session is `signed_in_subject`'s,
+    never this one's."""
+    if (
+        auth is None
+        or not auth.live_accounts
+        or not auth.reads_as_creator
+        or not auth.is_service_account
+        or not auth.creator
+        or auth.act
+        or auth.org in ("", "*")
+        or auth.issued_at is None
+    ):
+        return ""
+    return reader_subject(auth)
+
+
+def writer_identity(auth: AuthInfo | None, *, bot_family: str) -> str:
+    """Whom a request's per-item reads and writes are attributed to across its runs:
+    `ses:<sid>` on a sign-in session (a dashboard, CLI or OAuth client login), else
+    `bot:<bot_family>` for a request that follows the bot rules (a bot's own, delegated
+    and acting-for tokens share it), else `tok:<jti>` for the token alone; '' with auth
+    off. A caller passes the run family of a bot-rule request as `bot_family`, '' for any
+    other."""
+    if auth is None or not settings.auth_actually_required():
+        return ""
+    if auth.session_id:
+        return f"ses:{auth.session_id}"
+    if bot_family:
+        return f"bot:{bot_family}"
+    return f"tok:{auth.token_id}"
 
 
 @dataclass(frozen=True)

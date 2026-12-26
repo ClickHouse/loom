@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import machines
 from server.auth.grant_claims import account_change, bot_change
-from server.core import pg, pg_grants, pg_registry
-from server.core.ch import get_client
+from server.core import pg, pg_grants, pg_registry, principals
+from server.core.ch import decision_reads, get_client
 from server.core.errors import GrantBusyError
 from server.core.principals import SERVICE_ACCOUNT
 from server.observability import metrics
@@ -79,7 +79,7 @@ def bot_of(auth: AuthInfo | None) -> str:
         return ""
     for principal in (auth.subject, auth.impersonated_by, auth.act):
         if principal.startswith(SERVICE_ACCOUNT):
-            return principal.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
+            return principals.bot_of(principal)
     return ""
 
 
@@ -228,6 +228,19 @@ def agent_of(m: machines.Machine, claims: dict[str, Any]) -> str:
     return agent
 
 
+async def _registry_row(org: str, ns: str) -> dict[str, Any] | None:
+    """The registry row of the agent's namespace, None when it has none. A decision
+    statement: the exchange provisions a name it finds no row for."""
+    if pg.enabled():
+        return await pg_registry.row(org, ns, ("active", "tags", "owner_email"))
+    with decision_reads():
+        return await get_client().query_one(
+            "SELECT active, tags, owner_email FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": ns},
+        )
+
+
 @pg_registry.landing()
 async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> str:
     """The agent's namespace, made on its first exchange, as an account is:
@@ -245,14 +258,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
     org, ns, who = m["org"], namespace(m["name"], agent), subject(m["name"], agent)
     made = False
     async with account_change(org, ns):
-        if pg.enabled():
-            row = await pg_registry.row(org, ns, ("active", "tags", "owner_email"))
-        else:
-            row = await get_client().query_one(
-                "SELECT active, tags, owner_email FROM loom.namespaces FINAL "
-                "WHERE org = {org:String} AND namespace = {ns:String}",
-                params={"org": org, "ns": ns},
-            )
+        row = await _registry_row(org, ns)
         if row is not None:
             # Only the trust provisions its tag (a caller's is dropped at
             # register), and only for the agent it names.
@@ -338,14 +344,16 @@ def _token_checks(m: machines.Machine) -> tuple[Any, ...]:
 
 
 async def _granted(org: str, ns: str, who: str) -> bool:
-    """Whether the agent's owner grant was ever written; revoked, it leaves a row."""
+    """Whether the agent's owner grant was ever written; revoked, it leaves a row. A
+    decision statement: the owner grant is written when it answers False."""
     if pg.enabled():
         return await pg_grants.exists("org = $1 AND namespace = $2 AND subject = $3", org, ns, who)
-    row = await get_client().query_one(
-        "SELECT 1 AS x FROM loom.namespace_grants WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND subject = {who:String} LIMIT 1",
-        params={"org": org, "ns": ns, "who": who},
-    )
+    with decision_reads():
+        row = await get_client().query_one(
+            "SELECT 1 AS x FROM loom.namespace_grants WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND subject = {who:String} LIMIT 1",
+            params={"org": org, "ns": ns, "who": who},
+        )
     return row is not None
 
 

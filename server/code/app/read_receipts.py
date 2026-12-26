@@ -25,7 +25,12 @@ from server.code.app.review_brief import handle_code_review_brief
 from server.code.app.search.handler import handle_code_search
 from server.code.app.symbol import handle_code_edit_context, handle_code_symbol, handle_code_trace
 from server.code.app.why import handle_code_why
-from server.memory.app.read_receipts import keyed_items, records_receipts, run_decision_items
+from server.memory.app.read_receipts import (
+    keyed_items,
+    other_claims,
+    records_receipts,
+    run_decision_items,
+)
 from server.memory.domain.read_receipts import (
     CODE_UNIT,
     MEMORY,
@@ -47,11 +52,18 @@ def _unit_item(unit: Any, namespace: str) -> Item | None:
 
 def _lesson_items(lessons: Iterable[Mapping[str, Any]]) -> list[Item]:
     """The memory rows `lessons` print, by key: each at the revision its read noted, and
-    not recorded where none did (`keyed_items`)."""
-    return keyed_items(
+    not recorded where none did (`keyed_items`). Then the other definitions the guidance
+    of each lesson carries (`other_claims`)."""
+    lessons = list(lessons)
+    rows = keyed_items(
         (str(lesson.get("namespace") or ""), str(lesson.get("memory_key") or ""))
         for lesson in lessons
     )
+    return rows + [
+        claim
+        for lesson in lessons
+        for claim in other_claims(lesson.get("use_guidance"), str(lesson.get("namespace") or ""))
+    ]
 
 
 def unit_items(input: Any, out: Any) -> list[Item]:
@@ -67,6 +79,15 @@ def unit_items(input: Any, out: Any) -> list[Item]:
         if (item := _unit_item(unit, namespace)) is not None:
             items.append(item)
         items += _lesson_items(unit.lessons)
+    # A flow carries its own numbered windows and outlines outside definitions.
+    if flow := getattr(out, "flow", None):
+        ids = [
+            row["id"]
+            for key in ("symbols", "siblings", "frontier", "candidates")
+            for row in flow.get(key, [])
+        ]
+        ids.extend(site["owner"] for site in flow.get("boundaries", []))
+        items.extend(Item(CODE_UNIT, namespace, sid, 0) for sid in dict.fromkeys(ids))
     return items + _lesson_items(getattr(out, "lessons", None) or ())
 
 

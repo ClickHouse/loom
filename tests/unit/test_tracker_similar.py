@@ -403,6 +403,8 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(
         self, *, item: dict[str, Any] | None, restricted: bool = False, down: set[str] | None = None
     ):
@@ -413,6 +415,9 @@ class _Src:
     def _maybe_down(self, name: str) -> None:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
+
+    async def reads_loom(self) -> bool:
+        return False
 
     async def similar_item(self, org, ns, number):
         self.calls.append(("item", {"number": number}))
@@ -531,7 +536,7 @@ class _Src:
     edges: list[dict[str, Any]] = []
     fixes: list[int] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def similar_vector_local(

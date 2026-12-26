@@ -19,8 +19,9 @@ not stored, a serving index read per source or with no source to list, a due ind
 on a links read's path or answering past its life, an index read begun before a label
 answering the read after it, an index that cannot be read serving extractor rows strong
 or saying nothing of it, a downgrade bound past what one parameter holds as it is
-rendered, a floor count a deadline leaves short of some org at every pass, and a source
-list or worklist that names a version's audit wrongly."""
+rendered, a floor count a deadline leaves short of some org at every pass, a source list
+or worklist that names a version's audit wrongly, and a mirrored sample call run again
+that draws or stores a sample a second time."""
 
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ from typing import Any
 import pytest
 
 from server.auth import reach
-from server.core import ch_params, per_item_scope
+from server.core import ch_params, label_scope, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -204,6 +205,8 @@ class World:
         self.noted: list[tuple[str, str, int]] = []
         self.starts = [A, B, C]
         self.starts_reads: list[tuple[str, str]] = []
+        # the label scope each starts read was asked under; None for the caller's
+        self.starts_labels: list[LabelScope | None] = []
         # what changes once a label is written, before the label's check reads it
         self.after_label: Callable[[], None] | None = None
 
@@ -225,8 +228,11 @@ class World:
         async def known_numbers(*_: Any) -> dict[str, int]:
             return {}
 
-        async def sample_source_uris(org: str, ns: str, tag: str, n: int) -> list[str]:
+        async def sample_source_uris(
+            org: str, ns: str, tag: str, n: int, *, labels: LabelScope | None = None
+        ) -> list[str]:
             w.starts_reads.append((ns, tag))
+            w.starts_labels.append(labels)
             return list(w.starts)
 
         async def candidates(
@@ -592,6 +598,28 @@ async def test_a_draw_spreads_its_samples_over_the_starts(world: World) -> None:
     assert [len(c["arms"]) for c in world.candidate_calls] == [4, 4]
 
 
+async def test_the_starts_of_a_draw_are_the_same_under_every_label_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draw's starts are its source's, read under the plain filter of the namespace and
+    kept for every caller, so the draws of callers whose label scopes differ walk one ring
+    of starts and spread their samples over it. Fails when the starts read takes the
+    caller's label scope: a caller whose scope leaves out a start's row would draw from
+    another ring."""
+    held = [LabelScope(targets=(NS,))]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(held[0], targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    tag = "source:tickets"
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    held[0] = LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)})
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    assert world.starts_reads == [(NS, tag)]
+    assert world.starts_labels == [label_scope.every_row(NS)]
+
+
 async def test_a_draw_reads_on_past_the_links_it_left_out(world: World) -> None:
     """Every arm's first links are of owners the caller cannot read. A draw reads on past
     them round after round, and the next call reads on from where the last one stopped,
@@ -909,6 +937,37 @@ async def test_a_mirrored_source_is_drawn_from_its_mirror(world: World) -> None:
     world.mirror, world.rows, world.starts_reads = "", {}, []
     empty = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=1))
     assert empty.samples == [] and world.starts_reads == []
+
+
+async def test_a_mirrored_sample_call_run_again_answers_the_samples_drawn_and_draws_none(
+    world: World,
+) -> None:
+    """A sample call that showed a mirrored copy keeps no stored answer, so the same call
+    sent again runs the handler. The second run answers the samples the first drew, reads
+    no link to draw from and stores no sample row, and each run retains the proof of the
+    copies its answer rests on."""
+    world.source, world.owner_ns, world.mirror = MIRRORED, MIRROR, MIRROR
+    tags = (source_id_tag(MIRRORED.source_id),)
+    copies = [mirror_uri(owner, MIRRORED.source_id) for owner in (A, B)]
+    world.docs = {c: _doc(c, "Login fails", "Blocked by OPS-7.", tags=tags) for c in copies}
+    world.docs[TARGET] = _doc(TARGET, "Root", "x")
+    world.starts = copies
+    world.candidates = [
+        {**_link(A, sample_id="00000000000000a1"), "owner_uri": copies[0]},
+        {**_link(B, sample_id="00000000000000a2"), "owner_uri": copies[1]},
+    ]
+    request = _input(action="sample", count=2)
+
+    first = await link_audits.handle_knowledge_links_audit(request)
+    drawn, reads = list(world.inserted), len(world.candidate_calls)
+    again = await link_audits.handle_knowledge_links_audit(request)
+
+    assert [s.sample_id for s in first.samples] == ["00000000000000a1", "00000000000000a2"]
+    assert again.samples == first.samples
+    assert len(drawn) == 2 and world.inserted == drawn
+    assert len(world.candidate_calls) == reads
+    proved = [sorted(a.candidate["source_uri"] for a in held) for _, held in world.retained]
+    assert proved == [sorted(copies), sorted(copies)]
 
 
 _NO_ITEMS = per_item_scope.PerItemScope(per_item_scope.Items.NONE, per_item_scope.Rows.OWN)

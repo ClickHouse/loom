@@ -130,6 +130,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "memory.append_batch": {"entries": [{"memory_key": "k", "value": "v"}]},
     "memory.import": {"entries": [{"value": "v"}]},
     "knowledge.bulk_add": {"entries": [{"content": "c", "source_uri": "https://example.com/a"}]},
+    # A declassification names the rows it selects and the namespaces it drops.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
 }
 
 
@@ -522,7 +524,8 @@ def _evidence_rows(
     evidence_ids: list[str], *, writer: str = "", turns: list[tuple[str, str]] = _TURNS
 ) -> list[dict[str, Any]]:
     """The evidence rows of `turns`, as a capture under `none` writes them; `writer` is
-    the request's person, none here, or on a replay the process that replays it."""
+    the request's person, none here, or on a replay the process that replays it. A turn
+    takes the class its request's facts take: `extracted`, for a request declaring none."""
     return [
         {
             "evidence_id": evidence_id,
@@ -543,6 +546,7 @@ def _evidence_rows(
             "metadata": json.dumps({"index": i, "operation": "memory.set_from_messages"}),
             "tombstoned_at": None,
             "writer": writer,
+            "source_class": "extracted",
         }
         for i, (evidence_id, (role, text)) in enumerate(zip(evidence_ids, turns, strict=True))
     ]
@@ -870,6 +874,8 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "locked_at": None,
         "on_expire": "",
         "expire_reason": "",
+        # Only a tool observation asks for a later confidence reduction.
+        "capture_demote_days": None,
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",
@@ -1017,6 +1023,28 @@ def _deleted(env: Any) -> list[tuple[str, ...]]:
     ]
 
 
+# A window whose user turn asks to forget the stored `user_journal`, and the audit subject
+# of that removal: the delete as it was sent, and the op that asked.
+_FORGET_TURNS = [("user", "Please forget that I keep a journal."), ("assistant", "Done.")]
+_FORGOTTEN = {
+    "org": "o",
+    "namespace": "n",
+    "agent": "*",
+    "user_id": "u1",
+    "session_id": "-",
+    "run_id": "-",
+    "memory_key": "user_journal",
+    "via": "memory.set_from_messages",
+}
+
+
+def _forget_audit(ch: RecordingCH) -> tuple[str, dict[str, Any]]:
+    """The actor and the subject of the one audit row written, a `memory.delete` in `o/n`."""
+    (audited,) = ch.inserted("audit_log")
+    assert [audited[c] for c in ("event_type", "org", "namespace")] == ["memory.delete", "o", "n"]
+    return audited["actor"], json.loads(audited["subject"])
+
+
 async def test_a_request_to_forget_retires_its_target_under_none(
     no_llm: Any, capture_env: Any, stored_rows: Any
 ) -> None:
@@ -1028,16 +1056,81 @@ async def test_a_request_to_forget_retires_its_target_under_none(
         {"memory_key": "user_journal", "value": "User keeps a journal", "scope": ""},
         {"memory_key": "user_city", "value": "User lives in Lisbon", "scope": ""},
     ]
-    out = await handle_memory_set_from_messages(
-        _window([("user", "Please forget that I keep a journal."), ("assistant", "Done.")])
-    )
+    out = await handle_memory_set_from_messages(_window(_FORGET_TURNS))
     # The window's nearest rows, then the request's own clause.
     asked = [["Please forget that I keep a journal.", "Done."], ["I keep a journal"]]
     assert stored_rows.asked == asked and out.pipeline_errors == []
     assert (out.forget_requests, out.forgotten, out.forgotten_keys) == (1, 1, ["user_journal"])
     assert _deleted(stored_rows) == [("o", "n", "*", "u1", "-", "user_journal")]
-    assert out.written == [] and _inserted_tables(capture_env.ch) == _TURN_TABLES
+    # The removal's audit row is the one write beside the turns: the tombstone stores the
+    # removed version's writer, so this row is what names who asked and the key.
+    assert out.written == [] and _inserted_tables(capture_env.ch) == _TURN_TABLES | {
+        "loom.audit_log"
+    }
+    # No principal stands behind this direct call, made outside a request: the row names
+    # Loom's own process, as the store names such a write.
+    assert _forget_audit(capture_env.ch) == ("process:loom", _FORGOTTEN)
     assert capture_env.calls == []
+
+
+@pytest.mark.parametrize(
+    ("enqueuer", "actor"),
+    [("human:alice", "alice"), ("", "process:extraction-worker")],
+    ids=["enqueuer", "no-enqueuer"],
+)
+async def test_a_queued_request_to_forget_is_audited_when_its_window_is_replayed(
+    no_llm: Any, capture_env: Any, stored_rows: Any, enqueuer: str, actor: str
+) -> None:
+    # The replay has no token. Its row names the enqueuer by the bare subject the transport
+    # names on that principal's own `memory.delete` call, or the queue's worker for a
+    # window queued for no one, and says the queue wrote it: its time is the replay's.
+    from server.memory.app import extraction_queue as queue
+    from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.domain.provenance import pipeline_actor
+
+    stored_rows.rows = [
+        {"memory_key": "user_journal", "value": "User keeps a journal", "scope": ""}
+    ]
+    with pipeline_actor(enqueuer):  # whom the server stamps the queued window with
+        out = await handle_memory_set_from_messages(_window(_FORGET_TURNS, defer=True))
+    assert out.deferred is True
+    (queued,) = capture_env.ch.inserted(queue.TABLE)
+    assert queue.enqueued_actor(queued) == enqueuer
+    assert stored_rows.deleted == [] and capture_env.ch.inserted("audit_log") == []
+    await queue.replay_row(queued)
+    assert _deleted(stored_rows) == [("o", "n", "*", "u1", "-", "user_journal")]
+    assert _forget_audit(capture_env.ch) == (actor, {**_FORGOTTEN, "queued": True})
+
+
+async def test_a_request_to_forget_in_a_workers_own_replay_is_audited_as_loom(
+    replay_env: Any, stored_rows: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request to forget that a worker's own replay of a session lands is
+    audited under a single-user server's user: the replay runs outside any request and
+    replays no window the user queued, so the row names Loom's own process, as on a
+    server with sign-in."""
+    from server.auth import single_user
+    from server.llm import customer
+    from server.memory.api.models_bulk import _Message
+    from server.memory.app.observe_replay import _extract_replay
+    from server.memory.domain.provenance import pipeline_actor
+
+    monkeypatch.setattr(single_user, "single_user_subject", lambda: "you")
+    stored_rows.rows = [
+        {"memory_key": "user_journal", "value": "User keeps a journal", "scope": ""}
+    ]
+    said = _Message(role="user", content=_FORGET_TURNS[0][1])
+    # As `observe_extract._distill_session` runs it: no stage, the turns' person as owner.
+    with (
+        customer.for_org("o", namespace="n", subject="a", user_id="u1"),
+        pipeline_actor("", session_owner="human:u1"),
+    ):
+        await _extract_replay(_SESSION, [said], "2026-09-12")
+    assert _deleted(stored_rows) == [("o", "n", "*", "u1", "-", "user_journal")]
+    deletes = [r for r in replay_env.ch.inserted("audit_log") if r["event_type"] == "memory.delete"]
+    assert [(r["actor"], json.loads(r["subject"])) for r in deletes] == [
+        ("process:loom", _FORGOTTEN)
+    ]
 
 
 async def test_a_request_to_forget_keeps_what_the_user_said_instead_under_none(

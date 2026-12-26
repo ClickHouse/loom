@@ -34,6 +34,8 @@ export interface ProfileRuleKind {
   templates?: readonly ProfileRulePreset[];
   /** The source kinds whose profile holds the key; every kind when absent. */
   kinds?: readonly string[];
+  /** The source kinds whose profile never holds the key, though every other kind's does. */
+  exceptKinds?: readonly string[];
   /** What the dialog says of a rule `name` gives no name; "A rule needs an id" when absent. */
   unnamed?: string;
 }
@@ -83,10 +85,12 @@ function extractorPresets(
     .map((d) => ({ label: `Default ${d.id} v${d.version}`, rule: { default: d.id } }));
 }
 
-/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it. */
+/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it,
+ *  with `, class contact` for a field whose values a field class masks. */
 function facetSummary(rule: ProfileRule): string {
   const inner = (rule.rule ?? {}) as Record<string, unknown>;
-  return `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  const line = `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  return text(rule.field_class) ? `${line}, class ${text(rule.field_class)}` : line;
 }
 
 const BACKPORT_PATTERNS = [
@@ -316,6 +320,8 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: byId,
     summary: boilerplateSummary,
     templates: BOILERPLATE_TEMPLATES,
+    // A worker's put stores the text it was sent, so its copies take no strip rule.
+    exceptKinds: ["mcp"],
   },
   {
     key: "backports",

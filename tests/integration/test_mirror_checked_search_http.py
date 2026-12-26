@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import httpx
 import pytest
 
+from tests.integration import _copy_vectors, _mirrored_copy
+from tests.integration._consolidation import process_stores
 from tests.integration._eventually import overrides_adopted
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on, unique_org
 
 
 def _without_held(answer: dict) -> dict:
@@ -32,7 +36,14 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
     from server.embedding import get_embedder
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.sources import KnowledgeSource
-    from server.knowledge.store import blobs, documents, mirrors, pg_documents, sources
+    from server.knowledge.store import (
+        blobs,
+        documents,
+        mirror_latch,
+        mirrors,
+        pg_documents,
+        sources,
+    )
     from server.llm.client import get_llm_client_for_model
     from server.settings import settings
 
@@ -88,8 +99,9 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             access_json=access,
         )
         await ch.insert("loom.documents", [row])
-        await ch.insert(
-            "loom.chunks",
+        # Stored as a write stores it, the copy row first: a namespace's vector search
+        # ranks the copy.
+        await _copy_vectors.stored(
             [
                 {
                     "org": org,
@@ -104,7 +116,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                     "embedding": vector,
                     "tags": list(tags),
                 }
-            ],
+            ]
         )
         if pg.enabled():
             await pg_documents.commit([row], over={}, targets={address: 1}, chunked={address})
@@ -112,7 +124,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
 
     async with httpx.AsyncClient(base_url=base, timeout=30) as client:
 
-        async def search(token):
+        async def search(token, status=200):
             response = await client.post(
                 "/v1/knowledge.search",
                 json={
@@ -126,7 +138,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                 },
                 headers={"Authorization": "Bearer " + token},
             )
-            assert response.status_code == 200, response.text
+            assert response.status_code == status, response.text
             return response.json()
 
         async def get(token):
@@ -249,6 +261,8 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             for ordinary in (*inactive_baselines, inactive_inspect_baseline):
                 assert "mirrored" not in ordinary
             await sources.insert_source(registration)
+            # A mirror is registered only once the latch is set (`mirrors._register_mirror`).
+            await mirror_latch.ensure()
             await mirrors.add_mirror(org, namespace, mirror)
             await mirrors.record_listing(org, mirror, source, "checked", now)
 
@@ -359,12 +373,14 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             assert listed_copy["tags"] == [] and not listed_copy["has_blob"]
             assert len((await listing(owner, uri_prefix=["", "gdrive:"]))["rows"]) == 1
             projected = await listing(owner, fields=["title"], uri_prefix=["gdrive:"])
-            # A document's text owner rides whatever `fields` names.
+            # A document's source class and text owner ride whatever `fields` names; the
+            # class of a document that stores none reads `imported`.
             assert projected["rows"] == [
                 {
                     "namespace": namespace,
                     "source_uri": public_uri,
                     "title": "Checked search",
+                    "source_class": "imported",
                     "text_owner": listed_copy["text_owner"],
                 }
             ]
@@ -444,7 +460,8 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             assert len((await listing(owner_bot))["rows"]) == 2
             assert len((await inspect(owner_bot))["listed"]) == 2
             assert len((await source_inspect(owner_bot))["documents"]) == 1
-            # An anyone-readable ACL cannot widen an answer's pre-output admission.
+            # An anyone-readable ACL cannot widen an answer's pre-output admission, and the
+            # latch refuses the search of an answer whose caller declared nothing before it.
             for promise, admission in [(True, False), (False, True), (True, True)]:
                 answer = mint_token(
                     "source-owner",
@@ -459,10 +476,15 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                     session_protection=promise,
                     answer_mirrors=admission,
                 )
+                document = await get(answer)
+                if not promise:
+                    refused = await search(answer, 409)
+                    assert refused["detail"]["code"] == "SESSION_PROTECTION_REQUIRED", refused
+                    assert not document["found"] and document.get("mirrored") is not True
+                    continue
                 found = await search(answer)
                 addresses = [r["source_uri"] for r in found["results"]]
                 assert "ordinary:visible" in addresses
-                document = await get(answer)
                 if promise and admission:
                     assert public_uri in addresses and document["content"] == private_content
                     assert found["mirrored"] is True and document["mirrored"] is True
@@ -506,3 +528,57 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                 await ch.disconnect()
             finally:
                 await pg.close_pool()
+
+
+async def test_a_keyed_synthesis_sent_again_reads_what_its_caller_may_read_then(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A synthesis over a mirrored copy is sent with an idempotency key by the person the
+    copy's access list names, and answers from the copy. The access list then names someone
+    else, and the same call with the same key runs again: it is not a replay, and it
+    answers from no document. A mirrored copy is served only to a signed-in caller, so the
+    case needs a server that enforces auth."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    from server.knowledge.domain.access_list import AccessList
+
+    org = unique_org("synthesis-key")
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, "a", f"The launch word is {uuid4().hex}.", AccessList(owner="u1")
+        )
+    reader = mint_test_token(
+        org=org,
+        namespaces=["a"],
+        roles=["viewer"],
+        subject="u1",
+        is_service_account=False,
+        session_id=str(uuid4()),
+    )
+    body = {
+        "org": org,
+        "namespace": "a",
+        "source_uris": [copy.public_uri],
+        "task": "Summarize this document",
+    }
+    headers = {"Authorization": f"Bearer {reader}", "Idempotency-Key": str(uuid4())}
+
+    def synthesized() -> httpx.Response:
+        url = f"{control_plane_url}/v1/knowledge.synthesize"
+        r = httpx.post(url, json=body, headers=headers, timeout=90)
+        assert r.status_code == 200, f"{r.status_code} {r.text[:500]}"
+        return r
+
+    first = synthesized().json()
+    assert first["documents"] == 1 and not first["abstain"] and first["answer"], first
+    # ClickHouse authority; under Postgres the row is in Postgres and the header below is
+    # the evidence.
+    sql = "SELECT count() FROM loom.idempotency WHERE org = {org:String}"
+    assert ch_client.query(sql, parameters={"org": org}).result_rows == [(0,)]
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.set_access(copy, AccessList(owner="u2"))
+    again = synthesized()
+    assert "X-Idempotent-Replay" not in again.headers
+    answer = again.json()
+    assert answer["abstain"] and answer["documents"] == 0, answer
+    assert first["answer"] not in again.text

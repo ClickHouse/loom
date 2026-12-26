@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person (speaker) erasure runs the `speaker.derived` step (PERSON_DERIVED_MIGRATION in
+-- server/erasure/domain/scopes.py). A confirmation whose preview lists a derived document,
+-- memory or shadow row is accepted only once every live process runs this version
+-- (machines.fleet_at): an older build's saga has no such step, would resume the erasure
+-- without it and pass its census with the derived rows left.

@@ -8,6 +8,7 @@ and a keyed write of any other op does."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,8 +18,10 @@ import server.core.idempotency as idempotency
 from server.auth.jwt import AuthInfo
 from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import AudienceInput
+from server.knowledge.app import source_publication
 from server.operations.base import Operation, Role
 from server.transport import gates
+from tests.unit.nesting_transports import IDENT, probe, wire
 
 
 class _In(BaseModel):
@@ -202,6 +205,10 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
         "memory_id": "22222222-2222-2222-2222-222222222222",
         "version": 120,
         "content_sha256": "a" * 64,
+        # the label columns of the journal's row: a plain row of `team`
+        "has_row": True,
+        "label_set_id": None,
+        "reach_removed": None,
     }
     conn = Mock(fetch=AsyncMock(return_value=[revision]))
     asked: list[tuple[str, str, Role, bool]] = []
@@ -304,15 +311,79 @@ _PINS: tuple[dict[str, str], ...] = (
 
 def test_the_key_holds_the_end_user_a_token_is_pinned_to(reads: list[Any]) -> None:
     """The key the decision reads holds the end user the caller's token is pinned to, as
-    the read scope gate resolves it, and a token with no pin reads the key the org, the
-    subject, the op and the client key alone hash to. The body's hash is one for all, and
-    each decision makes one read. A key that holds no pin fails this at the count of keys."""
+    the read scope gate resolves it, and a token with no pin and through no party reads the
+    key the org, the subject, the op and the client key alone hash to. The body's hash is
+    one for all, and each decision makes one read. A key that holds no pin fails this at
+    the count of keys."""
     decided = [_decide(_op(), _alice(**pin), "k", _In(text="x")) for pin in _PINS]
     assert all(replay.scope is not None for replay in decided)
     _keys_of_alice([replay.scope.key for replay in decided if replay.scope is not None])
     assert [key for key, _ in reads] == [r.scope.key for r in decided if r.scope is not None]
     assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
     assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+# The claims of `alice`'s seven tokens: through no party, through a caller acting for her,
+# through a delegation's bot, through an end user's agent (two agents), pinned to `u1`, and
+# pinned to `u1` through a caller acting for her.
+_PARTIES: tuple[dict[str, str], ...] = (
+    {},
+    {"impersonated_by": "sa:ci"},
+    {"act": "sa:ci"},
+    {"agent_principal": "agent:a"},
+    {"agent_principal": "agent:b"},
+    {"read_user_id": "u1"},
+    {"read_user_id": "u1", "impersonated_by": "sa:ci"},
+)
+
+
+def _keys_by_party(decided: list[str]) -> None:
+    """`decided` holds the keys read for `alice` under each of `_PARTIES`, in order: seven
+    values, the first the key of a token through no party and the sixth the key of the pin
+    `u1` through none."""
+    assert len(decided) == len(_PARTIES)
+    assert len(set(decided)) == 7
+    assert (decided[0], decided[5]) == (_ALICE_KEY, _ALICE_U1_KEY)
+
+
+def test_the_key_holds_each_party_a_call_runs_through(reads: list[Any]) -> None:
+    """The key the decision reads holds each party the call runs through, under its claim:
+    the caller acting for the subject, the bot of a delegation token and the agent of an end
+    user's token, beside the pin. A token through no party reads the key its other parts
+    alone hash to, pinned or not, and a second token through the same party, under another
+    consent, reads the first one's key. The body's hash is one for all. A key that holds no
+    party fails this at the count of keys."""
+    decided = [_decide(_op(), _alice(**claims), "k", _In(text="x")) for claims in _PARTIES]
+    keys = [replay.scope.key for replay in decided if replay.scope is not None]
+    _keys_by_party(keys)
+    second_consent = _alice(act="sa:ci", token_id="t2", delegation_id="d2")
+    again = _decide(_op(), second_consent, "k", _In(text="x"))
+    assert again.scope is not None and again.scope.key == keys[2]
+    assert [key for key, _ in reads] == [*keys, keys[2]]
+    assert {body for _, body in reads} == {idempotency.request_hash(_In(text="x"))}
+    assert {(r.scope.org, r.scope.subject) for r in decided if r.scope} == {("acme", "alice")}
+
+
+def test_under_postgres_the_claim_and_the_row_hold_each_party(
+    monkeypatch: pytest.MonkeyPatch, reads: list[Any]
+) -> None:
+    """Under the Postgres authority the decision hands the same key to the one transaction
+    that claims it and reads its row, so the row's `key_hash` and the claim hold the parties
+    too. A key that holds no party fails this at the count of keys."""
+    from server.core import pg
+
+    owned: list[str] = []
+
+    async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
+        owned.append(owner.key)
+        return idempotency.CacheResult(hit=None, conflict=False)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    for claims in _PARTIES:
+        _decide(_op(), _alice(**claims), "k", _In(text="x"))
+    _keys_by_party(owned)
+    assert reads == []
 
 
 def test_under_postgres_the_claim_and_the_row_hold_the_pinned_end_user(
@@ -391,6 +462,22 @@ def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
     assert reads == []
 
 
+def test_an_erasure_export_page_never_replays(reads: list[Any]) -> None:
+    """A page holds the subject's rows, a person's passages and identifiers among them: a
+    stored replay would keep them in `loom.idempotency` after their erasure."""
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["erasure.export"]
+    assert op.replays is False
+    inp = ErasureExportInput(
+        org="acme", scope_type="user_id", scope_value="u1", requester="ops@acme.com"
+    )
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
 def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     """Fails when `knowledge.source.update` sent with `dry_run` and a key reads the stored
     answer. A dry run changes nothing and answers what the caller may read now, so a stored
@@ -438,3 +525,114 @@ def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
     replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
     assert replay == gates.Replay()
     assert reads == []
+
+
+def test_a_synthesis_never_replays(reads: list[Any]) -> None:
+    """Fails when `knowledge.synthesize` sent with a key reads the stored answer. It answers
+    from the documents its caller may read at the time of the call, so the repeat runs."""
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.synthesize"]
+    assert op.replays is False
+    inp = KnowledgeSynthesizeInput(
+        org="org-a", namespace="a", task="t", source_uris=["doc://made-up/one"]
+    )
+    target = gates.Target(org="org-a", namespace="a", named_namespace="a", register_namespace="a")
+    replay = asyncio.run(gates.idempotency_check(op, None, target, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
+class _Scoped(BaseModel):
+    org: str
+    namespace: str
+    agent: str = "-"
+
+
+class _Ran(BaseModel):
+    runs: int
+
+
+def _copy_proof() -> SimpleNamespace:
+    """A stand-in proof of one mirrored copy, whose check passes."""
+
+    async def check() -> None:
+        return None
+
+    return SimpleNamespace(mirrored=True, check=check, fresh=lambda: True)
+
+
+@pytest.mark.parametrize("keeps_proof", [True, False])
+def test_a_call_that_kept_a_proof_runs_again_when_sent_again_on_both_transports(
+    monkeypatch: pytest.MonkeyPatch, keeps_proof: bool
+) -> None:
+    """A keyed call whose handler kept the proof of a mirrored copy stores no answer over
+    HTTP or MCP, so the same call sent again with its key runs the handler and is answered
+    by it. A handler that kept no proof stores its answer, and the repeat is served it."""
+    runs: list[int] = []
+
+    async def handler(_inp: Any) -> _Ran:
+        runs.append(1)
+        if keeps_proof:
+            source_publication.retain(_copy_proof())
+        return _Ran(runs=len(runs))
+
+    op = probe("test.kept_proof", _Scoped, _Ran, handler)
+    assert op.replays and not op.read_only
+    wired = wire(monkeypatch, [op], tail=True)
+
+    first, again = wired.post(op, IDENT, "k-http"), wired.post(op, IDENT, "k-http")
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert first.json() == {"runs": 1} and "X-Idempotent-Replay" not in first.headers
+    keyed = {**IDENT, "_idempotency_key": "k-mcp"}
+    results = [wired.frames(op, keyed, batch=False).json()["result"] for _ in range(2)]
+    over_mcp = [r["structuredContent"] for r in results]
+    if keeps_proof:
+        assert wired.stored == {} and len(runs) == 4
+        assert again.json() == {"runs": 2} and "X-Idempotent-Replay" not in again.headers
+        assert over_mcp == [{"runs": 3}, {"runs": 4}]
+        assert not results[1].get("_meta", {}).get("idempotentReplay")
+    else:
+        assert len(wired.stored) == 2 and len(runs) == 2  # one stored row a transport
+        assert again.json() == {"runs": 1} and again.headers["X-Idempotent-Replay"] == "true"
+        assert over_mcp == [{"runs": 2}, {"runs": 2}]
+        assert results[1]["_meta"]["idempotentReplay"] is True
+
+
+def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_stores_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each entry of an MCP batch is judged by the proofs of that entry. Of two keyed tool
+    calls sent as one batch, the first, whose handler kept the proof of a mirrored copy,
+    stores no answer, and the second, whose handler kept none, stores its own. The same
+    batch sent again runs the first handler and serves the second its stored answer."""
+    runs = {"kept": 0, "none": 0}
+
+    async def keeping(_inp: Any) -> _Ran:
+        runs["kept"] += 1
+        source_publication.retain(_copy_proof())
+        return _Ran(runs=runs["kept"])
+
+    async def plain(_inp: Any) -> _Ran:
+        runs["none"] += 1
+        return _Ran(runs=runs["none"])
+
+    kept = probe("test.kept_proof", _Scoped, _Ran, keeping)
+    none = probe("test.kept_none", _Scoped, _Ran, plain)
+    wired = wire(monkeypatch, [kept, none], tail=True)
+    first = {**IDENT, "_idempotency_key": "k-proof"}
+    second = (none, {**IDENT, "_idempotency_key": "k-none"})
+
+    sent = [wired.frames(kept, first, batch=True, beside=second).json() for _ in range(2)]
+    answers = [
+        [entry["result"] for entry in sorted(batch, key=lambda e: e["id"])] for batch in sent
+    ]
+
+    assert [[r["structuredContent"] for r in batch] for batch in answers] == [
+        [{"runs": 1}, {"runs": 1}],
+        [{"runs": 2}, {"runs": 1}],
+    ]
+    assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
+    assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
+    assert answers[1][1]["_meta"]["idempotentReplay"] is True

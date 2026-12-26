@@ -1,0 +1,5 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- verifies Standard Webhooks change hints (STANDARD_WEBHOOKS_MIGRATION in
+-- server/knowledge/domain/source_push.py). knowledge.source.push_configure writes a
+-- `standard_webhooks` setup only once every live process runs this version
+-- (machines.fleet_at): an older build refuses every delivery to such a setup.

@@ -1,8 +1,9 @@
 """A command line the server package's `loom` prints for the person to run next: one
 printer in `server/cli/_client.py` builds it, with the options its run was given, and
 every function of `server/cli` that holds a command's words prints through it. A
-printed command of the SDK names the server its run reached, a line shows a server
-address without a credential, and a placeholder left as a value is refused."""
+printed command of the SDK names the server its run reached, the call a tracker
+contract check prints names the org of its binding, a line shows a server address
+without a credential, and a placeholder left as a value is refused."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +43,15 @@ from server.cli import (
     knowledge_source,
     login,
     okf,
+    tracker,
 )
 from server.core import http_redirects
+from server.tracker.app import registry_sources
+from server.tracker.store.source import qa_intel
+from tests.unit import _tracker_loom as tl
 from tests.unit import test_sdk_cli_declaration as sdk_pin
 from tests.unit import test_sdk_hardening as address_pin
+from tests.unit.cli_commands import parsed as sdk_parsed
 from tests.unit.cli_commands import session_of
 from tests.unit.login_session import TOKEN_SOURCES, empty_home, jwt, sign_in, token_at
 from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
@@ -79,9 +86,12 @@ _OTHER_PROGRAM = "the words of another program's command"
 _PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
+    "authority_switch.check_erasures_ended": _SENTENCE,
     "code_backfill._record_manual_pass": _LABEL,
+    "code_run._repo_cfg": _SENTENCE,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "evaluate.<module>": "a walkthrough step's claim: what the command it ran is expected to do",
     "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,
     "init.connect_lines": _SENTENCE,
@@ -92,8 +102,11 @@ _NO_OPTIONS = {
     "install_hooks._load": _SENTENCE,
     "install_hooks._opencode_plugin": _FILE,
     "install_hooks._remove": _SENTENCE,
+    "instance_export._owed_refusal": _SENTENCE,
     "knowledge._record": _LABEL,
     "knowledge_source.<module>": _HELP,
+    "knowledge_source._card_update": _SENTENCE,
+    "knowledge_source._cmd_assign": _SENTENCE,
     "knowledge_source._register_exclude": _HELP,
     "login.<module>": _HELP,
     "restore._signed": _SENTENCE,
@@ -1738,3 +1751,55 @@ def test_a_printed_loom_code_command_names_the_org_and_namespace_given(
     ):
         again = parsed(line)
         assert (again.org, again.namespace) == (init.org, init.namespace)
+
+
+# ---- the call a tracker contract check prints -----------------------------------------
+
+_HEALTH = "  health: counted under the caller's reach; read it with "
+
+
+@pytest.fixture
+def two_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a `loom tracker-contract-check` reads, on no store: the registry holds a
+    binding `code` on Loom's store for org `acme` and one for org `globex`."""
+
+    async def refresh(**_kw: Any) -> list[Any]:
+        return []
+
+    async def close() -> None:
+        return None
+
+    tl.bind(monkeypatch, tl.loom_row(), replace(tl.loom_row(), org="globex"))
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh)
+    monkeypatch.setattr(qa_intel, "close", close)
+    monkeypatch.setattr(tracker, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
+
+
+@pytest.mark.parametrize(
+    ("given", "orgs"),
+    [
+        ([], ["acme", "globex"]),
+        (["--org", "acme"], ["acme", "globex"]),
+        (["--source", "code", "--org", "acme"], ["acme"]),
+        (["--source", "code", "--org", "globex"], ["globex"]),
+    ],
+    ids=["no option", "an org and no source", "a source of the org", "the other org's source"],
+)
+def test_the_health_call_of_a_tracker_contract_check_names_the_org_of_its_binding(
+    two_bindings: None, capsys: pytest.CaptureFixture[str], given: list[str], orgs: list[str]
+) -> None:
+    """Fails when the `loom call` printed for a binding on Loom's store names no org, so
+    that it reads the source of that name in the org of the reader's token, or repeats
+    the run's `--org` on another org's binding: a run given no `--source` or
+    `--namespace` checks every org's bindings. Fails too when the call names a server or
+    a profile, which the run was given none of, or is no `loom call` of that op with the
+    binding's name."""
+    args = server_parser().parse_args(["tracker-contract-check", *given])
+    assert args.func(args) == 0
+    out = capsys.readouterr().out.splitlines()
+    calls = [line.removeprefix(_HEALTH) for line in out if line.startswith(_HEALTH)]
+    assert calls == [f"loom call tracker.source.check name=code --org {org}" for org in orgs]
+    for call, org in zip(calls, orgs, strict=True):
+        again = sdk_parsed(call)
+        assert (again.target, again.body) == ("tracker.source.check", {"name": "code"})
+        assert (again.org, again.server, again.profile) == (org, None, None)

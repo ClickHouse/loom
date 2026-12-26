@@ -25,7 +25,7 @@ does for that need and where to start.
 | Recording engineering decisions for coding agents                                                               | [Decisions](decisions.md)                                                           |
 | Linked requirements, hypotheses, experiments and decisions, and what rests on an assumption a test refuted      | [Development knowledge](development-knowledge.md)                                   |
 | Several people and their agents, each with a token                                                              | [Team namespaces](team-namespaces.md)                                               |
-| A local memory server with no Docker (coming soon)                                                              | [Loom Lite](loom-lite.md)                                                           |
+| A local memory server with no Docker                                                                            | [Loom Lite](loom-lite.md)                                                           |
 | Lower model cost for coding agents                                                                              | [Coding-agent cost](coding-agent-cost.md)                                           |
 | Software-factory memory and handoffs between implementation and review agents                                   | [Software factory memory](multi-agent.md)                                           |
 | See and coordinate parallel coding agents on one repository                                                     | [Parallel coding agents](parallel-coding-agents.md)                                 |

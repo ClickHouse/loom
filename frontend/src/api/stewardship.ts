@@ -54,6 +54,10 @@ export interface StewardshipReview {
   reviewed_by: string;
   reviewed_at: string;
   result: string;
+  /** A memory version can exceed JavaScript's exact integer range. */
+  target_version_text?: string;
+  /** A document's revision number, when recorded. */
+  target_revision?: number | null;
   /** In a target's history: whether the reviewed content is the content it holds now. */
   of_current_content?: boolean;
 }

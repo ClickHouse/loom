@@ -16,19 +16,22 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, own_write_reads, query_tag
 from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
     LIVE_GRANT,
+    UNENDED_GRANT,
     VERIFIED_EMAIL_SQL,
     grant_rank_sql,
     has_aliases_sql,
+    refuse_undecided,
+    unended_grant,
 )
 from server.core.pg_registry import folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, has_aliases
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.grants import GrantCover, GrantPerson, GrantState, PendingGrant
 
 TABLE = "loom.namespace_grants"
@@ -41,12 +44,13 @@ async def insert_row(
     keep_date: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
-    """Insert one grant row. Used by both create and revoke (revoke is a new row
-    with `revoked_at` populated + bumped version). `announce=False` leaves the
-    watermark to a caller that writes many rows and moves it once; under Postgres
-    every write moves it in its own transaction. `keep_date` marks an erasure's
-    rewrite: the Postgres head versions it one above the row it replaces, never by
-    the clock (`pg_grants.put`); ClickHouse stores the row's own version."""
+    """Insert one grant row, with its field classes (`with_classes`). Used by both
+    create and revoke (revoke is a new row with `revoked_at` populated + bumped
+    version). `announce=False` leaves the watermark to a caller that writes many rows
+    and moves it once; under Postgres every write moves it in its own transaction.
+    `keep_date` marks an erasure's rewrite: the Postgres head versions it one above the
+    row it replaces, never by the clock (`pg_grants.put`); ClickHouse stores the row's
+    own version."""
     await _governed([row], announce=announce, keep_date=keep_date, ch=ch)
 
 
@@ -55,9 +59,10 @@ async def insert_rows(
     *,
     ch: _CHClient | None = None,
 ) -> None:
-    """Insert several grant rows in ONE synchronous statement. A mint that
-    grants a token eleven restricted namespaces paid eleven inserts at
-    1.6 s p50 / 5 s p95 each on a Cloud cluster; one statement costs one."""
+    """Insert several grant rows in ONE synchronous statement, with their field classes
+    (`with_classes`). A mint that grants a token eleven restricted namespaces paid
+    eleven inserts at 1.6 s p50 / 5 s p95 each on a Cloud cluster; one statement costs
+    one."""
     if rows:
         await _governed(rows, announce=True, ch=ch)
 
@@ -69,11 +74,16 @@ async def _governed(
     ch: _CHClient | None,
     keep_date: bool = False,
 ) -> None:
-    """The rows through the governance journal (`governed_write`): a revocation's record
-    before it, a grant's after it. Under Postgres a row the head cannot store is refused
-    before the journal reads or records anything. `keep_date` as `insert_row` reads it."""
+    """The rows, each with its field classes (`with_classes`), through the governance
+    journal (`governed_write`): a revocation's record before it, a grant's after it. A row
+    that leaves out its expiry or reason (`refuse_undecided`), and under Postgres one the
+    head cannot store, is refused before the journal reads or records anything.
+    `keep_date` as `insert_row` reads it."""
     if pg.enabled():
-        pg_grants.refuse(rows)
+        pg_grants.refuse(rows)  # refuses an undecided row too
+    else:
+        refuse_undecided(rows)
+    rows = await with_classes(rows, ch=ch)
 
     async def write() -> None:
         if pg.enabled():
@@ -88,6 +98,62 @@ async def _governed(
                 await _changed(rows)  # a reply lost after the write landed still drops it
 
     await governance_journal.governed_write(TABLE, rows, write)
+
+
+async def with_classes(
+    rows: list[dict[str, Any]], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`rows`, each naming the field classes it writes. A row is written whole, so one
+    that leaves them out would drop them: a row that names them keeps them, a revocation
+    lists none, and any other takes its key's live row's (none for a new grant), so a
+    role change, an approval or a restore keeps a grant's classes. One read per org of
+    the keys that need it."""
+    wanted: dict[str, set[tuple[str, str]]] = {}
+    for r in rows:
+        if "field_classes" not in r and r.get("revoked_at") is None:
+            wanted.setdefault(r["org"], set()).add((r["namespace"], r["subject"]))
+    carried: dict[tuple[str, str, str], list[str]] = {}
+    for org, keys in sorted(wanted.items()):
+        for ns, subject, classes in await _live_classes(org, sorted(keys), ch=ch):
+            carried[(org, ns, subject)] = classes
+    return [
+        r
+        if "field_classes" in r
+        else {**r, "field_classes": carried.get((r["org"], r["namespace"], r["subject"]), [])}
+        for r in rows
+    ]
+
+
+async def _live_classes(
+    org: str, keys: list[tuple[str, str]], *, ch: _CHClient | None
+) -> list[tuple[str, str, list[str]]]:
+    """(namespace, subject, classes) of each row of `keys` that lists any and has not
+    ended (`UNENDED_GRANT`), so no write carries an expired grant's classes: a decision
+    read, on the key's prefix."""
+    with query_tag("identity.grants.carry_classes"), decision_reads():
+        if pg.enabled():
+            namespaces, subjects = [k[0] for k in keys], [k[1] for k in keys]
+            rows = await pg.fetch_rows(
+                "SELECT namespace, subject, field_classes FROM loom.namespace_grants"
+                " WHERE org = $1 AND (namespace, subject) IN"
+                " (SELECT * FROM unnest($2::text[], $3::text[]))"
+                f" AND {UNENDED_GRANT} AND cardinality(field_classes) > 0",
+                org,
+                namespaces,
+                subjects,
+            )
+        else:
+            with own_write_reads():
+                rows = await query_all_sliced(
+                    ch or _default_client(),
+                    "SELECT namespace, subject, field_classes FROM loom.namespace_grants FINAL"
+                    " WHERE org = {org:String}"
+                    " AND (namespace, subject) IN {keys:Array(Tuple(String, String))}"
+                    f" AND {UNENDED_GRANT} AND notEmpty(field_classes)",
+                    {"org": org, "keys": keys},
+                    "keys",
+                )
+    return [(str(r["namespace"]), str(r["subject"]), list(r["field_classes"])) for r in rows]
 
 
 async def _changed(rows: list[dict[str, Any]]) -> None:
@@ -116,9 +182,10 @@ async def pending_to_decide(
     `subjects`, one person's spellings, may be asked to decide, newest first and never
     their own: those in the namespaces where they hold an active admin grant
     (`has_admin`) and those in the namespaces where nobody does, on an active directory
-    row the directory does not restrict, that `claim` reaches: every one for None, the
-    ones it names for a list, none for []. `within` names the only namespaces read (None:
-    every one). One pass over the org's grants serves the approvals bell.
+    row, that `claim` reaches: every one for None, the ones it names for a list, none for
+    []. A restricted namespace is read too: the caller's gate decides it, as
+    `grants.approve`'s does. `within` names the only namespaces read (None: every one).
+    One pass over the org's grants serves the approvals bell.
 
     Returns the window and, when it is full, the cursor the next window starts `after`."""
     since_s, after_ns, after_subject = after or (0, "", "")
@@ -160,7 +227,7 @@ async def pending_to_decide(
                            groupArrayIf(
                                (subject, role, ifNull(toString(status), 'active'), pending_role,
                                 pending_since, granted_at),
-                               revoked_at IS NULL
+                               {unended}
                                AND (toString(status) = 'pending' OR pending_role IS NOT NULL)
                                AND subject NOT IN {subs:Array(String)}
                            ) AS requests
@@ -173,19 +240,19 @@ async def pending_to_decide(
                 ARRAY JOIN requests AS req
             ) AS r
             LEFT JOIN (
-                SELECT namespace, kind, active, classification
+                SELECT namespace, kind, active
                 FROM loom.namespaces FINAL
                 WHERE org = {org:String}
             ) AS n ON n.namespace = r.namespace
             WHERE (r.has_admin
-                   OR (n.active AND n.classification != 'restricted'
+                   OR (n.active
                        AND (NOT {named:Bool} OR r.namespace IN {claim:Array(String)})))
               AND (NOT {paged:Bool}
                    OR (toUnixTimestamp(r.since), r.namespace, r.subject)
                       < ({since_s:UInt32}, {after_ns:String}, {after_subject:String}))
             ORDER BY since_s DESC, namespace DESC, subject DESC
             LIMIT {lim:UInt32}
-            """.replace("{live}", LIVE_GRANT),
+            """.replace("{live}", LIVE_GRANT).replace("{unended}", UNENDED_GRANT),
             params={
                 "org": org,
                 "subs": subjects,
@@ -231,7 +298,7 @@ WITH admins AS (
            extract(epoch FROM coalesce(g.pending_since, g.granted_at))::bigint AS since_s
     FROM loom.namespace_grants AS g
     JOIN admins AS a ON a.namespace = g.namespace
-    WHERE g.org = $1 AND g.revoked_at IS NULL
+    WHERE g.org = $1 AND {unended_grant("g")}
       AND (g.status = 'pending' OR g.pending_role IS NOT NULL)
       AND NOT (g.subject = ANY($2::text[]))
       AND (a.own > 0 OR (a.admins = 0 AND $3))
@@ -241,8 +308,7 @@ SELECT r.namespace, coalesce(n.kind, '') AS kind, r.subject, r.role, r.status,
 FROM requests AS r
 LEFT JOIN loom.namespaces AS n ON n.org = $1 AND n.namespace = r.namespace
 WHERE (r.has_admin
-       OR (n.active AND n.classification <> 'restricted'
-           AND (NOT $4 OR r.namespace = ANY($5::text[]))))
+       OR (n.active AND (NOT $4 OR r.namespace = ANY($5::text[]))))
   AND (NOT $6 OR (r.since_s, r.namespace, r.subject) < ($7, $8, $9))
 ORDER BY r.since_s DESC, r.namespace DESC, r.subject DESC
 LIMIT $10
@@ -256,14 +322,14 @@ async def list_active(
     limit: int = 100,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Grants on (org, namespace) — revoked rows excluded. Includes BOTH
+    """Grants on (org, namespace) — revoked and expired rows excluded. Includes BOTH
     active and pending grants; callers filter by `status` field if they
     only want one or the other."""
     if pg.enabled():
         return await pg.fetch_rows(
             "SELECT subject, role, status, pending_role, pending_since, granted_at, granted_by"
             " FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
-            " AND revoked_at IS NULL ORDER BY granted_at DESC LIMIT $3",
+            f" AND {UNENDED_GRANT} ORDER BY granted_at DESC LIMIT $3",
             org,
             namespace,
             int(limit),
@@ -275,32 +341,39 @@ async def list_active(
                granted_at, granted_by
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
-          AND revoked_at IS NULL
+          AND {unended}
         ORDER BY granted_at DESC
         LIMIT {lim:UInt32}
-        """,
+        """.replace("{unended}", UNENDED_GRANT),
         params={"org": org, "ns": namespace, "lim": int(limit)},
     )
 
 
 # Fold live spellings before the keyset and limit. Active rows set access;
 # pending rows contribute requests without raising the active role. A row the gate reads
-# (`gate`, `_PERSON_OF`) names the person and sets the role and status; a person none of
-# whose rows the gate reads is listed by those rows (`counts`).
+# (`gate`, `_PERSON_OF`) names the person and sets the role, status and field classes; a
+# person none of whose rows the gate reads is listed by those rows (`counts`).
 _PEOPLE_PAGE = """
 SELECT head.1 AS subject,
-       if(active_rows > 0, active_role, head.7) AS role,
+       if(active_rows > 0, active.1, head.7) AS role,
        if(active_rows > 0, 'active', head.2) AS status,
        if(active_rows > 0, request.1, head.3) AS pending_role,
        if(active_rows > 0, request.2, head.4) AS pending_since,
        head.5 AS granted_at, head.6 AS granted_by,
+       if(active_rows > 0, active.2, head.8) AS expires_at,
+       if(active_rows > 0, active.3, head.9) AS reason,
        arrayMap(k -> k.2, arrayFilter(k -> lowerUTF8(k.2) != lowerUTF8(head.1),
-                                      arrayReverseSort(spellings))) AS also
+                                      arrayReverseSort(spellings))) AS also,
+       field_classes
 FROM (
-    SELECT argMax(tuple(subject, status, pending_role, pending_since, granted_at, granted_by, role),
+    SELECT argMax(tuple(subject, status, pending_role, pending_since, granted_at, granted_by, role,
+                        expires_at, reason),
                   tuple(gate, granted_at, subject)) AS head,
            countIf(counts AND {live}) AS active_rows,
-           argMaxIf(role, {rank}, counts AND {live}) AS active_role,
+           arraySort(groupUniqArrayArrayIf(field_classes, counts AND {live})) AS field_classes,
+           -- The highest live role, with the expiry and reason of its newest row.
+           argMaxIf(tuple(role, expires_at, reason), tuple({rank}, granted_at, subject),
+                    counts AND {live}) AS active,
            argMaxIf(tuple(asked, asked_at), tuple({rank_asked}, granted_at, subject),
                     counts AND asked IS NOT NULL) AS request,
            groupArray(tuple(granted_at, subject)) AS spellings
@@ -308,9 +381,10 @@ FROM (
         SELECT *, gate OR NOT max(gate) OVER (PARTITION BY person) AS counts
         FROM (
             SELECT g.subject AS subject, g.role AS role, g.status AS status,
-                   g.revoked_at AS revoked_at,
+                   g.revoked_at AS revoked_at, g.expires_at AS expires_at, g.reason AS reason,
                    g.pending_role AS pending_role, g.pending_since AS pending_since,
                    g.granted_at AS granted_at, g.granted_by AS granted_by,
+                   g.field_classes AS field_classes,
                    -- What the row asks for: a pending row's role, or an active row's elevation.
                    if(g.status = 'pending', g.role, g.pending_role) AS asked,
                    if(g.status = 'pending', ifNull(g.pending_since, g.granted_at),
@@ -319,10 +393,10 @@ FROM (
                       lowerUTF8(g.subject)) AS person,
                    NOT ({has_aliases} AND t.stranded = 1) AS gate
             FROM (
-                SELECT subject, role, status, revoked_at, pending_role, pending_since,
-                       granted_at, granted_by
+                SELECT subject, role, status, revoked_at, expires_at, reason, pending_role,
+                       pending_since, granted_at, granted_by, field_classes
                 FROM loom.namespace_grants FINAL
-                WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL
+                WHERE org = {org:String} AND namespace = {ns:String} AND {unended}
             ) AS g
             LEFT JOIN ({person_of}) AS t ON t.spelling = lowerUTF8(g.subject)
         )
@@ -374,6 +448,7 @@ _GRANTED_HERE = """spelling IN (
 _PEOPLE_PAGE = (
     _PEOPLE_PAGE.replace("{person_of}", _PERSON_OF.replace("{spellings}", _GRANTED_HERE))
     .replace("{live}", LIVE_GRANT)
+    .replace("{unended}", UNENDED_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{rank_asked}", grant_rank_sql("asked"))
     .replace("{has_aliases}", has_aliases_sql("g.subject"))
@@ -398,18 +473,18 @@ FROM (
            argMaxIf(role, {rank}, counts AND {live}) AS active_role
     FROM (
         SELECT g.spelling AS spelling, g.asking AS asking, g.role AS role,
-               g.status AS status, g.revoked_at AS revoked_at,
+               g.status AS status, g.revoked_at AS revoked_at, g.expires_at AS expires_at,
                g.granted_at AS granted_at, g.granted_by AS granted_by,
                if({has_aliases}, ifNull(nullIf(t.person, ''), lowerUTF8(g.spelling)),
                   lowerUTF8(g.spelling)) AS person,
                NOT g.asking AND NOT ({has_aliases} AND t.stranded = 1) AS counts
         FROM (
-            SELECT subject AS spelling, false AS asking, role, status, revoked_at,
+            SELECT subject AS spelling, false AS asking, role, status, revoked_at, expires_at,
                    granted_at, granted_by
             FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND revoked_at IS NULL
+            WHERE org = {org:String} AND namespace = {ns:String} AND {unended}
             UNION ALL
-            SELECT asked, true, '', '', NULL, toDateTime(0), '' FROM ({asked})
+            SELECT asked, true, '', '', NULL, NULL, toDateTime(0), '' FROM ({asked})
         ) AS g
         LEFT JOIN ({person_of}) AS t ON t.spelling = lowerUTF8(g.spelling)
         WHERE NOT (g.asking AND {has_aliases} AND t.shared = 1)
@@ -427,6 +502,7 @@ _COVERING = (
         ),
     )
     .replace("{live}", LIVE_GRANT)
+    .replace("{unended}", UNENDED_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{has_aliases}", has_aliases_sql("g.spelling"))
 )
@@ -670,15 +746,16 @@ def _pg_people(having: str) -> str:
     the live rows of `$2`'s namespaces in `$1`, each subject of `$3` folded into the person
     `$4` pairs it with, which each folded row names (`person`); `$5` marks a subject whose
     rows the gate does not read (`_Tie.stranded`). The rows the gate reads name the person
-    and set the role and status, the others too for a person with none of those
-    (`counts`); `gate_reads` says whether the person has one."""
+    and set the role, status and field classes, the others too for a person with none of
+    those (`counts`); `gate_reads` says whether the person has one."""
     head = "ORDER BY gate DESC, granted_at DESC, subject DESC"
     newest = "ORDER BY granted_at DESC, subject DESC"
     asked = f"ORDER BY {pg_grants.rank_sql('asked')} DESC, granted_at DESC, subject DESC"
+    active = f"ORDER BY {pg_grants.RANK} DESC, granted_at DESC, subject DESC"
     return f"""
 WITH g AS (
     SELECT g.subject, g.role, g.status, g.pending_role, g.pending_since, g.granted_at,
-           g.granted_by, {LIVE_GRANT} AS live,
+           g.granted_by, g.field_classes, g.expires_at, g.reason, {LIVE_GRANT} AS live,
            CASE WHEN g.status = 'pending' THEN g.role ELSE g.pending_role END AS asked,
            CASE WHEN g.status = 'pending' THEN coalesce(g.pending_since, g.granted_at)
                 ELSE g.pending_since END AS asked_at,
@@ -687,7 +764,7 @@ WITH g AS (
     FROM loom.namespace_grants AS g
     LEFT JOIN unnest($3::text[], $4::text[], $5::boolean[]) AS t(subject, person, stranded)
         ON t.subject = g.subject
-    WHERE g.org = $1 AND g.namespace = ANY($2::text[]) AND g.revoked_at IS NULL
+    WHERE g.org = $1 AND g.namespace = ANY($2::text[]) AND {unended_grant("g")}
 ), c AS (
     SELECT *, gate OR NOT bool_or(gate) OVER (PARTITION BY person) AS counts FROM g
 ), folded AS (
@@ -698,23 +775,37 @@ WITH g AS (
            (array_agg(pending_since {head}))[1] AS head_pending_since,
            (array_agg(granted_at {head}))[1] AS granted_at,
            (array_agg(granted_by {head}))[1] AS granted_by,
+           (array_agg(expires_at {head}))[1] AS head_expires_at,
+           (array_agg(reason {head}))[1] AS head_reason,
            bool_or(gate) AS gate_reads,
            count(*) FILTER (WHERE live AND counts) AS active_rows,
            (array_agg(role ORDER BY {pg_grants.RANK} DESC) FILTER (WHERE live AND counts))[1]
                AS active_role,
+           -- The expiry and reason of the newest row at that role.
+           (array_agg(expires_at {active}) FILTER (WHERE live AND counts))[1]
+               AS active_expires_at,
+           (array_agg(reason {active}) FILTER (WHERE live AND counts))[1] AS active_reason,
            (array_agg(asked {asked}) FILTER (WHERE asked IS NOT NULL AND counts))[1] AS asked,
            (array_agg(asked_at {asked}) FILTER (WHERE asked IS NOT NULL AND counts))[1]
                AS asked_at,
            array_agg(subject {newest}) AS spellings
     FROM c
     GROUP BY person
+), classes AS (
+    SELECT person, array_agg(DISTINCT fc ORDER BY fc) AS field_classes
+    FROM c, unnest(c.field_classes) AS fc
+    WHERE live AND counts
+    GROUP BY person
 )
 SELECT person, subject, granted_at, granted_by, spellings, gate_reads,
        CASE WHEN active_rows > 0 THEN active_role ELSE head_role END AS role,
        CASE WHEN active_rows > 0 THEN 'active' ELSE head_status END AS status,
        CASE WHEN active_rows > 0 THEN asked ELSE head_pending_role END AS pending_role,
-       CASE WHEN active_rows > 0 THEN asked_at ELSE head_pending_since END AS pending_since
-FROM folded
+       CASE WHEN active_rows > 0 THEN asked_at ELSE head_pending_since END AS pending_since,
+       CASE WHEN active_rows > 0 THEN active_expires_at ELSE head_expires_at END AS expires_at,
+       CASE WHEN active_rows > 0 THEN active_reason ELSE head_reason END AS reason,
+       coalesce(classes.field_classes, '{{}}') AS field_classes
+FROM folded LEFT JOIN classes USING (person)
 {having}"""
 
 
@@ -838,7 +929,8 @@ async def find_active_grant(
     ch = ch or _default_client()
     row = await ch.query_one(
         """
-        SELECT role, granted_by, status, pending_role, pending_since
+        SELECT role, granted_by, status, pending_role, pending_since, field_classes,
+               expires_at, reason
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND subject = {sub:String} AND {live}
@@ -961,20 +1053,21 @@ async def find_any_grant(
     *,
     ch: _CHClient | None = None,
 ) -> GrantState | None:
-    """Look up ANY non-revoked grant — active OR pending. Used by the
+    """Look up ANY unended grant — active OR pending. Used by the
     join handler to detect already-requested-but-not-yet-approved
     self-joins so they aren't duplicated."""
     if pg.enabled():
-        return await _pg_state(org, namespace, subject, "revoked_at IS NULL")
+        return await _pg_state(org, namespace, subject, UNENDED_GRANT)
     ch = ch or _default_client()
     row = await ch.query_one(
         """
-        SELECT role, granted_by, status, pending_role, pending_since
+        SELECT role, granted_by, status, pending_role, pending_since, field_classes,
+               expires_at, reason
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
-          AND subject = {sub:String} AND revoked_at IS NULL
+          AND subject = {sub:String} AND {unended}
         LIMIT 1
-        """,
+        """.replace("{unended}", UNENDED_GRANT),
         params={"org": org, "ns": namespace, "sub": subject},
     )
     return None if row is None else GrantState.from_row(row)
@@ -982,7 +1075,8 @@ async def find_any_grant(
 
 async def _pg_state(org: str, namespace: str, subject: str, where: str) -> GrantState | None:
     found = await pg.fetch_rows(
-        "SELECT role, granted_by, status, pending_role, pending_since"
+        "SELECT role, granted_by, status, pending_role, pending_since, field_classes,"
+        " expires_at, reason"
         " FROM loom.namespace_grants WHERE org = $1 AND namespace = $2 AND subject = $3"
         f" AND {where}",
         org,
@@ -1002,12 +1096,12 @@ async def stored_spellings(
 ) -> list[str]:
     """The subjects the rows on (org, namespace) are stored under that match one of
     `spellings` in any case, as the gate matches them. `rows`: "live" reads the
-    rows not revoked (a pending request too, as `find_any_grant` reads them),
+    rows not ended (a pending request too, as `find_any_grant` reads them),
     "active" the ones that admit, "all" every row ever written."""
     if not spellings:
         return []
     if pg.enabled():
-        kept = {"live": "AND revoked_at IS NULL", "active": f"AND {LIVE_GRANT}", "all": ""}[rows]
+        kept = {"live": f"AND {UNENDED_GRANT}", "active": f"AND {LIVE_GRANT}", "all": ""}[rows]
         # Both sides lowered as ClickHouse lowers them, ASCII letters alone.
         found = await pg.fetch_rows(
             "SELECT DISTINCT subject FROM loom.namespace_grants WHERE org = $1"
@@ -1020,7 +1114,7 @@ async def stored_spellings(
         )
         return [str(r["subject"]) for r in found]
     ch = ch or _default_client()
-    live_only = {"live": "AND revoked_at IS NULL", "active": f"AND {LIVE_GRANT}", "all": ""}[rows]
+    live_only = {"live": f"AND {UNENDED_GRANT}", "active": f"AND {LIVE_GRANT}", "all": ""}[rows]
     found = await ch.query_all(
         f"""
         SELECT DISTINCT subject FROM loom.namespace_grants FINAL
@@ -1065,20 +1159,21 @@ async def held_by_others(
     return {str(r["namespace"]) for r in rows}
 
 
-async def count_active_admins(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Live admin grants on (org, namespace). A pending admin request is not an admin:
-    it neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
+async def count_active_admins(
+    org: str, namespace: str, *, lasting: bool = False, ch: _CHClient | None = None
+) -> int:
+    """Live admin grants on (org, namespace); with `lasting`, only those with no expiry. A
+    pending admin request is not an admin: it neither keeps a namespace owned nor blocks
+    an operator adopting an orphaned one."""
+    admins = f"role = 'admin' AND {LIVE_GRANT}" + (" AND expires_at IS NULL" if lasting else "")
     if pg.enabled():
-        return await pg_grants.count(
-            f"org = $1 AND namespace = $2 AND role = 'admin' AND {LIVE_GRANT}", org, namespace
-        )
+        return await pg_grants.count(f"org = $1 AND namespace = $2 AND {admins}", org, namespace)
     ch = ch or _default_client()
     row = await ch.query_one(
         """
         SELECT count() AS n FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND role = 'admin' AND {live}
-        """.replace("{live}", LIVE_GRANT),
+        WHERE org = {org:String} AND namespace = {ns:String} AND {admins}
+        """.replace("{admins}", admins),
         params={"org": org, "ns": namespace},
     )
     return int((row or {}).get("n") or 0)
@@ -1163,26 +1258,27 @@ async def ranked_live_grants(
     return list(rows or [])
 
 
-async def lineage_reach(
+async def lineage_grants(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """Each subject's highest live grant over `namespaces` (a collection's lineage), as
-    its rank: what a collection placed under them inherits."""
+) -> list[tuple[str, str, int]]:
+    """Each live grant on `namespaces` (a collection's lineage) as (namespace, subject,
+    rank), read past every write a replica acknowledged."""
     if not namespaces:
-        return {}
+        return []
     if pg.enabled():
         rows = await pg.fetch_rows(
-            f"SELECT subject, max({pg_grants.RANK}) AS rank FROM loom.namespace_grants"
-            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT} GROUP BY subject",
+            f"SELECT namespace, subject, {pg_grants.RANK} AS rank FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}",
             org,
             namespaces,
         )
     else:
         with ch_sequential_reads():
             rows = await (ch or _default_client()).query_all(
-                f"SELECT subject, max({GRANT_RANK_SQL}) AS rank FROM loom.namespace_grants FINAL"
+                f"SELECT namespace, subject, {GRANT_RANK_SQL} AS rank"
+                " FROM loom.namespace_grants FINAL"
                 " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-                f" AND {LIVE_GRANT} GROUP BY subject",
+                f" AND {LIVE_GRANT}",
                 params={"org": org, "nss": namespaces},
             )
-    return {str(r["subject"]): int(r["rank"]) for r in rows if int(r["rank"])}
+    return [(str(r["namespace"]), str(r["subject"]), int(r["rank"])) for r in rows]

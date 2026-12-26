@@ -697,8 +697,8 @@ def _pg_head(row: Mapping[str, Any]) -> dict[str, Any]:
     return head
 
 
-# What a hit's code state reads of its memory's head: the identity, the id, and what its
-# links and a person's hold are judged by. No `value`.
+# What a hit's code state reads of its memory's head: the identity, the id, what its links
+# and a person's hold are judged by, and its clear times (`code_change.clear_times`). No `value`.
 _SERVED_HEADS = """
 SELECT namespace, agent, user_id, session_id, memory_key, toString(memory_id) AS mid,
        tags, files, toString(content_sha256) AS sha,

@@ -16,6 +16,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.store.index import CodeRepo
 from server.core import pg
+from server.core.field_classes import MASKED, Declaration, Held
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
@@ -31,6 +32,7 @@ from server.memory.domain import prompt_fence
 from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_untrusted
 from server.operations.base import Role
 from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
+from tests.unit._field_class_world import classed_world
 from tests.unit._hook_world import (
     AUTH,
     AUTH_LINE,
@@ -538,6 +540,76 @@ async def test_the_file_hook_s_rows_of_a_copied_document_are_fenced_over_http_to
 
 
 @pytest.mark.asyncio
+async def test_a_value_of_a_hidden_field_class_is_masked_in_all_the_hook_prints_and_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the file hook serves a value of a field class hidden from the caller, in a
+    row's lines or fields, the section text it prints, a section's edit lines or a mark of
+    the repository document read, or counts its budget over the unmasked lines; or when it
+    masks a document that holds no value, or a caller who reads the class."""
+    hook_world(monkeypatch, marked=False)
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    classed.value(AUTH, "validateToken", ns=TRUNK, field="symbol")
+    got = await _hook()
+    nearest, other = got.rows
+    assert "validateToken" not in got.rendered
+    assert got.rendered.splitlines()[1:3] == [
+        AUTH_LINE.replace("validateToken", MASKED),
+        f"    Tokens are checked by {MASKED} before any call.",
+    ]
+    assert got.tokens == -(-len(got.rendered) // 4)
+    assert (nearest.line, nearest.text) == tuple(got.rendered.splitlines()[1:3])
+    assert other.line == BILLING_LINE
+    (sym,) = got.anchored
+    assert sym.symbol == "validateToken"  # the code's own name, which no document holds
+    assert "validateToken" not in sym.sections[0].edit_line
+    assert ("customer_id", "for_file") in {(c, surface) for c, surface, _ in classed.counted}
+    hook_world(monkeypatch, anchors=[])
+    marks = await _hook(path="docs/specs/auth.md")
+    (row,) = marks.marks
+    assert "validateToken" not in marks.rendered and MASKED in row.line
+    assert "validateToken" not in row.checkout.changes
+    classed.held[TRUNK] = Held(False, frozenset({"customer_id"}))
+    assert "validateToken" in (await _hook(path="docs/specs/auth.md")).rendered
+
+
+@pytest.mark.asyncio
+async def test_the_hook_counts_a_masked_value_only_where_its_budget_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom.read.masked_values` counts a value masked in a row, a section text
+    or a mark the budget then leaves out: every candidate is masked before the budget
+    weighs it, and only what is served is counted."""
+    hook_world(monkeypatch, marked=False, definitions=[])
+    classed = classed_world(
+        monkeypatch, [Declaration(TRUNK, "symbol", "customer_id", "facet:specs/symbol")]
+    )
+    classed.value(AUTH, "validateToken", ns=TRUNK, field="symbol")
+
+    async def counted(budget: int, path: str = PATH) -> tuple[HookDocuments, int]:
+        classed.counted.clear()
+        got = await _hook(path=path, budget=budget)
+        assert {(c, surface) for c, surface, _ in classed.counted} <= {("customer_id", "for_file")}
+        return got, sum(n for _, _, n in classed.counted)
+
+    whole, every = await counted(300)
+    assert len(whole.rows) == 2 and whole.rows[0].text and every > 1
+    # The nearest row's text is weighed, and left out.
+    no_text, fewer = await counted(50)
+    row, _ = no_text.rows
+    assert not row.text and MASKED in row.line and fewer == every - 1
+    none, nothing = await counted(0)
+    assert none.rows == [] and nothing == 0
+    hook_world(monkeypatch, anchors=[], definitions=[])
+    marked, every = await counted(300, "docs/specs/auth.md")
+    assert len(marked.marks) == 1 and every > 0
+    unmarked, nothing = await counted(10, "docs/specs/auth.md")
+    assert unmarked.marks == [] and nothing == 0
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_repository_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an unknown or unreadable repository answers any documents field or
     reads anything past the repository gate (FR-20)."""
@@ -725,31 +797,44 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
 
 @pytest.mark.asyncio
 async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when under the Postgres authority the slice is not the head's text cut at
-    the code-point offsets with the passages a person shows, or when a deleted head or a
-    source with no head reads as live."""
-    live = {"content": WIDE, "superseded_at": None, "hidden_json": "[]", "hidden_visible": ["p1"]}
+    """Fails when under the Postgres authority the slice is not the text of the head's
+    version cut at the code-point offsets with the passages a person shows, or when a
+    deleted head or a source with no head reads as live."""
+    from server.knowledge.store import document_text
+
     heads = {
-        "wide.md": Head(live, owed=False),
-        "gone.md": Head({"content": WIDE, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
+        "wide.md": Head({"version": 7, "superseded_at": None}, owed=False),
+        "gone.md": Head({"version": 8, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
     }
+    text = {"content": WIDE, "hidden_json": "[]", "hidden_visible": ["p1"]}
 
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state, hidden spans, shown passages and label columns alone
+        # the head's version, state and label columns alone: a head holds no text
         assert columns == (
-            "content",
+            "source_uri",
+            "version",
             "superseded_at",
-            "hidden_json",
-            "hidden_visible",
             "label_set_id",
             "reach_removed",
         )
         return {u: heads[u] for u in uris if u in heads}
 
+    async def text_at(
+        org: str,
+        ns: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        assert at == {"wide.md": (7, False)}
+        return {"wide.md": {c: text[c] for c in columns}}
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     got = [
         await documents.section_slice(ORG, SESSION, uri, WIDE_SECTION.start, WIDE_SECTION.end)
         for uri in ("wide.md", "gone.md", "none.md")

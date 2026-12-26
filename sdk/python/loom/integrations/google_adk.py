@@ -162,6 +162,7 @@ class LoomMemoryService(BaseMemoryService):
                     text,
                     user_id=user_id,
                     valid_at=_iso_time(memory.timestamp),
+                    wait_for_verdict=True,  # a search right after the save finds the memory
                 )
 
     async def search_memory(

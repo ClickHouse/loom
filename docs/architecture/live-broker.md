@@ -19,7 +19,10 @@ monotonic deadline and the caller's reach:
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
    otherwise); a leg that reads a person's account runs only for whom its credential
    mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration serves
+   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
+   deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
+   [environment tiers](security.md#environment-tiers)), asked before its check's age,
+   which a held registration's checks stop renewing; the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
 2. **Start together.** The admitted legs are started in one event-loop turn.
@@ -267,6 +270,68 @@ expiry names the call that makes the groups again. A stored handle whose call se
 `reduce` holds either that call's rows or its groups, so the groups of a reduction of it
 keep no call.
 
+## Composite calls
+
+A call of `<namespace>/composite/<name>` names the reserved source name `composite`, whose
+router (`server/knowledge/app/composite_run.py`) the knowledge plane registers when it is
+imported. `live.query` admits the caller as a reader of the namespace and refuses
+`reduce` before it routes, then runs the router beside the request's other calls, under
+the request's one deadline and the call's share of the reply budget. The router reads
+the name's approved digest within the deadline (`cut_off`/`deadline`, naming nothing,
+when the read outlives it); a name with none, removed, or whose stored declaration does
+not parse answers the unknown-operation entry, so a caller learns nothing of a composite
+it cannot run. A refusal of the call's own fields comes only after that read.
+
+The parts run in their binding waves, the parts of a wave at once, each in a task that
+answers its own errors so one part never cancels another. The parts of one request take
+at most 8 slots at a time across its calls, so a request of many composite calls holds a
+few of the store's connections, as a direct call holds one. A part runs its op's
+registered handler in process, never through a transport, so the checks a transport
+makes before a direct call run first, in the router:
+
+- reach on the part's namespace with the op's `required_role`. A verdict that could not
+  be read counts as out of reach, and a part out of reach is built from the part alone,
+  so it equals a part in a namespace that does not exist;
+- the `namespace.restricted_access` audit row a direct call of the op leaves for a
+  restricted namespace, under the part's op with transport `composite`;
+- the read-scope gate as the transport judges it (`read_scope.nested_call_served`): under
+  an audience that narrows the read, an op that keeps its answer to the audience, for a
+  token that reads the whole namespace; under a scope below the namespace, an op that
+  keeps its answer inside it (`not_permitted` otherwise);
+- the op's input model over the bound request, with the caller's read scope pinned
+  (`pin_read_filters`);
+- the history policy gate, asked as for any call a handler makes on its caller's behalf
+  (`policy_gate.admits_nested`): under the agent, user and session the `live.query`
+  ledger row is filed under (`policy` when a rule denies).
+
+Every step of a part, its wait for a slot and its checks with its handler, runs under a
+timer to the request's deadline (`cut_off`/`deadline` when it ends). A part's handler
+runs as a step of the request in the query log, tagged with its op after the request's
+tag. A `live` part's own `live.query` call is sent what is left less 100 ms, so its legs
+answer `cut_off` first; they are live legs of their own, with their breakers, in-flight
+shares and receipts. A live part names no composite, so a composite never runs another.
+Each part runs under an equal share of the call's reply budget, at least 2,000
+characters, so its op fits its own answer; the router then measures the entry as
+`live.query` measures its reply and leaves out the last part's result first, measuring
+each result once and the entry again only when what it left out should cover what the
+entry is over. An entry still over its share with every result left out is refused
+`reply_budget_too_small`, with the `reply_chars` that serves it sent alone: the reply
+around the entry under the id its answer carries and with the request's `applied`, and
+the entry with every time it names at its widest. A part's handler writes the read
+receipts of its own answer, and only a part whose result the entry keeps passes them on
+([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
+audit rows, the call writes nothing, and it stores no handle: a live part runs without
+handles (`query.without_handles`), its rows past its share answered with no `next`, since
+the entry may leave its result out after it ran. The `live.query` row keeps no argument
+and no name its answer holds, so it measures the parts without naming them: each part's
+status and milliseconds in call order (`out_composite_parts`, at most 32) and the count of
+each status (`out_composite_part_states`) (`ledger._composite_measures`). A request that
+read a mirror files a row that keeps neither.
+
+During a rolling upgrade a replica of the previous release has no router for the name,
+so it answers the call as an unknown operation, which is what a composite that does not
+run answers on the new release too.
+
 ## Shared calls
 
 Legs of the same cache key that miss share one upstream call in this process. The first
@@ -353,7 +418,8 @@ rows of one run go in one fail-open insert per namespace, answered once ClickHou
 them, and awaited through a shield so a late cancel never drops one.
 
 A [fresh read](#fresh-reads)'s `verify` leg also names the one item it read, as
-`locators`: the copy's address, whether or not the upstream answered. A search leg's hits
+`locators`: the copy's address, whether or not the upstream answered; so does the leg of
+an entity's fresh read, with the entity's address (`Leg.locator`). A search leg's hits
 are named by its receipts instead.
 
 A leg run under [private work](#private-work) leaves the same row with only the fields
@@ -399,41 +465,76 @@ assembles a digest of its own. `admits(namespace, role)` reads the caller's role
 classified at once share the read in flight. A grant is never folded into the principal.
 An operation's `audience` admits every reader when empty, else a caller holding
 `role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
+Under an audience that narrows the request, only an operation whose `audience` is empty
+admits (`audience_admits`): the request's audience reads as a viewer and is no subject,
+whatever the caller holds.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
 ### Whom a leg runs as
 
-A registration's credential mode says whose account its legs read.
+A leg's credential mode says whose account it reads: its operation's own, else its
+registration's (`model.effective_mode`), and only a mapped operation names its own. The
+mode decides the skips below and is the one the leg's audit row names.
 `leg_identity.identity_for(mode, reach, owner=...)` (`server/live/domain/leg_identity.py`)
 is the one rule, asked before any credential is used. It reads the request's bound reach
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
 handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
 under, so an email spelling of the owner is the owner. A person's own sign-in session is
-the one token `reader_identity.signed_in_subject` names, the line
-`connected_accounts.own_subject` holds for a connected account's other readers: a token
-with no sign-in session, one a person minted, one reading as its creator (such as an
-assistant's answer token), a bot's and one reading as another user are not. It is wider
-than `sessions.is_primary_session`, which an act only the person may take requires, such
-as connecting an account: it admits a third-party client's sign-in session and a token
-made from a session (`parents`), as connected search does, so such a client runs
-`connected` legs as the owner and `obo` legs with no bot.
+the one token `reader_identity.signed_in_subject` names. With their personal agent token
+that carries `live_accounts` (below), and that token's assistant answer token, which
+keeps the claim, it is the only reader `connected_accounts.reading_subject` admits to a
+connected account: any other token with no sign-in session, one reading as its creator
+without the claim (such as a sign-in session's assistant answer token), a bot's and one
+reading as another user are not. The session is wider than
+`sessions.is_primary_session`, which an act only the person may take requires, such as
+connecting an account: it admits a third-party client's sign-in session and a token made
+from a session (`parents`), as connected search does, so such a client runs `connected`
+legs as the owner and `obo` legs with no bot.
 
-| Mode              | Runs for                                                                             | Skipped otherwise                                                                                                                                                                                        |
-| ----------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service`, `none` | every caller the reach admits                                                        |                                                                                                                                                                                                          |
-| `connected`       | the account owner's own sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
-| `obo`             | a person's own sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
+A person's own agent reads their accounts too. The personal agent token they mint for it
+("My coding agent", `POST /v1/me/personal_tokens.create`) carries the signed
+`live_accounts` claim unless they turned it off at mint, and
+`reader_identity.live_accounts_subject` names its creator: a token that reads as its
+creator (`reads_as_creator`), made from another token, of one org, with an issue time, and
+no delegation token. `ReachView.live_creator` holds that creator's login handle, and the
+rule runs the token's `connected` legs as the owner and its `obo` legs as the person with
+the token as the bot (the bot `agents.bot_of` names it by, the hop grant's `bot`).
+Missing means false: a personal token minted with the option off or by a server that
+does not sign the claim, a Standard token, a token a personal token delegated and a token
+that carries the claim without `reads_as_creator` name nobody, so the rule skips them. The
+claim reads the same accounts the session does, through
+`connected_accounts.reading_subject`, which checks the creator's standing and the token's
+own lineage as `own_subject` checks a session's; connecting an account, adding a
+connected source, changing its items, probing or retiring one stay with `own_subject`.
+
+| Mode              | Runs for                                                                                                                                                                       | Skipped otherwise                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                                                                                                                  |                                                                                                                                                                                                                                                 |
+| `connected`       | the account owner's own sign-in session, and the owner's personal agent token that carries `live_accounts`, with no bot either way                                             | `owner` for any other request that carries a person: another person, another person's personal agent token, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own sign-in session, with no bot; a person's personal agent token that carries `live_accounts`, with that token as the bot; and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                                                              |
 
 A delegation lets a bot read what a person reads in Loom; it never drives the person's
 connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
 check. A request under a narrowed audience skips both modes with `audience` before the
-rule runs, and a request with no reach bound skips both with `identity`. `owner` and
-`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
-bound request reads each login handle once (`reach.login_handle`), so its
-connected-account check and the broker share one directory read. A person whose login
+rule runs, and a request with no reach bound skips both with `identity`. A personal agent
+token reads as no person of its own (`reach.person_of`), so every audience narrows it,
+one naming its creator included. A revoked token is refused at the gate; a creator who is
+disabled, deprovisioned or revoked, and a connected account that was disconnected or
+replaced, refuse the leg as they refuse the session's. `owner` and `identity` narrow: the
+leg is listed, not selected, and the answer stays complete. The bound request reads each
+login handle once (`reach.login_handle`), so its connected-account check and the broker
+share one directory read. A person whose login
 handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
 it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
+
+A mapped operation reads each caller's own account on the registration's account profile
+([mapped live operations](../guides/live-mapped-operations.md)), so the rule runs a
+`connected` or `obo` leg of one with the caller as the account's owner: the person, or the
+creator of their personal agent token. The engine adapter says so
+(`EngineAdapter.reads_callers_account`); every other engine's owner is the registration's.
+The runner reads that person's active account and names them, and the bot of an `obo`
+leg, in the grant it sends the source worker.
 
 ### Per-hop grants
 
@@ -490,7 +591,24 @@ for, and a key whose sealing root the key manager has not unwrapped yet, make th
 `unavailable` with no reason: the key is intact, so nothing asks for a new one. None of
 the three sends anything. The ClickHouse and Postgres engines
 take `service` only; an engine adapter that lists `obo` among its modes gets the grant
-with no code of its own.
+with no code of its own. The mapped engine lists `obo` and holds no key
+(`EngineAdapter.signs_hop_grants`): its source worker reaches the upstream and reads as
+the person, under the grant each call sends the worker, so a mapped registration shows no
+public key and its legs send no per-hop grant.
+
+## Assistant answers
+
+An assistant answer calls `live.query` as any caller does, under its answer token: viewer
+on each namespace of its set, so each leg's reach is the asker's within that set. It
+offers the operations its catalogue's registration cards list for that token, of each
+source that serves now, so it offers none whose every call this broker would refuse. The
+answer checks each request before it sends it (named operations of the set only, calls or
+a page read of a stored result and never both, each call one tool call of its budget, at
+most `live_query_max_calls` calls a request) and sends `deadline_ms` so a request never
+waits past the answer's wrap-up threshold (`assistant_wrap_up_share` of
+`assistant_answer_ttl_s`). It cites a call by the start of the call's `receipt.digest`,
+and each call's leg joins the answer's coverage
+([assistant design](assistant.md#live-operations)).
 
 ## Private work
 
@@ -617,12 +735,12 @@ runs one for each document it serves, once the copy is authorized
 
 Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
-| Kind     | Re-reads                                                                                                                                                                                                                                                                                                                                                              | `gone` on                                                                                                                     |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; it reads changed on the sync's own refetch test against the copy's reply count, message count and read time (`thread_behind`): a parent edited since the copy was read, a deleted parent the copy still holds, or a reply count that changed; a channel-day has no reader | not found, and missing from the channel's history while Slack returns an older message of the channel, or shown deleted there |
-| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved`                                                                                                                                                                                                      | trashed, archived or not found                                                                                                |
-| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                                                                                                                                                                                               | in the trash or not found                                                                                                     |
-| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                                                                                                                                                                                      | trashed or not found                                                                                                          |
+| Kind     | Re-reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `gone` on                                                                                                                                                    |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; it reads changed on the sync's own refetch test against the copy's reply count, message count and read time (`thread_behind`): a parent edited since the copy was read, a deleted parent the copy still holds, or a reply count that changed; a channel-day has no reader                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | not found, and missing from the channel's history while Slack returns an older message of the channel, or shown deleted there                                |
+| `linear` | an issue at its `linear://` address: its state, last change and link in one request, its revision the one its turn would stamp: the copy's own until the issue's own change is later, or a comment's change is later than the newest one the copy recorded (`source_commented_at`), so a comment posted since reads changed and a copy without that key compares the issue's own change alone; in a team whose issues the source does not read for its readers, a private team it withholds included, it is `moved`, and an archived issue on a source that keeps them is `present` with status `archived`. A project document at its link: its state, its project's teams, last update and link in one request; its text as for `notion`, while the source reads its project's documents as its turn does (`kinds.linear.reads_project`): a project item's own, or on a team or workspace source those of a project one of whose teams the source reads documents through, a private team only on a source that reads private teams outside the mirror; out of that reach it is `moved`, and `unknown` when its project has more teams than that request reads and none of those read is such a team; an archived document in reach on a team or workspace source, whose turn keeps it marked archived, is `present` with status `archived`. A project, a project update and a customer request have no reader | an issue trashed, not found, or archived on a source that retires archived issues; a document trashed or not found, or archived on a source of project items |
+| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | in the trash or not found                                                                                                                                    |
+| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | trashed or not found                                                                                                                                         |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
@@ -641,9 +759,10 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   its org. A `shared` source reads under its own credential, as a `service` leg. A
   `connected` source reads only for its owner, under the owner's own account. Before the
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
-  own sign-in session (`connected_accounts.own_subject`): anyone else's, one with no
-  person, and the owner's through a token with no live session of its own (a minted,
-  service, password sign-in or acting-for token, or an expired one). An owner whose
+  own sign-in session or under their personal agent token with `live_accounts`
+  (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
+  owner's through any other token with no live session of its own (a minted, service,
+  password sign-in or acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's
@@ -679,9 +798,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
-  verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A bot reading on
-  its own token passes as the principals the source's `reads_as` mapping names for its
+  verified identity, the list's owner and the source's group evidence within the
+  source's bound (`source_access.membership_bound_s`: an assigned source's
+  `permission_lag_bound_s` while its identity stream is on, and none while it is off;
+  another source's `knowledge_source_acl_stale_seconds`), as a mirror read admits a
+  copy: a group admits no caller the source's over-cap row names, and nobody while that
+  row is `*` ([identity stream](access-lists.md#identity-stream)). A bot reading on its
+  own token passes as the principals the source's `reads_as` mapping names for its
   labels, as a mirror read admits it
   ([who may read](document-sources.md#who-may-read)). Any other caller with no verified
   identity passes only a list open to anyone. A connected source's list also
@@ -712,6 +835,17 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   source is active under the same id, at most once a source every `FRESH_SYNC_SPACING_S`
   (60 s) in a process. The request stamps no delivery time, and retiring the copy stays
   with the sync's own evidence.
+
+`knowledge.get` with `fresh` on an entity address reads no copy: it runs the live call
+the entity's kind binds (`server/knowledge/app/entity_fresh.py`,
+[fresh reads of an entity](entity-identity.md#fresh-reads-of-an-entity)). The leg is the
+`op` leg `broker.operation_leg` builds for the binding's registration and operation, with
+the entity's key as its parameter, `max_age_s` 0 so the cache never answers it, and the
+entity's address as its locator. It runs through `run` under the request's reach, as a
+`live.query` call does, cut at the same fresh deadline, and leaves one `live.leg` row. Its
+outcome maps onto the same reasons (`fresh.unavailable_of`), a `refused` leg, such as one
+over the operation's cost ceiling, reading `unavailable`; an operation whose parameters
+refuse the key starts no leg and reads `no_binding`.
 
 ## Registrations
 
@@ -962,6 +1096,38 @@ another format reads as no spec and no card texts. The approved spec sent again 
 rows active and withdraws another pending spec; it is the pending one itself only where
 its golden item does not stand, after a move to another target.
 
+A spec may also declare `catalogues`, the [entity
+catalogues](../features/knowledge.md#entity-catalogues) refreshed from its operations.
+`spec.with_catalogues` reads them around every engine's parser, which never sees them, so no
+engine's shape refuses or drops them; the header row stores them in canonical form, sorted
+by operation, and the digest covers them, while a spec without them keeps the canonical form
+and digest it had. A stored declaration this build cannot read, such as one with a later
+build's field, is left out of the spec read back: its operations still serve, and its
+recomputed digest is another spec's, so approving it answers `spec_incomplete`.
+`live.source.set_spec` checks each one against the spec's operations, the credential mode
+its operation runs under (its own, else the registration's: `model.op_mode`) and the
+namespace's entity kinds before anything is stored, and the diff lists the catalogues
+approving adds, changes and removes. It and `live.source.approve` also refuse a spec that
+gives an operation an entity kind binds to an `audience` (`bound_operation_audience`). Both
+checks read the namespace's entity kinds past the process's ontology cache, so a kind or a
+binding another replica registered a moment ago is seen. The approval checks before its
+golden check, which then sends nothing upstream, and again under the namespace's
+registration claim just before its write; `namespace.register_ontology` holds the same
+claim, inside its ontology lease, from the check of a binding it sets or changes through the
+kind's write. Each holds the claim with `settle_writes`, so a write the server has not
+answered keeps it until that write can no longer land, and neither lands on a check that
+read the state from before the other's write. No live source write takes the ontology lease,
+so the two claims are always taken in one order. The catalogue worker reads the approved
+declarations of the deployment in one statement (`specs.approved_catalogues`, each header's
+format and catalogues alone), reads the registration again under a run's lease and runs a
+catalogue only while the spec that declares it is still the approved one, through
+`broker.run_service` with a row bound of 50,000, the entity records write path's, and the
+declared columns as its `fields`, so no other column counts against the size bound of the
+answer the server holds: a run with more rows is cut and fails. Neither widens a bound the
+upstream side applies first: a mapped operation's source worker answers at most the
+operation's own `max_rows` rows within its `max_result_bytes`, over every column it maps,
+and a run that bound cut short fails as `operation_cap`.
+
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
 registration's limits as they are now, and runs the golden check (item 12,
@@ -1015,13 +1181,23 @@ a failed read or delivery lost goes out on a later run. Under `enforce`, a proce
 has not read the approved live hosts yet runs no re-check: item 1 would refuse a host
 only they list, and the refused state would stand until the next run, so the pass checks
 nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
-([approved live hosts](security.md#approved-live-hosts)).
+([approved live hosts](security.md#approved-live-hosts)). A registration held for its
+environment tier is not run: the check reaches the target the hold keeps Loom from, so
+it writes nothing and `live.source.check` refuses it with 422 `tier_mismatch`. The
+worker's re-check and probe reads and its unsafe and probe gauges leave it out
+(`sources.TIER_SERVES`), so held registrations never take a pass's places from the
+others; `loom.live.registrations_tier_held` counts them. Its passing check then ages, so
+a registration held past `live_registration_check_max_age_s` lists `stale`, and serves
+again after the first check that passes once the tiers agree.
 
-`registrations.serving_state` is the one rule for whether a registration serves, read by
-the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a
-pending or refused registration reads its check state; a ready one serves until
-`check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
-no passing check. Native sources have no checklist and are not aged.
+Two rules decide whether a registration serves, and the broker's classify step and
+`live.source.list` read both. The first is its environment tier
+(`registration_tiers.held`): a registration whose `tier_check.state` is `mismatch`
+answers no call, whatever `serving` says. The second is `registrations.serving_state`
+(`serving`, `check_expires_at`): a pending or refused registration reads its check state;
+a ready one serves until `check_ok_at` plus `live_registration_check_max_age_s`, and reads
+`stale` past it or with no passing check. Native sources have no checklist and are not
+aged.
 
 ### Probes
 
@@ -1168,15 +1344,23 @@ client timeout is 180 s, and its latency budget 170 s.
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
 card of type `registration` per live registration, read in three statements whatever
 their number (the registrations, then their specs' operations and headers together, kept
-5 s), with the operations each reader's role and subject admit, and an index line of each
-registration and operation once every replica runs migration 341. An operation's line
-names it, its title, the first sentence of its description, its parameters and its tags,
-and holds no probe state, so a probe never embeds a line again; its search hit takes the
-probe state from the card.
-`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
-does a source's, and `fields` without `mode` leaves out their mode. A registration's card
-is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
-source of one name each keep an address of their own.
+5 s), with the operations each reader's role and subject admit (under an audience that
+narrows the read, only the operations whose `audience` is empty, and none of a `connected`
+or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
+refuses or cannot verify, such as a bot's working namespace the audience does not read,
+where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
+read, where every leg is `unavailable: reach_unverified`), and an index line of each
+registration and operation once every replica runs migration 341. Each operation's example
+call names the audience the request named (`reach.sent_argument`), so a call made from the
+card reads for that audience too. An operation's line names it, its title, the first
+sentence of its description, its parameters and its tags, and holds no probe state, so a
+probe never embeds a line again; its search hit takes the probe state from the card, its
+`next` is the card's example call, and its `audience_label` is `item_access`, or under an
+audience that narrows the read its namespace's. `knowledge.catalog` narrows these cards by
+`sources` and `kinds` (`live_clickhouse`) as it does a source's, and `fields` without
+`mode` leaves out their mode. A registration's card is read at
+`catalog://<namespace>/registration/<source>`, so a document source and a live source of
+one name each keep an address of their own.
 
 ## Metrics
 
@@ -1197,10 +1381,11 @@ source's search is in none of them, and its `live.leg` rows hold no outcome. The
 metrics count callers' legs alone: a probe, Loom's own leg, is in neither
 `loom.live.legs` nor `loom.live.leg_duration`. The check
 pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
-and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
+and sets the gauges `loom.live.registrations_unsafe`, which
 `LoomRemoteRegistrationUnsafe` reads
-([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
-lease sets it to 0, since a gauge keeps exporting its last value. Its probes set
+([alerts](../operations/alerts.md#loomremoteregistrationunsafe)), and
+`loom.live.registrations_tier_held` on the workers-lease holder; a process that loses the
+lease sets both to 0, since a gauge keeps exporting its last value. Its probes set
 `loom.live.probe_failing_operations`, which `LoomLiveProbeFailing` reads
 ([alerts](../operations/alerts.md#loomliveprobefailing)).
 `loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not
@@ -1238,13 +1423,16 @@ range that leaves out its start, and answers a too-wide range's `rewrite` with `
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
 more audit subject field. Whom a leg runs as adds no stored shape: a build before it runs a
 connected leg for any caller with a person behind it, signs no grant and serves no engine
-that takes `obo`. Ad hoc SQL adds no column: an earlier build refuses a call with
-`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
-keeps the stored switch on its re-add, so turn a source's switch on once every replica
-runs this build. A `live.source.list` whose `fields` names a column an earlier build does
-not serve, such as a namespace admin's `breaker`, `rate` or `pending`, is refused there
-with 422 naming it in `unknown_fields`; the dashboard's Health → Sources then reads the
-list again with every column, which that build answers without the column.
+that takes `obo`. A personal agent token's `live_accounts` claim adds none either: a build
+that does not read it runs neither mode for the token, and a token minted there carries
+none ([rolling upgrades](rolling-upgrades.md), rule 781).
+Ad hoc SQL adds no column: an earlier build refuses a call with `source` and `sql` with
+422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and keeps the stored switch
+on its re-add, so turn a source's switch on once every replica runs this build. A
+`live.source.list` whose `fields` names a column an earlier build does not serve, such as
+a namespace admin's `breaker`, `rate` or `pending`, is refused there with 422 naming it
+in `unknown_fields`; the dashboard's Health → Sources then reads the list again with
+every column, which that build answers without the column.
 A Postgres registration adds no column: an earlier build refuses `engine: postgres` at
 add with 422, its check pass leaves the row alone, and a call to the source reads
 `unavailable: registration_refused`, as for any engine a build does not serve, so add a

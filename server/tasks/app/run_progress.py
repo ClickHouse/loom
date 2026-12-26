@@ -553,7 +553,7 @@ async def record_close_links(
     anything, as its checks: a failed insert closes nothing, and a retry stores no sha
     twice. What it does not apply is not named: the close's answer has no `skipped`."""
     run_id = str(run["run_id"])
-    if (not commits and pr_number is None) or is_reserved_run_id(run_id):
+    if not commits and pr_number is None:
         return 0
     with own_write_reads():
         stored = await state_store.fetch_state(ch, str(run["org"]), str(run["namespace"]), run_id)

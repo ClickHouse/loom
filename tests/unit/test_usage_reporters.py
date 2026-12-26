@@ -134,6 +134,7 @@ def test_every_client_a_factory_returns_names_its_usage_reporter() -> None:
         "VertexLLMClient",
         "LocalLLMClient",
         "FakeLLMClient",
+        "KeylessLLMClient",
         "HTTPAgentModel",
         "BedrockAgentModel",
         "VertexAgentModel",

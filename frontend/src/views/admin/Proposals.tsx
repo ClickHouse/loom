@@ -888,9 +888,8 @@ export function ProposalsPanel() {
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
       <p className="m-0 mb-3 text-sm text-text-muted">
-        A proposal is a suggested memory awaiting review. Accept it to make it available in normal searches, or reject
-        it to keep it out. A disagreement goes to Conflicts on acceptance. Pass and fail counts show how graded runs
-        that used the proposal turned out.
+        A proposal is a suggested memory. Accept it to include it in searches or reject it to keep it out. If it
+        disagrees with a saved memory, review both in Conflicts after accepting.
       </p>
       <Modal
         open={review !== null}
@@ -1238,16 +1237,19 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
   );
 }
 
-/** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
- *  nothing. */
+/** Show the reason for a warning where the reviewer first sees it. */
 function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      {"served" in opinion
-        ? `Model opinion: ${opinion.served.verdict.title}`
-        : `Needs a new opinion: ${opinion.withheld.title}`}
+      {"served" in opinion ? (
+        <>
+          {`Model opinion: ${opinion.served.verdict.title}`}
+          {opinion.served.verdict.code !== "fits" && `. ${opinion.served.reason.title}.`}
+        </>
+      ) : (
+        `Needs a new opinion: ${opinion.withheld.title}`
+      )}
     </div>
   );
 }

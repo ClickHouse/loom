@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from server.core.errors import BackendUnavailableError
 from server.llm import endpoint_posture
-from server.memory.api.models_loom_search import TRACKER_HIT_FIELDS
+from server.memory.api.models_loom_search import TRACKER_HIT_FIELDS, TRACKER_ITEM_LISTS
+from server.memory.app.loom_search.section_audience import label_issues
 from server.observability import degradations
 from server.tracker.app.handlers import search_record
 
@@ -218,26 +220,47 @@ async def tracker_leg(
     query: str, *, plan: TrackerSearchPlan | None, top_k: int = TRACKER_LEG_TOP_K
 ) -> TrackerSection | None:
     """Search the prepared targets within the original discovery-and-read deadline: the
-    section, or None when a general search found nothing. Past the deadline it raises
+    section, or None when a general search found nothing, each of its issues with its
+    audience label in the org the plan read (`label_issues`). Past the deadline it raises
     `TimeoutError`, an unavailable tracker raises `BackendUnavailableError`, and any
     other failure raises as it is."""
     if plan is None:
         return None
     async with asyncio.timeout_at(plan.deadline):
         if plan.duplicate is None:
-            return _noted(plan, await _similar_section(plan, query, top_k))
-        from server.tracker.app.dupcheck import execute_duplicate_check
+            section = await _similar_section(plan, query, top_k)
+        else:
+            section = await _checked_section(plan, plan.duplicate, query)
+    if section is not None:
+        await label_issues(plan.org, _issues(section))
+    return _noted(plan, section)
 
-        out = await execute_duplicate_check(plan.duplicate)
+
+async def _checked_section(
+    plan: TrackerSearchPlan, duplicate: DuplicateCheckPlan, query: str
+) -> TrackerSection:
+    """The duplicate check's section. A check of one tracker names none on its issues, so
+    each is named in that tracker, whose label it then reads."""
+    from server.tracker.app.dupcheck import execute_duplicate_check
+
+    out = await execute_duplicate_check(duplicate)
     if out.tracker_unavailable:
         raise BackendUnavailableError("the tracker record is unavailable")
-    return _noted(plan, lean_tracker_section(out, defect_report_shape(query) or {}))
+    section = lean_tracker_section(out, defect_report_shape(query) or {})
+    if len(plan.namespaces) == 1:
+        for issue in _issues(section):
+            issue.setdefault("namespace", plan.namespaces[0])
+    return section
+
+
+def _issues(section: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Each issue of `section`, list by list (`TRACKER_ITEM_LISTS`)."""
+    return [issue for key in TRACKER_ITEM_LISTS for issue in section.get(key) or ()]
 
 
 def _noted(plan: TrackerSearchPlan, section: TrackerSection | None) -> TrackerSection | None:
-    """`section`, each of its records noted where a reply budget cut parks it: under the
-    org the plan read, which a record does not name, and, for the records of a duplicate
-    check of one tracker, which name none, in that tracker (`parked.note_records`). Each
+    """`section`, each of its records noted where a reply budget cut parks it, under the
+    org the plan read, which a record does not name (`parked.note_records`). Each
     tracker the plan read is noted for a caller that hands the answer to a model
     (`endpoint_posture.note_quoted`): the leg reads trackers the caller may read, up to
     the fan-out cap (`prepare_tracker_search`), whatever namespace the search addresses."""
@@ -245,8 +268,7 @@ def _noted(plan: TrackerSearchPlan, section: TrackerSection | None) -> TrackerSe
     from server.memory.app.loom_search import parked
 
     if section is not None:
-        only = plan.namespaces[0] if len(plan.namespaces) == 1 else ""
-        parked.note_records(plan.org, section, only)
+        parked.note_records(plan.org, section)
         for namespace in plan.namespaces:
             endpoint_posture.note_quoted(plan.org, namespace, records="tracker")
     return section

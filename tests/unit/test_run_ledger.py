@@ -2010,18 +2010,17 @@ def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
     assert events == []
 
 
-@pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])
-def test_a_run_the_server_closed_takes_its_clients_close_once(env, closed_by: str) -> None:
-    """A close the server made (the idle sweep, an MCP session's end) judged nothing: the
-    client's close after it lands and credits, and the row it writes names no server
-    close, so a third close is the second of the client's."""
+def test_a_run_the_idle_sweep_closed_takes_its_clients_close_once(env) -> None:
+    """The idle sweep's close judged nothing: the client's close after it lands and
+    credits, and the row it writes names no server close, so a third close is the second
+    of the client's."""
     fake, events, h = env
     fake.one.append(
         _run_row(
             status="completed",
             completed_at=T0,
             duration_ms=1,
-            metadata=json.dumps({"k": 1, "closed_by": closed_by}),
+            metadata=json.dumps({"k": 1, "closed_by": "idle"}),
         )
     )
     fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])

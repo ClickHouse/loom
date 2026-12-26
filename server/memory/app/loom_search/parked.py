@@ -97,6 +97,7 @@ from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.facet_reads import Counted
 from server.knowledge.app.session_search import excerpt_needles
+from server.knowledge.domain.conversations import label_turn
 from server.knowledge.domain.search_order import Order
 from server.knowledge.domain.session_refs import parse_ref
 from server.live.app import broker, handles
@@ -109,6 +110,8 @@ from server.memory.app.loom_search.fanout import (
     memory_shaping,
 )
 from server.memory.app.loom_search.plan import Named, knowledge_input, named_set
+from server.memory.app.loom_search.section_audience import label_issues, label_sections
+from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
@@ -286,22 +289,19 @@ def _record_key(record: Mapping[str, Any]) -> tuple[str, str, str] | None:
     return (str(namespace or ""), str(kind or ""), str(number)) if number else None
 
 
-def note_records(org: str, section: Mapping[str, Any], namespace: str = "") -> None:
+def note_records(org: str, section: Mapping[str, Any]) -> None:
     """Note each record of a tracker section read in `org`: its number and kind in its
-    tracker namespace, or in `namespace` when it names none (a duplicate check of one
-    tracker answers that tracker's records), under that org. A record of a duplicate
-    check's verdict is noted with the verdict and the check's reading of it. Nothing with
-    no book bound."""
+    tracker namespace, under that org; a record that names no namespace is not noted. A
+    record of a duplicate check's verdict is noted with the verdict and the check's
+    reading of it. Nothing with no book bound."""
     if not noting():
         return
     verdict = "" if section.get("mode") == "search" else str(section.get("verdict") or "")
     for record in section.get("results") or []:
         key = _record_key(record)
-        if key is None or not (key[0] or namespace):
+        if key is None or not key[0]:
             continue
-        ref = ParkedRef(
-            section="tracker", org=org, ns=key[0] or namespace, item=key[2], kind=key[1]
-        )
+        ref = ParkedRef(section="tracker", org=org, ns=key[0], item=key[2], kind=key[1])
         if verdict:
             ref["verdict"], ref["reading"] = verdict, _reading(record)
         note("tracker", key, ref)
@@ -392,7 +392,9 @@ def _ref_of(
     if section == "code":
         return _candidate_ref(hit, result)
     if section == "memory":
-        return ParkedRef(section="memory", row=search_pages.parked_row(hit))
+        return ParkedRef(
+            section="memory", row=_memory_row(hit, result, getattr(input, "namespace", ""))
+        )
     if section == "conversations":
         # A page reads a turn again under the caller's reach, which cannot keep it to one
         # user, so a read scoped below the namespace parks none rather than a page that
@@ -418,6 +420,21 @@ def _ref_of(
     elif section == "catalog":
         ref["matched_by"] = [str(m) for m in _field(hit, "matched_by") or ()]
     return ref
+
+
+def _memory_row(hit: Any, result: SearchOutput, addressed: str) -> dict[str, Any]:
+    """The row a memory hit of `result` parks as (`search_pages.parked_row`). A row of the
+    namespace the memory search was addressed to names none, and under a named set that
+    leaves the request's namespace (`addressed`) out that is the set's first name, which
+    the row then names: a page, addressed to the request's namespace, reads, checks and
+    labels the row in the one it names. A row of the request's namespace names none, as
+    on the first page, and so does one of an answer that names no home, such as a page
+    parked again."""
+    row = search_pages.parked_row(hit)
+    home = result._memory_home
+    if not row.get("namespace") and home and home != addressed:
+        row["namespace"] = home
+    return row
 
 
 def _candidate_ref(hit: Any, result: Any) -> ParkedRef | None:
@@ -965,7 +982,19 @@ async def _serve_section(
     else:
         assert isinstance(asked, SearchInput)
         hits, missed = await tracker_reads.serve_parked_records(refs)
+        await _label_records(refs, hits)
     return hits, missed, []
+
+
+async def _label_records(refs: list[tuple[int, ParkedRef]], records: list[tuple[int, Any]]) -> None:
+    """Label each served tracker record in the org its ref was read in (`label_issues`),
+    which a record does not name."""
+    org_of = {i: str(ref.get("org") or "") for i, ref in refs}
+    by_org: dict[str, list[dict[str, Any]]] = {}
+    for i, record in records:
+        by_org.setdefault(org_of[i], []).append(record)
+    for org, held in by_org.items():
+        await label_issues(org, held)
 
 
 async def _serve_catalog(
@@ -1026,7 +1055,8 @@ async def _serve_conversations(
     window: in the namespace that holds its session, under the caller's reach there. One
     read of the caller's fan-out, reach and labels serves every turn
     (`read_turns_around`). Its excerpt is centred on the first call's words, as the
-    search centred it."""
+    search centred it, and a turn of a namespace that records no conversations is
+    labelled `personal`, as a search labels it (`label_turn`)."""
     addressed = asked.namespace
     words = (
         (asked.query, asked.phrase)
@@ -1046,25 +1076,22 @@ async def _serve_conversations(
         turn = next((t for t in read.turns if t.ref == ref.get("item")), None)
         if not read.found or turn is None or (read.namespace or addressed) != ref.get("ns"):
             continue
-        served.append(
-            (
-                i,
-                _ConversationHit(
-                    ref=turn.ref,
-                    thread_id=read.thread_id,
-                    msg_id=str(ref.get("msg") or ""),
-                    said=turn.said,
-                    ts=turn.ts,
-                    title=read.title,
-                    by=turn.by,
-                    content_excerpt=turn.content,
-                    namespace="" if read.namespace == addressed else read.namespace,
-                    source=read.source or "conversation",
-                    match=_match(ref),
-                    deletable=read.deletable,
-                ).model_dump(),
-            )
-        )
+        hit = _ConversationHit(
+            ref=turn.ref,
+            thread_id=read.thread_id,
+            msg_id=str(ref.get("msg") or ""),
+            said=turn.said,
+            ts=turn.ts,
+            title=read.title,
+            by=turn.by,
+            content_excerpt=turn.content,
+            namespace="" if read.namespace == addressed else read.namespace,
+            source=read.source or "conversation",
+            match=_match(ref),
+            deletable=read.deletable,
+        ).model_dump()
+        label_turn(hit, read._recorded)
+        served.append((i, hit))
     return served, len(refs) - len(served)
 
 
@@ -1104,7 +1131,7 @@ async def search_query_page(
     answer = await serve_page(op="search.query", found=found)
     if answer is None:
         return None
-    sections = _page_sections(input, answer)
+    sections = await _page_sections(input, answer)
     coverage = page_coverage(answer, view=input.coverage)
     metrics.record_coverage("search.query", coverage)
     out = SearchOutput.model_validate({**sections, "coverage": coverage, "applied": answer.applied})
@@ -1113,11 +1140,17 @@ async def search_query_page(
     return out
 
 
-def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
-    """The sections of a `search.query` page that serves `answer`'s hits."""
+async def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
+    """The sections of a `search.query` page that serves `answer`'s hits, each hit with
+    its audience label as this request reads it, as a fresh search labels its hits: a
+    document's, a catalogue card's and a tracker record's from its read, the record's in
+    the org it was read in (`_label_records`), a memory's (`label_memory_hits`) and every
+    other's (`label_sections`) from a lookup over the namespaces they are stored in,
+    which a parked memory row names (`_memory_row`)."""
     from server.knowledge.app import parked_reads
 
     memory, documents = answer.hits("memory"), answer.hits("knowledge")
+    await label_memory_hits(input.org, input.namespace, memory)
     results = [hit.model_dump() for hit in documents]
     knowledge: dict[str, Any] = {
         "results": results,
@@ -1146,6 +1179,7 @@ def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
             if answer.verdict
             else {"mode": "search", "results": tracker}
         )
+    await label_sections(input.org, sections, namespace=input.namespace)
     return sections
 
 
@@ -1182,7 +1216,7 @@ async def search_query_recent_page(
     # the caller still reads, checked once for both.
     named = await named_set(asked)
     answer = await _served_refs(asked, blob_key, blob, named.readable)
-    sections = _page_sections(input, answer)
+    sections = await _page_sections(input, answer)
     listed = await _listed_on(asked, answer, note, named)
     if listed.section is not None:
         sections["knowledge"] = _joined(sections["knowledge"], listed.section)
@@ -1232,8 +1266,9 @@ class _ListedOn(NamedTuple):
     """What a listing's page read past its cursor (`_listed_on`): the note of where the
     listing continues, the knowledge section it listed and that run's coverage (None
     when it did not run), whether the listing changed since its first page (None when
-    that cannot be told), the options the run served otherwise than sent, and the facet
-    counts of the whole filter set: the run's, or read alone when it did not run."""
+    that cannot be told), the options the run or the counts read alone served otherwise
+    than sent, and the facet counts of the whole filter set: the run's, or read alone
+    when it did not run."""
 
     note: RecentNote
     section: dict[str, Any] | None = None
@@ -1252,7 +1287,8 @@ async def _listed_on(
     `recheck_permissions` included, over the scope the caller reads now (a named set's
     readable names, `named`, checked once for the page), and its cursor is the next
     page's. When it does not run the listing keeps its cursor, and the facet counts the
-    first call asked for are read alone (`_counted_alone`). When it fails the listing
+    first call asked for are read alone (`_counted_alone`), a `facet_values` past its
+    ceiling named in `applied` as on the first page. When it fails the listing
     ends there, its coverage naming the leg that failed: a next page from the same cursor
     would repeat the failure, and the caller searches again. A source the first call
     named that is gone selects nothing (`build_plan`'s `continued`) and changes the
@@ -1285,7 +1321,10 @@ async def _listed_on(
         counted = Counted(_FACET_COUNTS.validate_python(section.pop("facet_counts", None)))
         applied = tuple(payload.get(SERVED_APPLIED, []))
     elif asked.facet_counts and plan.knowledge is not None:
-        counted = await _counted_alone(*plan.knowledge)
+        prepared, read = plan.knowledge
+        counted = await _counted_alone(prepared, read)
+        if isinstance(prepared, RepoSearchRequest):
+            applied = prepared.base.facets.applied
     changed = None
     if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
         changed = await _changed(plan.knowledge[0].base, plan.knowledge[1], note)

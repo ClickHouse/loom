@@ -9,9 +9,13 @@ copy, so agents can follow an issue to the change that fixed it, or read an inci
 severity, without reading the text again. This guide edits a profile on the dashboard,
 the server CLI and HTTP, previews each change before it is written and applies it.
 
-A profile belongs to a source that the server syncs. A source assigned to a worker takes
-none, and no link of its items is derived from their fields or text: its items are its
-worker's.
+A profile belongs to a source that the server syncs, or to one assigned to a worker
+subject. A source worker's own registration takes none: its items are its worker's. An
+assigned source's copies take its profile when they are next uploaded, with no backfill.
+Their derive reads every rule but strip rules and extractors with a key output, which
+only the server's own sync applies, so such a source's profile refuses both
+(`worker_source_rule`) and the dashboard's editor lists no strip rules for it
+([links and facets](document-worker-as-a-service.md#links-and-facets)).
 
 ## What a profile holds
 
@@ -312,6 +316,19 @@ first value and counts each other one it reads as `multi`.
   (`dictionary_input_unknown`), whose dataset has no served snapshot in the source's
   namespace (`dictionary_dataset_missing`), or whose key or value column is not a text
   or number column of it (`dictionary_column_unknown`).
+- **Field class.** `field_class` (`contact`, `customer_id`, `security_posture` or a class
+  `LOOM_FIELD_CLASSES_CUSTOM` defines) makes the field's values read as `masked`, in its
+  cells and wherever the item's text spells them, to a reader of the namespace whose
+  grant does not list the class; a namespace admin reads every class. The class applies
+  to the field across every source of the namespace, which may give it one class
+  (`field_class_conflict`), and an undefined class is refused (`field_class_undefined`).
+  A removed source's rules keep their classes while its documents can stay; a source added
+  again under its name replaces them with the first profile it applies.
+  A change of class is served at once and derives no item again
+  ([field classes](../architecture/sharing.md#field-classes)). A class the deployment
+  stops defining keeps masking the rules that name it, and refuses only a rule that
+  newly names it. Before a rollback to a build without classes, remove every rule's
+  `field_class` ([upgrades](../operations/upgrades.md#field-classes)).
 - **Kind defaults.** A `github` source's pull requests get the facets `github-state`,
   `github-merged_at`, `github-base_ref`, `github-head_ref` and `github-merge_commit`
   from their metadata without a profile, and a search filters and counts those fields as
@@ -320,8 +337,8 @@ first value and counts each other one it reads as `multi`.
   alone ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - **When.** Each item's facets are derived with its links: the sync writes them for the
   items it stores, and the backfill after an apply for the stored ones. An unchanged
-  item's values are not written again. An item an agent or a person writes, and a
-  worker's copy, get none.
+  item's values are not written again. An item an agent or a person writes gets none,
+  and a worker's copy gets its source's once one is applied, when it is next uploaded.
 
 `knowledge.get` with `explain: "facets"` also answers `facet_explain`: for each value,
 its rule, what it read (`metadata.<path>`, `title`, `text` or `derived`), and the map
@@ -469,6 +486,14 @@ project's items strong. A relation the registry marks as a lead stays a lead wha
 the entry says. The preview names what made each link strong: the first entry that
 matched, or `relation:<name>`.
 
+A page a source quotes after an item's text
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)) is not
+the item's own text. The rules that read text read the item's text with the quoted pages
+blanked, and read the pages apart; field and block rules never read them. A link found
+only in a quoted page is a lead whatever the trust entries say, counted under the item as
+`untrusted_links`, and a page names no alias for its item. The preview reads the pages as
+the derive does.
+
 ## Unresolvable schemes
 
 Loom checks whether the target of each link a source's items assert resolves to a stored
@@ -534,8 +559,12 @@ So a `commit_references` link from an issue to `github://acme/api/commit/<hash>`
 the pull request that holds that commit. A commit that several pull requests hold, as
 when a branch is opened again as a new pull request, resolves to the one that aliased it
 last; a derive that keeps an alias keeps the time it was first asserted. The commits
-past that bound are counted `commits_omitted` on the pull request's derivation. A read
-of the pull request's own links takes at most 64 of the addresses it is aliased by, its
+past that bound are counted `commits_omitted` on the pull request's derivation. A change
+of the bound derives no stored pull request again: each takes it at its next write. A
+commit the pull request is aliased by, such as its merge commit, gets no link from the
+pull request's own text, which would point at the pull request itself: it is counted
+`self_link`. A read of the pull request's own links takes at most 64 of the addresses it
+is aliased by, its
 own among them, in key order. With the bound raised past 63, a link from an issue that
 names one of its commits, the merge and head commits included, shows on the issue but
 may not on the pull request.
@@ -614,17 +643,18 @@ count, and the characters a match, key or strip names count in that text. Applyi
 change still strips text and reads blocks over the whole stored text, so the preview may
 list fewer strips and blocks than a write under the change gives, such as a block
 written as an HTML comment, with the links and facet values that block gives. A range
-check in a preview reads the highest number among the sampled items you can read. A dry
-run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
-a read of the item would. Each listed item names its `source_class`, and over MCP what
-the preview quotes of a copied item (its title, matches and the text around them, keys,
+check in a preview reads the highest number among the sampled items you can read. Of a
+mirrored source, the sample holds only the copies search and listing show you. A dry run
+leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as a
+read of the item would. Each listed item names its `source_class`, and over MCP what the
+preview quotes of a copied item (its title, matches and the text around them, keys,
 facet values, stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
-namespace may preview a change, and a namespace administrator applies it. A refused rule names its place, such as
-`profile.links[1].relation`. A change that sends neither `extractors` nor `container`
-does not check the stored extractors again, which passed when they were stored: it is
-refused only for a field rule that takes an extractor's id, or for turning
-`person_edges` off while an extractor names people.
+namespace may preview a change, and a namespace administrator applies it. A refused rule
+names its place, such as `profile.links[1].relation`. A change that sends neither
+`extractors` nor `container` does not check the stored extractors again, which passed
+when they were stored: it is refused only for a field rule that takes an extractor's id,
+or for turning `person_edges` off while an extractor names people.
 
 The dry run also counts the stored items the apply's backfill would examine and names
 the profile classes whose digests change (`backfill`). A preview that changes no link,

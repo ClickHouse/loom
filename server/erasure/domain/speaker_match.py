@@ -33,7 +33,7 @@ from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
-    UID_KINDS,
+    USER_ID_KINDS,
     Participant,
     Turn,
     TurnMap,
@@ -58,15 +58,16 @@ CHAT_KIND = "slack"
 # theirs by user id, `github:id:<n>`, which no login spells (a login holds no `:`).
 CODE_HOST_KIND = "github"
 # The kinds an upstream id given to a preview may be of: those whose items key their
-# authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
-# member ids.
-UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
+# authors by a user id (`discussion.USER_ID_KINDS`). The chat kind's member ids are given
+# as chat member ids.
+UPSTREAM_KINDS = USER_ID_KINDS
 # The name a document lists the person's turns that carry no label under (a wiki block's
 # turn names no speaker), and a participant entry of theirs with no name and no turn: a
 # selection keeps or leaves them as it does a name, so a listed document always has one.
 UNNAMED = "(unnamed)"
 # How one of the person's upstream ids was found: beside the person's email on a stored
-# item, by a chat workspace's member lookup of the email, or given in the request.
+# item or on a participant whose stored identity holds its person key (S10), by a chat
+# workspace's member lookup of the email, or given in the request.
 Step = Literal["email", "slack_id", "supplied"]
 # What the person is to a listed document: a speaker of a meeting or chat, the author of a
 # written item's body, a commenter on it, or a participant with no turn of their own.
@@ -121,7 +122,8 @@ def resolve(
     stored: Mapping[str, Collection[str]],
 ) -> dict[str, MatchedId]:
     """The person's chat member ids, keyed by id, each with the step that found it: every
-    id a chat map stores beside one of `emails` (`stored`, step `email`), every id a chat
+    id a chat map stores beside one of `emails` or holds on a participant whose stored
+    identity holds its person key (S10) (`stored`, step `email`), every id a chat
     workspace's lookup answered for one of them (`looked_up`, step `slack_id`), an id both
     found keeping `email`, then each id given (`supplied`), which keeps `supplied` even
     where an email also resolved it. An email's stored id never hides the lookup's others:
@@ -256,6 +258,21 @@ class HashedPerson:
         )
 
     @classmethod
+    def of_clear(cls, org: str, person: ClearPerson) -> HashedPerson:
+        """`person` as a preview record keeps them: `person_hash` of each identifier."""
+
+        def hashes(kind: str, values: Iterable[str]) -> frozenset[str]:
+            return frozenset({_hashed(org, kind, v) for v in values} - {""})
+
+        return cls(
+            org,
+            hashes("email", person.emails),
+            hashes("slack_id", person.slack_ids),
+            hashes("name", person.names),
+            uids=hashes("uid", person.uids),
+        )
+
+    @classmethod
     def of_request(cls, org: str, scope: SpeakerScope) -> HashedPerson:
         """The person a request's scope names, hashed as its stored form will hold them."""
         ids = hashed_identifiers(org, scope)
@@ -297,7 +314,7 @@ class HashedPerson:
         return _hashed(self.org, "uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
-        return label_hash(self.org, _selectable(label))
+        return selection_hash(self.org, label)
 
 
 def _hash_set(value: object) -> frozenset[str]:
@@ -548,6 +565,12 @@ def turn_body(text: str, turn: Turn) -> str:
     return body[len(head) :] if turn.speaker and body.startswith(head) else body
 
 
+def turn_bodies(text: str, turn_map: TurnMap, turn_ids: Iterable[int]) -> list[str]:
+    """The words of each turn of `turn_map` among `turn_ids` (a match's), in turn order."""
+    mine = set(turn_ids)
+    return [turn_body(text, t) for t in turn_map.turns if t.turn_id in mine]
+
+
 def turn_sha256(label: str, body: str) -> str:
     """A turn's hash: its speaker and its words, spacing and case ignored."""
     return sha256_value([_TURN_HASH_VERSION, normalize_name(label), refusals.tokens(body)])
@@ -557,6 +580,12 @@ def label_hash(org: str, label: str) -> str:
     """A speaker label's name hash, as a stored selection and a preview record keep it;
     '' for a blank label, which selects nothing."""
     return _hashed(org, "name", label)
+
+
+def selection_hash(org: str, label: str) -> str:
+    """The name hash a stored selection names a turn's label by (`label_hash`), a blank
+    label as UNNAMED."""
+    return label_hash(org, _selectable(label))
 
 
 def preview_namespace_sha256(
@@ -604,16 +633,74 @@ def _run_prefix(org: str) -> str:
     return f"{key_prefix(org)}quote_run:"
 
 
-def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bool:
-    """Whether a text holds one of the person's runs of QUOTE_RUN words."""
+def quote_hashes(org: str, texts: Iterable[str]) -> frozenset[str]:
+    """Keyed hashes of whole texts, their words with spacing and case ignored: what a
+    record keeps of a decision's quote of the person's turn, which may hold fewer than
+    QUOTE_RUN words, matched against each whole text of the decision later."""
+    prefix = f"{key_prefix(org)}quote:"
+    return frozenset(
+        sha256_text(prefix + " ".join(words)) for t in texts if (words := refusals.tokens(t))
+    )
+
+
+def quoted_runs(
+    texts: Sequence[str], runs: Collection[tuple[str, ...]]
+) -> frozenset[tuple[str, ...]]:
+    """The person's runs of QUOTE_RUN words (`runs`) the texts hold: a decision quotes
+    them when it holds any."""
     if not runs:
-        return False
-    return any(w in runs for t in texts for w in _windows(refusals.tokens(t)))
+        return frozenset()
+    return frozenset(w for t in texts for w in _windows(refusals.tokens(t)) if w in runs)
 
 
 def names_person(texts: Sequence[str], needles: Needles) -> bool:
     """Whether a text names the person (`text_names_person`)."""
     return any(text_names_person(t, needles) is not None for t in texts)
+
+
+# The kinds of row a person erasure finds through recorded provenance from the person's
+# items, besides the mined decisions: a document whose `derived_from` edge names an item, a
+# memory whose `derived_from` edge points at an item's address, and such a memory stored in
+# a namespace's derived shadow.
+DerivedKind = Literal["document", "memory", "shadow"]
+DERIVED_KINDS: tuple[DerivedKind, ...] = ("document", "memory", "shadow")
+# A person saga's counts of its derived rows: erased and scrubbed by kind, and those
+# outside its reach.
+DERIVED_COUNT_KEYS: tuple[str, ...] = (
+    *(f"derived_{c}_{k}" for c in ("erased", "scrubbed") for k in DERIVED_KINDS),
+    "derived_outside_scope",
+)
+# Why a derived row is listed: it holds a run of the person's words from one of its
+# sources, or, quoting none, it names the person.
+Basis = Literal["quotes", "names"]
+
+
+def text_run_hashes(org: str, texts: Sequence[str]) -> frozenset[str]:
+    """`quote_run_hashes` of every run of QUOTE_RUN words of `texts`: what a derived
+    row's text is matched against a preview record's keyed runs with."""
+    return quote_run_hashes(org, quote_runs(texts))
+
+
+def matched_hashes(org: str, texts: Sequence[str], hashes: Collection[str]) -> frozenset[str]:
+    """The hashes of `hashes` the texts hold, as a run of QUOTE_RUN words or as a whole
+    text (a decision's quote of the person's turn): what a record of a row left outside
+    an erasure's reach keeps, everything a later judgement of the same texts can meet, a
+    few hashes however long the row's sources."""
+    if not hashes:
+        return frozenset()
+    return (text_run_hashes(org, texts) | quote_hashes(org, texts)).intersection(hashes)
+
+
+def basis_of(
+    org: str, texts: Sequence[str], run_hashes: Collection[str], needles: Needles
+) -> Basis | None:
+    """Why a derived row is the person's: "quotes" when one of its texts holds a run of
+    the person's words in its sources (`run_hashes`, keyed by `org` as a preview record
+    keeps them, so another org's runs never match), else "names" when a text names the
+    person, else None: the row is kept and not listed."""
+    if run_hashes and not text_run_hashes(org, texts).isdisjoint(run_hashes):
+        return "quotes"
+    return "names" if names_person(texts, needles) else None
 
 
 def mention_count(
@@ -761,10 +848,10 @@ def gone(passage: Passage, now: ItemNow | None, copies: Copies) -> Gone:
 
 
 def passages_of(doc: Mapping[str, Any], runs: Mapping[str, Any]) -> list[Passage]:
-    """The passages of one document's preview record row (`turns`, each `{hash, id}`) with
-    its run row's (`runs`, and `by_turn`: a turn hash -> indexes into `runs`). A record an
-    earlier build wrote holds no `id` and no `by_turn`: its passages have no identity, so
-    an absent one reads as changed."""
+    """The passages of one document's preview record row (`turns`, each `{hash, id,
+    label}`) with its run row's (`runs`, and `by_turn`: a turn hash -> indexes into
+    `runs`). A record an earlier build wrote holds no `id` and no `by_turn`: its passages
+    have no identity, so an absent one reads as changed."""
     pool = list(runs.get("runs") or ())
     by_turn = runs.get("by_turn") or {}
     out: list[Passage] = []
@@ -779,6 +866,17 @@ def passages_of(doc: Mapping[str, Any], runs: Mapping[str, Any]) -> list[Passage
             )
         )
     return out
+
+
+def selected_runs(
+    doc: Mapping[str, Any], runs: Mapping[str, Any], labels: Collection[str]
+) -> frozenset[str]:
+    """The runs of the passages one document's preview record row (`doc`) lists under one
+    of `labels` (`selection_hash`), from its run row (`runs`): the person's words there as
+    the preview recorded them, under the labels a confirmation erases, never under one its
+    narrowing left."""
+    chosen = {str(t["hash"]) for t in doc.get("turns") or () if t.get("label") in labels}
+    return frozenset().union(*(p.runs for p in passages_of(doc, runs) if p.turn_sha256 in chosen))
 
 
 def runs_record(org: str, bodies: Mapping[str, str]) -> dict[str, Any]:
@@ -989,6 +1087,8 @@ def _gone_line(uri: str, doc: GoneDoc | None, turns: int, revision: int | None) 
 __all__ = [
     "CHAT_KIND",
     "CODE_HOST_KIND",
+    "DERIVED_COUNT_KEYS",
+    "DERIVED_KINDS",
     "IDENTITY_CHARS",
     "ITEM_ID_FORMS",
     "MAX_SUGGESTIONS",
@@ -999,9 +1099,11 @@ __all__ = [
     "STRONG_BASES",
     "UNNAMED",
     "UPSTREAM_KINDS",
+    "Basis",
     "ChangeDoc",
     "ClearPerson",
     "Copies",
+    "DerivedKind",
     "DocMatch",
     "DocRole",
     "Gone",
@@ -1013,6 +1115,7 @@ __all__ = [
     "PersonKeys",
     "Step",
     "SuppressionEntry",
+    "basis_of",
     "change_lines",
     "edits_unattributed",
     "given_tokens",
@@ -1025,6 +1128,7 @@ __all__ = [
     "labels_by_id",
     "leaked_windows",
     "match_turn_map",
+    "matched_hashes",
     "mention_count",
     "names_person",
     "on_head",
@@ -1032,15 +1136,20 @@ __all__ = [
     "passages_of",
     "preview_namespace_sha256",
     "preview_sha256",
+    "quote_hashes",
     "quote_run_hashes",
     "quote_runs",
-    "quotes_person",
+    "quoted_runs",
     "removed_turn_keys",
     "resembles",
     "resolve",
     "role_of",
     "runs_record",
+    "selected_runs",
+    "selection_hash",
+    "text_run_hashes",
     "turn_bases",
+    "turn_bodies",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",

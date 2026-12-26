@@ -42,10 +42,13 @@ from server.erasure.store.predicates import (
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
     ERASED_SAVED_EMBEDDINGS,
+    FEEDBACK_NS_EQ,
+    FEEDBACK_PERSON,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
+    ORG_IDENTITY_MEMBERS,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
@@ -392,13 +395,13 @@ async def _require_carried(ids: list[str], ch: _CHClient) -> None:
 
 async def _end_ledger_transfers(ids: list[str], ch: _CHClient) -> None:
     """Leave each transfer of `ids` deleted in the ledger, at the version no later write
-    replaces, with no map, result, error or older version."""
+    replaces, with no map, result, error, credentials or older version."""
     params = {"ids": ids, "deleted": DELETED_VERSION}
     await ch.execute(
         "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
         "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
-        "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
-        "WHERE id IN {ids:Array(String)})",
+        "'' AS result, '' AS error, '' AS sealed) "
+        "FROM (SELECT * FROM loom.instance_transfers FINAL WHERE id IN {ids:Array(String)})",
         params=params,
     )
     # The org rows are the only way back to a transfer: keep them until every
@@ -554,6 +557,41 @@ async def delete_read_receipts_by_user(
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await _delete_receipts(org, where, params, ch)
+
+
+# An assistant answer's record and its labels (`server.assistant.store.feedback.TABLE`).
+ANSWER_FEEDBACK_TABLE = "loom.answer_feedback"
+
+
+async def delete_answer_feedback_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of an answer asked in or reading the namespace: erasing a namespace the
+    answer only read removes the answer's record and labels from its home namespace too,
+    since the record names the namespace and the items it cited there."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+async def delete_answer_feedback_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row naming the user under any of `spellings`, whenever it was written: their
+    labels and notes, the answers they asked, and answers for them alone."""
+    with sequential_reads():
+        return await delete_scoped(
+            ANSWER_FEEDBACK_TABLE,
+            org=org,
+            scope_where=FEEDBACK_PERSON,
+            params={"spellings": list(spellings)},
+            ch=ch,
+        )
 
 
 # A run's record of the namespaces it read (`server.memory.store.run_reads.TABLE`). A
@@ -1156,6 +1194,20 @@ async def delete_catalog_index_by_namespace(
     )
 
 
+async def delete_source_passes_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """What each pass of a source did; a mirrored source's counts are under the mirror,
+    which a scope holding it erases."""
+    return await delete_scoped(
+        "loom.knowledge_source_passes",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1189,6 +1241,17 @@ async def delete_live_sources_by_namespace(
         return count
 
 
+async def delete_composites_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Delete every version of the namespace's composite reads, an admin's descriptions
+    and declarations, in every state: an approved version stops serving its card, and no
+    version can be approved again by the digest the audit log keeps."""
+    return await delete_scoped(
+        "loom.knowledge_composites", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
 _COPY_RULE_TABLES = ("loom.memory_copy_rule_runs", "loom.memory_copy_rules")
 
 
@@ -1201,6 +1264,20 @@ async def delete_copy_rules_by_namespace(
     first: a step that stops between the two leaves rules to delete, never a run row
     whose rule is gone."""
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_org_identity_members_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of an org identity membership row that still names one of the user's
+    `spellings`: the older versions the user erasure's rewrite left behind."""
+    return await delete_scoped(
+        "loom.knowledge_group_members",
+        org=org,
+        scope_where=ORG_IDENTITY_MEMBERS,
+        params={"spellings": [s.lower() for s in spellings if s]},
+        ch=ch,
+    )
 
 
 async def delete_group_members_by_namespace(
@@ -1565,7 +1642,10 @@ async def delete_skills_by_namespace(
 ) -> int:
     """Every act on every skill of the namespace: the text of each revision, and the
     notes and names its writers and reviewers left."""
-    return await delete_scoped(
+    reviews = await delete_scoped(
+        "loom.skill_reviews", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+    return reviews + await delete_scoped(
         "loom.skills", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 

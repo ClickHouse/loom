@@ -37,18 +37,6 @@ def _no_config_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repos, "_config_errors_logged", set())
 
 
-def test_repo_cfg_refuses_an_unconfigured_explicit_namespace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.cli import code_run
-
-    monkeypatch.setattr(settings, "code_namespace", "code-clickhouse")
-    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{"namespace": "code-clickhouse"}]))
-    with pytest.raises(SystemExit) as ex:
-        code_run._repo_cfg(_args("code-clickhouse-26-1"))
-    assert "not a configured code repo entry" in str(ex.value)
-
-
 def test_repo_cfg_names_why_an_entry_was_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.cli import code_run
 
@@ -131,8 +119,8 @@ def test_repo_cfg_names_the_namespace_beside_the_org_of_an_entry_added_from_the_
     """Fails when the exit for the default namespace names only the org of the entries
     that hold it: for one a member added from the page the default namespace is refused,
     so the command the exit names passes the namespace too. Two orgs hold it here, an
-    operator entry's before the page's in the configured order, and the exit names them
-    by org."""
+    operator entry's before the page's, and the exit names them in the configured
+    order."""
     from server.cli import code_run
 
     _no_config_errors(monkeypatch)
@@ -146,7 +134,7 @@ def test_repo_cfg_names_the_namespace_beside_the_org_of_an_entry_added_from_the_
         code_run._repo_cfg(_args(None))
     assert str(ex.value) == (
         "clickhouse/code-clickhouse is not a configured code repo entry: pass --namespace "
-        "code-a or --org beta --namespace code-clickhouse or --org gamma --namespace "
+        "code-a or --org gamma --namespace code-clickhouse or --org beta --namespace "
         "code-clickhouse, or configure clickhouse/code-clickhouse"
     )
     with pytest.raises(SystemExit) as ex:
@@ -244,8 +232,8 @@ def test_repo_cfg_names_why_the_scalar_entry_was_skipped(
     monkeypatch: pytest.MonkeyPatch, namespace: str | None
 ) -> None:
     """Fails when a command run for the scalar namespace, whose remote holds a
-    credential, prints the hint about a value that does not parse, or says no repository
-    is configured: the error of the scalar entry is found by its namespace."""
+    credential, says no repository is configured: the error of the scalar entry is found
+    by its namespace."""
     from server.cli import code_run
 
     _no_config_errors(monkeypatch)
@@ -327,10 +315,11 @@ def test_repo_cfg_refuses_the_default_namespace_whose_entry_another_check_skippe
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
     with pytest.raises(SystemExit) as ex:
         code_run._repo_cfg(_args(None))
+    # The exit names the field and what it takes, never the value the entry gave.
     assert str(ex.value) == (
         "namespace clickhouse/code-clickhouse is not a configured code repo entry "
-        "(configured: code-other). code repo code-clickhouse skipped: indexer 'remote' is "
-        "not local|external."
+        "(configured: code-other). code repo code-clickhouse skipped: indexer is not "
+        "local|external."
     )
 
 

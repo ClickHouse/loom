@@ -181,6 +181,46 @@ async def test_route_count_only_names_documents_the_synthesis_actually_read(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("read_class", "served"),
+    [("asserted", ""), ("external", "external"), ("imported", "imported"), ("", "imported")],
+)
+async def test_a_routed_answer_names_the_class_of_the_documents_it_read(
+    monkeypatch, read_class, served
+):
+    """The answer takes the strictest class of the documents the synthesis read whole, by
+    the class their hits name; a document it did not read moves no class, and a hit that
+    names none counts as copied."""
+    import server.knowledge.app.knowledge_search as search
+    import server.knowledge.app.synthesize as synthesize
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeOutput
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.app.ask import handler
+
+    def classed(uri, source_class):
+        return SimpleNamespace(source_uri=uri, namespace="n", tags=[], source_class=source_class)
+
+    found = [classed("a", read_class), classed("a", read_class)]
+    found += [classed("b", "asserted"), classed("b", "asserted")]
+    found += [classed("c", "imported"), classed("d", "imported")]
+
+    async def find(_request, _plan):
+        return checked_reply(SimpleNamespace(results=found))
+
+    async def synthesize_two(input):
+        assert input.source_uris == ["a", "b"]
+        return KnowledgeSynthesizeOutput(
+            answer="Both reports", documents=2, windows=1, chunks_read=2, reduce_rounds=1
+        )
+
+    monkeypatch.setattr(search, "run_checked_search", find)
+    monkeypatch.setattr(synthesize, "handle_knowledge_synthesize", synthesize_two)
+    input = MemoryAskInput(org="o", namespace="n", query="summarize these reports")
+    result = await handler._maybe_route_to_synthesize(input, await route_scope(input))
+    assert result is not None and result.source_class == served
+
+
+@pytest.mark.asyncio
 async def test_a_collections_route_reads_the_document_where_it_sits(monkeypatch):
     """Hits that concentrate on a document of a collection inside the one asked are read in
     that collection; documents spread over several collections do not route."""

@@ -123,6 +123,37 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
 
 @pytest.mark.parametrize(
     ("namespace", "scope"),
+    [("a", "namespace = {ns:String}"), (["a", "b"], "namespace IN {ns:Array(String)}")],
+    ids=["one namespace", "a list"],
+)
+def test_composite_reads_leave_with_their_namespace(namespace: Any, scope: str) -> None:
+    """Every version of the namespace's composite reads is counted and deleted by the
+    namespace alone, whatever its state, with no FINAL, so an approved one serves no card
+    and no digest the audit log keeps can be approved again. Its place in the saga is in
+    `test_erasure_step_order.py` (`NS_TRACE`)."""
+    ch = _StubCH(count=2)
+    assert asyncio.run(ledger_steps.delete_composites_by_namespace("o", namespace, ch=ch)) == 2
+    assert _tables(ch) == ["loom.knowledge_composites"]
+    [(counted, _)] = ch.counts
+    [(sql, params)] = ch.commands
+    assert " DELETE" in sql
+    for statement in (counted, sql):
+        assert f"org = {{org:String}} AND {scope}" in statement
+        assert "state " not in statement and " FINAL" not in statement
+    assert (params["org"], params["ns"]) == ("o", namespace)
+
+
+def test_the_census_leaves_composite_reads_to_their_step() -> None:
+    """The table is the step's alone: the census does not count it, and
+    `NO_MEMORY_CONTENT` does not list it."""
+    assert erasure_census.STEP_ONLY_TABLES["knowledge_composites.delete"] == (
+        "loom.knowledge_composites",
+    )
+    assert "loom.knowledge_composites" not in erasure_census.NO_MEMORY_CONTENT
+
+
+@pytest.mark.parametrize(
+    ("namespace", "scope"),
     [
         ("a", "(namespace = {ns:String} OR from_namespace = {ns:String})"),
         (["a", "b"], "(namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})"),
@@ -165,7 +196,7 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
             ["loom.learnings_supporters", "loom.learnings_queue"],
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
-        (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (ledger_steps.delete_skills_by_namespace, ["loom.skill_reviews", "loom.skills"]),
         (
             ledger_steps.delete_knowledge_suites_by_namespace,
             [

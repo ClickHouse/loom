@@ -33,6 +33,7 @@ from server.knowledge.domain.source_bindings import (
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    NO_ACCESS_KEY,
     PAUSED,
     PAUSED_ONLY,
     READS_AS,
@@ -71,6 +72,8 @@ COLUMNS = (
     "pending_delete",
     "created_at",
     "updated_at",
+    "tier",
+    "tier_override",
     "version",
 )
 _TYPED = {
@@ -440,6 +443,14 @@ async def kinds_of(
     ]
 
 
+async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Every column of the rows that hold one of `source_ids`, by namespace and name."""
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):
@@ -633,8 +644,8 @@ async def assigned_across(org: str, subject: str, *, limit: int) -> list[dict[st
     if not _held(org, subject):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access "
-        f"FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
+        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access, "
+        f"options_json FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
         "ORDER BY namespace, name LIMIT $3",
         org,
         subject,
@@ -843,14 +854,20 @@ _RECHECK_AFTER = (
     "AND pg_input_is_valid(options_json::json ->> 'recheck_after_s', 'bigint') "
     "THEN (options_json::json ->> 'recheck_after_s')::bigint END END, 0) AS recheck_after_s"
 )
+# The stored value of a row's `group_evidence` option as JSON text, '' for none.
+_EVIDENCE = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN (options_json::jsonb -> 'group_evidence')::text END, '') AS group_evidence"
+)
 
 
 async def mirrored_registrations(
     org: str, namespaces: Sequence[str], *, mappings: bool = False
 ) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide` and `recheck_after_s`, which
-    the caller filters (`source_access`), and with `mappings` its stored options."""
+    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
+    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
+    stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
@@ -858,7 +875,7 @@ async def mirrored_registrations(
         "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
         "source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
-        f"{_RECHECK_AFTER} FROM {TABLE} WHERE org = $1 "
+        f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
@@ -895,13 +912,13 @@ def _failing(scope: str) -> str:
     """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
     heads' status outside `_served`, and the items the turns could not read. `detail` is
     JSON text jsonb may refuse whole (`_notice_waiting`), so only the list of names under
-    `no_access` is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
+    NO_ACCESS_KEY is cast: the writer's `json.dumps` spells it `"no_access": [...]`, and an
     item's name holds no bracket."""
     return f"""
 SELECT s.namespace, s.name, c.status,
        coalesce(
            ARRAY(SELECT jsonb_array_elements_text(
-               substring(c.detail FROM '"no_access": (\\[[^]]*\\])')::jsonb
+               substring(c.detail FROM '"{NO_ACCESS_KEY}": (\\[[^]]*\\])')::jsonb
            )),
            '{{}}'::text[]
        ) AS no_access,

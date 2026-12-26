@@ -27,14 +27,22 @@ from server.code.api.models_navigation import (
     CodeOutlineOutput,
 )
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app import read_receipts as code_receipts
 from server.code.app import result_lessons, search_memo
 from server.code.domain.units import CodeUnit
-from server.memory.app import code_plane_reads, for_file, path_lessons
+from server.memory.app import code_plane_reads, for_file, path_lessons, read_receipts
+from server.memory.app.search import dispute_mark
 from server.memory.domain import code_change, trust
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.read_receipts import receipts
+from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
 from server.memory.store.code_links import LINK_COLS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit import test_dispute_mark as mark_tests
+from tests.unit.test_definition_disputes import NINETY, THIRTY
+
+# The fixture of a namespace's definitions, under a name no case here takes as a parameter.
+definitions = mark_tests.namespace
 
 
 def _hit(
@@ -687,6 +695,42 @@ def _stub_reads(
 
 def _input(**kw: Any) -> CodeSearchInput:
     return CodeSearchInput(org="acme", namespace="code-repo", query="q", **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_search_pages_token_budget_caps_its_lessons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A code.search's lessons take at most what its page left of `token_budget`, each
+    whole, the rest counted as left out; the read takes no cap of its own from it, and a
+    page that left nothing carries none and counts every one."""
+    reads: list[dict[str, Any]] = []
+    rows = [{"path": "a.py", "memory_key": f"m{i}", "excerpt": "t" * 200} for i in range(3)]
+    cost = code_plane_reads.lesson_tokens(rows[0])
+
+    async def _read(org: str, nss: list[str], trunk: str, paths: list[str], **kw: Any) -> Any:
+        reads.append(kw)
+        return path_lessons.Lessons(rows, 1)
+
+    _stub_reads(monkeypatch, ["code-repo"], [])
+    monkeypatch.setattr(path_lessons, "lessons_for_paths", _read)
+    monkeypatch.setattr(settings, "code_search_token_budget", 0)
+
+    async def search(_input: CodeSearchInput) -> CodeSearchOutput:
+        unit = CodeUnit(path="a.py")
+        return CodeSearchOutput(results=[unit], route="hybrid", tokens_returned=500)
+
+    wrapped = result_lessons.WithLessons(search, result_lessons.search_paths)
+
+    one = await wrapped(_input(token_budget=500 + cost))
+    assert [r["memory_key"] for r in one.lessons] == ["m0"] and one.lessons_left_out == 3
+    assert reads[-1]["token_budget"] == settings.code_result_lessons_tokens
+    for unlimited in (0, None):
+        every = await wrapped(_input(token_budget=unlimited))
+        assert len(every.lessons) == 3 and every.lessons_left_out == 1
+
+    spent = await wrapped(_input(token_budget=500))
+    assert (spent.lessons, spent.lessons_left_out) == ([], 4)
 
 
 @pytest.mark.asyncio
@@ -1575,3 +1619,142 @@ async def test_a_lesson_path_read_cut_is_noted_only_within_the_fixed_bound(
     assert top == ["a.py"]
     noted = ["code_index: enrichment_skipped (TimeoutError)"] if cut_noted else []
     assert degradations.current() == noted
+
+
+@pytest.mark.asyncio
+async def test_a_disputed_definition_lesson_reads_what_its_search_hit_reads(
+    definitions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file's lesson reads another dispute for a definition saved for the
+    whole of the namespace its read addresses than `memory.search` reads for the same
+    revision, when a lesson served for a branch its links were not checked on names no
+    other claim, or when a row of the trunk read beside it is compared."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(definitions, (a, THIRTY))
+    mark_tests._put(definitions, (b, NINETY), version=3)
+    searched = await mark_tests.searched(definitions, a)
+    assert searched.dispute == "unresolved" and searched.definition_dispute is not None
+    head: dict[str, Any] = definitions["heads"][a].model_dump()
+    row = head | {
+        "value": json.dumps(head["value"]),
+        "status_text": "active",
+        "matched_files": ["a.py"],
+        "code_state": "fresh",
+        "links": [],
+    }
+
+    async def merged(asked: Any, _path: str, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        assert (asked.namespace, asked.extra_namespaces) == ("n", ["code-repo"])
+        return [dict(row), dict(row, namespace="code-repo", memory_id="trunk-row")], False, 0
+
+    async def fresh(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["fresh"] * len(rows)
+
+    async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(for_file, "_merged_rows", merged)
+    monkeypatch.setattr(for_file, "guidance_code_states", fresh)
+    monkeypatch.setattr(for_file, "guidance_source_states", unknown)
+    for unchecked, code in ((False, "fresh"), (True, "unknown")):
+        found = await path_lessons.lessons_for_paths(
+            "o", ["n"], "code-repo", ["a.py"], token_budget=0, unchecked=unchecked
+        )
+        by_ns = {r["namespace"]: UseGuidance.model_validate(r["use_guidance"]) for r in found.rows}
+        assert sorted(by_ns) == ["code-repo", "n"]
+        assert by_ns["n"].freshness.code == code
+        assert mark_tests.dispute_fields(by_ns["n"]) == mark_tests.dispute_fields(searched)
+        assert by_ns["code-repo"].dispute == "unknown"
+        assert by_ns["code-repo"].definition_dispute is None
+        # the other claim a lesson's guidance carries is a receipt item of the answer
+        claims = [i for i in code_receipts._lesson_items(found.rows) if i.version]
+        assert [(i.namespace, i.key, i.version) for i in claims] == [("n", b, 3)]
+
+
+def _definition_reads(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], *keys: str) -> None:
+    """A file's read selects the definitions under `keys` as their heads are when this is
+    called, with fresh code and no source."""
+    rows = []
+    for key in keys:
+        head: dict[str, Any] = state["heads"][key].model_dump()
+        rows.append(
+            head
+            | {
+                "value": json.dumps(head["value"]),
+                "status_text": "active",
+                "matched_files": ["a.py"],
+                "code_state": "fresh",
+                "links": [],
+            }
+        )
+
+    async def merged(_asked: Any, _path: str, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(row) for row in rows], False, 0
+
+    async def fresh(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["fresh"] * len(found)
+
+    async def unknown(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(found)
+
+    monkeypatch.setattr(for_file, "_merged_rows", merged)
+    monkeypatch.setattr(for_file, "guidance_code_states", fresh)
+    monkeypatch.setattr(for_file, "guidance_source_states", unknown)
+
+
+@pytest.mark.asyncio
+async def test_a_lesson_keeps_its_revision_beside_a_later_claim_of_its_key(
+    definitions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file's read selects two definitions of one name, and the first is written again
+    before they are compared: the second lesson's guidance carries its new head. Fails
+    when the receipt names the first key at the later revision alone, though the lesson
+    serves the text of the earlier one."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(definitions, (a, THIRTY), (b, NINETY))
+    _definition_reads(monkeypatch, definitions, a, b)
+    later = {**THIRTY, "body": "Signed in during the last 45 days."}
+    mark_tests._put(definitions, (a, later), version=2)
+    bag = read_receipts._Bag()
+    token = read_receipts._notes.set(bag)
+    try:
+        found = await path_lessons.lessons_for_paths(
+            "o", ["n"], "code-repo", ["a.py"], token_budget=0
+        )
+    finally:
+        read_receipts._notes.reset(token)
+    assert sorted(row["memory_key"] for row in found.rows) == [a, b]
+    items = code_receipts._lesson_items(found.rows)
+    assert [(i.key, i.version) for i in items if i.version] == [(a, 2)]
+    served = receipts(items, bag.paired())
+    assert sorted((item.key, noted.version) for item, noted in served) == [(a, 1), (a, 2), (b, 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_that_outlasts_the_lessons_read_leaves_the_lessons_served(
+    definitions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The comparison of a file's definitions does not answer, and the lessons read ends
+    sooner than a comparison's own bound. Fails when the comparison runs to that bound:
+    the read is then cut and the file loses its lessons. It takes half of what the read
+    has left, and the lesson reads `unknown`."""
+    from server.observability import degradations
+
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(definitions, (a, THIRTY), (b, NINETY))
+    _definition_reads(monkeypatch, definitions, a)
+    definitions["hold"] = asyncio.Event()  # never set: the locate does not answer
+    degradations.begin()
+    found = await path_lessons.lessons_for_paths(
+        "o",
+        ["n"],
+        "code-repo",
+        ["a.py"],
+        token_budget=0,
+        timeout_s=dispute_mark.MARK_TIMEOUT_S * 0.8,
+        cut_noted=True,
+    )
+    assert [row["memory_key"] for row in found.rows] == [a]
+    use = UseGuidance.model_validate(found.rows[0]["use_guidance"])
+    assert (use.dispute, use.definition_dispute) == ("unknown", None)
+    assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]

@@ -473,15 +473,18 @@ def _held_error(
 
 def _retry_after(response: httpx.Response) -> float:
     """The answer's Retry-After in seconds (delta-seconds or an HTTP date), at most
-    `_WAIT_MAX_S`; `_WAIT_S` without a usable one."""
+    `_WAIT_MAX_S`; `_WAIT_S` without a usable one. Delta-seconds are ASCII digits, which
+    `float` reads at any length: `str.isdigit` alone passes digits that `float` refuses.
+    A date whose year or zone offset is too large for a datetime raises OverflowError,
+    and is no usable one either."""
     value = (response.headers.get("retry-after") or "").strip()
     seconds = _WAIT_S
-    if value.isdigit():
+    if value.isascii() and value.isdigit():
         seconds = float(value)
     elif value:
         try:
             seconds = parsedate_to_datetime(value).timestamp() - time.time()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             seconds = _WAIT_S
     return min(max(seconds, 0.0), _WAIT_MAX_S)
 
@@ -511,8 +514,8 @@ async def _identity_token() -> str:
         workload = await asyncio.to_thread(Path(settings.inference_workload_token_file).read_text)
         return workload.strip()
     if not keyring.loaded() or keyring.stale():
-        # A CLI command calling models (`loom reembed`) runs no refresh loop, and
-        # a server's first model call can come before the loop's first read.
+        # `loom reembed` runs no keyring refresh loop, and a server's first model
+        # call can come before the loop's first read.
         await keyring.refresh()
     return signed_identity_token()
 

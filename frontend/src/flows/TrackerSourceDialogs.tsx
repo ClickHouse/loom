@@ -36,12 +36,16 @@ import {
   rotateTrackerSource,
   setTrackerAudience,
   setTrackerMapping,
+  setTrackerStore,
 } from "../api";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { docsUrl } from "../lib/docsLinks";
+import { useStore } from "../lib/state";
 import {
   acceptedRepos,
+  advancedSpecFields,
+  advancedText,
   audienceOf,
   CAPABILITY_LABEL,
   contractRows,
@@ -52,16 +56,30 @@ import {
   FILLS_LINK,
   FILLS_NOTE,
   formFingerprint,
+  healthLines,
   idBasisLine,
+  idsFollowWarning,
+  keptSpecFields,
+  loomAddBody,
   mappingProblems,
+  NO_EXTERNAL_TO_SWITCH,
   notProvidedRows,
   parseClickHouseUrl,
+  readNamespaceChoices,
   samplesLine,
   sourceAddBody,
   sourceFormProblems,
+  STORE_SPEC_ADVANCED,
+  storeSpecBody,
+  switchedLine,
   templatesFile,
   templatesLine,
   type SourceMapping,
+  type StoreSpecAdvancedField,
+  type TrackerSource,
+  type TrackerStore,
+  type TrackerStoreSpec,
+  type TrackerStoreSwitchResult,
   type TrackerInspectResult,
   type ContractTable,
   type ContractTableRow,
@@ -124,18 +142,22 @@ export function ContractReportView({
   audiences,
   readiness,
   ids,
+  store,
 }: {
   report: TrackerContractReport;
   templates?: Record<string, string>;
   audiences?: TrackerAudienceCheck[];
   readiness?: TemplateReadiness[];
   ids?: Pick<TrackerSourceCheckResult, "id_basis" | "id_note" | "dangling_edges">;
+  /** A check's store: on Loom's store, what the tracker holds under the caller's reach. */
+  store?: Pick<TrackerSourceCheckResult, "store" | "health">;
 }) {
   const rows = contractRows(report);
   const drafts = Object.entries(templates ?? {});
   const all = drafts.map(([, sql]) => sql).join("\n\n");
   const basis = ids ? idBasisLine(ids) : null;
   const dangling = ids?.dangling_edges;
+  const health = store?.store === "loom" && store.health ? store.health : null;
   return (
     <div className="space-y-3">
       <ul className="space-y-1" aria-label="Views, table by table">
@@ -155,6 +177,13 @@ export function ContractReportView({
         })}
       </ul>
       <FeatureList report={report} />
+      {health && (
+        <ul className="space-y-0.5 text-xs text-text-muted" aria-label="What it holds">
+          {healthLines(health).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
       {readiness?.some((r) => r.status !== "unchecked") && <ReadinessList rows={readiness} />}
       {drafts.length > 0 && (
         <div className="space-y-2">
@@ -407,10 +436,20 @@ export function RegisterTrackerSourceDialog({
   const [inspected, setInspected] = useState<TrackerInspectResult | null>(null);
   const [mode, setMode] = useState<"mapping" | "views">("mapping");
   const [mapping, setMapping] = useState<SourceMapping>({ version: 1, tables: {} });
+  // On Loom's store: what it reads, and the Advanced fields the person edited
+  const [store, setStore] = useState<TrackerStore>("external");
+  const [read, setRead] = useState<string[]>([]);
+  const [edited, setEdited] = useState<EditedSpec>({});
 
   const problems = useMemo(() => sourceFormProblems(form), [form]);
   const mapProblems = mode === "mapping" ? mappingProblems(mapping) : [];
-  const fp = formFingerprint(form) + "|" + mode + "|" + (mode === "mapping" ? JSON.stringify(mapping) : "");
+  const advanced = advancedSpecFields(edited);
+  const loomSpec = storeSpecBody(read, advanced.value);
+  const loomProblems = [...sourceFormProblems(form, "loom", read), ...advanced.problems];
+  const fp =
+    store === "loom"
+      ? `${formFingerprint(form)}|loom|${JSON.stringify(loomSpec)}`
+      : formFingerprint(form) + "|" + mode + "|" + (mode === "mapping" ? JSON.stringify(mapping) : "");
   const passed = checked !== null && checked.fp === fp && checked.result.contract.ok === true;
   const stale = checked !== null && checked.fp !== fp;
 
@@ -471,11 +510,15 @@ export function RegisterTrackerSourceDialog({
   };
 
   const run = async (dryRun: boolean) => {
-    if (problems.length || mapProblems.length) return;
+    if (store === "loom" ? loomProblems.length : problems.length || mapProblems.length) return;
     setBusy(dryRun ? "check" : "add");
     setRefusal(null);
     try {
-      const out = await addTrackerSource(sourceAddBody(org, form, dryRun, mode === "mapping" ? mapping : null));
+      const out = await addTrackerSource(
+        store === "loom"
+          ? loomAddBody(org, form, loomSpec, dryRun)
+          : sourceAddBody(org, form, dryRun, mode === "mapping" ? mapping : null),
+      );
       if (dryRun) {
         setChecked({ fp, result: out });
       } else {
@@ -497,7 +540,39 @@ export function RegisterTrackerSourceDialog({
     void run(true);
   };
 
+  const chooseStore = (next: TrackerStore) => {
+    setStore(next);
+    setChecked(null);
+    setRefusal(null);
+  };
+
   const footer = (() => {
+    if (store === "loom" && step !== "done")
+      return (
+        <>
+          <CancelButton />
+          <Unavailable reason={loomProblems[0]}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              loading={busy === "check"}
+              disabled={busy !== null || loomProblems.length > 0}
+              onClick={() => void run(true)}
+            >
+              Check
+            </Button>
+          </Unavailable>
+          <Button
+            type="primary"
+            htmlType="button"
+            loading={busy === "add"}
+            disabled={busy !== null || !passed}
+            onClick={() => void run(false)}
+          >
+            {repo ? `Add and link ${repo}` : "Add tracker"}
+          </Button>
+        </>
+      );
     if (step === "connect")
       return (
         <>
@@ -579,10 +654,59 @@ export function RegisterTrackerSourceDialog({
       onOpenChange={onOpenChange}
       width={760}
       title="Add a tracker"
-      description="A tracker is a ClickHouse database of your issues, PRs and incidents — in whatever schema you have. Loom reads it live with a read-only user and never copies it."
+      description={
+        store === "loom"
+          ? "A tracker on Loom's store reads the issue and change request documents a source syncs into your namespaces, within each reader's own access."
+          : "A tracker is a ClickHouse database of your issues, PRs and incidents — in whatever schema you have. Loom reads it live with a read-only user and never copies it."
+      }
       footer={footer}
     >
-      {step !== "done" && (
+      {step !== "done" && (store === "loom" || step === "connect") && (
+        <ChoiceGroup
+          label="Store"
+          value={store}
+          onChange={chooseStore}
+          options={[
+            {
+              value: "external",
+              label: "An external database",
+              hint: "A ClickHouse database of your issues and PRs, read live with a read-only user.",
+            },
+            {
+              value: "loom",
+              label: "Loom's store",
+              hint: "The issue and change request documents a source syncs into your namespaces.",
+            },
+          ]}
+        />
+      )}
+      {store === "loom" && step !== "done" && (
+        <>
+          <LoomAddFields
+            form={form}
+            set={set}
+            problems={loomProblems}
+            onTouch={(k) => setTouched((t) => ({ ...t, [k]: true }))}
+          />
+          <StoreSpecFields
+            read={read}
+            onRead={setRead}
+            filled={checked?.result.store_spec ?? null}
+            edited={edited}
+            onEdited={setEdited}
+          />
+          {refusal && <ErrorNote>{refusal.message}</ErrorNote>}
+          {checked && (
+            <div className="space-y-2" role="status">
+              {stale && (
+                <p className="text-sm text-text-muted">This result is from before your last change. Check again.</p>
+              )}
+              <ContractReportView report={checked.result.contract} audiences={checked.result.audiences} />
+            </div>
+          )}
+        </>
+      )}
+      {store === "external" && step !== "done" && (
         <Stepper
           step={step}
           canGo={(s) =>
@@ -593,7 +717,7 @@ export function RegisterTrackerSourceDialog({
           onStep={setStep}
         />
       )}
-      {step === "connect" && (
+      {store === "external" && step === "connect" && (
         <>
           <ConnectStep
             form={form}
@@ -606,7 +730,7 @@ export function RegisterTrackerSourceDialog({
           {refusal && <ErrorNote>{refusal.message}</ErrorNote>}
         </>
       )}
-      {step === "map" && inspected && (
+      {store === "external" && step === "map" && inspected && (
         <MapStep
           org={org}
           form={form}
@@ -618,7 +742,7 @@ export function RegisterTrackerSourceDialog({
           problems={mapProblems}
         />
       )}
-      {step === "check" && (
+      {store === "external" && step === "check" && (
         <CheckStep
           form={form}
           busy={busy === "check"}
@@ -1160,35 +1284,101 @@ function ConnectStep({
                 }}
               />
             </div>
-            <ChoiceGroup
-              label="Who can read it"
-              value={form.restricted ? "private" : form.join_policy}
-              onChange={(v) => {
-                if (v === "private") {
-                  set("restricted", true);
-                  return;
-                }
-                set("restricted", false);
-                set("join_policy", v);
-              }}
-              options={[
-                { value: "open", label: "Public — anyone in the org joins at once, read-only" },
-                { value: "approval", label: "Public, you approve each reader" },
-                { value: "private", label: "Private — approval, and a token must name it" },
-              ]}
-            />
-            {form.restricted && (
-              <AudienceFields
-                containers={form.audience_containers}
-                values={form.audience_values}
-                onContainers={(v) => set("audience_containers", v)}
-                onValues={(v) => set("audience_values", v)}
-              />
-            )}
+            <AccessFields form={form} set={set} />
           </div>
         )}
       </div>
       {problems.length > 0 && (form.host || form.user || form.password) && (
+        <ul className="text-xs text-warn space-y-0.5" aria-label="Before the check">
+          {problems.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Who reads a tracker's namespace, and a private one's audience. */
+function AccessFields({
+  form,
+  set,
+}: {
+  form: TrackerSourceForm;
+  set: <K extends keyof TrackerSourceForm>(k: K, v: TrackerSourceForm[K]) => void;
+}) {
+  return (
+    <>
+      <ChoiceGroup
+        label="Who can read it"
+        value={form.restricted ? "private" : form.join_policy}
+        onChange={(v) => {
+          if (v === "private") {
+            set("restricted", true);
+            return;
+          }
+          set("restricted", false);
+          set("join_policy", v);
+        }}
+        options={[
+          { value: "open", label: "Public — anyone in the org joins at once, read-only" },
+          { value: "approval", label: "Public, you approve each reader" },
+          { value: "private", label: "Private — approval, and a token must name it" },
+        ]}
+      />
+      {form.restricted && (
+        <AudienceFields
+          containers={form.audience_containers}
+          values={form.audience_values}
+          onContainers={(v) => set("audience_containers", v)}
+          onValues={(v) => set("audience_values", v)}
+        />
+      )}
+    </>
+  );
+}
+
+/** A tracker on Loom's store as the add form names it: its name, its namespace, the
+ *  repositories it lists and who reads it. It has no address and no credential. */
+function LoomAddFields({
+  form,
+  set,
+  problems,
+  onTouch,
+}: {
+  form: TrackerSourceForm;
+  set: <K extends keyof TrackerSourceForm>(k: K, v: TrackerSourceForm[K]) => void;
+  problems: string[];
+  onTouch: (k: "name" | "namespace") => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <div>
+        <label htmlFor="tsrc-repos" className="block text-xs font-medium text-text-muted mb-1.5">
+          {hinted("Repositories it holds", "Org/repo")}
+        </label>
+        <RepoChips repos={form.repos} onChange={(r) => set("repos", r)} />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <TextField
+          label={hinted("Name", "lower-case, 2–32")}
+          value={form.name}
+          onChange={(v) => {
+            onTouch("name");
+            set("name", v.toLowerCase());
+          }}
+        />
+        <TextField
+          label={hinted("Namespace", "tracker-<team>")}
+          value={form.namespace}
+          onChange={(v) => {
+            onTouch("namespace");
+            set("namespace", v.toLowerCase());
+          }}
+        />
+      </div>
+      <AccessFields form={form} set={set} />
+      {problems.length > 0 && form.repos.length > 0 && (
         <ul className="text-xs text-warn space-y-0.5" aria-label="Before the check">
           {problems.map((p) => (
             <li key={p}>{p}</li>
@@ -1400,9 +1590,17 @@ function DoneStep({ added, repo }: { added: TrackerSourceAddResult; repo?: strin
         <Icon name="check-in-circle" size="md" color={SUCCESS} aria-hidden="true" /> {added.name} is connected
       </div>
       <ul className="space-y-1 text-text-muted list-disc pl-5">
-        <li>
-          Loom reads <span className="font-mono">{added.database}</span> on {added.host} live; nothing was copied.
-        </li>
+        {added.store === "loom" ? (
+          <li>
+            Loom reads the documents of{" "}
+            <span className="font-mono">{added.store_spec?.read_namespaces.join(", ") || "its read namespaces"}</span>{" "}
+            in its own store, within each reader's own access.
+          </li>
+        ) : (
+          <li>
+            Loom reads <span className="font-mono">{added.database}</span> on {added.host} live; nothing was copied.
+          </li>
+        )}
         {ns && (
           <li>
             {ns.join_policy === "closed" ? "Admins add readers to " : "Readers join "}
@@ -1691,6 +1889,253 @@ export function EditMappingDialog({
           )}
           {checked.contract.capabilities && <Capabilities caps={checked.contract.capabilities} />}
         </div>
+      )}
+    </DialogFrame>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The store a tracker reads
+// ---------------------------------------------------------------------------
+
+const ADVANCED_LABEL: Record<StoreSpecAdvancedField, string> = {
+  kinds: "Families (kind and address template of issues and change requests)",
+  columns: "Column map (contract column → facet field)",
+  relations: "Relations (edge type → link relation)",
+  tables: "Derived tables",
+};
+
+type EditedSpec = Partial<Record<StoreSpecAdvancedField, string>>;
+
+/** What a tracker on Loom's store reads: its read namespaces, among those the caller
+ *  administers, then the Advanced fields, closed by default. Advanced shows `filled` (the
+ *  last Check's answer, else the stored spec), so the defaults live on the server; a field
+ *  the person edits is kept as typed in `edited` and sent, an untouched one only as the
+ *  tracker keeps it (`keptSpecFields`). */
+function StoreSpecFields({
+  read,
+  onRead,
+  filled,
+  edited,
+  onEdited,
+}: {
+  read: string[];
+  onRead: (v: string[]) => void;
+  filled: TrackerStoreSpec | null;
+  edited: EditedSpec;
+  onEdited: (v: EditedSpec) => void;
+}) {
+  const whoami = useStore((st) => st.whoami);
+  const mine = useStore((st) => st.myNamespaces);
+  const choices = readNamespaceChoices(whoami, mine, read);
+  const [advanced, setAdvanced] = useState(false);
+  return (
+    <div className="space-y-3">
+      <fieldset className="space-y-1.5">
+        <legend className="text-xs font-medium text-text-muted mb-1.5">
+          {hinted("Read namespaces", "their issue and change request documents are the tracker's items")}
+        </legend>
+        {choices.length === 0 ? (
+          <p className="text-xs text-text-muted">You administer no namespace it could read.</p>
+        ) : (
+          choices.map((ns) => (
+            <Checkbox
+              key={ns}
+              label={ns}
+              checked={read.includes(ns)}
+              onCheckedChange={(x) => onRead(x === true ? [...read, ns] : read.filter((r) => r !== ns))}
+            />
+          ))
+        )}
+      </fieldset>
+      <div className="rounded-lg border border-border">
+        <button
+          type="button"
+          aria-expanded={advanced}
+          onClick={() => setAdvanced((v) => !v)}
+          className="w-full flex items-center gap-1.5 px-3 min-h-10 text-sm text-left"
+        >
+          <Icon
+            name="chevron-right"
+            size="xs"
+            aria-hidden="true"
+            className={`transition-transform ${advanced ? "rotate-90" : ""}`}
+          />
+          Advanced
+          <span className="text-xs text-text-muted truncate">— families, columns, relations, derived tables</span>
+        </button>
+        {advanced && (
+          <div className="px-3 pb-3 space-y-3">
+            {!filled && <p className="text-xs text-text-muted">Check fills these with what the tracker would read.</p>}
+            {STORE_SPEC_ADVANCED.map((field) => (
+              <TextAreaField
+                key={field}
+                label={ADVANCED_LABEL[field]}
+                rows={4}
+                className="font-mono"
+                value={edited[field] ?? advancedText(filled, field)}
+                onChange={(v) => onEdited({ ...edited, [field]: v })}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Switch the store a registered tracker reads, or send a new store spec: Check (a dry run)
+ *  first, which for Loom's store also counts the items whose ids follow their address, then
+ *  Switch. The spec starts from the one the tracker keeps, so a switch back to Loom's store
+ *  keeps what an earlier spec set. A tracker added on Loom's store keeps no external
+ *  database to switch to. */
+export function EditStoreDialog({
+  open,
+  onOpenChange,
+  org,
+  source,
+  onSwitched,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  org: string;
+  source: Pick<TrackerSource, "name" | "store" | "store_spec" | "host" | "database">;
+  onSwitched: () => void;
+}) {
+  const current: TrackerStore = source.store ?? "external";
+  const [target, setTarget] = useState<TrackerStore>(current);
+  const [read, setRead] = useState<string[]>(source.store_spec?.read_namespaces ?? []);
+  const [edited, setEdited] = useState<EditedSpec>({});
+  const [checked, setChecked] = useState<{ fp: string; result: TrackerStoreSwitchResult } | null>(null);
+  const [allow, setAllow] = useState(false);
+  const [busy, setBusy] = useState<"check" | "switch" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [switched, setSwitched] = useState<TrackerStore | null>(null);
+  const advanced = advancedSpecFields(edited);
+  const change = {
+    store: target,
+    ...(target === "loom"
+      ? { store_spec: storeSpecBody(read, { ...keptSpecFields(source.store_spec, edited), ...advanced.value }) }
+      : {}),
+  };
+  const fp = JSON.stringify(change);
+  const problems = [
+    ...(target === "external" && current === "external" ? ["It reads its external database now."] : []),
+    ...(target === "loom" && read.length === 0 ? ["Choose at least one namespace to read."] : []),
+    ...(target === "loom" ? advanced.problems : []),
+  ];
+  const fresh = checked !== null && checked.fp === fp;
+  const follow = fresh ? (checked.result.ids_follow_addresses ?? 0) : 0;
+  const passed = fresh && checked.result.contract.ok === true && (follow === 0 || allow);
+  const run = async (dryRun: boolean) => {
+    setBusy(dryRun ? "check" : "switch");
+    setError(null);
+    try {
+      const out = await setTrackerStore(
+        org,
+        source.name,
+        dryRun || !allow ? change : { ...change, allow_address_ids: true },
+        dryRun,
+      );
+      if (dryRun) {
+        setChecked({ fp, result: out });
+        setAllow(false);
+      } else {
+        setSwitched(out.store);
+        onSwitched();
+      }
+    } catch (e) {
+      setError(humanizeError(e));
+      if (dryRun) setChecked(null);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <DialogFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      width={620}
+      title={`Store · ${source.name}`}
+      description="Where the tracker's items are read: an external database, or the documents Loom holds. Check reads the store before anything changes."
+      footer={
+        switched ? (
+          <Button type="primary" htmlType="button" onClick={() => onOpenChange(false)}>
+            Done
+          </Button>
+        ) : (
+          <>
+            <CancelButton />
+            <Unavailable reason={problems[0]}>
+              <Button
+                type="secondary"
+                htmlType="button"
+                loading={busy === "check"}
+                disabled={busy !== null || problems.length > 0}
+                onClick={() => void run(true)}
+              >
+                Check
+              </Button>
+            </Unavailable>
+            <Button
+              type="primary"
+              htmlType="button"
+              loading={busy === "switch"}
+              disabled={busy !== null || problems.length > 0 || !passed}
+              onClick={() => void run(false)}
+            >
+              Switch
+            </Button>
+          </>
+        )
+      }
+    >
+      {switched ? (
+        <div className="text-sm flex items-center gap-1.5" role="status">
+          <Icon name="check-in-circle" size="sm" color={SUCCESS} aria-hidden="true" />
+          {switchedLine(source.name, switched)}
+        </div>
+      ) : (
+        <>
+          <ChoiceGroup
+            label="Store"
+            value={target}
+            onChange={setTarget}
+            options={[
+              {
+                value: "external",
+                label: "External database",
+                hint: source.host ? `${source.database || "its database"} on ${source.host}` : undefined,
+                unavailable: current === "loom" && !source.host ? NO_EXTERNAL_TO_SWITCH : undefined,
+              },
+              { value: "loom", label: "Loom's store", hint: "The documents of namespaces in Loom." },
+            ]}
+          />
+          {target === "loom" && (
+            <StoreSpecFields
+              read={read}
+              onRead={setRead}
+              filled={checked?.result.store_spec ?? source.store_spec ?? null}
+              edited={edited}
+              onEdited={setEdited}
+            />
+          )}
+          {error && <ErrorNote>{error}</ErrorNote>}
+          {checked && (
+            <div className="space-y-2">
+              {!fresh && (
+                <p className="text-sm text-text-muted">This result is from before your last change. Check again.</p>
+              )}
+              <ContractReportView report={checked.result.contract} />
+              {follow > 0 && (
+                <>
+                  <p className="text-xs text-warn">{idsFollowWarning(follow)}</p>
+                  <Checkbox label="Switch anyway" checked={allow} onCheckedChange={(x) => setAllow(x === true)} />
+                </>
+              )}
+            </div>
+          )}
+        </>
       )}
     </DialogFrame>
   );

@@ -4,8 +4,12 @@ recording source whose store check runs or which follows the store
 
 Only positive evidence counts: a transcript is missing at the store when Zoom answers it
 has no transcript or no recording for the instance while it still shows the meeting
-series to the source's credential. A refusal, a rate limit, a server error or absence
-from a listing window is never a deletion.
+series to the source's credential, or for a source that reads people's meetings, still
+knows the user it was listed for. A copy read from a meeting transcript is asked about as
+one, and is missing only when Zoom answers it deleted or in the trash. A transcriber's
+copy of a recording's audio or video is present while the recording holds that media or
+a transcript file, and is missing on the same answers as a transcript. A refusal, a rate
+limit, a server error or absence from a listing window is never a deletion.
 
 A check writes a `candidate` removal record (cause `store_deleted`) for each missing
 transcript under its check id; an admin then turns follow-the-store on against them
@@ -28,13 +32,15 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import functools
 import hashlib
+import itertools
 import logging
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, assert_never
 
 from server.clients import recording
 from server.core import leases, org_registry
@@ -43,8 +49,10 @@ from server.core.datetimes import utc_now
 from server.knowledge.api.models_sources import StoreCheck
 from server.knowledge.app import document_removals, source_draw
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check
+from server.knowledge.domain.recording_scope import RecordingScope
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.store_check import (
     FOLLOW_ALL_EVERY,
@@ -62,6 +70,7 @@ from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import CheckRow, StoredCheck, Transcript
 from server.llm import customer
 from server.observability import metrics
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
@@ -77,6 +86,10 @@ STORE_WAIT = timedelta(seconds=60)
 # or showed none of its meetings (a check fails instead)
 FOLLOW_WAIT = timedelta(hours=1)
 LEASE_TTL_S = 120.0  # not a setting: the shape of every per-source lease
+OPEN_HOSTS = 20  # not a setting: users a slice looks up when it opens before it fails NOTHING
+# not a setting: the most of a slice's time left an account's users listing takes, so the
+# slice keeps as long again to ask about its transcripts
+LISTING_SHARE = 0.5
 NO_CREDENTIAL = "Loom couldn't open this source's stored credential: rotate it."
 
 # The clock and the wait every pacer uses; tests replace both.
@@ -133,11 +146,13 @@ class Pacer:
 
 @dataclass(slots=True)
 class Lane:
-    """The sources of one credential: one pacer, one store session, and the wait the store
-    set the credential, which every later slice of the lane takes without asking."""
+    """The sources of one credential: one pacer, one store session, the account's users
+    once a slice listed them whole, and the wait the store set the credential. Every
+    later slice of the lane takes both without asking."""
 
     pacer: Pacer = field(default_factory=Pacer)
     token: str = ""
+    users: recording.UserListing | None = None
     waits_until: datetime | None = None
 
 
@@ -357,7 +372,7 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
                         after, part = await follow_slice(src, ran, lane, until)
                         written = await save(src, ran, after) if after != ran else ran
                     finally:
-                        await _cancel_unfollowed(src)
+                        await cancel_unfollowed(src)
                 if written.check_id != ran.check_id and ran.check_id:
                     # An op started another check meanwhile: what this slice wrote under the
                     # old id is never confirmed.
@@ -371,20 +386,28 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
         pass_context.note_failure(e, "store check")
 
 
-async def _cancel_unfollowed(src: KnowledgeSource) -> None:
-    """After a follow slice, failed ones too (records are written before a later page or
-    the save raises): when the source no longer follows, its follow candidates are
-    cancelled. `follow_store: false` or a removal may have cancelled them before this
-    slice's records were written, and nothing else is sure to cancel them later. One
-    keyed statement; a removal writes the controls back under the nil id, which reads as
-    not following."""
+async def follows(src: KnowledgeSource) -> bool:
+    """Whether the source follows the store, as its controls row says now: one keyed
+    statement. A removal writes the controls back under the nil id, which reads as not
+    following."""
     with sequential_reads():
         rows = await store_controls.read_controls(src.org, src.namespace, [src.name])
     row = rows.get(src.name)
-    if row is None or str(row["source_id"]) != src.source_id or not row["follow_store"]:
-        await document_removals.cancel_candidates(
-            src.org, src.namespace, check.follow_change_id(src.source_id)
-        )
+    return row is not None and str(row["source_id"]) == src.source_id and bool(row["follow_store"])
+
+
+async def cancel_unfollowed(src: KnowledgeSource) -> bool:
+    """After follow candidates were recorded, failed recordings too (records are written
+    before a later page or the save raises): when the source no longer follows, its
+    follow candidates are cancelled. `follow_store: false` or a removal may have
+    cancelled them before these records were written, and nothing else is sure to cancel
+    them later. Answers whether the source still follows."""
+    if await follows(src):
+        return True
+    await document_removals.cancel_candidates(
+        src.org, src.namespace, check.follow_change_id(src.source_id)
+    )
+    return False
 
 
 def _left(state: CheckState, mode: str, now: datetime) -> bool:
@@ -466,12 +489,18 @@ WAIT = "wait"
 
 @dataclass(slots=True)
 class _Series:
-    """Which meetings the store shows to the credential: the configured ones, read when a
-    slice opens, and any other a stored transcript names, read when first asked about."""
+    """Which meetings the store shows to the credential. Of a source that lists meeting
+    ids: the configured ones, read when a slice opens, and any other a stored transcript
+    names, read when first asked about. Of a source that reads people's meetings: the
+    users it reads, each read when first asked about, and a meeting a transcript names
+    that no such user was listed for, as an id list's other meetings are."""
 
     ids: tuple[str, ...]  # the configured meeting ids
     visible: dict[str, bool]  # a meeting id → shown (200) or not (404, 403)
     by_uuid: dict[str, str]  # an instance uuid from the listings → its meeting id
+    # A scope by user: each user it reads, by `user_key` (a transcript's host key).
+    users: dict[str, str] = field(default_factory=dict)
+    hosts: dict[str, bool] = field(default_factory=dict)  # a user key → the store knows it
 
     def meeting_of(self, t: Transcript) -> str:
         """A stored transcript's meeting id: from its metadata or listing title, else the
@@ -480,7 +509,16 @@ class _Series:
         return found or self.by_uuid.get(t.uuid) or (self.ids[0] if len(self.ids) == 1 else "")
 
     def every_configured_shown(self) -> bool:
-        return all(self.visible[i] for i in self.ids)
+        """Whether the store shows every configured meeting; never for a source that
+        configures none (one read by user)."""
+        return bool(self.ids) and all(self.visible[i] for i in self.ids)
+
+
+async def _paced(lane: Lane, until: float) -> None:
+    """Wait for the lane's next request; _Stop(TIME) when the pass is stopping or the turn
+    comes at or past `until`."""
+    if pass_context.stop_requested() or not await lane.pacer.wait(until):
+        raise _Stop(TIME)
 
 
 async def _listing(lane: Lane, token: str, mid: str, until: float) -> list[dict[str, Any]] | None:
@@ -488,8 +526,7 @@ async def _listing(lane: Lane, token: str, mid: str, until: float) -> list[dict[
     not show the meeting (404, or a 403 for that meeting). _Stop when the slice ends
     first, the store limited the rate, refused the credential, or did not answer: with no
     answer about the series no recording answer is evidence."""
-    if pass_context.stop_requested() or not await lane.pacer.wait(until):
-        raise _Stop(TIME)
+    await _paced(lane, until)
     try:
         return await recording.zoom_instances(token, mid)
     except recording.NotFound:
@@ -521,8 +558,99 @@ async def _token(credential: str, lane: Lane, until: float) -> str:
     return lane.token
 
 
+async def _user_known(lane: Lane, token: str, user: str, until: float) -> bool:
+    """Whether the store still knows a user a scope reads (a 403 for that user is not);
+    _Stop as for `_listing`."""
+    await _paced(lane, until)
+    try:
+        return await recording.get_user(token, user) is not None
+    except recording.RateLimited:
+        raise _Stop(RATE) from None
+    except recording.CredentialRefused as e:
+        if e.status != 403:
+            raise _Stop(REFUSED) from None
+        return False
+    except recording.VendorError:
+        raise _Stop(UNKNOWN) from None
+
+
 async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
-    """One instance listing per configured id; every id answered not shown → NOTHING."""
+    """Which meetings the store shows, by the source's scope: its meeting ids
+    (`_meeting_series`), the users it reads (`_user_series`) or the account's
+    (`_account_series`). A config this build does not read → NOTHING."""
+    rs = recording_scope.stored_or_none(src.config)
+    if rs is None:
+        raise _Stop(NOTHING)
+    match rs.scope:
+        case "ids":
+            return await _meeting_series(src, lane, token, until)
+        case "users":
+            return await _user_series(src, rs, lane, token, until)
+        case "account":
+            return await _account_series(src, rs, lane, token, until)
+        case _:  # a scope added later has its own series here before it type-checks
+            assert_never(rs.scope)
+
+
+async def _user_series(
+    src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
+) -> _Series:
+    """The users a source reads, in walk order, looked up until the store knows one,
+    OPEN_HOSTS at most; none known → NOTHING."""
+    users = dict(recording_scope.walk_order(src.source_id, rs.users, rs.exclude_users))
+    series = _Series(ids=(), visible={}, by_uuid={}, users=users)
+    for key in itertools.islice(users, OPEN_HOSTS):
+        series.hosts[key] = await _user_known(lane, token, users[key], until)
+        if series.hosts[key]:
+            return series
+    raise _Stop(NOTHING)
+
+
+async def _account_series(
+    src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
+) -> _Series:
+    """The account's active users (`_account_users`), each known to the store, the
+    excluded ones left out as the walk leaves them; none of a listing read whole →
+    NOTHING. A transcript of a user the listing does not name (one who left the account,
+    or past the bound or past what the slice could list) is asked about by its meeting,
+    as an id list's other meetings are."""
+    listing = lane.users or await _account_users(lane, token, until)
+    ex = rs.exclude_users
+    ids = (u.id for u in listing.users if u.id and not {u.id, u.email} & ex)
+    users = dict(recording_scope.walk_order(src.source_id, ids, ex))
+    if not users and listing.complete:
+        raise _Stop(NOTHING)
+    return _Series(ids=(), visible={}, by_uuid={}, users=users, hosts=dict.fromkeys(users, True))
+
+
+async def _account_users(lane: Lane, token: str, until: float) -> recording.UserListing:
+    """The account's active users, each page paced as any request: up to one past the
+    lower of two limits, the walk's bound, as the turn's listing reads, and the users of
+    the pages LISTING_SHARE of the slice's time left reads, so a slice never spends its
+    time on a listing it cannot finish. An account within both is read whole, and one with
+    more than either from its first page alone. A listing read whole is kept for the
+    lane's later slices. _Stop as for `_listing`."""
+    bound = int(settings.knowledge_recording_account_max_users)
+    pages = max(1, int((until - _clock()) * LISTING_SHARE / PACE_S))
+    most = min(bound, pages * recording.USERS_PAGE) + 1
+    try:
+        listing = await recording.list_users(
+            token, max_users=most, before_page=functools.partial(_paced, lane, until)
+        )
+    except recording.RateLimited:
+        raise _Stop(RATE) from None
+    except recording.CredentialRefused:
+        raise _Stop(REFUSED) from None
+    except (recording.VendorError, recording.PageTokenExpired):
+        raise _Stop(UNKNOWN) from None
+    if listing.complete:
+        lane.users = listing
+    return listing
+
+
+async def _meeting_series(src: KnowledgeSource, lane: Lane, token: str, until: float) -> _Series:
+    """One instance listing per configured meeting id; every id answered not shown →
+    NOTHING."""
     ids = tuple(str(i) for i in src.config.get("ids") or [])
     visible: dict[str, bool] = {}
     by_uuid: dict[str, str] = {}
@@ -563,10 +691,16 @@ class _Run:
         self.series = await _series(self.src, self.lane, self.token, self.until)
 
     async def shows(self, t: Transcript) -> bool:
-        """Whether the store still shows the meeting of a stored transcript. A meeting the
-        source no longer configures is listed once a slice; with no meeting id, shown only
-        while every configured one is."""
+        """Whether the store still shows the meeting of a stored transcript: of a scope by
+        user, whether it knows the user the transcript was listed for, looked up once a
+        slice. A meeting the source does not configure is listed once a slice; with no
+        meeting id, shown only while every configured one is."""
         assert self.series is not None  # opened
+        if (user := self.series.users.get(t.host_key)) is not None:
+            if t.host_key not in self.series.hosts:
+                known = await _user_known(self.lane, self.token, user, self.until)
+                self.series.hosts[t.host_key] = known
+            return self.series.hosts[t.host_key]
         mid = self.series.meeting_of(t)
         if not mid:
             return self.series.every_configured_shown()
@@ -580,10 +714,12 @@ class _Run:
         assert self.series is not None  # opened
         if not recording.valid_uuid(t.uuid):
             return "unknown"  # no instance to ask about: no evidence
-        if pass_context.stop_requested() or not await self.lane.pacer.wait(self.until):
-            raise _Stop(TIME)
+        await _paced(self.lane, self.until)
         try:
-            answer = await recording.recording_state(self.token, t.uuid)
+            if t.meeting:
+                answer = await recording.meeting_transcript_state(self.token, t.uuid)
+            else:  # a transcriber's copy stands while the media it was read from does
+                answer = await recording.recording_state(self.token, t.uuid, media=t.machine)
         except recording.RateLimited:
             raise _Stop(RATE) from None
         except recording.CredentialRefused as e:
@@ -593,7 +729,7 @@ class _Run:
         except recording.VendorError:
             return RETRY
         # Only an absence needs the series: a meeting outside the configured ones is listed
-        # for it alone.
+        # for it alone. A meeting transcript's answer is never an absence.
         shown = answer in check.ABSENT and await self.shows(t)
         return check.verdict(answer, series_visible=shown)
 

@@ -1024,7 +1024,7 @@ async def test_extractors_run_off_the_loop_and_keep_it_responsive(
     lags: list[float] = []
     real_contribute = item_links_write.contribute
 
-    async def beating(inputs: Any) -> Any:
+    async def beating(inputs: Any, quoted: Any = ()) -> Any:
         running = True
 
         async def heartbeat() -> None:
@@ -1035,7 +1035,7 @@ async def test_extractors_run_off_the_loop_and_keep_it_responsive(
 
         beat = asyncio.create_task(heartbeat())
         try:
-            return await real_contribute(inputs)
+            return await real_contribute(inputs, quoted)
         finally:
             running = False
             await beat
@@ -1672,13 +1672,13 @@ def test_the_sync_state_keeps_extractor_counts_only_while_there_are_some() -> No
     turn.links.ran(["deployment/ticket_refs@1"])
     turn.links.add_extractors({"deployment/ticket_refs@1": ExtractorCount(1, 1)})
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, turn, "2026-12-01T09:00:00Z")
+    source_sync._record_turn(detail, turn, "2026-12-01T09:00:00Z", transcribing=False)
     assert detail["extractor_counts"] == {
         "deployment/ticket_refs@1": {"matched": 1, "linked": 1, "dropped": {}, "read_in_part": 0}
     }
     none = source_sync.TurnResult()
     none.links.ran([])
-    source_sync._record_turn(detail, none, "2026-12-01T10:00:00Z")
+    source_sync._record_turn(detail, none, "2026-12-01T10:00:00Z", transcribing=False)
     assert "extractor_counts" not in detail
 
 

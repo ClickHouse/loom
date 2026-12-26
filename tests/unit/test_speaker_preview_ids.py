@@ -1,23 +1,29 @@
 """The ids a person preview answers in clear and nowhere else: each matched chat member id
 with its display names and current name, the search forms, the upstream ids the request
-may give, and that no stored record of the preview, nor its audit row, holds an id in
+may give, the person keys of the records those ids name, which the record keeps for the
+confirmation, and that no stored record of the preview, nor its audit row, holds an id in
 clear. CH-free."""
 
 from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from server.core.keyed_hash import EntityKeyUnavailable
 from server.erasure.app import speaker_preview as sp
-from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.person_hash import label_hashes, person_hash
 from server.erasure.domain.scopes import MAX_IDENTIFIERS
+from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.app.person_directory import MemberNames
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import KnowledgeSource
+from server.memory.domain.person_identity import email_keys
 from tests.unit.test_speaker_preview import (
     ORG,
     ORG_ADMIN,
@@ -26,6 +32,7 @@ from tests.unit.test_speaker_preview import (
     _ids,
     _input,
     _preview,
+    built_uid_hashes,
     install_world,
 )
 
@@ -37,6 +44,7 @@ CHAT = KnowledgeSource(
     source_id="11111111-2222-4333-8444-000000000002",
 )
 ANA_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # a tracker or wiki user id
+BEN_UID = "b0000002-bbbb-4bbb-8bbb-000000000002"
 
 
 @pytest.fixture
@@ -380,3 +388,353 @@ async def test_a_namespace_whose_stored_ids_were_not_read_in_full_is_left_unsear
     out = await _preview(world, caller=ORG_ADMIN, namespaces=["eng", "ops"])
     assert [b.namespace for b in out.namespaces] == ["eng"]
     assert (out.unchecked_namespaces, out.truncated) == (["ops"], True)
+
+
+def _identified(world: World, preview_id: str) -> dict[tuple[str, str], str]:
+    """(namespace, key) -> value of the preview's recorded S10 rows."""
+    return {
+        (ns, key): value
+        for (pid, kind, ns, key), value in world.record.items()
+        if pid == preview_id and kind == speaker_items.PREVIEW_IDENTIFIED
+    }
+
+
+async def test_a_member_id_whose_participant_holds_the_emails_key_keys_its_threads(
+    world: World,
+) -> None:
+    """Fails when S10 is bound by anything but the email's person keys, when the id it finds
+    keys no thread or is listed apart from the ids found from the email, or when the record
+    holds the id in clear instead of its hash."""
+    world.identified = [docs.StoredId("eng", "U07", "ana@acme.com")]
+    world.directory = {"general": MemberNames(names={"U07": "ana.r"})}
+    world.docs = [_thread()]
+    out = await _preview(world)
+    assert world.identified_keys == [{k: "ana@acme.com" for k in email_keys(ORG, ["ana@acme.com"])}]
+    assert [(d.source_uri, d.match_basis) for d in out.namespaces[0].documents] == [
+        ("slack://C1/1", "slack_id")
+    ]
+    [m] = _chat_ids(out)
+    assert (m["id"], m["step"], m["display_names"], m["current_name"]) == (
+        "U07",
+        "email",
+        ["Ana Ruiz"],
+        "ana.r",
+    )
+    [resolved] = out.namespaces[0].resolved
+    assert (resolved.email, resolved.workspace, resolved.member_ids) == (
+        "ana@acme.com",
+        "",
+        ["U07"],
+    )
+    assert _identified(world, out.preview_id) == {
+        ("eng", person_hash(ORG, "slack_id", "U07")): "slack_id"
+    }
+    assert "U07" not in json.dumps(sorted(world.record.items()))
+
+
+async def test_every_block_the_member_ids_key_records_every_found_id_and_no_other_block_does(
+    world: World,
+) -> None:
+    """Fails when a block records only the ids S10 found in its own namespace, so a
+    confirmation of that namespace alone would miss an id another found, or when a block
+    the chat member ids do not key records them."""
+    _two_workspaces(world)
+    world.discussion = ["eng", "ops", "wiki"]
+    world.admin_of = set(world.discussion)
+    world.identified = [
+        docs.StoredId("eng", "U07", "ana@acme.com"),
+        docs.StoredId("ops", "W09", "ana@acme.com"),
+    ]
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=world.discussion)
+    assert [b.namespace for b in out.namespaces] == ["eng", "ops", "wiki"]
+    hashes = [person_hash(ORG, "slack_id", m) for m in ("U07", "W09")]
+    assert sorted(_identified(world, out.preview_id)) == sorted(
+        (ns, h) for ns in ("eng", "ops") for h in hashes
+    )
+
+
+async def test_a_workspace_that_cannot_look_up_emails_leaves_the_id_found_by_identity(
+    world: World,
+) -> None:
+    """Fails when a chat source whose token may not read emails hides the member id S10
+    found: the thread naming the person by it alone would not be listed."""
+    world.counts = {"eng": {"source:general": {"chat": 1}}}
+    miss = docs.SlackMiss("general", "slack_email_scope_missing")
+    world.slack = docs.SlackResolution({"eng": ((), (miss,))})
+    world.identified = [docs.StoredId("eng", "U07", "ana@acme.com")]
+    world.docs = [_thread()]
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert [(m["id"], m["step"]) for m in _chat_ids(out)] == [("U07", "email")]
+    assert [d.source_uri for d in block.documents] == ["slack://C1/1"]
+    assert [u.reason for u in block.unchecked] == ["slack_email_scope_missing"]
+    assert _identified(world, out.preview_id) == {
+        ("eng", person_hash(ORG, "slack_id", "U07")): "slack_id"
+    }
+
+
+async def test_an_id_the_lookup_and_the_identity_both_find_keeps_email_and_is_recorded(
+    world: World,
+) -> None:
+    """Fails when the lookup's answer hides the id S10 found from the record, so a
+    confirmation whose request leaves it out would not add it, or when `resolved` lists
+    it twice."""
+    world.slack = docs.SlackResolution(
+        {"eng": ((docs.SlackFound("ana@acme.com", "acme", ("U07",)),), ())}
+    )
+    world.identified = [docs.StoredId("eng", "U07", "ana@acme.com")]
+    world.docs = [_thread()]
+    out = await _preview(world)
+    assert [(m["id"], m["step"]) for m in _chat_ids(out)] == [("U07", "email")]
+    assert [(r.workspace, r.member_ids) for r in out.namespaces[0].resolved] == [("acme", ["U07"])]
+    assert _identified(world, out.preview_id) == {
+        ("eng", person_hash(ORG, "slack_id", "U07")): "slack_id"
+    }
+
+
+def _tracker_issue(author: str = ANA_UID) -> Doc:
+    """A tracker issue `author` opened with no email stored, and Ben's comment."""
+    return Doc(
+        ns="eng",
+        uri="tracker://ENG-7",
+        title="Retry uploads",
+        participants=[],
+        people=(
+            Participant("Ana Ruiz", "", author, store_kind="linear"),
+            Participant("Ben", "", BEN_UID, store_kind="linear"),
+        ),
+        turns=[("Ana Ruiz", 0, "uploads should retry with backoff"), ("Ben", 1, "agreed")],
+        kind="chat",
+        item_type="issue_thread",
+        sources=("Tracker",),
+    )
+
+
+def _items(out: Any) -> list[tuple[str, str, str]]:
+    return [
+        (m.kind, m.id, m.step) for b in out.namespaces for m in b.matched_ids if m.kind != "slack"
+    ]
+
+
+async def test_a_tracker_author_whose_participant_holds_the_emails_key_keys_its_issue(
+    world: World,
+) -> None:
+    """Fails when S10 answers only chat member ids: an issue whose author stores no email
+    and is named by no id given would not be listed, or its id would be left to the
+    request to name, so a confirmation of a request without it would leave the turns."""
+    world.identified_upstream = [docs.IdentifiedId("eng", "linear", ANA_UID, ("k",))]
+    world.docs = [_tracker_issue()]
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert [(d.source_uri, d.match_basis, d.role) for d in block.documents] == [
+        ("tracker://ENG-7", "uid", "authored")
+    ]
+    assert _items(out) == [("linear", ANA_UID, "email")]
+    assert block.resolved == []  # a user id is no chat member id
+    found = person_hash(ORG, "uid", f"linear:{ANA_UID}")
+    assert _identified(world, out.preview_id) == {("eng", found): "uid"}
+    assert ANA_UID not in json.dumps(sorted(world.record.items()))
+
+
+async def test_a_user_id_given_and_found_by_identity_keeps_supplied_and_is_recorded(
+    world: World,
+) -> None:
+    """Fails when the id S10 found is answered twice beside the one given, or left out of
+    the record because the request gives it: a confirmation of a request that drops it
+    would then leave the author's turns."""
+    world.identified_upstream = [docs.IdentifiedId("eng", "linear", ANA_UID, ("k",))]
+    world.docs = [_tracker_issue()]
+    out = await _preview(
+        world, identifiers=_ids(emails=["ana@acme.com"], upstream_ids=[f"linear:{ANA_UID}"])
+    )
+    assert _items(out) == [("linear", ANA_UID, "supplied")]
+    found = person_hash(ORG, "uid", f"linear:{ANA_UID}")
+    assert _identified(world, out.preview_id) == {("eng", found): "uid"}
+
+
+async def test_the_copies_earlier_erasures_left_are_looked_up_by_the_ids_a_request_names(
+    world: World,
+) -> None:
+    """Fails when the preview looks up the copies earlier erasures left outside their
+    reach by other upstream ids than a request built from its answer names, which its
+    confirmation judges them by: by none, so a preview by user ids alone lists no copy an
+    erasure of those ids recorded; without the user id S10 finds, which the confirmation
+    adds to the person's; by a given id no block matches, which no built request names,
+    so it lists a copy its confirmation never judges; or, beside a name, not by the name,
+    so a preview none of whose blocks matches the id misses the copies an erasure by that
+    name and id recorded under it."""
+    item = f"linear:{ANA_UID}"
+    world.docs = [_tracker_issue()]
+    given = _ids(upstream_ids=[item])
+    out = await _preview(world, identifiers=given)
+    assert built_uid_hashes(given, out) == [person_hash(ORG, "uid", item)]
+    assert world.outside_asked == [(["eng"], [person_hash(ORG, "uid", item)])]
+    world.outside_asked.clear()
+    world.identified_upstream = [docs.IdentifiedId("eng", "linear", ANA_UID, ("k",))]
+    by_email = _ids(emails=["ana@acme.com"])
+    out = await _preview(world, identifiers=by_email)
+    [(_nss, hashes)] = world.outside_asked
+    assert built_uid_hashes(by_email, out) == [person_hash(ORG, "uid", item)]
+    assert {person_hash(ORG, "email", "ana@acme.com"), person_hash(ORG, "uid", item)} <= set(hashes)
+    # A user id of a kind no source of the namespace keys, with no document to read in
+    # full: no block matches it, and no request built from the answer names it.
+    world.outside_asked.clear()
+    world.docs, world.identified_upstream = [], []
+    out = await _preview(world, identifiers=_ids(upstream_ids=[item]))
+    assert out.namespaces[0].matched_ids == []
+    assert world.outside_asked == [(["eng"], [])]
+    # Beside a name, that id's copies are looked up by the name, which the record of an
+    # erasure by the name and the id keeps.
+    world.outside_asked.clear()
+    out = await _preview(world, identifiers=_ids(speaker_names=["Ana Ruiz"], upstream_ids=[item]))
+    assert out.namespaces[0].matched_ids == []
+    assert world.outside_asked == [(["eng"], sorted(label_hashes(ORG, ["Ana Ruiz"])))]
+
+
+async def test_user_ids_found_by_identity_count_toward_what_one_erasure_takes(
+    world: World,
+) -> None:
+    """Fails when the user ids S10 found are not bounded with those given: the request
+    built from the answer would carry more upstream ids than an erasure takes and be
+    refused."""
+    world.discussion, world.admin_of = ["eng", "ops"], {"eng", "ops"}
+    given = [f"github:octo-{i}" for i in range(MAX_IDENTIFIERS - 1)]
+    world.identified_upstream = [
+        docs.IdentifiedId("eng", "linear", ANA_UID, ("k",)),
+        docs.IdentifiedId("ops", "linear", BEN_UID, ("k",)),
+    ]
+    world.docs = [_tracker_issue()]
+    out = await _preview(
+        world,
+        caller=ORG_ADMIN,
+        namespaces=["eng", "ops"],
+        identifiers=_ids(emails=["ana@acme.com"], upstream_ids=given),
+    )
+    assert ([b.namespace for b in out.namespaces], out.unchecked_namespaces) == (["eng"], ["ops"])
+    found = person_hash(ORG, "uid", f"linear:{ANA_UID}")
+    assert _identified(world, out.preview_id) == {("eng", found): "uid"}
+
+
+async def test_a_member_id_the_request_leaves_out_is_neither_matched_nor_recorded(
+    world: World,
+) -> None:
+    world.identified = [docs.StoredId("eng", "U07", "ana@acme.com")]
+    world.docs = [_thread()]
+    out = await _preview(
+        world, identifiers=_ids(emails=["ana@acme.com"], left_out_slack_user_ids=["U07"])
+    )
+    assert _chat_ids(out) == []
+    assert out.namespaces[0].documents == []
+    assert _identified(world, out.preview_id) == {}
+
+
+async def test_member_ids_found_by_identity_count_toward_what_one_erasure_takes(
+    world: World,
+) -> None:
+    world.identified = [
+        docs.StoredId("eng", f"U{i:03d}", "ana@acme.com") for i in range(MAX_IDENTIFIERS + 1)
+    ]
+    out = await _preview(world)
+    assert (out.namespaces, out.unchecked_namespaces) == ([], ["eng"])
+    assert _identified(world, out.preview_id) == {}
+
+
+async def test_a_namespace_whose_identified_ids_were_not_read_in_full_is_left_unsearched(
+    world: World,
+) -> None:
+    """More accounts than S10 reads holding the person's key is a shared address: the
+    namespace is answered as unchecked, never searched by part of them."""
+    world.discussion, world.admin_of = ["eng", "ops"], {"eng", "ops"}
+    world.identified_cut = {"ops"}
+    out = await _preview(world, caller=ORG_ADMIN, namespaces=["eng", "ops"])
+    assert [b.namespace for b in out.namespaces] == ["eng"]
+    assert (out.unchecked_namespaces, out.truncated) == (["ops"], True)
+
+
+async def test_a_preview_without_an_email_reads_no_identity_and_records_none(
+    world: World,
+) -> None:
+    world.key_unavailable = True  # never asked: no email, no person key
+    out = await _preview(world, identifiers=_ids(slack_user_ids=["U42"]))
+    assert ("S8", "") not in world.reads and ("S10", "") not in world.reads
+    assert _identified(world, out.preview_id) == {}
+
+
+async def test_an_unloadable_entity_key_refuses_before_any_stored_id_is_read(
+    world: World,
+) -> None:
+    """Fails open when the preview answers without S10 while the key cannot be loaded: a
+    thread naming the person only by an id S10 would find would be left out."""
+    world.key_unavailable = True
+    world.docs = [_thread()]
+    with pytest.raises(EntityKeyUnavailable):
+        await _preview(world)
+    assert ("S8", "") not in world.reads and ("S10", "") not in world.reads
+    assert world.record == {}
+
+
+TRACKER = KnowledgeSource(
+    org=ORG,
+    namespace="eng",
+    name="Tracker",
+    kind="linear",
+    source_id="11111111-2222-4333-8444-000000000003",
+)
+
+
+def _keys_row(world: World, preview_id: str) -> list[str]:
+    """The keys of the record's one person-keys row."""
+    value = world.record[(preview_id, speaker_items.PREVIEW_PERSON_KEYS, "", "")]
+    return list(json.loads(value)["keys"])
+
+
+async def test_the_record_holds_the_keys_the_upstream_ids_name_in_their_sources_streams(
+    world: World,
+) -> None:
+    """Fails when the keys of the records a member id and a tracker id name in the identity
+    stream of a searched source of their kind are not recorded for the confirmation, or
+    when the decisions are matched by other keys than the emails' and those: a decision
+    whose owner a record of the person names would be kept with the person's keys."""
+    world.sources = replace(
+        world.sources,
+        kinds={("eng", "general"): "slack", ("eng", "Tracker"): "linear"},
+        active=(CHAT, TRACKER),
+    )
+    world.linked = {
+        ("eng", "stream:general"): {"U07": ("pk-chat",)},
+        ("eng", "stream:Tracker"): {ANA_UID: ("pk-chat", "pk-tracker"), BEN_UID: ("pk-ben",)},
+    }
+    world.docs = [_thread(), _tracker_issue()]
+    out = await _preview(
+        world,
+        identifiers=_ids(
+            emails=["ana@acme.com"], slack_user_ids=["U07"], upstream_ids=[f"linear:{ANA_UID}"]
+        ),
+    )
+    assert sorted(world.linked_asked) == [
+        ("eng", "stream:Tracker", [ANA_UID]),
+        ("eng", "stream:general", ["U07"]),
+    ]
+    assert _keys_row(world, out.preview_id) == ["pk-chat", "pk-tracker"]
+    # The emails' keys are those S10 read by, drawn once.
+    [keyed] = world.identified_keys
+    assert set(world.keys_read) == {frozenset({*keyed, "pk-chat", "pk-tracker"})}
+
+
+async def test_a_preview_whose_ids_name_no_record_still_writes_the_row(world: World) -> None:
+    """The row marks a record this build wrote: `[]` when no upstream id names a record, and
+    no identity stream is read for an id of no searched source's kind."""
+    world.docs = [_tracker_issue()]
+    out = await _preview(world, identifiers=_ids(upstream_ids=[f"linear:{ANA_UID}"]))
+    assert world.linked_asked == []
+    assert _keys_row(world, out.preview_id) == []
+
+
+async def test_a_failed_identity_stream_read_fails_the_preview(world: World) -> None:
+    """Fails when a failed read counts as no link: the confirmation would store no key of
+    the person's records, and a decision they own would keep them."""
+    world.sources = replace(world.sources, active=(CHAT,))
+    world.linked_fail = True
+    world.docs = [_thread()]
+    with pytest.raises(RuntimeError):
+        await _preview(world, identifiers=_ids(slack_user_ids=["U07"]))

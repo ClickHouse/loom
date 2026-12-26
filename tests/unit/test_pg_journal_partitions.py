@@ -13,9 +13,16 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import election_fence, governance_journal, pg, settings_overrides
+from server.core import (
+    election_fence,
+    governance_journal,
+    hourly_partitions,
+    pg,
+    restore_horizon,
+    settings_overrides,
+)
 from server.memory.domain import pg_followers
-from server.memory.store import payload_horizon, pg_journal
+from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -23,19 +30,23 @@ from server.settings import settings
 NOW = datetime(2030, 3, 4, 5, 6, 7, tzinfo=UTC)
 
 
+def _journal_name(hour: datetime) -> str:
+    return hourly_partitions.partition_name(pg_journal.TABLE, hour)
+
+
 def test_the_partitions_run_from_the_current_hour_to_48_hours_ahead() -> None:
-    hours = pg_journal.hours_ahead(NOW)
+    hours = hourly_partitions.hours_ahead(NOW)
     assert hours[0] == datetime(2030, 3, 4, 5, tzinfo=UTC)
     assert hours[-1] == datetime(2030, 3, 6, 5, tzinfo=UTC)
     assert len(hours) == 49
-    assert [pg_journal.partition_name(h) for h in hours[:2]] == [
+    assert [hourly_partitions.partition_name(pg_journal.TABLE, h) for h in hours[:2]] == [
         "memory_journal_2030030405",
         "memory_journal_2030030406",
     ]
-    assert pg_journal.hour_of("memory_journal_2030030405") == hours[0]
+    assert hourly_partitions.hour_of("memory_journal_2030030405") == hours[0]
     # Named by the UTC hour, whatever zone the clock reads in.
     east = NOW.astimezone(datetime.fromisoformat("2030-01-01T00:00+09:00").tzinfo)
-    assert pg_journal.hours_ahead(east) == hours
+    assert hourly_partitions.hours_ahead(east) == hours
 
 
 def test_a_partition_is_behind_once_its_hour_ended_the_horizon_ago() -> None:
@@ -46,19 +57,19 @@ def test_a_partition_is_behind_once_its_hour_ended_the_horizon_ago() -> None:
         "memory_journal_2030030405",
     }
     hour = timedelta(hours=1)
-    assert pg_journal.behind(NOW, names, hour) == [
+    assert hourly_partitions.behind(NOW, names, hour) == [
         "memory_journal_2030030402",
         "memory_journal_2030030403",
     ]
-    assert pg_journal.behind(datetime(2030, 3, 4, 5, tzinfo=UTC), names, hour) == [
+    assert hourly_partitions.behind(datetime(2030, 3, 4, 5, tzinfo=UTC), names, hour) == [
         "memory_journal_2030030402",
         "memory_journal_2030030403",
     ]
-    assert pg_journal.behind(datetime(2030, 3, 4, 4, 59, tzinfo=UTC), names, hour) == [
+    assert hourly_partitions.behind(datetime(2030, 3, 4, 4, 59, tzinfo=UTC), names, hour) == [
         "memory_journal_2030030402"
     ]
-    assert pg_journal.behind(NOW, names, 2 * hour) == ["memory_journal_2030030402"]
-    assert pg_journal.behind(NOW, names, 3 * hour) == []
+    assert hourly_partitions.behind(NOW, names, 2 * hour) == ["memory_journal_2030030402"]
+    assert hourly_partitions.behind(NOW, names, 3 * hour) == []
 
 
 @pytest.mark.parametrize(
@@ -75,7 +86,7 @@ def test_the_horizon_is_never_under_the_backup_interval_plus_the_margin(
     monkeypatch.setattr(settings, "pg_payload_restore_horizon_minutes", configured)
     monkeypatch.setattr(settings, "ch_backup_interval_minutes", interval)
     monkeypatch.setattr(pg, "insert_bound_s", lambda: 60.0)
-    assert payload_horizon.effective_horizon_minutes() == expected
+    assert restore_horizon.effective_horizon_minutes() == expected
 
 
 def test_the_horizon_is_never_under_the_insert_bound_plus_the_margin(
@@ -84,7 +95,7 @@ def test_the_horizon_is_never_under_the_insert_bound_plus_the_margin(
     monkeypatch.setattr(settings, "pg_payload_restore_horizon_minutes", 1)
     monkeypatch.setattr(settings, "ch_backup_interval_minutes", 1)
     monkeypatch.setattr(pg, "insert_bound_s", lambda: 3 * 3600.0 + 1)
-    assert payload_horizon.effective_horizon_minutes() == 181 + 60
+    assert restore_horizon.effective_horizon_minutes() == 181 + 60
 
 
 @pytest.mark.parametrize(("horizon_min", "kept_h"), [(780, 24), (1500, 25)])
@@ -98,16 +109,20 @@ def test_the_journal_keeps_the_horizon_and_no_less_than_a_stored_answer(
 
 
 def test_the_partitions_run_ahead_to_the_first_hour_missing() -> None:
-    hours = pg_journal.hours_ahead(NOW)
-    names = set(map(pg_journal.partition_name, hours))
+    hours = hourly_partitions.hours_ahead(NOW)
+    names = set(map(_journal_name, hours))
     to_hour = timedelta(minutes=53, seconds=53)  # from NOW to the next hour
-    assert pg_journal.ahead(NOW, names) == timedelta(hours=48) + to_hour
-    names.discard(pg_journal.partition_name(hours[25]))
-    assert pg_journal.ahead(NOW, names) == timedelta(hours=24) + to_hour
+    assert hourly_partitions.ahead(pg_journal.TABLE, NOW, names) == timedelta(hours=48) + to_hour
+    names.discard(hourly_partitions.partition_name(pg_journal.TABLE, hours[25]))
+    assert hourly_partitions.ahead(pg_journal.TABLE, NOW, names) == timedelta(hours=24) + to_hour
     # The current hour has none: commits fail now.
-    assert pg_journal.ahead(NOW, names - {pg_journal.partition_name(hours[0])}) < timedelta(0)
-    assert pg_journal.oldest_end(set()) is None
-    assert pg_journal.oldest_end(names | {"memory_journal_2030030102"}) == datetime(
+    assert hourly_partitions.ahead(
+        pg_journal.TABLE,
+        NOW,
+        names - {hourly_partitions.partition_name(pg_journal.TABLE, hours[0])},
+    ) < timedelta(0)
+    assert hourly_partitions.oldest_end(set()) is None
+    assert hourly_partitions.oldest_end(names | {"memory_journal_2030030102"}) == datetime(
         2030, 3, 1, 3, tzinfo=UTC
     )
 
@@ -132,15 +147,17 @@ class _Journal:
         self.dropping: list[list[str]] = []
         self.trimmed: list[timedelta] = []
 
-    async def existing(self) -> pg_journal.Partitions:
-        return pg_journal.Partitions(NOW, set(self.names), set(self.names))
+    async def existing(self, table: str) -> hourly_partitions.Partitions:
+        assert table == pg_journal.TABLE
+        return hourly_partitions.Partitions(NOW, set(self.names), set(self.names))
 
-    async def add_partition(self, hour: datetime) -> bool:
+    async def add_partition(self, table: str, hour: datetime) -> bool:
+        assert table == pg_journal.TABLE
         self.tried.append(hour)
         if hour in self.refuse:
             self.refuse.discard(hour)
             return False
-        self.names.add(pg_journal.partition_name(hour))
+        self.names.add(hourly_partitions.partition_name(pg_journal.TABLE, hour))
         return True
 
     async def drop_past(self, names: Sequence[str], keep: timedelta) -> tuple[int, str]:
@@ -163,7 +180,9 @@ class _Journal:
 def _store(
     monkeypatch: pytest.MonkeyPatch, journal: _Journal, keep: timedelta = timedelta(hours=1)
 ) -> None:
-    for name in ("existing", "add_partition", "drop_past", "trim_redactions"):
+    for name in ("existing", "add_partition"):
+        monkeypatch.setattr(hourly_partitions, name, getattr(journal, name))
+    for name in ("drop_past", "trim_redactions"):
         monkeypatch.setattr(pg_journal, name, getattr(journal, name))
     monkeypatch.setattr(pg_journal_partitions, "keep", lambda: keep)
     monkeypatch.setattr(settings_overrides, "adopted", lambda: True)
@@ -172,14 +191,14 @@ def _store(
 async def test_a_pass_adds_every_missing_hour_and_drops_the_past_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    hours = pg_journal.hours_ahead(NOW)
+    hours = hourly_partitions.hours_ahead(NOW)
     old, written, last_hour = (
         "memory_journal_2030030105",  # three days old: dropped
         "memory_journal_2030030205",  # a delivery still points into it: kept
         "memory_journal_2030030404",  # ended 6 min ago: not yet behind
     )
     journal = _Journal(
-        {old, written, last_hour, pg_journal.partition_name(hours[0])},
+        {old, written, last_hour, hourly_partitions.partition_name(pg_journal.TABLE, hours[0])},
         pointed=frozenset({written}),
     )
     _store(monkeypatch, journal)
@@ -187,7 +206,7 @@ async def test_a_pass_adds_every_missing_hour_and_drops_the_past_ones(
     assert journal.tried == hours[1:]
     assert journal.dropping == [[old, written]]
     assert journal.trimmed == [timedelta(hours=1)]
-    assert journal.names == {written, last_hour, *map(pg_journal.partition_name, hours)}
+    assert journal.names == {written, last_hour, *map(_journal_name, hours)}
     # The next pass adds nothing and looks at the kept partition again.
     assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 0, "refused": 0}
     assert journal.tried == hours[1:]
@@ -200,7 +219,7 @@ async def test_a_process_drops_nothing_before_it_adopted_the_overrides(
     """The horizon's settings are LIVE: before the overrides are adopted a pass adds the
     hours ahead and drops no partition, however old."""
     old = "memory_journal_2030030105"
-    journal = _Journal({old, *map(pg_journal.partition_name, pg_journal.hours_ahead(NOW)[1:])})
+    journal = _Journal({old, *map(_journal_name, hourly_partitions.hours_ahead(NOW)[1:])})
     _store(monkeypatch, journal)
     monkeypatch.setattr(settings_overrides, "adopted", lambda: False)
     assert await pg_journal_partitions.run_pass() == {"added": 1, "dropped": 0, "refused": 0}
@@ -208,7 +227,7 @@ async def test_a_process_drops_nothing_before_it_adopted_the_overrides(
 
 
 async def test_a_caught_up_journal_takes_no_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    journal = _Journal(set(map(pg_journal.partition_name, pg_journal.hours_ahead(NOW))))
+    journal = _Journal(set(map(_journal_name, hourly_partitions.hours_ahead(NOW))))
     _store(monkeypatch, journal)
     assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 0, "refused": 0}
     assert journal.tried == [] and journal.dropping == []
@@ -217,17 +236,15 @@ async def test_a_caught_up_journal_takes_no_step(monkeypatch: pytest.MonkeyPatch
 async def test_a_refused_partition_ends_the_pass_and_the_next_pass_adds_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    hours = pg_journal.hours_ahead(NOW)
+    hours = hourly_partitions.hours_ahead(NOW)
     old = "memory_journal_2030030105"
-    journal = _Journal(
-        {old, *map(pg_journal.partition_name, hours[:40])}, refuse=frozenset({hours[42]})
-    )
+    journal = _Journal({old, *map(_journal_name, hours[:40])}, refuse=frozenset({hours[42]}))
     _store(monkeypatch, journal)
     assert await pg_journal_partitions.run_pass() == {"added": 2, "dropped": 0, "refused": 1}
     assert journal.tried == hours[40:43]
     assert journal.dropping == []
     assert await pg_journal_partitions.run_pass() == {"added": 7, "dropped": 1, "refused": 0}
-    assert journal.names == set(map(pg_journal.partition_name, hours))
+    assert journal.names == set(map(_journal_name, hours))
 
 
 @pytest.mark.parametrize("migrated", [True, False])
@@ -245,8 +262,8 @@ async def test_a_boot_adds_the_partitions_ahead_before_any_commit(
         return migrated
 
     monkeypatch.setattr(pg, "fetchval", fetchval)
-    await pg_journal.prepare()
-    assert journal.tried == (pg_journal.hours_ahead(NOW) if migrated else [])
+    await hourly_partitions.prepare(pg_journal.TABLE)
+    assert journal.tried == (hourly_partitions.hours_ahead(NOW) if migrated else [])
 
 
 @pytest.mark.parametrize("hour", [0, 1])
@@ -255,7 +272,7 @@ async def test_a_boot_refuses_only_when_the_current_hour_has_no_partition(
 ) -> None:
     """A refused later hour is left to the worker; a refused current hour would fail every
     commit, so the boot raises."""
-    journal = _Journal(set(), refuse=frozenset({pg_journal.hours_ahead(NOW)[hour]}))
+    journal = _Journal(set(), refuse=frozenset({hourly_partitions.hours_ahead(NOW)[hour]}))
     _store(monkeypatch, journal)
 
     async def fetchval(sql: str) -> bool:
@@ -264,16 +281,16 @@ async def test_a_boot_refuses_only_when_the_current_hour_has_no_partition(
     monkeypatch.setattr(pg, "fetchval", fetchval)
     if hour == 0:
         with pytest.raises(RuntimeError, match="memory_journal_2030030405"):
-            await pg_journal.prepare()
+            await hourly_partitions.prepare(pg_journal.TABLE)
     else:
-        await pg_journal.prepare()
+        await hourly_partitions.prepare(pg_journal.TABLE)
     assert len(journal.tried) == hour + 1
 
 
 async def test_a_refused_drop_is_tried_again_by_the_next_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ahead = set(map(pg_journal.partition_name, pg_journal.hours_ahead(NOW)))
+    ahead = set(map(_journal_name, hourly_partitions.hours_ahead(NOW)))
     old = ["memory_journal_2030030100", "memory_journal_2030030101", "memory_journal_2030030102"]
     journal = _Journal({*ahead, *old}, refuse_drop=old[1])
     _store(monkeypatch, journal)
@@ -307,7 +324,7 @@ CAUGHT_UP_S = timedelta(hours=48, minutes=53, seconds=53).total_seconds()
 async def test_each_pass_reports_how_far_ahead_and_past_the_horizon_the_partitions_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ahead = set(map(pg_journal.partition_name, pg_journal.hours_ahead(NOW)))
+    ahead = set(map(_journal_name, hourly_partitions.hours_ahead(NOW)))
     # Kept by a delivery 52 h after its hour ended: 3 h past the 49 h horizon.
     kept = "memory_journal_2030030200"
     _store(monkeypatch, _Journal({*ahead, kept}, pointed=frozenset({kept})), HORIZON)
@@ -335,10 +352,8 @@ async def test_a_refused_add_reads_as_how_far_ahead_the_partitions_still_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No timer: with no partition added, the reading falls a second each second."""
-    hours = pg_journal.hours_ahead(NOW)
-    journal = _Journal(
-        set(map(pg_journal.partition_name, hours[:40])), refuse=frozenset({hours[42]})
-    )
+    hours = hourly_partitions.hours_ahead(NOW)
+    journal = _Journal(set(map(_journal_name, hours[:40])), refuse=frozenset({hours[42]}))
     _store(monkeypatch, journal)
     assert (await pg_journal_partitions.run_pass())["refused"] == 1
     to_hour = timedelta(minutes=53, seconds=53)  # from NOW to the next hour
@@ -349,16 +364,16 @@ async def test_a_refused_add_reads_as_how_far_ahead_the_partitions_still_run(
 async def test_a_pass_that_fails_still_reports_what_it_read_and_added(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    hours = pg_journal.hours_ahead(NOW)
-    journal = _Journal(set(map(pg_journal.partition_name, hours[:40])))
+    hours = hourly_partitions.hours_ahead(NOW)
+    journal = _Journal(set(map(_journal_name, hours[:40])))
 
-    async def add_partition(hour: datetime) -> bool:
+    async def add_partition(table: str, hour: datetime) -> bool:
         if hour == hours[41]:
             raise PermissionError("must be owner of table memory_journal")
-        return await journal.add_partition(hour)
+        return await journal.add_partition(table, hour)
 
     _store(monkeypatch, journal)
-    monkeypatch.setattr(pg_journal, "add_partition", add_partition)
+    monkeypatch.setattr(hourly_partitions, "add_partition", add_partition)
     with pytest.raises(PermissionError):
         await pg_journal_partitions.run_pass()
     to_hour = timedelta(minutes=53, seconds=53)
@@ -445,7 +460,10 @@ async def test_a_partition_is_created_and_attached_under_the_lock_timeout(
 ) -> None:
     conn = _Conn()
     _pool(monkeypatch, conn)
-    assert await pg_journal.add_partition(datetime(2030, 3, 4, 5, tzinfo=UTC)) is True
+    assert (
+        await hourly_partitions.add_partition(pg_journal.TABLE, datetime(2030, 3, 4, 5, tzinfo=UTC))
+        is True
+    )
     assert conn.committed == 1
     assert conn.sql[1] == "SET LOCAL lock_timeout = '100ms'"
     assert conn.sql[-3:] == [_CREATE, _ATTACH, "COMMIT"]
@@ -457,7 +475,10 @@ async def test_a_partition_another_pass_made_is_left_as_it_is(
 ) -> None:
     conn = _Conn(state="attached")
     _pool(monkeypatch, conn)
-    assert await pg_journal.add_partition(NOW.replace(minute=0, second=0)) is True
+    assert (
+        await hourly_partitions.add_partition(pg_journal.TABLE, NOW.replace(minute=0, second=0))
+        is True
+    )
     assert not any("CREATE TABLE" in s or "ATTACH" in s for s in conn.sql)
 
 
@@ -468,12 +489,18 @@ async def test_a_table_left_out_of_the_journal_is_attached_as_it_is(
     partition: the hour's commits would find none."""
     conn = _Conn(state="detached")
     _pool(monkeypatch, conn)
-    assert await pg_journal.add_partition(datetime(2030, 3, 4, 5, tzinfo=UTC)) is True
+    assert (
+        await hourly_partitions.add_partition(pg_journal.TABLE, datetime(2030, 3, 4, 5, tzinfo=UTC))
+        is True
+    )
     assert conn.sql[-2:] == [_ATTACH, "COMMIT"]
     assert _CREATE not in conn.sql
     conn = _Conn(state="pending")
     _pool(monkeypatch, conn)
-    assert await pg_journal.add_partition(datetime(2030, 3, 4, 5, tzinfo=UTC)) is True
+    assert (
+        await hourly_partitions.add_partition(pg_journal.TABLE, datetime(2030, 3, 4, 5, tzinfo=UTC))
+        is True
+    )
     assert conn.sql[-3:] == [f"{_DETACH} FINALIZE", _ATTACH, "COMMIT"]
 
 
@@ -483,7 +510,9 @@ async def test_a_lock_not_taken_in_time_refuses_the_partition(
 ) -> None:
     conn = _Conn(refuse_at=step)
     _pool(monkeypatch, conn)
-    assert await pg_journal.add_partition(NOW + timedelta(hours=1)) is False
+    assert (
+        await hourly_partitions.add_partition(pg_journal.TABLE, NOW + timedelta(hours=1)) is False
+    )
     assert not conn.committed
 
 
@@ -728,7 +757,7 @@ async def test_a_pass_deletes_redaction_rows_past_the_horizon_inside_the_retenti
     """The redaction rows past the horizon are copies ClickHouse holds, past their keep
     window: the pass deletes them on the retention sweep's path."""
     trim = pg_journal.trim_redactions
-    ahead = set(map(pg_journal.partition_name, pg_journal.hours_ahead(NOW)))
+    ahead = set(map(_journal_name, hourly_partitions.hours_ahead(NOW)))
     journal = _Journal({*ahead, "memory_journal_2030030105"})
     _store(monkeypatch, journal)
     monkeypatch.setattr(pg_journal, "trim_redactions", trim)
@@ -825,6 +854,6 @@ async def test_a_commit_time_step_refused_past_its_tries_leaves_the_rest_to_the_
     monkeypatch.setattr(pg_migrate, "lock", lock)
     monkeypatch.setattr(pg_migrate, "unlock", unlock)
     assert await pg_journal.require_commit_times() is False
-    assert sent[0] == f"SET lock_timeout = '{pg_journal.LOCK_TIMEOUT}'"
+    assert sent[0] == f"SET lock_timeout = '{hourly_partitions.LOCK_TIMEOUT}'"
     assert sent[1:] == [pg_journal.commit_time_steps(False, False)[0]] * 5
     assert locks == ["lock", "unlock"]

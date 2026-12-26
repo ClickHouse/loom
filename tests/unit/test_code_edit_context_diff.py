@@ -499,9 +499,16 @@ def test_a_name_sharing_a_kept_read_with_candidates_is_cut() -> None:
 
 
 @pytest.mark.parametrize("one", [{"name": "a.py:1"}, {"clues": ["def f"]}])
-def test_a_token_budget_needs_a_diff_or_names(one) -> None:
-    with pytest.raises(ValidationError, match="token_budget caps the answer of a diff or names"):
-        run_edit_context(EditRepo([]), token_budget=100, **one)
+def test_a_single_edit_can_budget_an_empty_answer(one, monkeypatch) -> None:
+    from server.code.app.symbol import edit_target
+
+    async def no_match(_input):
+        return edit_target.EditTarget()
+
+    monkeypatch.setattr(edit_target, "locate_edit_target", no_match)
+    answer = run_edit_context(EditRepo([]), token_budget=600, **one)
+    assert not answer.definitions
+    assert 0 < answer.tokens_returned <= 600
 
 
 @pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])

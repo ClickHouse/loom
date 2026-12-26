@@ -100,6 +100,8 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.worklist": "viewer",
   // The tune card's tick boxes and "Apply selected".
   "namespace.tune_apply": "writer",
+  // The tune card's Undo of an applied category draft.
+  "namespace.remove_category": "writer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
@@ -180,6 +182,7 @@ export const PAGE_OP_MIN_ROLE = {
   "profile_schema.clear": "admin",
   "namespace.register_ontology": "admin",
   "namespace.confirm_ontology": "admin",
+  "namespace.set_inherited_ontology": "admin",
   "namespace.register_category": "writer",
   // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
   // memory drawer's entity chip: anyone who reads the namespace reads identity, and a
@@ -238,6 +241,7 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.delete": "admin",
   // A skill's page offers Publish and Send back on a draft to this role.
   "skill.decide": "admin",
+  "skill.review": "writer",
   // The Library's draft review and the queue's Document drafts tab offer the decision to a
   // role that publishes drafts.
   "knowledge.draft_decide": "writer",
@@ -310,6 +314,9 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.composite.remove": "admin",
   // A finding's Confirm in the document view's Links section: admins of the record's namespace.
   "knowledge.links.confirm": "admin",
+  // A chat source's archive import job, in its details' Jobs section: namespace admins stop
+  // a job and undo one.
+  "knowledge.source.import_archive": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

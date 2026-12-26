@@ -20,6 +20,9 @@ from tests.unit.fusion_fake import fuse
 
 
 class StubCH:
+    """Answers `rows`, and no key to a count of the keys a filtered scan ranks the copy
+    rows of."""
+
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.rows = rows or []
@@ -31,7 +34,7 @@ class StubCH:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append((" ".join(sql.split()), dict(params or {})))
-        return self.rows
+        return [{"n": 0}] if "SELECT count() AS n" in sql else self.rows
 
 
 def _q(**kw: Any) -> HybridSearchQuery:
@@ -113,7 +116,11 @@ async def test_the_keys_leg_matches_the_chunks_keys_and_reads_their_structure() 
 
     ch = Ranked()
     (hit,) = await keys_search(_q(keys=["events", "Events"]), ch=ch)
-    (ranking, ranked), (rows, read) = ch.calls
+    # The ranking, then the read of its key's row beside the key's distance, which its
+    # copy row gives.
+    (ranking, ranked), *beside = ch.calls
+    [(rows, read)] = [call for call in beside if "FROM loom.chunk_ivf" not in call[0]]
+    assert len(beside) == 2
     assert "hasAny(keys, {query_keys:Array(String)})" in ranking
     assert "ORDER BY matched_n DESC, namespace, source_uri, chunk_idx, doc_version" in ranking
     assert ranked["query_keys"] == ["events", "Events"] and ranked["org"] == "o"
@@ -148,7 +155,8 @@ async def test_the_format_and_block_type_filters_narrow_every_leg() -> None:
     await hybrid_search(_q(**filters), ch=ch)
     await lexical_search(_q(**filters, **lexical), ch=ch)
     await keys_search(_q(**filters, keys=["events"]), ch=ch)
-    assert len(ch.calls) == 3
+    # The vector leg counts the keys the filters select, then ranks their copy rows.
+    assert len(ch.calls) == 4
     for sql, params in ch.calls:
         assert "JSONExtractString(chunk_metadata, 'format') IN {formats:Array(String)}" in sql
         assert (

@@ -487,6 +487,8 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
         "actor": row.actor,
         "source_class": "derived",
         "version": team["version"],
+        "label_set_id": row.label_set_id,
+        "reach_removed": row.reach_removed,
     }
     assert json.loads(written["severity"]["explain"]) == {"input": "text", "span": [9, 10]}
     record = links.record(row.source_uri)
@@ -815,7 +817,9 @@ def test_the_sync_state_keeps_the_turns_facet_counts_and_a_mirror_shows_none() -
         FacetResult([value], Counter({"team:enum_unknown": 2}), Counter({"version": 1}))
     )
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, source_sync.TurnResult(links=tally), "2026-12-01T09:00:00Z")
+    source_sync._record_turn(
+        detail, source_sync.TurnResult(links=tally), "2026-12-01T09:00:00Z", transcribing=False
+    )
     shown = sync_of(json.dumps(detail))
     assert shown["facet_rules"] == {
         "team": {"written": 1, "dropped": 2, "unmatched": 0},

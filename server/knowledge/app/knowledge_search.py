@@ -65,11 +65,13 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     facet_reads,
+    field_masking,
     hit_copies,
     hit_documents,
     hit_evidence,
     hit_marks,
     hit_priors,
+    item_labels,
     lexical_leg,
     lifecycle,
     link_filters,
@@ -312,6 +314,8 @@ class _SearchRenderer:
                 namespace=self.input.namespace,
                 query=self.input.query,
             )
+        # Last before the answer is built: no record taken from it holds a hidden value.
+        await field_masking.mask_search_hits(self.input.org, top)
         output = KnowledgeSearchOutput(
             results=top,
             code_note=mark_notes.once_per_reply(top),
@@ -336,6 +340,7 @@ class _SearchRenderer:
             ],
             dedupe_collapsed=hit_copies.folds(top),
         )
+        output._vector = self.vector.vector_legs()
         output._lexical = self.lexical.lexical_path()
         output._tier = self.vector.tier()
         output._literal = self._literal_outcome()
@@ -533,7 +538,8 @@ async def dressed_hits(
     `recheck` (`recheck_permissions`) then rechecks the caller's access to the first that
     many per-item hits of the page in served order live (`permission_recheck.recheck_page`),
     so a render a stale proof discards asks no source. With `documents` and `fields`
-    naming `facets`, each hit also gets its item's facet values (`fill_hit_facets`)."""
+    naming `facets`, each hit also gets its item's facet values (`fill_hit_facets`), and
+    with `documents` each served hit its information-flow label (`item_labels`)."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
     rules: dict[str, ReviewRules] | None = None
@@ -595,6 +601,7 @@ async def dressed_hits(
             lifecycle.label(top, lmap)
         hit_evidence.fill(top, found, lmap)
         hit_evidence.snip(top)
+        await item_labels.label_hits(input.org, top)
     return top
 
 
@@ -679,15 +686,17 @@ def _covered(
     expanded: LegCoverage | None,
 ) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`) and the leg of its hits' linked items
-    when it has one (`links_expand`), the facet counts' leg when they left readable items
-    out or could not be read, the sources of the namespaces it read, the copies its reads
-    left out for their state and the chunks they left out for the audience
-    (`coverage_tally`), and the notes its producers added to the output, naming only the
-    hits it serves. The documents leg reads partly searched for the audience only when
-    part of what the audience cost it went uncounted: its reads count every namespace the
-    audience cut from its scope, and the mirrored copies it cost them, which no count
-    covers, mark the tally (`note_audience_mirrors`)."""
+    read ended: its documents leg (`knowledge_leg`) with how its vector leg ranked each
+    namespace (`vector_index_read.Report.vector_legs`) and the leg of its hits' linked
+    items when it has one (`links_expand`), the facet counts' leg when they left readable
+    items out or could not be read, the sources of the namespaces it read, the copies its
+    reads left out for their state and the chunks they left out for the audience
+    (`coverage_tally`), the namespaces the request withheld for their default label,
+    counted apart from any copy (`reach.withheld_counts`), and the notes its producers
+    added to the output, naming only the hits it serves. The documents leg reads partly
+    searched for the audience only when part of what the audience cost it went uncounted:
+    its reads count every namespace the audience cut from its scope, and the mirrored
+    copies it cost them, which no count covers, mark the tally (`note_audience_mirrors`)."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
@@ -700,6 +709,7 @@ def _covered(
         output._literal, output.results[0].matched_by if output.results else ()
     )
     leg.rerank = output._rerank
+    leg.vector = output._vector or None
     live = output.live.results if output.live is not None else []
     counts: tuple[tuple[TrimmedReason, int], ...] = (
         ("archived", output._archived_trimmed),
@@ -714,7 +724,7 @@ def _covered(
     coverage = present_coverage(
         legs,
         sources=output._sources,
-        withheld=coverage_tally.withheld(),
+        withheld=coverage_tally.withheld() | reach.withheld_counts(),
         trimmed=trimmed or None,
         empty=not output.results and not live,
         view=input.coverage,
@@ -1490,11 +1500,12 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     embedder = get_embedder()
+    docset = request.docset()
     # The counts read the filters alone, so they run while the query is embedded and
     # ranked, in this context's private scope and scan slots.
-    counting = _counting(request, plan)
+    counting = _counting(request, plan, embedder.model_name, docset)
     try:
-        checked_search = await _ranked_search(request, plan, embedder, request.docset())
+        checked_search = await _ranked_search(request, plan, embedder, docset)
     except BaseException:
         await facet_reads.stop_counts(counting)  # a failed search leaves no count running
         raise
@@ -1507,13 +1518,14 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
 
 
 def _counting(
-    request: SearchRequest, plan: ReadPlan
+    request: SearchRequest, plan: ReadPlan, model: str, docset: DocSetFilter
 ) -> asyncio.Task[facet_reads.CountsRead] | None:
-    """`request`'s facet counts as a task over its filters alone, the source filter's
-    included (`count_query`); None when nothing is counted."""
+    """`request`'s facet counts as a task over its filters alone, its document-set filter
+    `docset` and the source filter's included (`count_query`); None when nothing is
+    counted."""
     if not request.facets.count_fields:
         return None
-    query = count_query(request, get_embedder().model_name, request.docset())
+    query = count_query(request, model, docset)
     return asyncio.create_task(
         facet_reads.counts(query, request.facets, plan), name="knowledge.search.facet_counts"
     )
@@ -1523,7 +1535,8 @@ async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.C
     """`request`'s facet counts read with no search, under its source access `plan`:
     those a page of a listing answers when it reads no document past its cursor."""
     with _reading(request, plan):
-        return await facet_reads.joined(_counting(request, plan), plan)
+        counting = _counting(request, plan, get_embedder().model_name, request.docset())
+        return await facet_reads.joined(counting, plan)
 
 
 def _set_counts(
@@ -1881,18 +1894,25 @@ def _rerank_pool(endpoint: str) -> int:
     return top
 
 
-@functools.cache
 def index_head_max() -> int:
     """The largest reranker head whose search keeps its vector leg on the index path: the
     candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
-    search with no other field asks for, `page_rows`) stay within the index's ceiling.
-    Constants alone decide it, so it is counted once."""
+    search with no other field asks for, `page_rows`, at `vector_hnsw_rescore_multiplier`
+    per row) stay within `vector_index_candidate_ceiling`. Both settings are live, so it
+    is counted once for each pair of their values."""
+    return _index_head_max(
+        settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
+    )
+
+
+@functools.cache
+def _index_head_max(per_row: float, ceiling: int) -> int:
     from server.knowledge.app.search_legs import fused_rows
 
     asked = KnowledgeSearchInput(org="-", namespace="-", query="")
     head = 0
     # The candidates grow with the head, so the first head past the ceiling ends the count.
-    while vi.candidate_count(fused_rows(page_rows(asked, head + 1))) <= vi.CANDIDATE_CEILING:
+    while vi.candidate_count(fused_rows(page_rows(asked, head + 1)), per_row) <= ceiling:
         head += 1
     return head
 
@@ -2548,8 +2568,16 @@ def _as_search_hits(
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
-            # The revision this search read, for a receipt of a hit the answer keeps.
-            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
+            # The revision this search read, for a receipt of a hit the answer keeps, under
+            # the namespace that stores it with its label (a shadow row records its set).
+            note_document(
+                h.namespace or ns,
+                h.source_uri,
+                revision=h.revision,
+                doc_version=h.doc_version,
+                label_set_id=h.label_set_id,
+                reach_removed=h.reach_removed,
+            )
             ref = hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version)
             matched_by = ordered_matches((*h.matched, *also))
             if noting:

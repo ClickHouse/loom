@@ -15,7 +15,7 @@ from server.core.background import create_deferred_task
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entity_names_for
 from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.scoring import _anchor_rank_score, rows_per_key
@@ -26,7 +26,14 @@ from server.memory.app.search.sql import (
     key_match_sql,
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
-from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.memory.domain.provenance import fenced_class
+from server.memory.domain.search_parsing import _iso_date
+from server.memory.domain.search_types import (
+    hit_row_key,
+    row_identity,
+    row_key_of,
+    row_namespace,
+)
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -274,7 +281,7 @@ async def _key_match_rows(
             "min_strength": float(_settings_km.memory_search_key_match_min_strength),
         }
         label = await label_scope.scope(input.org, [ns])
-        where = _key_match_where(leg_input(input, ns), params, label)
+        where = _key_match_where(leg_input(input, ns), params, label, entity_names_for(ctx, ns))
         names = label_scope.key_sql(label, params, alias="")
         # Key parts are stemmed in ClickHouse with the same Snowball the
         # query side used, so "worktree_path" meets "worktree path". Each
@@ -363,6 +370,40 @@ def launch_key_match(
     return task
 
 
+def _key_match_hit(
+    ns: str, row: dict[str, Any], strength: float, pool_floor: float
+) -> _MemorySearchHit:
+    """A key-matched row of `ns` the pool lacks, as an anchor hit with its `key_match`
+    component and the identity, namespace and hash of the row it was read from."""
+    sim = float(row.get("similarity") or 0.0)
+    hit = _MemorySearchHit(
+        memory_key=str(row.get("memory_key") or ""),
+        memory_type=str(row.get("memory_type") or "semantic"),
+        version=int(row.get("version") or 0),
+        status=str(row.get("status") or ""),
+        content_excerpt=str(row.get("content_excerpt") or ""),
+        distance=1.0 - sim,
+        similarity=sim,
+        rank_score=_anchor_rank_score(sim, pool_floor),
+        temporal_anchor=_iso_date(str(row.get("temporal_anchor") or "")),
+        temporal_confidence=float(row.get("temporal_confidence") or 0.0),
+        valid_at=_iso_date(str(row.get("valid_at") or "")),
+        created_at=str(row.get("created_at") or ""),
+        source="anchor",
+        session_id=str(row.get("session_id") or ""),
+        source_resource_id=str(row.get("source_resource_id") or ""),
+        source_class=fenced_class(str(row.get("source_class") or "")),
+        verified=bool(int(row.get("verified") or 0)),
+        namespace=ns,
+        score_components={"key_match": strength},
+    )
+    _stamp_row_tags(hit, row.get("tags"))
+    hit._row_identity = row_identity(row)
+    hit._row_namespace = row_namespace(row)
+    hit._row_content_sha256 = hash_text(row.get("content_sha256"))
+    return hit
+
+
 async def _run_key_match_pool(
     ctx: SearchContext,
     early: asyncio.Task[_NamespaceRows] | None = None,
@@ -445,29 +486,7 @@ async def _run_key_match_pool(
                 row_key = row_key_of(ns, row)
                 if row_key in pooled:
                     continue
-                sim = float(row.get("similarity") or 0.0)
-                hit = _MemorySearchHit(
-                    memory_key=mk,
-                    memory_type=str(row.get("memory_type") or "semantic"),
-                    version=int(row.get("version") or 0),
-                    status=str(row.get("status") or ""),
-                    content_excerpt=str(row.get("content_excerpt") or ""),
-                    distance=1.0 - sim,
-                    similarity=sim,
-                    rank_score=_anchor_rank_score(sim, _pool_floor),
-                    temporal_anchor=str(row.get("temporal_anchor") or ""),
-                    temporal_confidence=float(row.get("temporal_confidence") or 0.0),
-                    valid_at=str(row.get("valid_at") or ""),
-                    created_at=str(row.get("created_at") or ""),
-                    source="anchor",
-                    session_id=str(row.get("session_id") or ""),
-                    source_resource_id=str(row.get("source_resource_id") or ""),
-                    namespace=ns,
-                    score_components={"key_match": strength},
-                )
-                _stamp_row_tags(hit, row.get("tags"))
-                hit._row_identity = row_identity(row)
-                hit._row_content_sha256 = hash_text(row.get("content_sha256"))
+                hit = _key_match_hit(ns, row, strength, _pool_floor)
                 seen.setdefault((ns, mk), []).append(hit)
                 pooled.add(row_key)
                 ctx.all_hits.append(hit)

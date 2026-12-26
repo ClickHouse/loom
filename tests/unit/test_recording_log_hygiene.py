@@ -17,8 +17,9 @@ from urllib.parse import quote
 
 import pytest
 
+from server.auth import machines
 from server.clients import recording
-from server.knowledge.app import source_probes, source_sync
+from server.knowledge.app import extractors, ingest_jobs, source_probes, source_sync
 from server.observability import metrics, otel, pg_pipeline
 from tests.fixtures.recording_store import SCOPES, VTT, RecordingStore
 from tests.unit.test_knowledge_source_sync import _World, world  # noqa: F401
@@ -162,6 +163,101 @@ def test_nothing_a_scoped_turn_tells_holds_meeting_text_a_person_or_a_page_token
     assert [s for s in secrets if s in measured.to_json().casefold()] == []
     held = json.dumps(world.states).casefold()
     assert [s for s in (*USERS, *store.tokens) if s.casefold() in held] == []
+
+
+SUMMARY = "## Decisions\n\nThe pricing change ships after the audit.\n\nOwner: Mira Stone"
+
+
+@pytest.mark.usefixtures("quiet_http_client")
+def test_nothing_a_turn_tells_holds_a_summary_or_a_meeting_transcript_line(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    telemetry: Any,
+    draw_scope: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A meeting with no cloud recording read from its meeting transcript and copied with
+    its summary, and a summary of a recorded meeting, tell no text of either."""
+    caplog.set_level(logging.DEBUG)
+    store.scopes = (
+        f"{SCOPES} {recording.MEETING_TRANSCRIPT_SCOPES[0]} {recording.SUMMARY_SCOPES[0]} "
+        f"{recording.SUMMARY_LIST_SCOPES[0]}"
+    )
+    world.sources = [_scoped(summaries=True)]
+    user = ORDER[0]
+    store.add_meeting(user, store.meeting("m-a", _days_ago(3), topic=TOPICS[0]))
+    store.add_summary(user, "m-a", _days_ago(3), SUMMARY, topic=TOPICS[0])
+    store.add_summary(user, "m-b", _days_ago(4), SUMMARY, topic=TOPICS[1])
+    store.meeting_transcripts["m-b"] = store.ready("m-b", _days_ago(4), topic=TOPICS[1])
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, NAME)["summaries_written"] == 2
+    assert len(world.upserts) == 4
+    secrets = _secrets(store) + [line.casefold() for line in SUMMARY.splitlines() if len(line) > 8]
+    assert [s for s in secrets if s in _logged(caplog)] == []
+    spans, _ = telemetry
+    finished = spans.get_finished_spans()
+    urls = {s.attributes.get("http.url") or s.attributes.get("url.full") for s in finished}
+    assert f"{USER_SPAN}/meeting_summaries" in urls
+    traced = "\n".join(s.to_json() for s in finished).casefold()
+    assert [s for s in secrets if s in traced] == []
+    held = json.dumps(world.states).casefold()
+    assert [s for s in secrets if s in held] == []
+
+
+@pytest.mark.usefixtures("quiet_http_client")
+def test_nothing_a_transcribing_turn_tells_or_queues_holds_meeting_text(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    telemetry: Any,
+    draw_scope: Any,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settled meeting with its video alone, handed to transcription: the turn fetches no
+    media, and neither what it tells nor the job it queues holds the topic, a person or a
+    download address."""
+    caplog.set_level(logging.DEBUG)
+    submitted: list[dict[str, Any]] = []
+
+    async def latest(
+        org: str, namespace: str, source_id: str, *, after: str = "", limit: int
+    ) -> tuple[dict[str, Any], bool]:
+        return {}, True
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len({row["source_uri"] for row in submitted})
+
+    async def submit(row: dict[str, Any]) -> None:
+        submitted.append(row)
+
+    async def fleet_at(migration: int) -> bool:
+        return True
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    monkeypatch.setattr(ingest_jobs, "latest_media_jobs", latest)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    monkeypatch.setattr(ingest_jobs, "submit", submit)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    world.sources = [_scoped(transcribe=True, transcripts="cloud")]
+    store.add_meeting(
+        ORDER[0], store.meeting("m-a", _days_ago(3), topic=TOPICS[0], transcript=False)
+    )
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, NAME)["pending_transcription"] == 1
+    [row] = submitted
+    secrets = _secrets(store)
+    assert [s for s in secrets if s in _logged(caplog)] == []
+    queued = json.dumps(row, default=str).casefold()
+    assert [s for s in secrets if s in queued] == []
+    assert "files.zoom.us" not in queued and (row["filename"], row["title"]) == ("", "")
+    spans, _ = telemetry
+    traced = "\n".join(s.to_json() for s in spans.get_finished_spans()).casefold()
+    assert [s for s in secrets if s in traced] == [] and "/rec/download" not in traced
+    held = json.dumps(world.states).casefold()
+    assert [s for s in secrets if s in held] == []
 
 
 def test_the_server_traces_its_http_clients_with_the_span_url_hook(

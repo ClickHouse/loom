@@ -20,9 +20,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import PreconditionFailedError, caller_text
+from server.core.errors import PreconditionFailedError, caller_text, status_and_detail
 from server.core.hashing import hash_text
+from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL
+from server.core.shielded import shielded
 from server.embedding.documents import fit_inputs
 from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
@@ -69,8 +71,10 @@ from server.memory.domain.ownership import ownership_of, user_names_in
 from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
-from server.observability import degradations
+from server.memory.domain.trust import subject_of
+from server.observability import audit, degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -606,17 +610,149 @@ async def _fetch_for_forget_requests(
     return out
 
 
+def _forget_actor() -> str:
+    """Who the audit rows of a request to forget name: the principal as the transport
+    names it on a `memory.delete` call's own row, so one exact `actor` filter of
+    `audit.list` finds a principal's calls, the requests in their windows and those in
+    the windows they queued. The token's subject; with no token the principal of the
+    stage the window runs as, which for a queued window is its enqueuer; then, inside a
+    request, where the address the call arrived on is known (`single_user_subject`), the
+    one user of a single-user server. With no principal: the transport's `anonymous`
+    inside a request, and outside one the stage (the queue's worker, for an item with no
+    enqueuer), else `process:loom`, as the store names a write of Loom's own jobs
+    (`pg_publish.audit_row_for`), which is what a worker's own replay of a session
+    (`observe_extract`, no stage) names.
+
+    Two rows name another actor than their principal's own `memory.delete` row. A queued
+    window the one user of a single-user server sent names the queue's worker. An
+    enqueuer whose actor is one of Loom's own pipeline actors, for which `subject_of`
+    answers '', is named as that process."""
+    from server.auth.context import current_auth  # lazy, as in `writer_actor`
+    from server.auth.single_user import single_user_subject
+
+    auth = current_auth()
+    in_request = bool(request_id_var.get())
+    if auth is not None:
+        # A token outranks the stage, as in `writer_actor`.
+        stage, principal = "", auth.subject or ""
+    else:
+        stage = pipeline_actor_var.get()
+        principal = subject_of(stage)
+        if not principal and in_request:
+            principal = single_user_subject()
+    if principal:
+        return principal
+    return "anonymous" if in_request else stage or "process:loom"
+
+
+async def _audit_forgotten(
+    state: WorkflowState, removed: list[MemoryDeleteInput], unconfirmed: list[MemoryDeleteInput]
+) -> None:
+    """The `memory.delete` audit rows of a request to forget: one for each delete that
+    landed (`removed`), and one with `outcome: unconfirmed` for a delete that failed or
+    was cancelled (`unconfirmed`), since its tombstone may be in and the window's retry
+    then finds no live row to audit. A delete the handler refused is in neither list and
+    leaves no row: it wrote no tombstone. A queued window that is retried sends its
+    deletes again, so a delete that fails on each attempt leaves one `unconfirmed` row an
+    attempt. A row holds the subject the transport gives the op's own row, the op that
+    asked as `via`, and `queued` for a window replayed from the queue, whose row has the
+    replay's time and no request id. The tombstone stores the removed version's `actor`,
+    `memory.set_from_messages` is not audited and its bulk write's row names the keys
+    written, so these rows alone say who removed a key.
+
+    One insert for the request, after its deletes: a process that dies before it loses
+    the rows, as it loses the transport's row of a finished call. A failed insert is
+    counted (`audit.emit_many`), and the insert is shielded (`shielded`), since a cancelled
+    one would drop its rows uncounted. Raises only a cancel that arrives during the
+    insert, which then finishes on its own and which the drain waits for."""
+    marks: dict[str, Any] = {"via": "memory.set_from_messages"}
+    if state.queued:
+        marks["queued"] = True
+    subjects = [{**audit.input_subject(sent), **marks} for sent in removed]
+    subjects += [
+        {**audit.input_subject(sent), **marks, "outcome": "unconfirmed"} for sent in unconfirmed
+    ]
+    if not subjects:
+        return
+    await shielded(
+        audit.emit_many(
+            "memory.delete",
+            org=state.org,
+            namespace=state.namespace,
+            actor=_forget_actor(),
+            subjects=subjects,
+            request_id=request_id_var.get() or "",
+        ),
+        name="forget-audit",
+    )
+
+
+def _refused(e: BaseException) -> bool:
+    """Whether `e` is a refusal of the delete it was raised from: a 4xx, such as the 423
+    of a lock. `handle_memory_delete` raises one only before it sends its tombstone, so
+    the key's row is as it was. A 5xx, a cancel and any other error can follow the
+    tombstone."""
+    got = status_and_detail(e)
+    return got is not None and 400 <= got[0] < 500
+
+
+class _ForgetDeletes:
+    """The deletes one request to forget sends and the audit rows they leave. Entered
+    around the request's deletes, it writes their rows on the way out (`_audit_forgotten`),
+    also when a delete raised: the window's retry finds the keys removed before it gone.
+
+    `send` sorts the outcome of each delete:
+
+    - a row was tombstoned: the delete is in `removed`, and audited;
+    - no live row, a row only a person may delete (its key goes to `skipped_protected`)
+      or, for a delete at a version, a head that is another version (409): no row, and
+      the request goes on;
+    - any other refusal (`_refused`): raised, with no row, since nothing was removed;
+    - anything else raised, a cancel included: raised, and the delete is in `unconfirmed`,
+      since it can fail once its tombstone is in."""
+
+    def __init__(self, state: WorkflowState) -> None:
+        self.state = state
+        self.removed: list[MemoryDeleteInput] = []
+        self.unconfirmed: list[MemoryDeleteInput] = []
+
+    async def __aenter__(self) -> _ForgetDeletes:
+        return self
+
+    async def __aexit__(self, *_raised: object) -> None:
+        await _audit_forgotten(self.state, self.removed, self.unconfirmed)
+
+    async def send(self, sent: MemoryDeleteInput, *, expected_version: int | None = None) -> None:
+        """Delete the key of `sent` under its identity, at `expected_version` when the
+        caller read the row it deletes."""
+        from server.memory.app.handlers import handle_memory_delete
+
+        try:
+            out = await handle_memory_delete(sent, expected_version=expected_version)
+        except MemoryProtectedError:
+            self.state.skipped_protected.append(sent.memory_key)
+            return
+        except PreconditionFailedError:
+            if expected_version is None:
+                raise
+            return  # revised since the read: no longer the row the session wrote
+        except BaseException as e:
+            # A cancel too: the delete can raise once its tombstone is in.
+            if not _refused(e):
+                self.unconfirmed.append(sent)
+            raise
+        if out.tombstoned:
+            self.removed.append(sent)
+
+
 async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     """Tombstone the live row of every key the user asked to forget, under
     this identity's org/namespace and any agent/session (the row may have
     been written in an earlier session). Refusal policy failures stop extraction. A row
     only a person may delete stays, its key in `skipped_protected`."""
-    from server.memory.app.handlers import handle_memory_delete
-
-    n = 0
-    for key in sorted(keys):
-        try:
-            out = await handle_memory_delete(
+    async with _ForgetDeletes(state) as deletes:
+        for key in sorted(keys):
+            await deletes.send(
                 MemoryDeleteInput(
                     org=state.org,
                     namespace=state.namespace,
@@ -626,11 +762,7 @@ async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
                     memory_key=key,
                 )
             )
-        except MemoryProtectedError:
-            state.skipped_protected.append(key)
-            continue
-        n += 1 if getattr(out, "tombstoned", False) else 0
-    return n
+    return len(deletes.removed)
 
 
 async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[str]:
@@ -650,7 +782,6 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
         return set()
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.app.handlers import handle_memory_delete
 
     who = {
         "org": state.org,
@@ -659,25 +790,17 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
         "user_id": state.user_id or "-",
         "session_id": state.session_id,
     }
-    retired: set[str] = set()
-    for key in sorted(keys):
-        row = await memory_repo.get_by_key(
-            memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
-        )
-        if row is None or row.source_class != state.source_class:
-            continue
-        try:
-            out = await handle_memory_delete(
+    async with _ForgetDeletes(state) as deletes:
+        for key in sorted(keys):
+            row = await memory_repo.get_by_key(
+                memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+            )
+            if row is None or row.source_class != state.source_class:
+                continue
+            await deletes.send(
                 MemoryDeleteInput(**who, memory_key=key), expected_version=row.version
             )
-        except PreconditionFailedError:
-            continue  # revised since the read: no longer the row the session wrote
-        except MemoryProtectedError:
-            state.skipped_protected.append(key)
-            continue
-        if out.tombstoned:
-            retired.add(key)
-    return retired
+    return {sent.memory_key for sent in deletes.removed}
 
 
 async def _plan_segments(state: WorkflowState) -> list[Any]:
@@ -825,7 +948,9 @@ async def _step_drop_activity_narration(
     """Drop extracted facts that narrate a session's tool activity ("User read
     lines 1-1000 of X", "Claude ran a command on …") with no durable outcome,
     and, in a trajectory replay, name the agent where the model wrote "User".
-    `state.skipped_activity` counts the drops."""
+    Outside a coding session only a sentence about the assistant, or one that
+    names code, files or Loom's tools, is dropped. `state.skipped_activity`
+    counts the drops."""
     del config
     from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
     from server.memory.domain import activity_facts
@@ -833,7 +958,7 @@ async def _step_drop_activity_narration(
     facts = list(state.extracted_facts or [])
     if not facts:
         return state
-    kept, dropped = activity_facts.partition(facts)
+    kept, dropped = activity_facts.partition(facts, coding=_is_coding_capture(state))
     if TRAJECTORY_EXTRACTION_INSTRUCTIONS in (state.extraction_instructions or ""):
         kept = [
             {**f, "value": activity_facts.subject_to_agent(f.get("value"), state.agent)}
@@ -932,7 +1057,7 @@ def _verify_clients(state: WorkflowState) -> list[Any]:
     clients: list[Any] = []
     for name in (n for n in names if n):
         if provider_key_missing(settings.provider_of(name)):
-            continue  # a fake stand-in's vote would count as a real one
+            continue  # no key: a fake would vote, or the call would be refused
         client: Any = get_llm_client_for_model(name)
         if extractor_llm_cache_on(state.llm_cache):
             from server.llm.cache import CachedLLMClient
@@ -1376,14 +1501,16 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
 
-    if not review_policy.applies(review_gate.writer(), state.user_id, state.session_id):
+    writer = review_gate.writer()
+    if not review_policy.applies(state.user_id, state.session_id):
         return False
     try:
-        rules = await review_gate.rule_of(get_client(), state.org, state.namespace)
+        scope = state.org, state.namespace
+        rules = await review_gate.rule_of(get_client(), *scope)
+        return bool(await review_gate.rule_for(*scope, writer, rules[scope]))
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
-    return review_policy.rule_on(rules[(state.org, state.namespace)].review)
 
 
 async def _adopt_one(
@@ -1610,7 +1737,6 @@ async def _bulk_write(
 
     seen_global: set[str] = set()
     entries: list[_BulkSetEntry] = []
-    entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
     snap = await _write_snapshot(state, facts)
     suggested: ontology_notes.Suggested = {}
@@ -1702,8 +1828,6 @@ async def _bulk_write(
                 merged = [*merged, "foresight"]
             state.foresight += 1
         noted = _fact_notes(snap, fact, rels, suggested)
-        if noted.types:
-            entity_types[key] = noted.types
         entry = _BulkSetEntry(
             memory_key=key,
             value=str(fact.get("value", "")),
@@ -1727,9 +1851,10 @@ async def _bulk_write(
             grounding=str(fact.get("grounding") or ""),
         )
         entry._notes = tuple(noted.notes)
+        entry._types = noted.types or None
         entries.append(entry)
 
-    await _write_entries(state, entries, entity_types)
+    await _write_entries(state, entries)
     return state
 
 
@@ -1748,14 +1873,10 @@ async def drop_deleted_values(
     return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
-async def _write_entries(
-    state: WorkflowState,
-    entries: list[_BulkSetEntry],
-    entity_types: dict[str, dict[str, str]],
-) -> None:
+async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
-    deleted; `state.refused` lists those first, then the entries bulk_set refused.
-    `entity_types`: memory key -> {entity: an accepted type}."""
+    deleted; `state.refused` lists those first, then the entries bulk_set refused. Each
+    entry carries the types its fact gave its entities (`_BulkSetEntry._types`)."""
     from server.core.ch import get_client
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -1777,7 +1898,7 @@ async def _write_entries(
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        bulk_out = await handle_memory_bulk_set(bulk_input, entity_types=entity_types)
+        bulk_out = await handle_memory_bulk_set(bulk_input)
         _record_bulk_out(state, bulk_out)
         _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)

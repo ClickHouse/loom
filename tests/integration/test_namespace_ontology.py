@@ -1,9 +1,10 @@
 """namespace.register_ontology and namespace.list_ontology over HTTP against the real
 table: a relation's fields are stored and listed beside the seed vocabulary, each
 registration is audited before and after, `audit.list` reads one term's history, a
-retired seed relation stays listed, the role and spelling checks refuse, two saves of one
-term both land, a save over a term changed since it was read is refused naming who, and
-a save checks the rows another replica stored."""
+seed relation is hidden rather than retired, the role and spelling checks refuse, two saves of one
+term both land, a save over a term changed since it was read is refused naming who, a
+save checks the rows another replica stored, and an entity type's parent type is stored,
+listed, checked and named in the line agents read."""
 
 from __future__ import annotations
 
@@ -78,13 +79,16 @@ def test_a_registered_relation_is_listed_beside_the_seed_and_audited(
         direction="item:change->item:issue",
         aliases=["closes"],
     )
-    assert out["previous"]["origin"] == "seed" and out["entry"]["origin"] == "namespace"
+    # A seed relation's row stays the seed's: the namespace keeps a copy of its fields.
+    assert out["previous"]["origin"] == "seed" and out["entry"]["origin"] == "seed"
     fixes = space.relations()["fixes"]
-    assert {k: fixes[k] for k in ("inverse", "direction", "aliases", "origin", "from_types")} == {
+    shown = ("inverse", "direction", "aliases", "origin", "copy_of", "from_types")
+    assert {k: fixes[k] for k in shown} == {
         "inverse": "fixed_by",
         "direction": "item:change->item:issue",
         "aliases": ["closes"],
-        "origin": "namespace",
+        "origin": "seed",
+        "copy_of": "seed",
         "from_types": ["item"],
     }
     assert fixes["created_by"].startswith("ada-")
@@ -98,8 +102,9 @@ def test_a_registered_relation_is_listed_beside_the_seed_and_audited(
     assert (subject["name"], subject["before"]["origin"], subject["after"]["origin"]) == (
         "fixes",
         "seed",
-        "namespace",
+        "seed",
     )
+    assert subject["after"]["copy_of"] == "seed"
     assert subject["after"]["aliases"] == ["closes"]
     assert subject["after"]["description_chars"] == len("A change resolves an issue.")
     assert "created_by" not in subject["after"] and "A change" not in json.dumps(subject)
@@ -167,22 +172,62 @@ def test_audit_list_reads_one_terms_history(
     assert r.json()["detail"]["reason"] == "term_beside_document", r.text[:300]
 
 
-def test_a_retired_seed_relation_stays_listed_as_the_namespaces(
+def test_a_seed_relation_is_hidden_not_retired(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    space = _Namespace(control_plane_url, mint_test_token, "relations-retire")
-    space.ok(
+    space = _Namespace(control_plane_url, mint_test_token, "relations-hide")
+    r = space.ask(
         "namespace.register_ontology",
         kind="relation_verb",
         name="backport_of",
         status="tombstoned",
     )
+    assert r.status_code == 422, r.text[:300]
+    assert (r.json()["detail"]["reason"], r.json()["detail"]["action"]) == (
+        "inherited_term",
+        "hide",
+    )
+    out = space.ok(
+        "namespace.set_inherited_ontology", kind="relation_verb", name="backport_of", action="hide"
+    )
+    assert out["written"] and out["entry"]["hidden"]
     assert "backport_of" not in space.relations()
-    retired = space.relations(status="tombstoned")
-    assert list(retired) == ["backport_of"] and retired["backport_of"]["origin"] == "namespace"
-    # The seed fields still apply to the namespace's entry, which sent none.
-    assert retired["backport_of"]["aliases"] == ["backports"]
-    assert "backport_of" not in space.relations(origin="seed", status=None)
+    hidden = space.relations(status="tombstoned")
+    assert list(hidden) == ["backport_of"]
+    assert (hidden["backport_of"]["origin"], hidden["backport_of"]["hidden"]) == ("seed", True)
+    # The seed's fields still apply to the row, which sets none.
+    assert hidden["backport_of"]["aliases"] == ["backports"]
+    assert "backport_of" in space.relations(origin="seed", status=None)
+
+
+def test_a_pending_seed_copy_hidden_and_shown_is_pending_again(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when Show stores a pending copy a Hide turned off as accepted: its unreviewed
+    fields would apply."""
+    space = _Namespace(control_plane_url, mint_test_token, "relations-pending")
+    space.ok(
+        "namespace.register_ontology",
+        kind="relation_verb",
+        name="backport_of",
+        status="pending",
+        inverse="backported_as",
+    )
+    body = {"kind": "relation_verb", "name": "backport_of"}
+    hidden = space.ok("namespace.set_inherited_ontology", **body, action="hide")["entry"]
+    assert (hidden["status"], hidden["hidden"], hidden["copy_of"]) == ("tombstoned", True, "seed")
+    r = space.ask("namespace.set_inherited_ontology", **body, action="use_for_memory_facts")
+    assert r.status_code == 422, r.text[:300]
+    assert r.json()["detail"]["reason"] == "pending_copy", r.text[:300]
+    space.ok("namespace.set_inherited_ontology", **body, action="show")
+    shown = space.relations(status="pending")["backport_of"]
+    assert (shown["status"], shown["hidden"], shown["copy_of"], shown["inverse"]) == (
+        "pending",
+        False,
+        "seed",
+        "backported_as",
+    )
+    assert shown["memory_facts"] is False
 
 
 def test_a_writer_cannot_register_and_a_taken_spelling_is_refused(
@@ -212,6 +257,56 @@ def test_a_writer_cannot_register_and_a_taken_spelling_is_refused(
     )
     assert "closes" not in space.relations(status=None)
     assert "triggers" not in space.relations(status=None)
+
+
+def test_an_entity_type_takes_a_parent_type_that_is_checked_and_named_in_its_line(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    space = _Namespace(control_plane_url, mint_test_token, "types")
+    space.ok("namespace.register_ontology", kind="entity_type", name="service")
+    out = space.ok(
+        "namespace.register_ontology",
+        kind="entity_type",
+        name="microservice",
+        parent_type="service",
+        usage_notes="One deployable.",
+    )
+    assert out["entry"]["parent_type"] == "service"
+    listed = space.ok("namespace.list_ontology", kind="entity_type")["entries"]
+    assert {e["name"]: e["parent_type"] for e in listed} == {
+        "microservice": "service",
+        "service": "",
+    }
+    r = space.ask(
+        "namespace.register_ontology",
+        kind="entity_type",
+        name="service",
+        parent_type="microservice",
+    )
+    assert r.status_code == 422, r.text[:300]
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["chain"]) == (
+        "parent_type_cycle",
+        ["service", "microservice", "service"],
+    )
+    r = space.ask(
+        "namespace.register_ontology", kind="entity_type", name="service", status="tombstoned"
+    )
+    assert r.status_code == 422, r.text[:300]
+    assert (r.json()["detail"]["reason"], r.json()["detail"]["children"]) == (
+        "type_has_children",
+        ["microservice"],
+    )
+    tried = space.ok(
+        "namespace.try_ontology", entry={"kind": "entity_type", "name": "microservice"}
+    )
+    assert tried["preview"]["line"] == "microservice (a kind of service). Notes: One deployable."
+    # The refusals stored nothing: service is still a live top-level type.
+    listed = space.ok("namespace.list_ontology", kind="entity_type")["entries"]
+    assert {(e["name"], e["status"], e["parent_type"]) for e in listed} == {
+        ("microservice", "accepted", "service"),
+        ("service", "accepted", ""),
+    }
 
 
 def test_two_saves_of_one_term_at_once_both_land(

@@ -21,6 +21,7 @@ _DATA_TABLES = frozenset(
         "loom.agent_runs",
         "loom.agent_turn_usage",
         "loom.analysis_canary",
+        "loom.answer_feedback",
         "loom.audit_log",
         "loom.blacklist",
         "loom.delegation_consents",
@@ -41,6 +42,7 @@ _DATA_TABLES = frozenset(
         "loom.chunk_terms",
         "loom.chunk_vector_state",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_staging",
         "loom.chunks",
         "loom.code_answers",
         "loom.code_backport_gaps",
@@ -142,6 +144,9 @@ _DATA_TABLES = frozenset(
         "loom.graph_projections",
         "loom.idempotency",
         "loom.knowledge_catalog_index",
+        # A version is written by a composite op, after the gate admitted its caller on the
+        # row's org and namespace.
+        "loom.knowledge_composites",
         "loom.knowledge_gaps",
         "loom.knowledge_group_members",
         "loom.knowledge_held_items",
@@ -155,14 +160,17 @@ _DATA_TABLES = frozenset(
         "loom.knowledge_source_controls",
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_listings",
+        "loom.knowledge_source_passes",
         "loom.knowledge_source_push",
         "loom.knowledge_source_rules",
         "loom.knowledge_source_stats",
+        "loom.knowledge_source_unread",
         "loom.knowledge_sources",
         "loom.knowledge_suite_drafts",
         "loom.knowledge_suite_results",
         "loom.knowledge_suites",
         "loom.knowledge_uploads",
+        "loom.label_item_sets",
         "loom.label_removals",
         "loom.label_sets",
         "loom.learnings_queue",
@@ -212,6 +220,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_user_corrections",
         "loom.memory_vector_state",
         "loom.memory_vectors",
+        "loom.memory_vectors_staging",
         "loom.memory_versions",
         "loom.memory_webhook_outbox",
         "loom.memory_webhooks",
@@ -235,8 +244,13 @@ _DATA_TABLES = frozenset(
         "loom.org_admins",
         "loom.org_deletions",
         "loom.org_directory",
+        "loom.org_identity_groups",
+        "loom.org_identity_people",
         "loom.org_model_calls",
         "loom.org_retention",
+        # An org's rows come from a provisioning write its own token made, or from its user
+        # erasure; org '' holds the cell's own users' addresses, which no scan places.
+        "loom.person_address_history",
         "loom.person_aliases",
         "loom.policy_decisions",
         "loom.principal_groups",
@@ -255,6 +269,11 @@ _DATA_TABLES = frozenset(
         "loom.retention_restamps",
         "loom.run_checks",
         "loom.run_intents",
+        # Written only for an authenticated caller, in an org the gate admitted or its
+        # token's own: a reply's reads (`run_reads.record_reply`, and `record_replay` for an
+        # idempotent replay), a run's begin and parent rows (`run.begin`, and an MCP
+        # session's run, as for loom.agent_runs) and incomplete markers.
+        "loom.run_reads",
         "loom.run_state",
         "loom.search_misses",
         "loom.search_trace_log",
@@ -270,8 +289,10 @@ _DATA_TABLES = frozenset(
         "loom.shared",
         "loom.shared_versions",
         "loom.skills",
+        "loom.skill_reviews",
         "loom.speaker_erasure_items",
         "loom.speaker_suppressions",
+        "loom.speaker_outside_rows",
         "loom.sql_access",
         "loom.sso_links",
         "loom.stewardship_events",
@@ -286,6 +307,8 @@ _DATA_TABLES = frozenset(
         "loom.user_state",
         "loom.vector_centroids",
         "loom.working_memory",
+        # A row is written only for a request admitted for its org that reached its write.
+        "loom.write_trace",
     }
 )
 

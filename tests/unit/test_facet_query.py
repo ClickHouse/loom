@@ -19,7 +19,8 @@ from typing import Any
 import pytest
 
 from server.core.ch import caller_shaped_var
-from server.core.errors import ScopeTooLargeError, ValidationError
+from server.core.errors import AuthInsufficientError, ScopeTooLargeError, ValidationError
+from server.core.field_classes import Declaration, Held
 from server.core.listed_names import quoted_names
 from server.identity.app import facet_grouping
 from server.knowledge.api.models_query import KnowledgeQueryInput
@@ -31,6 +32,7 @@ from server.knowledge.domain.facet_query import FacetPlan, resolve_facets
 from server.knowledge.store import document_facets, source_rules
 from server.knowledge.store import facet_query as store
 from server.observability import audit
+from tests.unit._field_class_world import classed_world
 
 DECLARED = {
     "component": DeclaredField(frozenset({"keyword"})),
@@ -60,9 +62,9 @@ def _body(**kw: Any) -> dict[str, Any]:
     }
 
 
-def _resolve(**kw: Any) -> FacetPlan:
+def _resolve(hidden: frozenset[str] = frozenset(), **kw: Any) -> FacetPlan:
     plan = KnowledgeQueryInput.model_validate(_body(**kw)).model_dump(exclude={"org", "namespace"})
-    return resolve_facets(plan, DECLARED)
+    return resolve_facets(plan, DECLARED, hidden=hidden)
 
 
 def _refused(**kw: Any) -> ValidationError:
@@ -256,6 +258,25 @@ def test_groups_take_a_bucket_on_a_datetime_alone() -> None:
     assert refused.message == "bucket day applies to datetime facets; 'ttr' is a duration facet"
 
 
+def test_a_hidden_column_groups_as_one_string_whatever_its_type() -> None:
+    plan = _resolve(
+        hidden=frozenset({"points", "opened"}),
+        group_by=[_col("points"), {**_col("opened"), "bucket": "month", "name": "month"}],
+        aggregates=[{"fn": "count", "name": "n"}, {"fn": "p95", **_col("opened"), "name": "p"}],
+    )
+    assert [(c.field, c.hidden) for c in plan.columns][3:6] == [
+        ("points", True),
+        ("ttr", False),
+        ("opened", True),
+    ]
+    assert [(g.name, g.type, g.bucket) for g in plan.groups] == [
+        ("points", "string", ""),
+        ("month", "string", ""),
+    ]
+    # The aggregate keeps its declared type; the store answers it null.
+    assert [(a.name, a.type) for a in plan.aggregates] == [("n", "number"), ("p", "datetime")]
+
+
 def test_a_plan_needs_aggregates_and_names_its_result_columns_once() -> None:
     assert "read with aggregates" in _refused(aggregates=[]).message
     assert "names of their own: n" in _refused(group_by=[{**_col("ttr"), "name": "n"}]).message
@@ -303,6 +324,30 @@ def test_the_statement_holds_no_caller_text_and_binds_beside_the_count_set() -> 
         "fq0": "component", "fq1": "keyword", "fq2": "opened", "fq3": "datetime",
         "fq4": "ttr", "fq5": "duration", "fq6": ["component", "opened", "ttr"], "fq7": 11,
     }  # fmt: skip
+
+
+def test_a_hidden_column_reads_masked_and_only_its_count_is_measured() -> None:
+    plan = _resolve(
+        hidden=frozenset({"component", "ttr", "opened"}),
+        datasets=[{"kind": "facets", "fields": ["component", "opened", "ttr"]}],
+        group_by=[_col("component"), {**_col("opened"), "bucket": "month", "name": "month"}],
+        aggregates=[
+            {"fn": "count", **_col("ttr"), "name": "n"},
+            {"fn": "p95", **_col("ttr"), "name": "p95"},
+            {"fn": "count_distinct", **_col("component"), "name": "d"},
+        ],
+    )
+    sql, params = store.compile_facet_plan(plan, ["hidden = 0"], {}, mirrors=False)
+    assert sql.startswith(
+        "SELECT arrayJoin(f0) AS c0, arrayJoin(f1) AS c1, countIf(notEmpty(f2)) AS c2,"
+        " CAST(NULL AS Nullable(Float64)) AS c3, CAST(NULL AS Nullable(Float64)) AS c4"
+        " FROM (SELECT (namespace, source_uri) AS item,"
+        " if(countIf(field = {fq0:String} AND toString(value_type) = {fq1:String}) > 0,"
+        " ['masked'], []) AS f0,"
+    )
+    # No bucket places a hidden instant, and the statement binds no value.
+    assert "SETTINGS" not in sql and "toStartOfMonth" not in sql
+    assert params["fq2"] == "opened" and params["fq3"] == "datetime"
 
 
 def test_an_overall_plan_joins_every_item_and_wraps_a_datetime() -> None:
@@ -373,6 +418,40 @@ class Reads:
 @pytest.fixture
 def reads(monkeypatch: pytest.MonkeyPatch) -> Reads:
     return Reads(monkeypatch)
+
+
+class Grouping:
+    """The person field `assignee` declared beside `DECLARED`, person grouping denied in
+    `eng` (`denied`, which a test may change), and what the check read and wrote: the
+    namespaces of each read of the setting (`asked`) and each audit row."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.denied: tuple[str, ...] = ("eng",)
+        self.asked: list[Any] = []
+        self.rows: list[tuple[str, str]] = []
+
+        async def declared(
+            org: str, sources: Any, **_: Any
+        ) -> tuple[dict[str, DeclaredField], bool]:
+            return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
+
+        async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
+            self.asked.append(namespaces)
+            return self.denied
+
+        async def emit(event_type: str, **kw: Any) -> str:
+            self.rows.append((event_type, kw["namespace"]))
+            return ""
+
+        monkeypatch.setattr(source_rules, "declared_facets", declared)
+        monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
+        monkeypatch.setattr(audit, "emit", emit)
+
+
+@pytest.fixture
+def grouping(reads: Reads, monkeypatch: pytest.MonkeyPatch) -> Grouping:
+    """Person grouping denied in `eng`, over the faked reads."""
+    return Grouping(monkeypatch)
 
 
 def _query(fields: tuple[str, ...] = ("component", "ttr"), **kw: Any) -> Any:
@@ -539,6 +618,39 @@ def test_a_statement_that_fails_cancels_the_other_and_raises_its_own_error(
     assert cancelled == [True]
 
 
+def test_a_facets_query_reads_a_hidden_field_masked_and_refuses_a_filter_on_it(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a field hidden from the caller in the namespace is grouped by its values,
+    when a `where` that compares its values reads the count set, which would confirm a
+    value, when one that tests whether an item holds a value is refused, or when the
+    masking goes uncounted."""
+    world = classed_world(
+        monkeypatch, [Declaration("eng", "component", "customer_id", "facet:tickets/component")]
+    )
+    reads.rows = [{"c0": "masked", "c1": 4}]
+    out = _query()
+    ((sql, _, _),) = reads.ran
+    assert "['masked']" in sql and "groupUniqArrayIf(value," not in sql
+    assert [(c.name, c.type) for c in out.columns] == [("component", "string"), ("n", "number")]
+    assert out.rows == [["masked", 4]]
+    assert world.counted == [("customer_id", "aggregate", 1)]
+    with pytest.raises(AuthInsufficientError) as refused:
+        _query(where=[{**_col("component"), "op": "eq", "value": "ACME-7"}])
+    assert refused.value.extra == {"reason": "field_class_not_granted", "field": "component"}
+    assert len(reads.queries) == 1  # the refused plan read no count set
+    # Whether an item holds a value is served, as the column's count is.
+    _query(where=[{**_col("component"), "op": "not_null"}])
+    assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 2
+    assert [f.negate for f in reads.queries[-1].docset.facets] == [False]
+    _query(where=[{**_col("component"), "op": "is_null"}])
+    assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 3
+    assert [f.negate for f in reads.queries[-1].docset.facets] == [True]
+    world.held["eng"] = Held(False, frozenset({"customer_id"}))
+    _query(where=[{**_col("component"), "op": "eq", "value": "ACME-7"}])
+    assert "groupUniqArrayIf(value," in reads.ran[-1][0]
+
+
 @pytest.mark.parametrize("facets_first", [False, True])
 def test_a_plan_mixing_a_facets_dataset_is_refused_before_any_read(
     reads: Reads, facets_first: bool
@@ -558,25 +670,10 @@ def test_a_plan_mixing_a_facets_dataset_is_refused_before_any_read(
 
 
 def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
-    reads: Reads, monkeypatch: pytest.MonkeyPatch
+    reads: Reads, grouping: Grouping
 ) -> None:
     """A group-by over a person field is refused before the count set is read, while an
     aggregate over the field and a filter by one person are no grouping and are served."""
-
-    async def declared(org: str, sources: Any, **_: Any) -> tuple[dict[str, DeclaredField], bool]:
-        return {**DECLARED, "assignee": DeclaredField(frozenset({"person"}))}, False
-
-    async def denied_in(org: str, namespaces: Any) -> tuple[str, ...]:
-        return ("eng",)
-
-    async def emit(event_type: str, **kw: Any) -> str:
-        rows.append((event_type, kw["namespace"]))
-        return ""
-
-    rows: list[tuple[str, str]] = []
-    monkeypatch.setattr(source_rules, "declared_facets", declared)
-    monkeypatch.setattr(facet_grouping, "denied_in", denied_in)
-    monkeypatch.setattr(audit, "emit", emit)
     with pytest.raises(ValidationError) as refused:
         _query(fields=("assignee", "points"), group_by=[_col("assignee")])
     assert refused.value.extra == {
@@ -585,11 +682,63 @@ def test_a_group_by_a_person_field_is_refused_where_the_namespace_denies_it(
         "denied_in": ["eng"],
     }
     assert (reads.queries, reads.ran) == ([], [])
-    assert rows == [("knowledge.person_grouping_refused", "eng")]
+    assert grouping.rows == [("knowledge.person_grouping_refused", "eng")]
 
     _query(
         fields=("assignee", "component"),
         aggregates=[{"fn": "count_distinct", **_col("assignee"), "name": "people"}],
         where=[{**_col("assignee"), "op": "eq", "value": "u-7f3a"}],
     )
-    assert len(reads.ran) == 1 and len(rows) == 1
+    assert len(reads.ran) == 1 and len(grouping.rows) == 1
+
+
+def test_a_hidden_person_field_is_refused_where_grouping_is_denied_and_masked_where_allowed(
+    reads: Reads,
+    monkeypatch: pytest.MonkeyPatch,
+    grouping: Grouping,
+) -> None:
+    """A namespace's denial of person grouping applies before field-class masking: a
+    group-by over a person field whose class is hidden from the caller is refused as any
+    person grouping there is, before the count set is read and with nothing masked; where
+    the namespace allows it, the field groups under `masked`."""
+    world = classed_world(
+        monkeypatch, [Declaration("eng", "assignee", "contact", "facet:tickets/assignee")]
+    )
+    with pytest.raises(ValidationError) as refused:
+        _query(fields=("assignee", "points"), group_by=[_col("assignee")])
+    assert refused.value.extra == {
+        "reason": "person_grouping_denied",
+        "fields": ["assignee"],
+        "denied_in": ["eng"],
+    }
+    assert (reads.queries, reads.ran, world.counted) == ([], [], [])
+    assert grouping.rows == [("knowledge.person_grouping_refused", "eng")]
+
+    grouping.denied = ()
+    reads.rows = [{"c0": "masked", "c1": 4}]
+    out = _query(fields=("assignee", "points"), group_by=[_col("assignee")])
+    assert "['masked']" in reads.ran[-1][0] and out.rows == [["masked", 4]]
+    assert world.counted == [("contact", "aggregate", 1)]
+
+
+def test_a_where_on_a_hidden_field_is_refused_before_a_denied_person_group_by(
+    reads: Reads,
+    monkeypatch: pytest.MonkeyPatch,
+    grouping: Grouping,
+) -> None:
+    """Fails when a plan that compares a hidden field's values and groups by a person field
+    the namespace denies grouping on is judged for person grouping first: it would answer
+    the 422 and leave a `knowledge.person_grouping_refused` row for a plan refused for
+    another fault. The hidden field's 403 comes first, before the namespace's setting or
+    the count set is read."""
+    classed_world(
+        monkeypatch, [Declaration("eng", "component", "customer_id", "facet:tickets/component")]
+    )
+    with pytest.raises(AuthInsufficientError) as refused:
+        _query(
+            fields=("assignee", "component"),
+            group_by=[_col("assignee")],
+            where=[{**_col("component"), "op": "eq", "value": "ACME-7"}],
+        )
+    assert refused.value.extra == {"reason": "field_class_not_granted", "field": "component"}
+    assert (grouping.asked, grouping.rows, reads.queries, reads.ran) == ([], [], [], [])

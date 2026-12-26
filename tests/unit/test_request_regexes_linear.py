@@ -158,6 +158,9 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("observe_replay._RESULT_LINE", _search(observe_replay, "_RESULT_LINE"), "", "\n"),
     ("activity_facts._PATHLIKE_RE word", _sub(activity_facts, "_PATHLIKE_RE"), "", "é"),
     ("activity_facts._PATHLIKE_RE ticks", _sub(activity_facts, "_PATHLIKE_RE"), "", "a`"),
+    ("activity_facts._WORK_RE dashes", _search(activity_facts, "_WORK_RE"), "", "a-"),
+    ("activity_facts._WORK_RE digits", _search(activity_facts, "_WORK_RE"), "", "1,"),
+    ("activity_facts._WORK_RE slashes", _search(activity_facts, "_WORK_RE"), "", " /a"),
     ("activity_facts._TOOL_SUBJECT_RE dashes", _match(activity_facts, "_TOOL_SUBJECT_RE"), "", "-"),
     (
         "activity_facts._TOOL_SUBJECT_RE topic",

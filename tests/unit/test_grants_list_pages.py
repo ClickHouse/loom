@@ -40,7 +40,10 @@ _ROW_FIELDS = {
     "pending_since",
     "granted_at",
     "granted_by",
+    "expires_at",
+    "reason",
     "also",
+    "field_classes",
 }
 
 
@@ -57,6 +60,8 @@ def _person(subject: str, seconds: int, *, role: str = "viewer", also: tuple[str
         "pending_since": None,
         "granted_at": _T0 + timedelta(seconds=seconds),
         "granted_by": "admin",
+        "expires_at": None,
+        "reason": "",
         "also": list(also),
     }
 
@@ -79,7 +84,7 @@ async def test_the_default_call_keeps_its_shape(monkeypatch: pytest.MonkeyPatch)
 
     out = (await handle_grants_list(_list())).model_dump(mode="json")
 
-    assert set(out) == {"rows", "next_cursor", "truncated"}
+    assert set(out) == {"rows", "next_cursor", "truncated", "defined_field_classes"}
     assert [set(r) for r in out["rows"]] == [_ROW_FIELDS, _ROW_FIELDS]
     assert [(r["subject"], r["role"], r["also"]) for r in out["rows"]] == [
         ("jdoe", "admin", ["avery@example.com"]),

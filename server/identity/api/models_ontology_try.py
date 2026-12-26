@@ -18,6 +18,7 @@ from server.identity.api.models_namespace_catalog import (
     _Authority,
     _Endpoint,
     _OntologyStatus,
+    _RelationCardinality,
     _Spelling,
 )
 from server.identity.domain.code_refs import REF_TEXT_MAX
@@ -46,9 +47,14 @@ class TryEntry(ClosedModel):
         default=None, max_length=CODE_REFS_MAX
     )
     transitive: bool | None = None
-    # relation_verb only: the relation fields as the edit sends them, which make no part of
-    # the line. With `aliases` they decide the aliases it serves: with every relation field
-    # at its default, a seed name serves the seed's, which the name check compares.
+    # relation_verb and attribute: "one" or "many" values per subject, "" for undeclared.
+    # It makes no part of the line; sent, a save with it is previewed whole, so
+    # layer_effect says what that save does.
+    cardinality: _RelationCardinality | None = None
+    # relation_verb only: the relation fields as the edit sends them; of them the line names
+    # the inverse it serves, and then the aliases. With `aliases` they decide the aliases
+    # it serves: with every relation field at its default, a seed name serves the seed's,
+    # which the name check compares.
     inverse: str | None = Field(default=None, max_length=INVERSE_CHARS)
     direction: str | None = Field(default=None, max_length=DIRECTION_CHARS)
     authority_class: _Authority | None = None
@@ -57,9 +63,12 @@ class TryEntry(ClosedModel):
     attributes: list[RelationAttributeIn] | None = Field(
         default=None, max_length=RELATION_ATTRIBUTES_CEILING
     )
-    # The aliases as the edit leaves them, which the name check compares; they make no part
-    # of the line, only `code_only`.
+    # The aliases as the edit leaves them, which the name check compares; they decide
+    # `code_only`, and a relation's line names them after its inverse.
     aliases: list[_Spelling] | None = Field(default=None, max_length=ALIASES_MAX)
+    # entity_type only: the parent type as the edit leaves it, '' for none; the line names
+    # it ("a kind of").
+    parent_type: str | None = Field(default=None, max_length=200)
 
 
 class NamespaceTryOntologyInput(ReplyResume, PerItemInput, AudienceInput):
@@ -164,3 +173,6 @@ class NamespaceTryOntologyOutput(AudienceEcho):
     budget_tokens: int = 0
     # With `entry`: what an agent would read for it; null otherwise.
     preview: TryPreview | None = None
+    # With `entry`, on a relation from the seed: whether saving it keeps following the seed
+    # or makes a copy; null otherwise.
+    layer_effect: Literal["follows", "copies"] | None = None

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
+from server.memory.domain.excerpt import readable_json
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.merge_guard import negations
 
@@ -80,6 +81,12 @@ class ConflictPeer:
     # The peer's tags its scope is read from (`fact_scope.scope_tag_subset`): one that
     # another repository alone is served stands for no write.
     scope_tags: tuple[str, ...] = ()
+    # Where the peer is stored: the write's namespace, or a derived shadow of it a
+    # labelled write is judged beside.
+    namespace: str = ""
+    # The peer's class as stored; '' when it was not read, which a write's answer names
+    # `imported` (`provenance.copied_of`).
+    source_class: str = ""
 
 
 def conflict_peer(row: Any) -> ConflictPeer:
@@ -96,6 +103,8 @@ def conflict_peer(row: Any) -> ConflictPeer:
         user_id=str(row.user_id),
         session_id=str(row.session_id),
         run_id=str(getattr(row, "run_id", "-") or "-"),
+        namespace=str(getattr(row, "namespace", "") or ""),
+        source_class=str(getattr(row, "source_class", "") or ""),
     )
 
 
@@ -125,8 +134,12 @@ class ConflictResult:
     # verdict=='refines': the peers the new row replaces; the caller inserts the row
     # active and supersedes these.
     refined_peers: list[ConflictPeer] = field(default_factory=list)
-    # The conflict resolver owes this write a judgement: a `conflict`, or a `clear`
-    # with a peer between the resolver floor and the conflict threshold.
+    # Beside peers whose value the write updates (`updates_value`), the ones it disputes and
+    # does not update: `review` is owed for these pairs.
+    disputed: list[ConflictPeer] = field(default_factory=list)
+    # The conflict resolver owes this write a judgement: a `conflict`, a `refines` that
+    # leaves a peer it disputes live, or a `clear` with a peer between the resolver floor
+    # and the conflict threshold.
     review: bool = False
     # The memory ids of the rows of the write's scope the verdict was reached on: a
     # batch's commit sends a gap that changed one back to its verdicts
@@ -251,21 +264,22 @@ def same_content_words(a: str, b: str) -> bool:
     "saying the same thing" — the difference between a restatement and a
     one-word update, which the duplicate step must not swallow. Two values that
     differ make an update however the words around them changed ("my PB is 27:10" /
-    "beat my PB, 26:30"). Two values whose `negations` differ say different things,
-    though one side's words hold all of the other's ("supports X" / "does not support X",
-    "The Stop hook runs" / "The Stop hook does not run"), wherever the words stand, so a
-    restatement that adds a negated clause goes to the conflict check too; one negation
-    in other words ("does not skip" / "never skips") is the same. Negations are counted,
-    not placed: one moved to another clause reads as the same ("never retries uploads but
-    retries downloads" / "retries uploads but does not retry downloads"). Each negation
-    word counts as one "not", so "None of the tests pass" / "Not all of the tests pass"
-    read as the same."""
+    "beat my PB, 26:30"), and so does one replaced span (`_value_replaced`). Two values
+    whose `negations` differ say different things, though one side's words hold all of the
+    other's ("supports X" / "does not support X", "The Stop hook runs" / "The Stop hook does
+    not run"), wherever the words stand, so a restatement that adds a negated clause goes to
+    the conflict check too; one negation in other words ("does not skip" / "never skips") is
+    the same. Negations are counted, not placed: one moved to another clause reads as the
+    same ("never retries uploads but retries downloads" / "retries uploads but does not
+    retry downloads"). Each negation word counts as one "not", so "None of the tests pass" /
+    "Not all of the tests pass" read as the same."""
     # an aside counts ("resumable (not in Safari)"), not the old value an update names
-    if negations(_HISTORY_ASIDE_RE.sub("", a)) != negations(_HISTORY_ASIDE_RE.sub("", b)):
+    a, b = _HISTORY_ASIDE_RE.sub("", a), _HISTORY_ASIDE_RE.sub("", b)
+    if negations(a) != negations(b) or _value_replaced(a, b):
         return False
     a, b = strip_parentheticals(a), strip_parentheticals(b)
     # the main clauses must agree too: "resumable (not in Safari)" / "not resumable"
-    if values_differ(a, b) or negations(a) != negations(b):
+    if values_differ(a, b) or negations(a) != negations(b) or _value_replaced(a, b):
         return False
     wa, wb = _content_word_sets(a, b, negation_as_not=True)
     if not wa or not wb:
@@ -283,6 +297,41 @@ def same_content_words(a: str, b: str) -> bool:
         return False  # the same shape with a different fill is an update, not a restatement
     jaccard = len(wa & wb) / len(wa | wb)
     return jaccard < 0.5
+
+
+def _value_replaced(a: str, b: str) -> bool:
+    """Whether the two texts differ by one replaced span that says something else
+    ("dark_mode is enabled" / "dark_mode is disabled"): a changed value, however short the
+    span ("Option A" / "Option B") and however few words the texts share. Another form or
+    spacing of the same words ("retries" / "retried", "10 km" / "10km"), a contraction
+    ("she's" / "she is") and a span that only adds words ("NY" / "downtown NY since May")
+    say the same. A swap of function words alone ("a" / "the") reads as the same, also where
+    it changes the meaning ("to" / "from"). A synonym ("likes" / "enjoys") reads as a new
+    value: nothing in the words tells the two apart."""
+    from server.memory.domain.triples_follow_rows import replaced_span
+
+    spans = replaced_span(a, b)
+    if spans is None:
+        return False
+    old, new = (canonical(s).replace(" ", "") for s in spans)
+    if old == new or _contracts(*spans) or _contracts(*reversed(spans)):
+        return False
+    # between two texts of one word each, the span can be a piece of the word ("s" / "d")
+    one_word = " " not in canonical(a) + canonical(b)
+    # "no" is too short to count as a word; as "not" it meets "doesn't" ("has no" / "doesn't have")
+    said = [" ".join("not" if w == "no" else w for w in s.split()) for s in spans]
+    wa, wb = _content_word_sets(*((a, b) if one_word else said), negation_as_not=True)
+    if wa and wb:
+        return not (wa <= wb or wb <= wa)
+    wa, wb = (set(canonical(s).split()) for s in spans)
+    return not (wa < wb or wb < wa or wa | wb <= _CONTENT_STOP)
+
+
+def _contracts(span: str, other: str) -> bool:
+    """Whether `span` is `other` with an apostrophe for the space and the one or two letters
+    after it ("she's" / "she is", "I've" / "I have"). With more letters another verb would
+    read as a contraction ("she's" / "she needs")."""
+    return "'" in span and bool(re.fullmatch(re.escape(span).replace("'", r" \w{1,2}"), other))
 
 
 # The fold below takes only the Porter stemmer's inflection steps and its short-word test:
@@ -362,7 +411,7 @@ def _word_stem(word: str) -> tuple[str, bool]:
     ("-eed" is read as "-ee": "agreed", "exceed").
     "save", "saves" and "saved" read "save"; "try", "tries" and "tried" read "try";
     "meeting" and "meetings" read "meet"; "created" reads "creat", which
-    `_content_word_sets` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
+    `_meet_cut_stems` lets "create" meet. A final "y" stays ("Katy" / "Katie"); a name
     ending in "s" meets the same name without it ("Jens" / "Jen")."""
     w = _singular(word)
     if w in _WHOLE:
@@ -380,13 +429,10 @@ def _content_word_sets(
 ) -> tuple[set[str], set[str]]:
     """The content words of `a` and of `b`, each as its `_word_stem`: canonical form,
     function words and words under three letters dropped (a number of any length is a
-    content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
-    either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
-    otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
-    "plane"). With `negation_as_not` every negation word reads as "not", for the
-    duplicate test once the `negations` agree ("never skips" / "does not skip"); a
-    templated substitution keeps each word, so "Without … is None" / "Without … is 30"
-    holds two fills."""
+    content word: "26" vs "27"), the stems joined by `_meet_cut_stems`. With
+    `negation_as_not` every negation word reads as "not", for the duplicate test once the
+    `negations` agree ("never skips" / "does not skip"); a templated substitution keeps
+    each word, so "Without … is None" / "Without … is 30" holds two fills."""
     stems = [
         [
             ("not", False) if negation_as_not and "not" in negations(w) else _word_stem(w)
@@ -395,11 +441,17 @@ def _content_word_sets(
         ]
         for t in (a, b)
     ]
-    cut = {s for side in stems for s, was_cut in side if was_cut}
-    wa, wb = (
-        {s[:-1] if s.endswith("e") and s[:-1] in cut else s for s, _ in side} for side in stems
-    )
+    wa, wb = _meet_cut_stems(stems)
     return wa, wb
+
+
+def _meet_cut_stems(texts: list[list[tuple[str, bool]]]) -> list[set[str]]:
+    """The `_word_stem`s of each text as a set, where a word ending in "e" meets the stem a
+    cut tail left in any of them ("create" / "created" read "creat", "cache" / "caches"
+    read "cach"); otherwise a word and the same word plus "e" stay apart ("Simon" /
+    "Simone", "plan" / "plane")."""
+    cut = {s for text in texts for s, was_cut in text if was_cut}
+    return [{s[:-1] if s.endswith("e") and s[:-1] in cut else s for s, _ in text} for text in texts]
 
 
 def templated_substitution(a: str, b: str) -> bool:
@@ -407,7 +459,7 @@ def templated_substitution(a: str, b: str) -> bool:
     words shared, each side holding at least one the other lacks, lengths
     within a word of each other — "basketball was created in the country of
     United States of America" / "… of Soviet Union", "the chairperson of
-    Fatah is Mahmoud Abbas" / "… is Moshe Kahlon". This is the shape of an
+    Fatah is Hugo Banks" / "… is Ivo Lark". This is the shape of an
     update to a single-valued attribute, and under a `newest_wins` namespace
     it needs no judge: the row being written is the newer statement (the
     judge calls the Soviet Union statement a restatement, which would file
@@ -419,6 +471,39 @@ def templated_substitution(a: str, b: str) -> bool:
     if shared < 2 or shared < min(len(wa), len(wb)) // 2:
         return False
     return abs(len(wa) - len(wb)) <= 2
+
+
+def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> bool:
+    """Whether each key holds a word of its own value that the other key and the other
+    value lack ("allergy_peanuts" / "allergy_shellfish"). Words meet in the forms the
+    duplicate test folds ("allergy_peanut" names "peanuts")."""
+    from server.memory.domain.triples_follow_rows import _fold, split_words
+
+    stems = [
+        [_word_stem(w) for w in split_words(_fold(text).replace("-", " "))]
+        for text in (readable_json(old), readable_json(new), old_key, new_key)
+    ]
+    old_words, new_words, in_old, in_new = _meet_cut_stems(stems)
+    names_old = (in_old & old_words) - in_new - new_words
+    names_new = (in_new & new_words) - in_old - old_words
+    return bool(names_old and names_new)
+
+
+def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
+    """Whether `new`, written under another key, states a new value of the one attribute
+    `old` states: what retires `old` under `newest_wins` with no judge. The word shape alone
+    pairs two attributes of one subject ("X is 28 years old" / "X is a software engineer")
+    and two subjects of one object, so the texts must also share their subject and predicate
+    and differ in the object alone (`object_substitution`). A key names the subject and the
+    attribute, so keys that each name their own value list the members of a set ("Alice is
+    allergic to peanuts" / "... to shellfish"), and both stay."""
+    from server.memory.domain.triples_follow_rows import object_substitution
+
+    return (
+        templated_substitution(old, new)
+        and object_substitution(old, new) is not None
+        and not _keys_name_their_values(old, new, old_key, new_key)
+    )
 
 
 def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -433,24 +518,15 @@ def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def intra_batch_supersessions(
-    values: list[str], types: list[str] | None = None
+    values: list[str], keys: list[str], types: list[str] | None = None
 ) -> list[tuple[int, int]]:
-    """The templated substitutions INSIDE one write. A 35-statement chunk holds
+    """The value updates INSIDE one write (`updates_value`). A 35-statement chunk holds
     both "The capital of Soviet Union is Moscow" and "… is Russellville"; the
     verdicts compare each new row with the store, never with its batch
     siblings, and the value-update linker skips same-day pairs — so both would
     land active and the reader could cite Moscow. Within a batch the later row
     is the newer statement of the attribute (the extractor keeps reading
-    order): returns (older index, newer index) pairs, same memory type only.
-    Pure."""
-    # Stricter than `templated_substitution`, which the cosine gate backs on
-    # the store path: here nothing else vouches for the pair, so the two texts
-    # must share their subject and predicate and differ only in the object
-    # ("Basketball was created in the country of Soviet Union" / "Club Nouveau
-    # was created in the country of Soviet Union" are two subjects, not an
-    # update; a looser one-span rule would pair them and supersede the update).
-    from server.memory.domain.triples_follow_rows import object_substitution
-
+    order): returns (older index, newer index) pairs, same memory type only. Pure."""
     out: list[tuple[int, int]] = []
     n = len(values)
     for j in range(n):
@@ -461,7 +537,7 @@ def intra_batch_supersessions(
             if types and i < len(types) and j < len(types) and types[i] != types[j]:
                 continue
             vi = values[i] or ""
-            if vi and templated_substitution(vi, vj) and object_substitution(vi, vj):
+            if vi and updates_value(vi, vj, old_key=keys[i], new_key=keys[j]):
                 out.append((i, j))
     return out
 

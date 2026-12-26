@@ -257,6 +257,34 @@ export function memoryDetail(key: string, over: Record<string, unknown> = {}): R
   };
 }
 
+/** `namespace.get`'s answer for `namespace` as a current server gives it to an admin of it:
+ *  registered, with no default answer set, and `over` in place of any field. Routed after
+ *  `installApi`, whose catch-all finds no namespace. */
+export function namespaceInfo(namespace: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    found: true,
+    namespace,
+    owner_email: "e2e@example.com",
+    description: "",
+    tags: [],
+    active: true,
+    visibility: "private",
+    classification: "standard",
+    kind: "memory",
+    consolidation_enabled: false,
+    conflict_threshold: null,
+    archived_on: null,
+    preferred_namespaces: [],
+    archived_down_rank_factor: null,
+    attribution_opt_out: [],
+    assistant_default_namespaces: [],
+    assistant_max_namespaces: 16,
+    created_at: "",
+    updated_at: "",
+    ...over,
+  };
+}
+
 /** A decision mined from a meeting, as memory.get serves it to a person who took part: its
  *  confirmation and the review actions it offers them. */
 export function meetingDecision(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1583,6 +1611,72 @@ export async function routeSourceRetention(page: Page, name: string): Promise<Re
   return sent;
 }
 
+/** The history import cases the dashboard's unit tests share, each with the entry
+ *  `knowledge.source.inspect` answers for its job; the server's unit suite checks those
+ *  entries against its own view of the job. */
+const ARCHIVE: { source: string; jobs: Record<string, { inspect: Record<string, unknown> }> } = JSON.parse(
+  fs.readFileSync(new URL("../src/flows/archiveImport.fixture.json", import.meta.url), "utf8"),
+);
+
+/** The chat source the history import cases belong to. */
+export const ARCHIVE_SOURCE = ARCHIVE.source;
+
+/** The id of the named history import case's job. */
+export function archiveJobId(name: string): string {
+  return String(ARCHIVE.jobs[name].inspect.job_id);
+}
+
+/** The hash of the undo count `routeArchiveImports` answers. */
+export const ARCHIVE_UNDO_HASH = "b".repeat(64);
+
+/** A chat source whose inspect answer lists the named history import cases, newest first,
+ *  with `knowledge.source.list`, `inspect` and `import_archive` answered from one state: a
+ *  stop leaves its job Stopping, an undo's dry run counts 116 documents to remove, and a
+ *  confirm with the source's name and that count's hash queues the undo. Routed after
+ *  `installApi`, so it answers those three ops. Returns the bodies `import_archive` was sent. */
+export async function routeArchiveImports(page: Page, cases: string[]): Promise<Record<string, unknown>[]> {
+  const sent: Record<string, unknown>[] = [];
+  const hash = ARCHIVE_UNDO_HASH;
+  let jobs = cases.map((c) => ARCHIVE.jobs[c].inspect);
+  const channels = ["C0DESIGN01", "C0RELEASE1"];
+  const source = {
+    ...knowledgeSourcesFixture()[0],
+    name: ARCHIVE.source,
+    kind: "slack",
+    config: { channel_ids: channels },
+    items: channels.map((id) => ({ type: "channel", id })),
+    channels: [],
+  };
+  const take = (job: Record<string, unknown>) => {
+    jobs = jobs.map((j) => (j.job_id === job.job_id ? job : j));
+    return { name: ARCHIVE.source, job, starts_after: "" };
+  };
+  await page.route(/\/v1\/knowledge\.source\.(list|inspect|import_archive)$/, async (route) => {
+    const op = new URL(route.request().url()).pathname.split(".").pop();
+    if (op === "list") return route.fulfill({ json: { enabled: true, sources: [source] } });
+    if (op === "inspect") return route.fulfill({ json: { ...source, documents: [], archive_imports: jobs } });
+    const body = posted(route);
+    sent.push(body);
+    const job = jobs.find((j) => j.job_id === (body.cancel_job ?? body.undo_job));
+    if (!job) return route.fulfill({ status: 404, json: { detail: { code: "NOT_FOUND", message: "No such job." } } });
+    if (body.cancel_job) return route.fulfill({ json: take({ ...job, state: "cancelling" }) });
+    const counted = ARCHIVE.jobs.done_undo_previewed.inspect.undo;
+    const undo = {
+      ...(isRecord(counted) ? counted : {}),
+      preview_sha256: hash,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    if (body.dry_run) return route.fulfill({ json: take({ ...job, undo }) });
+    if (body.confirm !== ARCHIVE.source || body.preview_sha256 !== hash)
+      return route.fulfill({
+        status: 422,
+        json: { detail: { code: "CONFIRM_REQUIRED", message: "Type the source's name." } },
+      });
+    return route.fulfill({ json: take({ ...job, state: "undo_queued", undo }) });
+  });
+  return sent;
+}
+
 /** A token with the flat VIEWER role and no admin claim. */
 const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"] };
 
@@ -2025,6 +2119,8 @@ export interface InstallOptions {
    *  (a request naming `sources` gets those cards alone), or a 500 with a request id
    *  ("error"); `absentOps` answers it as absent. Default: one empty page. */
   catalog?: "error" | Record<string, unknown>[];
+  /** Answer `knowledge.source.locate` with this (default: no entry answered). */
+  locate?: { entries: Record<string, unknown>[] };
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -2504,6 +2600,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/knowledge.access.explain":
         calls.explain.push(body);
         return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
+      case "/v1/knowledge.source.locate":
+        return json(options.locate ?? { entries: [] });
       case "/v1/knowledge.source.worker_accounts":
         // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
         return json({ status: "unavailable", profiles: [] });
@@ -2563,6 +2661,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         if (target) target.member_role = "";
         return json({ left: true, namespace: ns });
       }
+      // Settings → Structure reads the verbs outside the vocabulary for an admin: none
+      // here. The default answer has no `verbs`, which the panel reads at render.
+      case "/v1/namespace.ontology_verbs":
+        return json({ verbs: [], truncated: false, stored_forms: {} });
       case "/v1/namespace.taxonomy":
         return json(options.taxonomy ?? TAXONOMY);
       // The Guardrails page's org panels and Settings → Memory's webhooks, empty.

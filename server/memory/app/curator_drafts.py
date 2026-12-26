@@ -289,7 +289,7 @@ async def _refused(org: str, namespace: str, row: dict[str, Any]) -> str:
     except refusals.ErasureUnfinished as e:
         # The write waits for an erasure that may reach the row: the pass drafts no more
         # in the namespace, as when the evidence read finds the erasure (step 10).
-        raise definition_queue.EvidenceErased(str(e)) from e
+        raise definition_queue.EvidenceErased("an unfinished erasure may reach the row") from e
     except HTTPException as e:
         if e.status_code >= 500:
             raise

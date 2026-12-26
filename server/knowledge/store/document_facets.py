@@ -10,6 +10,9 @@ count its rows twice. The reads by item (a derive's owned-set diff, a fetch's fa
 search page's hit facets) go to `document_facet_items`, one keyed read for many items; a
 fetch that explains its facets, or whose answer leaves part of the text out, also reads
 the item's derivation record.
+
+A facet row copies its item head's label set and removals, so a facet count read through
+`label_scope.where` leaves out the items a reader may not read.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from typing import Any, Final, NamedTuple
 from server.core import ch_params
 from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import to_naive_utc
+from server.core.field_classes import MASKED
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.facet_counts import MIRROR_SID_SQL, item_key_sql
 from server.knowledge.domain.facets import FacetKey, FacetValue, LiveFacet, explain_text
@@ -56,12 +60,14 @@ COLUMNS: Final = (
     "actor",
     "source_class",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 
 
 def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> dict[str, Any]:
     """One version of the value `v` of `item`, at its revision, with `writer`'s identity
-    tuple, `actor` and `source_class`."""
+    tuple, `actor` and `source_class`, and the item head's label columns."""
     return {
         "org": item.org,
         "namespace": item.namespace,
@@ -84,6 +90,7 @@ def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> 
         "actor": writer.actor,
         "source_class": writer.source_class,
         "version": version,
+        **item.label_columns(),
     }
 
 
@@ -399,6 +406,7 @@ async def counts(
     fields: Sequence[str],
     values: int,
     mirrors: bool,
+    masked: Sequence[tuple[str, str]] = (),
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The counts of `fields` over the count set the chunk terms `where` keep (bound by
@@ -406,10 +414,19 @@ async def counts(
     `values` most frequent values, each with the field's value-count total, distinct
     values and items holding one, read from one scan of the facet table, and a `t` row
     of the count set's items. An item counts once whatever its stored revisions, a mirror
-    copy under its home's address (`item_key_sql`). With `mirrors`, the admission term of
-    `where` decides which mirrored copies count, so the statement is a decision read."""
+    copy under its home's address (`item_key_sql`). Every value of a field stored in a
+    namespace that `masked` pairs it with, (storage namespace, field), counts under the
+    one value MASKED. With `mirrors`, the admission term of `where` decides which
+    mirrored copies count, so the statement is a decision read."""
     key = item_key_sql(mirrors=mirrors)
     csw = " AND ".join(where)
+    # Bound only when some field is masked, so the parameter is never an empty array.
+    value = (
+        "if((namespace, field) IN {masked:Array(Tuple(String, String))}, "
+        f"'{MASKED}', value) AS value"
+        if masked
+        else "value"
+    )
     sql = (
         "SELECT part, field, value, n, pairs, distinct_values, f FROM ("
         "SELECT 'v' AS part, field, value, n, pairs, distinct_values, f FROM ("
@@ -417,7 +434,7 @@ async def counts(
         "sum(n) OVER (PARTITION BY field) AS pairs, "
         "count() OVER (PARTITION BY field) AS distinct_values, "
         "uniqExactMerge(st) OVER (PARTITION BY field) AS f "
-        f"FROM (SELECT field, value, uniqExactState({key}) AS st "
+        f"FROM (SELECT field, {value}, uniqExactState({key}) AS st "
         f"FROM {FACET_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
         "AND field IN {fields:Array(String)} AND removed = 0 "
@@ -430,6 +447,8 @@ async def counts(
         f"FROM loom.chunks WHERE {csw}"
     )
     bound = {**params, "fields": list(fields), "values": values}
+    if masked:
+        bound["masked"] = list(masked)
     rows = await (ch or _default_client()).query_all(
         sql, params=bound, settings=decision_settings() if mirrors else None
     )

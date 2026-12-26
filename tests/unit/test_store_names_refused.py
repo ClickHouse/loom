@@ -694,9 +694,16 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # alone, the access explanation that looks for a copy where a mirrored source keeps it,
 # the release leg that judges a mirror's revoked deferral by its namespace's registry row,
 # the read receipts that name a mirror apart, the probe that counts a mirror's rechecks,
-# the security canary's check that a fresh mirror name is refused, and the helpers
-# themselves. Any other module that reads a name's form reads both forms.
+# the security canary's check that a fresh mirror name is refused, the masking that reads
+# a mirrored copy under its namespace's field classes, the item derivation's catch-up that
+# leaves a mirror's copies to their sources' laps, the write labels that refuse a write
+# made from a mirror's items and a label on a source's upload into a mirror, the audience
+# label that serves a mirror's items as read through their own access lists, and the
+# helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
+    # a document is labelled by the namespace that stores it; a code store holds code
+    # chunks and no document, so no label is asked for one
+    "server/auth/audience_label.py",
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
@@ -709,13 +716,21 @@ _MIRROR_ONLY = {
     "server/insights/app/security_canary.py",  # the canary's probe that a fresh mirror name is refused
     "server/insights/store/receipts.py",  # the evidence pack's summary names a private receipt `mirror` or `private`, as `reads.py` does
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
+    "server/knowledge/app/field_masking.py",  # a mirrored copy is masked by its mirror's namespace's field classes
     "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
+    "server/knowledge/app/item_derive.py",  # a mirror's copies are derived by their sources' laps, so the org's catch-up passes over one
     "server/knowledge/app/legal_holds.py",
     "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
+    # a source media job in a mirror is charged to the mirror, and kept only while its
+    # source mirrors into that live mirror
+    "server/knowledge/app/media_sources.py",
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    # a source's upload into a mirror takes no label: the mirror's copies are read through
+    # their own access lists; a source's home is its namespace or its mirror, never a store
+    "server/knowledge/app/source_worker_turns.py",
     "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
     "server/knowledge/domain/legal_holds.py",
     "server/knowledge/store/documents.py",  # an access list is stored only in a mirror
@@ -724,6 +739,7 @@ _MIRROR_ONLY = {
     "server/knowledge/store/source_retirements.py",
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
+    "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
 }

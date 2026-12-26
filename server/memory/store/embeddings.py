@@ -18,6 +18,7 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import refusals
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
     ATTESTATION_COLUMNS,
@@ -157,13 +158,13 @@ async def mirror_status_to_embeddings(
     the attestation columns raises KeyError.
 
     `judged` (a verdict reached after the write): only the vectors of the memory row's
-    `content_sha256` are copied, at a version drawn before a sequential read, so a
+    content (`_of_content`) are copied, at a version drawn before a sequential read, so a
     metadata copy stays below it and a newer revision's vector stays above it; a vector
     a retire hid meanwhile stays hidden."""
     ch = ch or _default_client()
     drawn = next_version() if judged else 0
     wanted: dict[IdentityKey, dict[str, Any]] = {}
-    shas: dict[IdentityKey, str] = {}
+    heads: dict[IdentityKey, dict[str, Any]] = {}
     for m in memory_rows:
         key = (
             str(m.get("org") or ""),
@@ -187,7 +188,7 @@ async def mirror_status_to_embeddings(
             overrides["tombstoned_at"] = m.get("tombstoned_at")
         if judged:
             overrides["version"] = drawn
-            shas[key] = hash_text(m.get("content_sha256"))
+            heads[key] = m
         elif m.get("version"):
             overrides["version"] = int(m["version"])
         wanted[key] = overrides
@@ -207,7 +208,7 @@ async def mirror_status_to_embeddings(
             want = wanted.get(identity_key(r))
             if (
                 judged
-                and hash_text(r.get("content_sha256")) != shas.get(identity_key(r))
+                and not _of_content(r, heads[identity_key(r)])
                 and not _unproven_retirement(r, want)
             ):
                 continue  # another revision's vector
@@ -238,6 +239,14 @@ async def mirror_status_to_embeddings(
             _log.warning("status mirror: embeddings re-emit failed (%d rows): %s", len(out), e)
             return 0
     return len(out)
+
+
+def _of_content(vector: Mapping[str, Any], memory_row: Mapping[str, Any]) -> bool:
+    """Whether a vector row is of the content its memory row holds. A verification stores
+    the hash of the value as served on the memory row alone, so a vector written before it
+    can hold the value's other hash (`refusals.holds`)."""
+    sha = hash_text(vector.get("content_sha256"))
+    return sha == hash_text(memory_row.get("content_sha256")) or refusals.holds(memory_row, sha)
 
 
 def _carried(memory_row: Mapping[str, Any], column: str) -> Any:
@@ -1345,9 +1354,9 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
     vector scan of it reads (the chunk leg's `memory_chunks` are not counted). A scan of one
     scope reads up to all of them, as the sort key holds the scope after the agent, user and
     session, so the index skips the other scope's granules only as far as those sort them
-    apart. The scan filters tombstones after `FINAL`, so tombstoned rows and versions not
-    yet merged away count; another model's rows count too, though the index may skip some of
-    their granules."""
+    apart. The scan filters tombstones after the head test (`fact_sql.head_test_sql`), so
+    tombstoned rows and versions not yet merged away count; another model's rows count too,
+    though the index may skip some of their granules."""
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS vector_rows FROM loom.memory_embeddings "
         "WHERE org = {org:String} AND namespace = {ns:String}",

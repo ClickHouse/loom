@@ -341,9 +341,10 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
     """The last check before the remote job: a branch's row and its answer would copy
     the remote of the entry it is added from as written, so it is one the registry can
     hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
-    `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
-    names the entry, of which this call named no URL, says what its admin does and shows
-    nothing of the URL or of the parse's words: for the operator's entry, whom to ask;
+    `parse_remote` takes, as `code.repo.add` asks of the one it stores, written with no
+    character that does not print, at its ends either. The refusal names the entry, of
+    which this call named no URL, says what its admin does and shows nothing of the URL
+    or of the parse's words: for the operator's entry, whom to ask;
     for a row of the registry (`of_registry`), which the operator does not hold, to add
     it again where an add takes the repository back. A removal erases the row's
     namespace, so the sentence states that condition first, and for a repository no add
@@ -359,6 +360,10 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str, *, of_registry:
             require_local_file_url(git_remote)
         elif not is_local_remote(git_remote):
             parse_remote(git_remote)
+            # A branch's row copies the text as the entry holds it, and the parse reads
+            # it without the white space at its ends.
+            if not git_remote.isprintable():
+                raise ValueError
     except ValueError as refused:
         if file_url and isinstance(refused, CredentialInUrl):
             raise ValidationError(
@@ -854,6 +859,8 @@ async def _add_extra_branches(
     """The other branches chosen at add time, each its own
     index sharing the mirror. Refusals are per branch and never undo the
     ones already registered."""
+    from server.identity.app.namespace import reaches_new_name
+
     also: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
     for raw in input.branches:
@@ -865,6 +872,11 @@ async def _add_extra_branches(
             continue
         if not await _repo_room(input.org):
             skipped.append({"branch": branch, "reason": "the org's repository quota is reached"})
+            continue
+        namespace = reg.namespace_for(repo, branch, input.name)
+        # Before the remote job: the answer reads the token, not what is indexed.
+        if not await reaches_new_name(input.org, namespace):
+            skipped.append({"branch": branch, "reason": f"this token does not write {namespace}"})
             continue
         # The remote first: what is indexed here is told only to a caller who reads it.
         try:
@@ -879,7 +891,6 @@ async def _add_extra_branches(
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
             continue
-        namespace = reg.namespace_for(repo, branch, input.name)
         if _indexed(input.org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
@@ -1069,6 +1080,9 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     namespace = explicit or reg.namespace_for(repo, branch, input.name)
     if reason := _refused_name(namespace):
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
+    from server.identity.app.namespace import refuse_unreached_name
+
+    await refuse_unreached_name(input.org, namespace, current_caller()[0])
     await _require_repo_room(input.org)
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
@@ -1137,6 +1151,11 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
                 _HEAD_NAMES_NO_BRANCH if by_path else _NO_DEFAULT_BRANCH, code="BAD_BRANCH"
             )
     _require_branch_name(branch)
+    namespace = reg.namespace_for(repo, branch, input.name)
+    from server.identity.app.namespace import refuse_unreached_name
+
+    # Before the branch's remote read: a name outside the token's reach costs no job.
+    await refuse_unreached_name(input.org, namespace, current_caller()[0])
     classification = input.classification
     # code.repo.add never registers a restricted repository open: a maintainer approves each
     # reader. Nor one added by path: an open namespace admits every member of the org at
@@ -1155,7 +1174,6 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
-    namespace = reg.namespace_for(repo, branch, input.name)
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
@@ -1833,6 +1851,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     await _taken_from(input, src, current)
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
+    from server.identity.app.namespace import refuse_unreached_name
+
+    await refuse_unreached_name(input.org, namespace, current_caller()[0])
 
     if by_path := is_path_entry(src):
         # Before the answer that the branch is indexed, which would name the index of
@@ -3032,7 +3053,8 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
     """The repository's audience grants (`repo_audience`), under the account claim of
     the namespace every writer of its access holds, read with its classification as it
     stands. Adding `public` answers the dry run unless the call confirms its
-    `preview_sha256`; a `dry_run` answers it for any change. Nothing else of the access
+    `preview_sha256`; a `dry_run` answers it for any change, with the rows a change of
+    `public` would withhold (`repo_audience.withheld`). Nothing else of the access
     changes, and the answer carries it as the call read it. The branches that take the
     trunk's readers read its grants; the others keep their own."""
     from server.code.app.index import maintainers
@@ -3065,7 +3087,13 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
                 repo_audience.require_confirmed(input.preview_sha256, digest)
             counted = await repo_audience.counts(cfg.org, cfg.namespace, branches[0])
             if previews:
-                shown = RepoAudiencePreview(**counted.model_dump(), preview_sha256=digest)
+                withheld, cut = await repo_audience.withheld(cfg.org, cfg.namespace, change)
+                shown = RepoAudiencePreview(
+                    **counted.model_dump(),
+                    preview_sha256=digest,
+                    withheld=withheld,
+                    withheld_truncated=cut,
+                )
                 return await _audience_answer(
                     cfg, access, change, branches, preview=shown, stored=False
                 )

@@ -505,6 +505,114 @@ async def test_a_named_set_parks_its_readable_names_alone(
     assert "restricted" not in json.dumps(blob) and "no-such-team" not in json.dumps(blob)
 
 
+async def test_a_named_sets_row_that_names_no_namespace_is_labelled_on_a_page_where_held(
+    monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]], heads: dict[str, int]
+) -> None:
+    """A search over a named set that leaves its addressed namespace out searches memory
+    in the set's first name, whose rows name no namespace. Fails when such a row parks
+    naming none: a page, addressed to the request's namespace, reads it there and gives
+    it that namespace's audience label, which can be wider than its own."""
+    from server.auth import audience_label, fanout
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory.app.loom_search.plan import Named
+
+    labels = {NS: "public", "ops": "restricted:ops"}
+    looked_up: list[set[str]] = []
+
+    async def audience_labels(org: str, namespaces: Any) -> dict[str, str]:
+        looked_up.append(set(namespaces))
+        return {ns: labels[ns] for ns in namespaces}
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)), shadows={})
+
+    async def readable(input: SearchInput) -> Named:
+        return Named(("ops",), 0)
+
+    async def mine(org: str) -> Any:
+        return SimpleNamespace(namespaces=["ops"])
+
+    monkeypatch.setattr(audience_label, "audience_labels", audience_labels)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(parked, "named_set", readable)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    monkeypatch.setattr(fanout, "resolve_fanout", mine)
+    input = SearchInput(
+        org=ORG, namespace=NS, query="launch plan", reply_chars=900, namespaces=["ops"]
+    )
+    memory = [_memory_hit("kept"), _memory_hit("rest")]
+    for hit in memory:
+        hit.namespace = ""
+    answer = SearchOutput.model_validate(
+        {"memory": {"results": [h.model_dump(mode="json") for h in memory]}}
+    )
+    answer._memory_hits, answer._named, answer._memory_home = memory, ("ops",), "ops"
+    with parked.ref_book():
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=1
+        )
+    assert call is not None
+    blob = parked_blobs[0]["blob"]
+    assert blob["refs"][0]["row"]["namespace"] == "ops"
+    heads["rest"] = 7
+    page = await parked.search_query_page(input, ("page/k", 0, blob))
+    assert page is not None
+    section: dict[str, Any] = dict(page.memory)
+    [served] = section["results"]
+    assert (served["memory_key"], served["namespace"], served["audience_label"]) == (
+        "rest",
+        "ops",
+        "restricted:ops",
+    )
+    assert looked_up == [{"ops"}]
+
+
+async def test_a_row_of_the_requests_namespace_parks_and_pages_naming_none(
+    monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]], heads: dict[str, int]
+) -> None:
+    """Fails when a memory row of the namespace the request addressed, which names none on
+    the first page, parks naming it: a later page would serve the hit naming a namespace
+    the first page left out."""
+    from server.auth import audience_label
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def audience_labels(org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "public")
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)), shadows={})
+
+    monkeypatch.setattr(audience_label, "audience_labels", audience_labels)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    input = SearchInput(org=ORG, namespace=NS, query="launch plan", reply_chars=900)
+    memory = [_memory_hit("kept"), _memory_hit("rest")]
+    for hit in memory:
+        hit.namespace = ""
+    answer = SearchOutput.model_validate(
+        {"memory": {"results": [h.model_dump(mode="json") for h in memory]}}
+    )
+    answer._memory_hits, answer._memory_home = memory, NS
+    with parked.ref_book():
+        call = await parked.park(
+            op="search.query", auth=_auth(), input=input, result=answer, kept=1, dropped=1
+        )
+    assert call is not None
+    blob = parked_blobs[0]["blob"]
+    assert not blob["refs"][0]["row"].get("namespace")
+    heads["rest"] = 7
+    page = await parked.search_query_page(input, ("page/k", 0, blob))
+    assert page is not None
+    [served] = dict(page.memory)["results"]
+    first = answer.memory["results"][1]
+    assert (served["memory_key"], served["namespace"], served["audience_label"]) == (
+        "rest",
+        first["namespace"],
+        "public",
+    )
+
+
 async def test_a_search_by_date_with_no_word_continues_with_its_empty_query(
     parked_blobs: list[dict[str, Any]],
 ) -> None:
@@ -1122,10 +1230,10 @@ _DUPLICATE_ITEM: dict[str, Any] = {
 async def test_a_duplicate_check_of_one_tracker_parks_its_records_and_a_page_keeps_the_verdict(
     monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]]
 ) -> None:
-    """A duplicate check of one tracker answers records that name no namespace: each is
-    noted in that tracker, so a cut parks it, with the check's verdict and its reading of
-    the record and no text. A page serves it under the verdict, read again by number with
-    its linked fix's title read again."""
+    """A duplicate check of one tracker names that tracker on each record it answers: each
+    is noted in it, so a cut parks it, with the check's verdict and its reading of the
+    record and no text. A page serves it under the verdict, read again by number with its
+    linked fix's title read again."""
     from server.tracker.api.models import TrackerDuplicateCheckOutput
     from server.tracker.app import dupcheck
 
@@ -1144,7 +1252,7 @@ async def test_a_duplicate_check_of_one_tracker_parks_its_records_and_a_page_kee
     input = SearchInput(org=ORG, namespace=NS, query="export crash", reply_chars=900)
     with parked.ref_book():
         section = await tracker_leg.tracker_leg("export crash", plan=plan)
-        assert section is not None and "namespace" not in section["results"][0]
+        assert section is not None and section["results"][0]["namespace"] == "tracker-qa"
         answer = SearchOutput.model_validate({"memory": {"results": []}, "tracker": section})
         call = await parked.park(
             op="search.query", auth=_auth(), input=input, result=answer, kept=0, dropped=1
@@ -1203,10 +1311,12 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
 ) -> None:
     """The parked turns of a page are read in one call with no window: a turn found in
     the namespace it was served in is served with its place in the list; one no longer
-    found, or whose session is now read in another namespace, is withheld."""
+    found, or whose session is now read in another namespace, is withheld. A turn of a
+    namespace that records no conversations reads `personal`."""
     from server.knowledge.api.models_conversations import ConversationGetOutput, _SessionTurn
 
     asked: list[tuple[str, str, list[str], int, list[str]]] = []
+    recorded = False
 
     def turn(ref: str) -> _SessionTurn:
         return _SessionTurn(ref=ref, said="user", ts=T0, content="we moved the launch")
@@ -1222,15 +1332,17 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
     ) -> list[ConversationGetOutput]:
         turns = [f"{r.session_id}#{r.turn}" for r in refs]
         asked.append((org, namespace, turns, window, list(needles)))
+        found = ConversationGetOutput(
+            found=True,
+            thread_id="s1",
+            namespace=NS,
+            source="conversation",
+            title="planning chat",
+            turns=[turn("session:s1#3")],
+        )
+        found._recorded = recorded
         return [
-            ConversationGetOutput(
-                found=True,
-                thread_id="s1",
-                namespace=NS,
-                source="conversation",
-                title="planning chat",
-                turns=[turn("session:s1#3")],
-            ),
+            found,
             ConversationGetOutput(found=False, thread_id="s2"),
             ConversationGetOutput(
                 found=True, thread_id="s3", namespace="elsewhere", turns=[turn("session:s3#1")]
@@ -1253,10 +1365,15 @@ async def test_parked_turns_are_read_together_and_a_moved_or_missing_turn_is_wit
     ]
     assert served[0][1]["content_excerpt"] == "we moved the launch"
     assert failed == 2
+    # Its namespace records no conversations: only the session's writers may read it.
+    assert served[0][1]["audience_label"] == "personal"
     # A literal is searched alone, so the excerpt is centred on it.
     literal = asked_for.model_copy(update={"contains": "the launch"})
-    await parked._serve_conversations(literal, refs[:1])
+    recorded = True
+    [(_, hit)], _ = await parked._serve_conversations(literal, refs[:1])
     assert asked[-1][-1] == ["the launch"]
+    # Every reader of a namespace that records conversations may: its label is looked up.
+    assert "audience_label" not in hit
 
 
 async def test_the_tracker_leg_notes_each_record_under_the_org_its_plan_read(
@@ -1422,6 +1539,57 @@ async def test_a_row_with_no_identity_fails_under_a_narrower_read_scope(
     )
     assert [(i, hit.memory_key) for i, hit in served] == [(5, "chunk")]
     assert failed == 1
+
+
+async def test_parked_rows_the_receipt_names_no_row_of_go_to_the_runs_record(
+    heads: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of parked rows runs no leg, and the receipt names no row of an observation
+    or of a chunk with no parent memory: the page notes each such row of a derived shadow
+    it serves with the label columns its leg read, and leaves a fact row to its receipt
+    item."""
+    from server.core import label_scope, request_work
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        shadows = {f"{NS}~derived": (7, 9)}
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+    def shadow_row(key: str, source: str, label_set_id: int) -> dict[str, Any]:
+        hit = _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=f"what {key} says",
+            distance=0.2,
+            similarity=0.8,
+            namespace=NS,
+            version=7,
+            source=source,
+        )
+        hit._row_identity = ("writer", "u-1", "-")
+        hit._row_namespace = f"{NS}~derived"
+        hit._row_label = (label_set_id, ("finance#0:default_label",), ())
+        return search_pages.parked_row(hit)
+
+    heads.update(kept=7)
+    rows = [
+        _row("kept"),
+        shadow_row("seen", "observation", 7),
+        shadow_row("chunk:s:0", "chunk", 9),
+    ]
+    with request_work.collect_served() as served:
+        hits, failed = await serve_parked_rows(
+            MemorySearchInput(org=ORG, namespace=NS, query="launch plan"),
+            rows,
+            read_scope=stored_read_scope(request_scope()),
+        )
+    assert [(i, hit.memory_key) for i, hit in hits] == [(0, "kept"), (1, "seen"), (2, "chunk:s:0")]
+    assert failed == 0
+    assert served.label_sets == {(f"{NS}~derived", 7), (f"{NS}~derived", 9)}
+    assert served.removals == {"finance#0"}
+    assert served.namespaces == {NS}
+    assert not served.fallback_shadows and not served.fallback_targets
 
 
 def _parked_clip(key: str, text: str, *, governed: bool = False) -> dict[str, Any]:

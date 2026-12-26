@@ -1,18 +1,26 @@
-"""Which functions of the server read a labelled table, and which take the read's namespace
+"""Which functions of the server read a labelled table (a head, a dependent, a labelled
+history, or a derived table that carries removals), and which take the read's namespace
 condition from `label_scope`.
 
 A function reads a table when one of its strings names it after `FROM` or `JOIN`, directly
 (`loom.documents`), through a constant assigned the name (`TABLE = "loom.documents"`, this
-module's or one it imports), or through a module-level string it uses that does. It also
-reads the tables of each statement builder it calls (a function `analyse` is told builds a
-statement around the condition its caller hands it), so a caller that hands a builder the
-plain namespace term is a read without the condition. A function is guarded when it calls
-a `label_scope` condition (`where`, `where_pg`, `terms`, `fill`, `filled`,
-`namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`), asks for a
-labelled org scope (`resolve_org_scope` or `every_namespace_scope` with `labelled=True`),
-calls a guarded function that reads no labelled table itself (a condition builder, in its
-module or imported), or is nested in a guarded function. A function that takes the plain
-filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
+module's or one it imports), or through a module-level string it uses that does, or a
+module-level tuple, list or dict of such strings' names (`STATEMENTS = (_ONE, _TWO)`, a
+dict by its values). A string imported from another module counts for the tables it names
+itself, never for those of the names it holds, so an imported tuple of statement names
+reads nothing. A module-level constant built of calls that each name a table
+(`table="loom.documents"`) reads each one, as the statements its functions build from it
+do. A function also reads the tables of each statement builder it calls (a function
+`analyse` is told builds a statement around the condition its caller hands it), so a
+caller that hands a builder the plain namespace term is a read without the condition. A
+function is guarded when it calls a `label_scope` condition (`where`, `where_pg`, `terms`,
+`fill`, `filled`, `namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`),
+asks for a labelled org scope (`resolve_org_scope` or `every_namespace_scope` with
+`labelled=True`), calls a guarded function that reads no labelled table itself (a
+condition builder, in its module or imported), or is nested in a guarded function. A
+function that applies `admits` to rows it is handed (`ROW_FILTERS`) builds no condition: a
+call to it guards no read of its caller. A function that takes the plain filter
+(`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -33,6 +41,7 @@ TABLES = frozenset(
     for t in label_scope.LABELLED_TABLES
     | label_scope.DEPENDENT_TABLES
     | label_scope.LABELLED_HISTORY.keys()
+    | label_scope.CARRYING_DERIVED
 ) | {"memory_current"}
 _FROM = re.compile(r"\b(?:FROM|JOIN)\s+loom\.(\w+)\b", re.IGNORECASE)
 _FROM_NAME = re.compile(r"\b(?:FROM|JOIN)\s+\{(\w+)\}", re.IGNORECASE)
@@ -60,6 +69,10 @@ _CONDITIONS = frozenset(
     }
 )
 _ORG_SCOPES = frozenset({"resolve_org_scope", "every_namespace_scope"})
+# (module, function) of each function that tests rows it is handed with `admits`: the
+# summary verifier's test of a digest's sources. A worker that calls the verifier reads
+# its own rows with no condition, which its exemption names.
+ROW_FILTERS = frozenset({("server.memory.store.summary_sources", "_usable")})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -121,6 +134,22 @@ def _part(node: ast.AST) -> str | None:
     return "{" + node.id + "}" if isinstance(node, ast.Name) else _text(node)
 
 
+def _listed(node: ast.AST) -> str | None:
+    """A tuple or list of strings and names, or a dict's values, as one text, each name as
+    the `{name}` field it stands for, so a read through the tuple or dict reads what each
+    name's string reads; None for any other node, or one holding something else."""
+    if isinstance(node, ast.Dict):
+        elements = node.values
+    elif isinstance(node, ast.Tuple | ast.List):
+        elements = node.elts
+    else:
+        return None
+    parts = [_part(element) for element in elements]
+    if not parts or None in parts:
+        return None
+    return " ".join(part for part in parts if part is not None)
+
+
 def _strings(node: ast.AST) -> Iterator[str]:
     """Every string node under `node`, an f-string as one text."""
     for child in ast.walk(node):
@@ -128,6 +157,16 @@ def _strings(node: ast.AST) -> Iterator[str]:
             text = _text(child)
             if text is not None:
                 yield text
+
+
+def _named_tables(node: ast.AST) -> Iterator[str]:
+    """`FROM loom.<t>` for each `table="loom.<t>"` argument of a call under `node`."""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            for k in child.keywords:
+                value = k.value.value if isinstance(k.value, ast.Constant) else None
+                if k.arg == "table" and isinstance(value, str) and _NAMED.match(value):
+                    yield f"FROM {value}"
 
 
 def _docstring(node: ast.AST) -> ast.AST | None:
@@ -156,7 +195,7 @@ def parse(name: str, path: str, source: str) -> Module:
             value = stmt.value
             text = _text(value) if value is not None else None
             if text is None and value is not None:
-                text = " ".join(_strings(value)) or None
+                text = _listed(value) or " ".join([*_strings(value), *_named_tables(value)]) or None
             for target in targets:
                 if isinstance(target, ast.Name) and text is not None:
                     module.constants[target.id] = text
@@ -305,7 +344,11 @@ def analyse(modules: Iterable[Module], builders: Collection[str] = ()) -> dict[s
             if not fn.guarded and (
                 fn.direct
                 or (fn.parent is not None and fn.parent.guarded)
-                or any(g.guarded and not g.tables for g in callees[id(fn)])
+                or any(
+                    g.guarded and not g.tables
+                    for g in callees[id(fn)]
+                    if (g.module, g.name) not in ROW_FILTERS
+                )
             ):
                 fn.guarded = True
                 changed = True

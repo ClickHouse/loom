@@ -48,6 +48,7 @@ from typing import Any, Literal
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
 from server.erasure.store import steps_pg
+from server.knowledge.store.source_rules import TABLE as SOURCE_RULES
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -496,6 +497,15 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The org's field class declarations, which a process keeps until a profile apply
+    # moves their mark (`field_masking.org_classes`): the request that finds the copy cold
+    # sends the read.
+    *_kept(
+        ("knowledge.search", "knowledge.get"),
+        _seq("knowledge.store.field_classes.declarations", SOURCE_RULES.removeprefix("loom.")),
+        _CH_ROWS,
+        sent_by="some_request",
+    ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
     # The operator edges of the rows a read serves, read for their upstream notes, the
@@ -516,9 +526,9 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _CH_ROWS,
     ),
-    # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the entity names it scans.
-    *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
+    # A search's nearest session-summary vectors, the code links of its hits, and the entity
+    # names it scans.
+    *_kept(("memory.search",), ["final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
     *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process

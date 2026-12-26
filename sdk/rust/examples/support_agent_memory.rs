@@ -56,7 +56,10 @@ async fn run() -> Result<()> {
         for who in 0..2 {
             for (key, value) in facts[who] {
                 let receipt = common::write_owned(
-                    clients[who], MemorySetInput::new(key, value).tags(["support"]), &mut owned[who],
+                    clients[who],
+                    // Answers once the search below finds the memory.
+                    MemorySetInput::new(key, value).tags(["support"]).wait_for_verdict(true),
+                    &mut owned[who],
                 ).await?;
                 if who == 0 && key == "plan" {
                     plan_id = receipt.memory_id;

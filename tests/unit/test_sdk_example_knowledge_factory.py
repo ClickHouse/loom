@@ -2995,7 +2995,7 @@ PUBLISHED: list[tuple[str, Change, set[str]]] = [
     ),
     (
         "the published row is not derived",
-        after(APPLY, 6, edit(DEFINITION, source_class="agent")),
+        after(APPLY, 6, edit(DEFINITION, source_class="asserted")),
         {"published_row_is_derived_from_the_correction"},
     ),
     (

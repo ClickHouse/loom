@@ -354,7 +354,7 @@ pub use assistant::{
 pub use auth::{CredentialFuture, CredentialProvider};
 pub use call::{CallFailure, CallMetadata, CallOptions, CallResult, RateLimit};
 pub use capabilities::{Capabilities, ProbeReport, ProbeRequest};
-pub use client::{Client, ClientBuilder};
+pub use client::{Client, ClientBuilder, WRITE_LABELS_PENDING_FOR};
 pub use credentials::StoredLogin;
 pub use cursor_pages::CursorPages;
 pub use error::{ApiError, Error, ErrorCategory, ErrorKind};

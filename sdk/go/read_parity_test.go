@@ -88,6 +88,9 @@ var parityCalls = map[string]parityCall{
 	"erasure.status": typedCall(func(ctx context.Context, c *Client, in ErasureStatusInput) (*ErasureStatusOutput, error) {
 		return c.Erasure.Status(ctx, in.ErasureID, WithInput(in))
 	}),
+	"governance.labelled_list": typedCall(func(ctx context.Context, c *Client, in GovernanceLabelledListInput) (*GovernanceLabelledListOutput, error) {
+		return c.Governance.LabelledList(ctx, in.View, WithInput(in))
+	}),
 	"identity.members_in": typedCall(func(ctx context.Context, c *Client, in IdentityMembersInInput) (*IdentityMembersInOutput, error) {
 		return c.Identity.MembersIn(ctx, in)
 	}),
@@ -127,6 +130,9 @@ var parityCalls = map[string]parityCall{
 	"knowledge.source.list_org": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceListOrgInput) (*KnowledgeSourceListOrgOutput, error) {
 		return c.Knowledge.SourceListOrg(ctx, WithInput(in))
 	}),
+	"knowledge.source.locate": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+		return c.Knowledge.SourceLocate(ctx, in)
+	}),
 	"knowledge.vector_search_status": typedCall(func(ctx context.Context, c *Client, in KnowledgeVectorSearchStatusInput) (*KnowledgeVectorSearchStatusOutput, error) {
 		return c.Knowledge.VectorSearchStatus(ctx, WithInput(in))
 	}),
@@ -147,6 +153,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"ops.incidents": typedCall(func(ctx context.Context, c *Client, in OpsIncidentsInput) (*OpsIncidentsOutput, error) {
 		return c.Ops.Incidents(ctx, WithInput(in))
+	}),
+	"org.identity_source": typedCall(func(ctx context.Context, c *Client, in OrgIdentitySourceInput) (*OrgIdentitySourceOutput, error) {
+		return c.Org.IdentitySource(ctx, WithInput(in))
 	}),
 	"search.query": typedCall(func(ctx context.Context, c *Client, in SearchQueryInput) (*SearchQueryOutput, error) {
 		return c.LoomSearch.Query(ctx, in.Query, WithInput(in))

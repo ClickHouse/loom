@@ -1,7 +1,8 @@
 """Which namespaces the org-wide view lets a speaker preview reach: never a restricted
 namespace hidden from the caller, nor a collection it may not read. And who reads a speaker
 saga (`saga_visible`): an org-wide admin decided by its view alone, or an admin of a scope
-namespace whose view reaches every one of them; a view that cannot be told refuses."""
+namespace, or of one where the saga erased a row, whose view reaches every scope namespace;
+a view that cannot be told refuses."""
 
 from __future__ import annotations
 
@@ -218,10 +219,29 @@ async def test_a_page_of_scopes_reads_the_view_once_and_each_namespace_once(
     grants.admin_of = {"eng"}
     grants.hidden = ["r"]
     scopes = [SagaScope(s) for s in (("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web"))]
+    # A saga of ops that erased a row in eng shows to eng's admin; one of web that reached
+    # r does not: the caller administers neither.
+    reached = SagaScope(("ops",), reached=("eng",))
+    scopes += [reached, SagaScope(("web",), reached=("r",))]
     visible = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", scopes)
-    assert visible == {SagaScope(("eng",)), SagaScope(("eng", "ops"))}
-    assert sorted(grants.row_reads) == ["eng", "ops", "web"]
+    assert visible == {SagaScope(("eng",)), SagaScope(("eng", "ops")), reached}
+    assert sorted(grants.row_reads) == ["eng", "ops", "r", "web"]
     assert grants.view_reads == 1
+
+
+async def test_a_sagas_view_is_read_once_its_admin_test_passed(grants: Grants) -> None:
+    """`saga_view` answers the view `erasure.status` names the reached namespaces by, read
+    once and only for a caller who administers a namespace of the scope or one reached."""
+    grants.admin_of = {"eng"}
+    grants.hidden = ["r"]
+    admin = _scoped_admin("eng")
+    assert await speaker_authz.saga_view(admin, "acme", SagaScope(("web",))) is None
+    assert grants.view_reads == 0
+    view = await speaker_authz.saga_view(admin, "acme", SagaScope(("web",), reached=("eng",)))
+    assert view is not None and not admits_org_wide("r", view)
+    assert grants.view_reads == 1
+    assert await speaker_authz.saga_visible(admin, "acme", ["web"], reached=["eng"])
+    assert not await speaker_authz.saga_visible(admin, "acme", ["r"], reached=["eng"])
 
 
 async def test_a_page_no_scope_of_which_is_administered_reads_no_view(grants: Grants) -> None:

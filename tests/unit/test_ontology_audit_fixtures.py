@@ -12,10 +12,27 @@ from typing import Any
 
 from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
 from server.identity.api.models_ontology_confirm import NamespaceConfirmOntologyInput
+from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
 from server.identity.app.namespace_ontology import register_audit_subject
 from server.identity.app.namespace_ontology_confirm import confirm_audit_subject
+from server.identity.app.ontology_inherited import set_inherited_audit_subject
 from server.insights.store.audit import ONTOLOGY_EVENTS
 
+# The keys a build before them did not write.
+OLDER = frozenset(
+    {
+        "rejected",
+        "written",
+        "copy_of",
+        "hidden",
+        "memory_facts",
+        "memory_facts_own",
+        "derived",
+        "reserved",
+        "shadowed",
+        "parent_type",
+    }
+)
 ROWS = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "ontology_audit_rows.json").read_text()
 )["rows"]
@@ -44,10 +61,28 @@ def test_register_rows_carry_the_writers_keys() -> None:
         # A new term has no entry before the write: null, as the writer leaves it.
         if subject["before"] is None:
             subject["before"] = subject["after"]
-        # A row an earlier build wrote has no verdict and no `written`; every other key is
+        # A row an earlier build wrote has no verdict, no `written`, no layer state, no
+        # derived rule, no decision-relation flags and no parent type; every other key is
         # the writer's.
-        older = frozenset({"rejected", "written"}) if row.get("older_build") else frozenset()
+        older = OLDER if row.get("older_build") else frozenset()
         assert _shape(subject) == _shape(emitted, without=older), row["case"]
+
+
+def test_set_inherited_rows_carry_the_writers_keys() -> None:
+    inp = NamespaceSetInheritedOntologyInput(
+        org="acme", namespace="billing", kind="relation_verb", name="blocks", action="hide"
+    )
+    entry = register_audit_subject(
+        NamespaceRegisterOntologyInput(
+            org="acme", namespace="billing", kind="relation_verb", name="blocks"
+        ),
+        {"previous": {"status": "accepted"}, "entry": {"status": "accepted"}},
+    )["after"]
+    emitted = set_inherited_audit_subject(inp, {"previous": entry, "entry": entry})
+    rows = [r for r in ROWS if r["event_type"] == "namespace.set_inherited_ontology"]
+    assert rows
+    for row in rows:
+        assert _shape(row["subject"]) == _shape(emitted), row["case"]
 
 
 def test_confirm_rows_carry_the_writers_keys() -> None:

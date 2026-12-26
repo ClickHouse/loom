@@ -183,6 +183,7 @@ def _principal(org: str, a: str) -> machines.Machine:
         require_audience=False,
         companion_writer="",
         declares_derivation=False,
+        isolates_contexts=False,
         delegation="",
         public_client=False,
         client_id_url="",
@@ -311,6 +312,7 @@ def _mint(
             ns_roles=ns_roles,
             ttl_seconds=ttl,
             jti=jti,
+            credential_kind="registered_bot",
             **extra,
         )
 
@@ -349,6 +351,7 @@ def _expired(org: str, roles: list[tuple[str, str]]) -> str:
         ttl_seconds=300,
         issued_at=int(time.time()) - 900,
         jti=new_jti(),
+        credential_kind="registered_bot",
     )
 
 

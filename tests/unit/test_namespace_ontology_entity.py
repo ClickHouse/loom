@@ -1,7 +1,10 @@
 """An entity kind is namespace data: `namespace.register_ontology` stores an entity type's
 spec once every live replica runs the entity records migration, keeps it when a register
 leaves it out, clears it on null, refuses it on another kind or with every refusal of the
-spec checks, and the ontology snapshot serves it as the namespace's entity kinds."""
+spec checks, checks a live binding set or changed under the live sources' claim once every
+live replica keeps one, keeps a stored binding a spec leaves out, and the ontology snapshot
+serves it as the namespace's entity kinds. The namespaces of a kind and the person kinds of
+an org are cached until a register."""
 
 from __future__ import annotations
 
@@ -15,13 +18,19 @@ import pytest
 
 from server.auth import context as auth_ctx
 from server.auth import machines
+from server.core import rmt_carry
 from server.core.errors import OverloadedError, ValidationError
+from server.core.leases import LeaseUnavailable
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
 )
 from server.identity.app import namespace_ontology as onto
-from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION, EntitySpec
+from server.identity.app import ontology_lease
+from server.identity.store import ontology as ontology_store
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
+from server.live.app import catalogues
+from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION, EntitySpec, LiveBinding
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.claims_fake import memory_claims
 from tests.unit.test_namespace_ontology import T0, Ontology, RefRows
@@ -34,6 +43,16 @@ SPEC: dict[str, Any] = {
     "identity_attributes": ["tier"],
     "tie_rule": {"context": "team", "window_s": 0},
 }
+# A live source's operation that reads a service's current state by its key.
+BINDING: dict[str, Any] = {"registration": "events", "operation": "service", "key_param": "key"}
+# The claim every write of the namespace's live sources holds.
+LIVE_CLAIM = "live.sources/acme/eng"
+PERSON: dict[str, Any] = {
+    "key_pattern": "[a-z][a-z0-9-]{1,62}",
+    "names": ["name"],
+    "match_keys": [{"name": "email", "contact": True}],
+    "person": True,
+}
 
 
 class EntityOntology(Ontology):
@@ -41,6 +60,7 @@ class EntityOntology(Ontology):
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.ch = RecordingCH()
+        self.ch.on("JSONExtractBool(entity_spec, 'person')", self._person_kinds)
         self.ch.on("AND entity_spec != ''", self._kind_namespaces)
         self.ch.on("AND name = {name:String}", self._entry)
         self.ch.on("IN {keys:Array(Tuple(String, String))}", self._layers)
@@ -60,11 +80,25 @@ class EntityOntology(Ontology):
         )
         return [{"namespace": n} for n in names[: params["limit"]]]
 
+    def _person_kinds(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        found = sorted(
+            (r["namespace"], r["name"], r["entity_spec"])
+            for r in self.final()
+            if r["org"] == params["org"]
+            and (r["kind"], r["status"]) == ("entity_type", "accepted")
+            and r["entity_spec"]
+            and json.loads(r["entity_spec"]).get("person") is True
+        )
+        return [{"namespace": n, "name": k, "entity_spec": e} for n, k, e in found][
+            : params["limit"]
+        ]
+
 
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> EntityOntology:
     onto._ontology_cache.clear()
     onto._kind_namespaces.clear()
+    onto._person_kinds.clear()
     memory_claims(monkeypatch)
     return EntityOntology(monkeypatch)
 
@@ -151,6 +185,112 @@ async def test_a_spec_waits_for_the_fleet_and_a_register_without_one_is_served(
     assert table.ch.inserted("namespace_ontology") == []
     out = await _register(name="service")
     assert out.registered and table.final()[0]["entity_spec"] == ""
+
+
+async def test_a_live_binding_is_checked_and_stored_under_the_live_sources_claim(
+    table: EntityOntology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kind's live binding is checked outside the claim `live.source.approve`
+    checks the bindings to its operations under, so an approval giving the operation an
+    audience can land between the binding's check and its write."""
+    claims = memory_claims(monkeypatch)
+    checked: list[bool] = []
+
+    async def binding_problem(org: str, ns: str, kind: str, binding: LiveBinding) -> None:
+        checked.append(LIVE_CLAIM in claims.held)
+
+    monkeypatch.setattr(catalogues, "binding_problem", binding_problem)
+    claims.held.add(LIVE_CLAIM)
+    with pytest.raises(OverloadedError):
+        await _register(name="service", entity={**SPEC, "live": BINDING})
+    assert checked == [] and table.ch.inserted("namespace_ontology") == []
+    claims.held.clear()
+    await _register(name="service", entity={**SPEC, "live": BINDING})
+    assert ENTITY_CATALOG_MIGRATION in fleet and checked == [True] and not claims.held
+    assert json.loads(table.final()[0]["entity_spec"])["live"] == BINDING
+
+
+async def test_an_unanswered_binding_insert_keeps_the_live_sources_claim(
+    table: EntityOntology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the live sources claim is released while the kind's insert that sets a
+    binding is sent and not answered: an approval taking the claim next could miss the
+    binding, give its operation an audience, and then the binding lands."""
+    claims = memory_claims(monkeypatch)
+    stored = ontology_store.insert_entry
+
+    async def unanswered(row: Any, **kw: Any) -> None:
+        await stored(row, **kw)
+        rmt_carry.note_send("binding insert")  # sent; the server's answer never comes
+
+    async def binding_problem(org: str, ns: str, kind: str, binding: LiveBinding) -> None:
+        return None
+
+    monkeypatch.setattr(catalogues, "binding_problem", binding_problem)
+    monkeypatch.setattr(ontology_store, "insert_entry", unanswered)
+    with pytest.raises(LeaseUnavailable) as cut:
+        await _register(name="service", entity={**SPEC, "live": BINDING})
+    assert cut.value.extra["outcome_unknown"] is True
+    assert claims.held == {LIVE_CLAIM, ontology_lease.lease_name("acme", "eng")}
+
+
+async def test_a_live_binding_waits_for_the_fleet_and_its_check_refuses_before_a_write(
+    table: EntityOntology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a binding is stored while an older build would rewrite the kind without
+    it, or when its check refuses."""
+    at = {ENTITY_RECORDS_MIGRATION}
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration in at
+
+    async def binding_problem(org: str, ns: str, kind: str, binding: LiveBinding) -> str:
+        return "entity kind service: registration events has no approved operation service"
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(catalogues, "binding_problem", binding_problem)
+    with pytest.raises(OverloadedError) as waiting:
+        await _register(name="service", entity={**SPEC, "live": BINDING})
+    assert waiting.value.extra["reason"] == "rollout_incomplete"
+    at.add(ENTITY_CATALOG_MIGRATION)
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="service", entity={**SPEC, "live": BINDING})
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "live_binding_invalid",
+        "entity.live",
+    )
+    assert table.ch.inserted("namespace_ontology") == []
+
+
+async def test_a_stored_binding_is_kept_unchecked_and_null_clears_it(
+    table: EntityOntology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save of a kind's other fields checks its stored binding again, so one
+    whose source was removed since refuses every edit of the kind, or waits on the live
+    sources claim; or when a spec sent without `live` drops the stored binding."""
+    claims = memory_claims(monkeypatch)
+    problem: list[str | None] = [None]
+
+    async def binding_problem(org: str, ns: str, kind: str, binding: LiveBinding) -> str | None:
+        return problem[0]
+
+    monkeypatch.setattr(catalogues, "binding_problem", binding_problem)
+    await _register(name="service", entity={**SPEC, "live": BINDING})
+    # The source is removed since, and another write of the namespace's sources runs.
+    problem[0] = "entity kind service: live binding names registration events, which is gone"
+    del fleet[:]
+    claims.held.add(LIVE_CLAIM)
+    claims.taken.clear()
+    clock[0] = T0.replace(minute=1)
+    await _register(name="service", entity={**SPEC, "names": ["name"], "live": BINDING})
+    clock[0] = T0.replace(minute=2)
+    await _register(name="service", entity={**SPEC, "names": ["title", "name"]})
+    stored = json.loads(table.final()[0]["entity_spec"])
+    assert (stored["names"], stored["live"]) == (["title", "name"], BINDING)
+    assert ENTITY_CATALOG_MIGRATION not in fleet and LIVE_CLAIM not in claims.taken
+    clock[0] = T0.replace(minute=3)
+    await _register(name="service", entity={**SPEC, "live": None})
+    assert json.loads(table.final()[0]["entity_spec"])["live"] is None
 
 
 async def test_a_spec_on_a_relation_is_refused_before_the_fleet_is_asked(
@@ -255,6 +395,36 @@ async def test_the_pages_of_the_namespaces_of_a_kind_skip_the_cache_and_cut_none
     assert "namespace > {after:String}" in sent[1].sql
     assert "namespace IN {reach:Array(String)}" in sent[2].sql
     assert "after" not in sent[0].sql and "reach" not in sent[0].sql
+
+
+async def test_the_person_kinds_are_cached_and_a_register_of_an_entity_type_drops_them(
+    table: EntityOntology, fleet: list[int], clock: list[datetime]
+) -> None:
+    await _register(name="service", entity=SPEC)
+    await _register(name="employee", entity=PERSON)
+    assert await onto.person_kinds("acme") == (("eng", "employee"),)
+    reads = len(table.ch.statements("JSONExtractBool"))
+    assert await onto.person_kinds("acme") == (("eng", "employee"),)
+    assert len(table.ch.statements("JSONExtractBool")) == reads
+    await _register(namespace="ops", name="member", entity=PERSON)
+    assert await onto.person_kinds("acme") == (("eng", "employee"), ("ops", "member"))
+    assert await onto.person_kinds("other") == ()
+
+
+async def test_past_the_cap_the_person_kinds_are_the_first_ones_and_noted(
+    table: EntityOntology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.observability import degradations
+
+    for name in ("employee", "member"):
+        await _register(name=name, entity=PERSON)
+    monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 1)
+    degradations.begin()
+    assert await onto.person_kinds("acme") == (("eng", "employee"),)
+    assert degradations.current() == ["identity: entity_namespaces_capped"]
 
 
 def test_the_audit_keeps_a_digest_of_the_spec_never_its_patterns() -> None:

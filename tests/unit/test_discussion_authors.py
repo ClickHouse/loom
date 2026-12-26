@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,7 +13,13 @@ import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import discussion_hits
-from server.knowledge.domain.discussion import UNKNOWN_AUTHOR, Turn, TurnMap, authors_of
+from server.knowledge.domain.discussion import (
+    UNKNOWN_AUTHOR,
+    Participant,
+    Turn,
+    TurnMap,
+    authors_of,
+)
 from server.settings import settings
 
 WHEN = datetime(2031, 5, 6, 9, 0, tzinfo=UTC)
@@ -152,3 +159,20 @@ def test_an_epoch_time_reads_null() -> None:
     a date."""
     (author,), _ = authors_of([_turn(1, "Member 1", said_at=datetime(1970, 1, 1, tzinfo=UTC))], 5)
     assert author.at is None
+
+
+def test_a_hit_knows_whether_a_program_wrote_a_passage_it_cites(maps: dict[Any, TurnMap]) -> None:
+    """Fails when a passage outside the hit's own text makes it machine-written, or one
+    inside it written by a bot, an agent or a participant stored non-human does not: the
+    turn map's author rule (`TurnMap.author_of`) decides, as for the author rules."""
+    kinds = {1: "person", 2: "bot", 3: "person", 4: "agent", 5: "person", 6: ""}
+    turns = [_turn(n, f"Member {n}", author_kind=kinds[n]) for n in range(1, 7)]
+    # Turn 6 names no author kind, as a meeting's turn does, and its speaker is an app.
+    turns[5] = _turn(6, "Notes app", speaker_ref=0)
+    app = Participant(name="Notes app", email="", store_id="U1", non_human=True)
+    maps["team", "chat://c/1", 2] = replace(_map(turns), participants=(app,))
+    cases = {(20, 15): True, (0, 10): False, (10, 10): True, (40, 10): False, (50, 10): True}
+    for (start, length), machine in cases.items():
+        hit = _hit(start, length)
+        _attach([hit])
+        assert hit.machine_authored is machine, (start, length)

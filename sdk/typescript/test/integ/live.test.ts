@@ -33,6 +33,7 @@ describe.skipIf(!base || !key)("live loom", () => {
     const set = await bot.remember("smoke_seat_pref", "The user prefers an aisle seat on long flights.", {
       userId: "u-smoke",
       tags: ["smoke"],
+      wait_for_verdict: true, // the recall below reads it
     });
     expect(set).toBeTruthy();
     const hits = await bot.recall("which seat does the user like", { userId: "u-smoke", top_k: 5 } as never);

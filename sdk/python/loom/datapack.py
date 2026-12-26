@@ -62,6 +62,7 @@ class Datapack:
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
     ) -> None:
         self.org = org
         self.namespace = namespace
@@ -82,6 +83,7 @@ class Datapack:
             "auth": auth,
             "audience": audience,
             "membership_cache_s": membership_cache_s,
+            "require_write_labels": require_write_labels,
         }
 
     def agent(self, name: str, **overrides: Any) -> Agent:

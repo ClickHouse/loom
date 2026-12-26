@@ -61,6 +61,7 @@ def test_remember_uses_bound_identity_and_preserves_text(fake):
         "memory_key": "seat",
         "value": "aisle",
     }
+    assert body["wait_for_verdict"] is True  # the model reads the verdict in this answer
     assert headers["authorization"] == "Bearer test-token"
 
 

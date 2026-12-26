@@ -9,7 +9,7 @@ import signal
 import uuid
 from typing import Final
 
-from loom_chat_app import adapters, config, intake, logs, metrics, store
+from loom_chat_app import adapters, audience, config, intake, logs, metrics, store
 from loom_chat_app.adapters.base import Adapter
 from loom_chat_app.callback import CallbackServer
 from loom_chat_app.config import ChatAppConfig, ConfigError
@@ -89,15 +89,18 @@ async def main(cfg: ChatAppConfig) -> None:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
+        # One directory of the workspace's people for the readiness passes and the turns.
+        directory = audience.Directory(adapter, cfg.audience)
         try:
-            readiness = Readiness(cfg, loom, turns, adapter)
+            readiness = Readiness(cfg, loom, turns, adapter, directory=directory)
             while not await turns.take_owner():
                 await readiness.check_once()
                 if await stop_within(stop, cfg.readiness.check_interval_s):
                     return
             await readiness.check_once()
-            await _serve(cfg, turns, adapter, loom, readiness, stop)
+            await _serve(cfg, turns, adapter, loom, readiness, directory, stop)
         finally:
+            await directory.close()
             for sig in (signal.SIGTERM, signal.SIGINT):
                 loop.remove_signal_handler(sig)
     finally:
@@ -113,17 +116,28 @@ async def _serve(
     adapter: Adapter,
     loom: LoomClient,
     readiness: Readiness,
+    directory: audience.Directory,
     stop: asyncio.Event,
 ) -> None:
     holder = uuid.uuid4().hex  # this process's leases
-    runner = Runner(cfg, turns, adapter, loom, readiness.current, holder=holder)
+    runner = Runner(
+        cfg, turns, adapter, loom, readiness.current, holder=holder, directory=directory
+    )
     scheduler = Scheduler(turns, runner, cfg, holder=holder)
     automations = frozenset(cfg.identity.automations)
     callback = CallbackServer(cfg, turns, loom.bot_agent) if cfg.delegation.enabled else None
     callback_served = asyncio.create_task(callback.run()) if callback is not None else None
     checking = asyncio.create_task(readiness.run(stop))
     events = asyncio.create_task(
-        intake.run(adapter, turns, scheduler.wake, automations=automations)
+        intake.run(
+            adapter,
+            turns,
+            scheduler.wake,
+            automations=automations,
+            edit_window_s=cfg.ui.edit_window_s,
+            on_stop=runner.progress.on_stop,
+            on_home=runner.home.on_event,
+        )
     )
     scheduling = asyncio.create_task(scheduler.run())
     stopped = asyncio.create_task(stop.wait())

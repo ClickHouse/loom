@@ -7,23 +7,19 @@ itself (`source_sync_linear_teams`)."""
 
 from __future__ import annotations
 
-import dataclasses
-import functools
 import json
 from datetime import UTC, datetime
 
 from server.knowledge.app import (
     connected_accounts,
-    mirrors,
-    private_sync,
     source_sync_linear,
+    source_sync_mirror,
     source_sync_notion,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.sources import (
     KnowledgeSource,
-    json_object,
     mirror_uri_suffix,
     reads_issues,
 )
@@ -32,7 +28,6 @@ from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirror_store
 from server.knowledge.store import sources as source_store
 from server.workers import pass_context
-from server.workers.status import set_worker_identity
 
 
 async def ensure_current(src: KnowledgeSource) -> None:
@@ -72,27 +67,16 @@ async def ensure_current(src: KnowledgeSource) -> None:
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """The native turn in the namespace's mirror, then, after a complete full listing
     with no publication owed, the listing row as of the turn's start; a tracker source
-    of teams, whose full listing vouches for no list, writes its own."""
-    await sync.require_current(src)
-    mirror = await mirrors.ensure_mirror(
-        src.org,
-        src.namespace,
-        still_current=functools.partial(sync.require_current, src),
-    )
-    own = await sync.mirror_state(src, mirror)
-    detail = json_object(own.get("detail", ""))
-    asked = json_object(state.get("detail", ""))
-    detail.update({key: asked[key] for key in sync.REQUEST_KEYS if key in asked})
-    src = dataclasses.replace(src, mirror=mirror)
-    started = datetime.now(UTC)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    of teams, whose full listing vouches for no list, writes its own. The native turn
+    starts from no stamp: it lists every item, so the one under the mirror is not read."""
+    async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
+        started = datetime.now(UTC)
         # A personal mirror always lists all items. Linear refreshes project and team
         # lists even for unchanged text, and a source of teams goes to its team turn;
         # Notion's owner entry is fixed by its source generation.
         native_turn = source_sync_notion.turn if src.kind == "notion" else source_sync_linear.turn
         result = await native_turn(src, {"detail": json.dumps(detail), "state_value": ""}, run)
-        result.mirror = mirror
+        result.mirror = src.mirror
         if (
             result.complete
             and result.status == "ok"
@@ -100,10 +84,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             and not reads_issues(src)
             and not run.budget.exhausted()
             and not await documents.publications_owed(
-                src.org, mirror, mirror_uri_suffix(src.source_id)
+                src.org, src.mirror, mirror_uri_suffix(src.source_id)
             )
         ):
             pass_context.check_stop()
             async with sync.publication_guard(src):
-                await mirror_store.record_listing(src.org, mirror, src.source_id, src.name, started)
+                await mirror_store.record_listing(
+                    src.org, src.mirror, src.source_id, src.name, started
+                )
     return result

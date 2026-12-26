@@ -27,6 +27,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import Waits
+from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 UPLOADS = "loom.knowledge_uploads"
 INGESTIONS = "loom.knowledge_ingestions"
@@ -392,10 +393,12 @@ _SELECT = (
 # offers or waits on them, and `knowledge.inspect` leaves them out (`pg_jobs.TTL` is the
 # same window).
 UNEXPIRED = "updated_at >= now64(3) - INTERVAL 30 DAY"
-# The waits of a job its namespace's own daily audio quota or spend share holds back, a SQL
-# list: such a job waits on purpose whatever its route, so the queue's age leaves it out
-# until the wait's `next_attempt_at`.
-QUOTA_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}')"
+# The waits the queue's age leaves out until their `next_attempt_at`, a SQL list: a job its
+# namespace's own daily audio quota or spend share holds back, or one its source cannot take
+# now (`source_busy`; in the transcribe lane, the only one the age reads, a source paused or
+# held by its environment tier, or a credential checkout that did not answer). Each waits
+# whatever its route, so a route outage beside it pages no one.
+AGE_EXEMPT_WAITS_SQL = f"('{Waits.OVER_QUOTA}', '{Waits.OVER_BUDGET}', '{Waits.SOURCE_BUSY}')"
 
 
 def _job(row: dict[str, Any]) -> dict[str, Any]:
@@ -523,16 +526,16 @@ async def oldest_open(
 ) -> dict[tuple[str, str], datetime]:
     """When the oldest unexpired open job of `lane` of each format and org was queued (naive
     UTC), by (format, org); a pair with none is absent. Left out: mirrors (a figure read
-    here leaves the mirror) and a job its namespace's quota or spend share holds back while
-    that wait lasts (`QUOTA_WAITS_SQL`). The caller leaves out the orgs a pass refuses
-    (`ingest_jobs.oldest_open`): with one row a format and org, they crowd out no other
-    org's row, as they would under `due`'s LIMIT. A scan of the open jobs, as `due` reads
-    them."""
+    here leaves the mirror) and a job its namespace's quota or spend share, or its source,
+    holds back while that wait lasts (`AGE_EXEMPT_WAITS_SQL`). The caller leaves out the
+    orgs a pass refuses (`ingest_jobs.oldest_open`): with one row a format and org, they
+    crowd out no other org's row, as they would under `due`'s LIMIT. A scan of the open
+    jobs, as `due` reads them."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT format, org, min(created_at) AS oldest FROM {INGESTIONS} FINAL"
         f" WHERE state IN ('pending', 'processing') AND {UNEXPIRED} AND {lane_sql(lane)}"
-        f" AND NOT (error_code IN {QUOTA_WAITS_SQL} AND next_attempt_at > now64(3))"
+        f" AND NOT (error_code IN {AGE_EXEMPT_WAITS_SQL} AND next_attempt_at > now64(3))"
         f" AND {not_reserved_sql()} GROUP BY format, org"
     )
     return {(str(r["format"]), str(r["org"])): to_naive_utc(r["oldest"]) for r in rows}
@@ -567,6 +570,77 @@ async def open_for_source(
         params={"org": org, "ns": namespace, "uri": source_uri, "lim": int(limit)},
     )
     return [str(r["id"]) for r in rows]
+
+
+async def open_at(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The `ingestion_id` and `sha256` of at most `limit` jobs still to run or running at
+    any of `source_uris`: one read over the `(org, namespace)` key prefix, whatever the
+    number of addresses. Sequentially consistent, so it holds a job a put just queued on
+    another replica."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT toString(ingestion_id) AS ingestion_id, toString(sha256) AS sha256"
+            f" FROM {INGESTIONS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND has({uris:Array(String)}, source_uri)"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED} LIMIT {{lim:UInt32}}",
+            params={"org": org, "ns": namespace, "uris": list(source_uris), "lim": int(limit)},
+        )
+    return [{"ingestion_id": str(r["ingestion_id"]), "sha256": str(r["sha256"])} for r in rows]
+
+
+async def latest_media_jobs(
+    org: str,
+    namespace: str,
+    prefix: str,
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """The latest unexpired job (the last one queued) of each `source_uri` under `prefix`
+    (one source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
+    `updated_at` and `sha256`; the lowest `limit` URIs past `after`. A page of them a read:
+    the URI is outside the table's key, so a read per item would scan the namespace once
+    per item."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT source_uri, toString(state) AS state, toString(error_code) AS error_code,"
+        " media, created_at, updated_at, toString(sha256) AS sha256"
+        f" FROM {INGESTIONS} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" AND startsWith(source_uri, {{prefix:String}}) AND source_uri > {{after:String}}"
+        f" AND {UNEXPIRED}"
+        " ORDER BY source_uri, created_at DESC, updated_at DESC LIMIT 1 BY source_uri"
+        " LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "lim": limit},
+    )
+    return {str(r.pop("source_uri")): r for r in rows}
+
+
+async def open_media_items(
+    org: str, namespace: str, prefix: str, *, besides: str = "", ch: _CHClient | None = None
+) -> int:
+    """How many `source_uri` under `prefix` (one source's media items) but `besides` have
+    an unexpired job still to run or running: a count, with no column of a job read.
+    Sequentially consistent, so it counts the jobs the caller's turn just queued."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        row = await ch.query_one(
+            f"SELECT uniqExact(source_uri) AS n FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND startsWith(source_uri, {prefix:String}) AND source_uri != {besides:String}"
+            f" AND state IN ('pending', 'processing') AND {UNEXPIRED}",
+            params={"org": org, "ns": namespace, "prefix": prefix, "besides": besides},
+        )
+    return int(row["n"]) if row else 0
 
 
 async def unfinished_count(*, ch: _CHClient | None = None) -> int:
@@ -611,7 +685,8 @@ async def versions(
 # `blobs.owed_originals` read them), and a projection left open after its job ended holds
 # nothing. An audio or video upload is the job's to read, not the document's to keep: it is
 # released once a job of it has ended, unless another open job reads it. An open job holds
-# its transcript too ('' for a job with none, which names no original).
+# the file it was uploaded with, the transcript it reads and the artifact it stored ('' for
+# one it does not name, which names no original).
 HELD_SQL = (
     f"SELECT toString(sha256) AS sha FROM {UPLOADS}"
     " WHERE org = {org:String} AND namespace = {ns:String} AND expires_at > now64(3)"
@@ -620,7 +695,7 @@ HELD_SQL = (
     " WHERE org = {org:String} AND namespace = {ns:String}"
     " AND state NOT IN ('pending', 'processing')))"
     " UNION DISTINCT"
-    " SELECT arrayJoin([toString(sha256), transcript_sha256]) AS sha"
+    f" SELECT {INGESTION_SHAS} AS sha"
     f" FROM {INGESTIONS} FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND state IN ('pending', 'processing')"
 )

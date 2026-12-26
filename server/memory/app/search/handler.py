@@ -20,6 +20,7 @@ from server.memory.app import private_notes, scan_ceiling, searched, serve_line
 from server.memory.app.search import (
     audience_count,
     date_window,
+    hit_labels,
     overlay,
     past_time,
     pg_validation,
@@ -27,6 +28,7 @@ from server.memory.app.search import (
     review_filter,
     taken_up,
     term_leg,
+    type_check,
 )
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
@@ -212,18 +214,20 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     `-` or empty user or session names none. A session or branch hit off the request's
     line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
     The caller's own private notes about the namespace come beside its hits (`private`), and
-    an answer that found nothing says where it looked (`_where`)."""
+    an answer that found nothing says where it looked (`_where`). Each hit names its
+    audience label (`hit_labels`), a parked page's too."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
     input = input.model_copy()
-    input._private_notes = input._names_replaced = True
+    input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
     # The memories the search withheld for the audience (`audience_count`).
     with coverage_tally.collect() as tally:
         out = await handle_memory_search(input)
     hits = served_hits(out)
+    await hit_labels.label_memory_hits(input.org, input.namespace, hits)
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
@@ -238,20 +242,24 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 def _without_notes(out: MemorySearchOutput, namespace: str, said: str) -> MemorySearchOutput | None:
     """What the team's ledger row counts of `out` (`private_notes.team_part`): all but the
     private notes, those an `all_mine` search ranked among its results or past them included,
-    and `said`, where it looked. None when `out` has no note and says the same."""
+    and the caller's home an `entity_type` left unread or checked on its ranked hits alone
+    (`Looked.home`), and `said`, where it looked. None when `out` has no note and says the
+    same."""
     rows = private_notes.team_rows(out.results, namespace)
     ranked = len(rows) < len(out.results)
-    if not (ranked or out._counted_notes or out.private_results or out.searched != said):
+    home = out._looked.home
+    if not (ranked or out._counted_notes or out.private_results or home or out.searched != said):
         return None
     total = max(out.candidates_total - len(out._counted_notes), len(rows))
-    part = out.model_copy(
-        update={
-            "results": rows,
-            "private_results": [],
-            "candidates_total": total,
-            "searched": said,
-        }
-    )
+    update: dict[str, Any] = {
+        "results": rows,
+        "private_results": [],
+        "candidates_total": total,
+        "searched": said,
+    }
+    if home and out.type_check is not None:
+        update["type_check"] = type_check.without(out.type_check, home)
+    part = out.model_copy(update=update)
     if ranked:
         part._reader_rows = tuple(private_notes.team_rows(out._reader_rows, namespace))
         render_reader_block_again(part)
@@ -289,18 +297,20 @@ def _coverage(
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
     Every path that answers the op (a search, a parked page) passes here. The memories the
-    search withheld for the audience are `tally`'s. The first page of a search over the
-    fan-out counted what the audience cost it (`audience_count`), and its leg reads
-    partly searched for the audience when part of that went uncounted; any other leg
-    does when the request lost a namespace to its audience."""
+    search withheld for the audience are `tally`'s, and the namespaces the request withheld
+    for their default label are counted apart (`reach.withheld_counts`). The first page of
+    a search over the fan-out counted what the audience cost it (`audience_count`), and its
+    leg reads partly searched for the audience when part of that went uncounted; any other
+    leg does when the request lost a namespace to its audience."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
+    lost = coverage_tally.uncounted(tally) if counted else reach.audience_cut()
     return present_coverage(
-        [audience_marked(leg, tally.audience_uncounted if counted else reach.audience_cut())],
-        withheld=tally.counts(),
+        [audience_marked(leg, lost)],
+        withheld=tally.counts() | reach.withheld_counts(),
         empty=empty,
         view=input.coverage,
         narrowed=reach.narrowed(),
@@ -317,6 +327,7 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     review_filter.refuse_combinations(input)
     date_window.refuse_combinations(input)
+    type_check.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.
     instants = past_time.asked("memory.search", input)
@@ -396,12 +407,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         await _resolve_entity_scope(input, run, llm_query_entities, actual_work)
         await _admit(input, run, search_budget, query_vec, embedder.model_name)
 
-        (
-            input,
-            search_plan,
-            endpoint,
-            prompt_template,
-        ) = await _resolve_rerank_endpoint(input, search_plan, run, actual_work)
+        input, search_plan, endpoint, prompt_template = await _resolve_rerank_endpoint(
+            input, search_plan, run, actual_work
+        )
 
         search_plan, pool_top_k, retrieval_cost_estimate = _size_candidate_pool(
             input, search_plan, run, query_shape, sub_queries, endpoint, actual_work
@@ -435,6 +443,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             effective_entity_filter=run.effective_entity_filter,
             identity_by_ns=run.identity_by_ns,
             entity_filter_by_ns=run.entity_filter_by_ns,
+            type_scope=run.type_scope,
             query_anchor_iso=query_anchor_iso,
             pool_top_k=pool_top_k,
             endpoint=endpoint,
@@ -548,12 +557,14 @@ async def _verdict(
     ctx.pool_degraded = degradations.current()
     final_hits, guidance_dropped, cut = await _select_served_hits(ctx, run, final_hits)
     # Last of the steps that settle the served rows: a row a stage added after the review
-    # check or the date check is not served or parked.
+    # check, the date check or the type check is not served or parked.
     served = len(final_hits)
     if ctx.input.reviewed_only:
         final_hits = review_filter.keep_stamped(ctx, final_hits)
     if date_window.asked(ctx.input):
         final_hits = date_window.keep_stamped(ctx, final_hits)
+    if type_check.asked(ctx.input):
+        final_hits = type_check.keep_stamped(ctx, final_hits)
     guidance_dropped = guidance_dropped or len(final_hits) < served
     if guidance_dropped:
         # A row that only gave its place to a settled one still answers the query.

@@ -94,8 +94,9 @@ configuration may name a namespace that held memories before the index.
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
 repository) derives them all. These calls and passes make one for every entry, memory,
-search hit, directory row, grant, changed file, fix, namespace a token names or code name
-a document mentions, and run that loop inside `repos.derived_once()`:
+search hit, directory row, grant, changed file, fix, namespace a token, a removal or a
+label set names, or code name a document mentions, and run that loop inside
+`repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
@@ -109,6 +110,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   `current_links`), which ask each memory for its repository's trunk, and
   `annotate_hits`' gate for each link's repository;
 - `namespace.browse`, which asks each code row for its entry;
+- a request's label scope (`namespace_labels.request_scope`, through
+  `directory.code_entries_once`), which asks the gate about each namespace a removal or a
+  label set names;
 - the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
   searched, each lesson namespace and each linked memory for their trunk;
 - the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory
@@ -134,7 +138,8 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   which asks for the repository's entry at each git read and file read, and each link it
   moves for the trunk its memory names;
 - the risk refit of the graph statistics pass (`graph_stats._refit_jit_risk`), which asks
-  each entry for the tracker bound to it and that tracker whether it is restricted;
+  each entry for the tracker bound to it and that tracker whether it is on Loom's store or
+  restricted;
 - the backport-gap pass (`code/workers/backport_gaps.py`), which asks each trunk for the
   tracker bound to it and each fix for its trunk's release branches;
 - a document's decision extraction (`decision_extract.extract_document`), which asks the
@@ -552,6 +557,54 @@ existing indexes need that stage re-derived before missing source becomes readab
 
 ### Symbols and edges
 
+A call edge keeps its line key for adjacency. For ordinary calls the parser records
+one `site_ranges` entry per distinct call expression in that row, including nested
+calls. The same holds for a call the resolver declined. Each entry is a half-open
+pair of byte offsets in the parsed input. Check the indexed revision before
+reading the bytes. A generated input needs its own map to the original source.
+The array is empty for a line without measured ranges, including inferred calls.
+An empty array gives no evidence that a line contains only one call.
+
+Compiler converters check the original UTF-8 source for an explicit
+invocation at the referenced name. They normalize the producer's column units
+and preserve line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A C++ reference to an implicit operator, an
+inferred factory construction or a call without source can still have only a line.
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
+`scripts/scip_harness/scip_sites.py` maps compiler definitions onto syntax
+nodes. The innermost callable must have a compiler identity and the invocation
+must be in its body and inside any compiler bounds. This separates adjacent
+methods on one line and prevents a callback body from leaking into its caller.
+In `register(handler)`, only `register` is invoked. Unmappable positions and
+conflicting targets leave gaps in call coverage. When embedded source disagrees
+with checkout bytes the converter skips the document. A file with a callable
+definition and references to bind also needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter lists the file in
+`skipped_files`. The apply keeps the earlier rows and marks the file stale.
+An explicit `--source-root ''` permits a conversion without source that can
+replace calls with an empty list.
+
+TypeScript resolves workspace packages from the checkout's `package.json`
+files. A term without a compiler body span needs its source line to distinguish
+a function from a constant or field. The definition pass uses the same
+checkout or embedded text as the call check. A missing package mapping or
+unresolved term kind protects both the definition and any caller whose edge
+depends on it, including callers in a window that excludes the definition.
+
+An older compiler delta without ranges replaces the evidence with an empty
+array. A skipped document keeps the existing stale mark rules.
+
+The callee site count takes the largest observed multiplicity per target, file and
+line across tiers and callers. A line alone contributes one. The count can miss
+calls on a line shared by several callers. Replacing a row replaces all its ranges
+together. This keeps retries and deletion on the same key as the relationship
+and avoids publishing a second table out of step with the edge.
+
+Path shipments carry the ranges in format 3. Use a producer and receiver with
+matching formats. A writer that only knows the line leaves the array empty.
+Reparse a file to recover its parser ranges.
+
 A symbol id is `treesitter.symbol_id(qualified_name, signature)`: the first 128 bits of
 SHA-256 over the name and a normalized signature (whitespace collapsed, defaults
 stripped, so overloads differ). The fast tier, the SCIP converter and the read path all
@@ -591,25 +644,68 @@ cause disclosed when the compiler tier cannot rule it out.
 
 **Dependents.** Edges resolve against a repository-wide name table, so a commit that
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
-`code/app/index/dependents.py` re-extracts only those files' edges at the same
+A Python, TypeScript or JavaScript module can also re-export a different definition
+without changing any symbol. Loom follows live `includes` edges back to importers of
+each changed module. This can revisit an importer after a body-only edit. It cannot
+find an import that never resolved to a file.
+
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
+targets at a time. A file that calls a target thousands of times takes one place on the
+page. When the closure pass fills its site limit, the same walk checks the remaining
+declined sites for the names it considered. The commit makes up to eight lookups on 5,000
+paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
+rows, 256 MiB each for input and memory, and 16 MiB for the result. A read past its row,
+input or memory limit reads each half of its targets instead, down to reads of one target: a
+batch whose rows pass the limit k times over takes at most about 20k reads, two for each
+refused read in at most ten halvings. A target whose read alone passes the limit stays a
+saved lookup in `dependents_scans`, which the drain reads again in turn, so graph answers
+stay lower bounds until its read fits. A read past its time limit fails the step and leaves
+the work owed.
+
+`server/code/app/index/dependents.py` re-extracts the affected files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
-every `code_ingest` pass while reconciliation is off. A
-reconciliation that re-ingests, backfills or tombstones files at the branch head changes
+`code_index_state` and drains through reconciliation, or on every `code_ingest` pass while
+reconciliation is off. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans` holds the
+lookup keys and the last path covered. A drain with an empty queue stores one page of paths
+before advancing its cursor, staging one path at a time with the queue limit at zero. A
+restart can repeat a page. The drain reads the page outside the queue's claim and stores it
+only if the queue is still empty and the same lookup is still first. The drain puts failed
+paths behind outstanding lookups so a broken file cannot block other callers. Files the
+deadline left unstarted stay at the front of the path queue. Before the first index
+publishes `git_head`, each slice can drain two pages under a shared
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
+
+The cursor record has a 2 MiB limit including room for paths and retries.
+When only part of a commit fits, Loom saves the batches that fit and keeps
+the step owed. After a drain, a retry with the same revision and targets
+resumes at the first batch that did not fit. `code.index_status` warns
+while repairs remain. The value of `dependents_scans` counts pending lookups
+and retry batches. Its `since` records when the backlog began in Unix seconds.
+
+A graph read checks the counts in `dependents_owed`, `dependents_pending` and
+`dependents_scans` together. Any outstanding work makes caller and callee lists
+and impact counts lower bounds across the namespace (`repair_pending`). A failed
+read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes
+all three rows because a repair can finish at the same indexed commit.
+
+A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write, a commit's round of files and a reconciliation's batch
 record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
 no queue writer rewrites, adding to any record already there. The step reads the change
 from the rows against that record, then drops the files it ran over from it. A worker that
 dies between the writes and the step, a commit sliced across passes, or a step that fails
-leaves them for the next commit's step or the next reconciliation; the watermark moves
-with the commit's last file whether or not its step ran. A commit, and
-`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
-at the revision whose writes the record holds, which the record keeps (the commit whose
-rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
-reconciliation's), sibling texts included, and fails until
-that step has run, so a file it changes again never keeps an older record that misses a
-name added and removed in between.
+leaves them for the next commit's step or the next reconciliation. The watermark moves
+with the commit's last file whether or not its step ran.
+
+The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
+finish an earlier record before writing new files. Each retries at the recorded revision,
+including reads of sibling files. A record without a revision uses the indexed head.
+This keeps the same checkpoint when the branch tip moves and preserves a name added
+by one commit and removed by the next. A scheduled reconciliation that finds an earlier
+record drains pending paths and retries the record before its next heal.
 
 ### An open pull request's files
 
@@ -905,15 +1001,17 @@ C and C++:
 
 JavaScript, TypeScript and Python:
 
-| `role`      | The file states                                                                                             | `key`                                                            |
-| ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`, `addEventListener`; Python also `@r.on("k")` | the event `k`, a string without a computed part                  |
-| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                                  | `signal:sig`                                                     |
-| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                              | `m()`                                                            |
-| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                                    | `k`, or `signal:sig`                                             |
-| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                                       | `Class.F`, or `[]name` for a list of a module                    |
-| `list_add`  | the same with a parameter of the enclosing method                                                           | `m()`, the method; `container` is the list and `symbol` is empty |
-| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`                 | `Class.F`, or `[]name`                                           |
+| `role`      | The file states                                                                                | `key`                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`; Python also `@r.on("k")`        | the event `k`, a string without a computed part                  |
+| `listen`    | JavaScript and TypeScript `r.addEventListener("k", f)`                                         | the literal event name or an empty key                           |
+| `dispatch`  | JavaScript and TypeScript `r.dispatchEvent(new Event("k"))` or `new CustomEvent("k", options)` | the literal event name or an empty key                           |
+| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                     | `signal:sig`                                                     |
+| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                 | `m()`                                                            |
+| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                       | `k`, or `signal:sig`                                             |
+| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                          | `Class.F`, or `[]name` for a list of a module                    |
+| `list_add`  | the same with a parameter of the enclosing method                                              | `m()`, the method; `container` is the list and `symbol` is empty |
+| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`    | `Class.F`, or `[]name`                                           |
 
 In every language a `file` row, whose key is empty, says that the file was read.
 
@@ -1022,7 +1120,7 @@ carry them, and this deployment has no mirror to read them from.
 #### Registrations in an answer
 
 `code.symbol`, for the first definition it serves, and `code.callers`, for the first five
-functions of its name, list the `table`, `on` and `list_add` rows that name the function as
+functions of its name, list the `table`, `on`, `listen` and `list_add` rows that name the function as
 `registrations`, each with a sentence and its place. `code.impact` with the verdict
 `no_static_callers` and `code.verify` for an `unused` claim without a caller edge list them
 for the first five functions too, and `code.edit_context` for a name that resolved to one
@@ -1054,14 +1152,54 @@ tier's qualified name or `symbol_id` reads that tier's row alone and leaves them
 calls that can reach the function through it, and, for an event, back from the call that
 sends it for `code.callees`:
 
-| The function's row    | The calls                                                                                        | `reason`     |
-| --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
-| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
-| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
-| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
-| `on` at an event      | `emit` at the event with a shared token of `receiver`                                            | `same_event` |
-| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
-| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+| The function's row    | The calls                                                                                        | `reason`            |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------------- |
+| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field`        |
+| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field`        |
+| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`         |
+| `listen` at an event  | `dispatch` at the event on the same named module object                                          | `same_event_target` |
+| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event`        |
+| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`         |
+| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`         |
+
+JavaScript and TypeScript EventTarget listeners appear as `on` in answers. Their
+stored `listen` role keeps them separate from `emit`. The `same_event_target`
+rule is available for labeling only. It requires matching module objects, even
+when the two receivers have the same type. A computed event name, an event
+variable or a shadowed constructor leaves an empty key. The site keeps its line
+and bypasses the key lookup. A closure without a function symbol retains a site
+with an empty symbol. It contributes no link to the enclosing function.
+
+An event matches by its literal key and the receiver's full module path and name.
+An import alias keeps that identity. Two buses of the same type named `orders` and
+`returns` have separate handlers even if both emit `"paid"`. A type alone can suggest
+a candidate only when both rows have just that type. A literal event such as
+`paid()` keeps its parentheses. An `on` key that exactly matches an observer method
+such as `subscribe()` can also denote a callback passed to that method. The reader
+leaves these ambiguous keys out of event matches in both directions.
+
+A handler registered inside an `if` branch, a conditional expression, a switch or
+match case, or a loop body or increment keeps the qualifier `conditionally`.
+The same applies to exception handlers, a Python `try` statement's `else` branch,
+the right side of a short-circuit expression or assignment and an optional member
+access such as `bus?.on("paid", bill)`.
+
+An earlier statement in the same block can skip a registration. For example,
+`if (!enabled) return;` can skip the next call to `bus.on`. The check follows
+explicit returns and raises or throws up to the function boundary. A JavaScript
+`catch` or bare Python `except` stops an exception from the `try` body. A typed
+handler might let it through. An exit from the body still runs `finally`.
+
+These checks also apply to additions to callback lists. The `receiver` field
+prefixes the emitter or list tokens with `conditional:`. The handler contributes
+no candidate in either direction. A matching emitter reports the first conditional
+registration's path and line and a count of any others. An unguarded registration
+on that bus still counts.
+
+When the receiver at the requested function's registration or dispatch site has no
+token, the candidate lookup skips that site. The answer's `note` gives the first such
+path and line and the number of other sites. A registration still appears in
+`registrations` even when no call can be linked to it.
 
 The rows of another language family are left out: `bus` of `app/bus.js` and `bus` of
 `app/bus.py` have the same token and are two objects. `MACRO()` leads to no call, nor does a
@@ -1191,6 +1329,52 @@ repository instead (`bootstrap.reuse_source`); it never reads that namespace's c
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
+
+A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
+and a tombstone is the newest row of its key. Once per
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
+twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
+keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It copies
+each key whose newest twin row is live and older than the interval, and which the base
+label's table also serves, to one version past the cutoff, then deletes every row up to the
+cutoff in one lightweight `DELETE`, a housekeeping path of the governance journal
+(`code.twin_purge`). The delete's predicate is constant, so no engine refuses it as a
+mutation that reads a table, and it reaches the parts one at a time after it returns: until
+then a dropped key's older version may show in the shortlist. The rerank drops it, since it
+re-reads each key on `loom.code_chunks`, and a copy made meanwhile skips it, since it copies
+only keys the base label's table serves. A twin on a self-hosted replicated engine
+(`Replicated*`) is never purged: the copy could read a replica that has not fetched every
+part and miss their keys, and the delete, which every replica applies, would remove their
+rows everywhere; only the compaction above, which keeps tombstones, runs there. Nor is one
+whose engine `system.tables` does not show, read under the database the twin lives in. On
+shared storage a replica's part list trails the shared one by moments, and the rows the copy
+reads are older than the interval less a writer's hold on a row. A purge waits while a
+mutation on the twin queued before its cutoff is not done: the last purge's delete may be
+among them, and another copy would add the live rows once more. Deleted rows keep their disk
+until a merge rewrites their part. The time is recorded first, so a failed purge waits an
+interval.
+
+Only a supervised pass purges. Like any unit of the walk the purge starts only before the
+pass budget's stop, and each statement is sent with a bound that ends halfway through the
+tail the budget leaves before the pass's deadline, which erasure waits for, and within its
+usual deadline: the DDL class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy and the delete, which
+take the namespace's twin rows whole. The rest of the tail is the pass's to finish in, a cut
+purge included. Each write is sent once, with no retry by the client. ClickHouse runs a
+write on after its client gives up on it, until its bound and the block it is writing then,
+and the error the purge sees does not always say whether the server stopped it, so a copy
+that failed once sent returns only once it has reached its bound and a few seconds more, and
+the pass outlasts it. A refresh (`code.refresh`) runs its pass with no deadline and purges
+nothing, so with `LOOM_CODE_INGEST_ENABLED=false` no twin is purged, and an entry another
+Loom instance indexes runs no pass here. How large a twin one purge covers:
+[compaction](../operations/maintenance.md#compaction-and-optimize).
+
+The rows written within the interval are left alone. The interval is at least an hour and at
+least the ingest pass's deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), against the time
+each writer of chunk rows holds a row between stamping its version and writing it
+(`CodeSettings._check_twin_purge_interval` gives the writers, and the margin over the
+deadline it assumes). A twin fill (`loom code vector-twin`) that lands around a purge, after
+its copy's read or, on another replica of a shared twin, moments before it, loses those rows
+to the delete until it runs again: run it again after such a purge, or with the purge off.
 
 ## Compiler tier: SCIP
 
@@ -1378,6 +1562,17 @@ unlimited. With an explicit symbol request budget, source definitions take prece
 whole linked lessons fit in the remainder and `lessons_left_out` counts omissions.
 Under either budget the changed code a lesson names (`dependencies_changed`) takes the
 room that the lessons leave.
+A `code.search` page's `token_budget` caps its lessons the same way, after the read: those
+that fit what the page leaves of it are kept whole, in rank order, and a page that leaves
+nothing counts every one. Over MCP the op answers a call that lists places with no budget of
+its own, so the reply shaping gives the lessons what the places leave of a budget the call
+names (`code_lean._lessons_within`). It keeps the longest run of them that fits and strips
+no changed code, since the read receipts follow a span of the list. The reply budget comes
+last for an answer that lists its lessons beside its rows, which all but a symbol's and a
+task briefing's do (a briefing's cut pages its lessons): the transport fits it without its
+lessons, then puts back the first that the reply has room for (`ReplyShape.spare`) and adds
+the others to `lessons_left_out` when it has room for that too, so such a reply never fails
+for lessons.
 
 `bench/replay_code_lessons.py` compares recorded lesson order with query-aware order
 from an evaluation's native memory certificates and grep answers. It retains every
@@ -1650,6 +1845,21 @@ after one on N. Other processes keep the rows they read for up to
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
+
+`code_symbols` is sorted by tier and qualified name, so the definitions of one file are
+spread over the namespace. A read of the definitions of some paths (`keyed_by_index` in
+`core/final_reads.py`, by the key `SYMBOL_KEY`) first reads the keys of the rows its
+conditions keep, without `FINAL`, which the `path` bloom index narrows to the granules that
+hold the paths, then reads those keys under `FINAL` by the primary key, every version of
+each, with the same conditions. The newest version of a key the read returns meets the
+conditions itself, so its key is among those read. Under `FINAL`, exact mode adds back every
+granule whose key range meets one the path index kept, which for one file can be most of the
+namespace, and exact mode cannot be turned off there: a definition that moves between files
+keeps its key under a new path. Paths that hold a large share of the namespace's keys gain
+nothing: their keys pick most of the granules exact mode would read, and the key read comes
+on top, so such a read costs up to the plain read plus the key read. `scip_covered_paths`
+reads by its conditions alone: it reads one tier's key columns, paths, versions and
+tombstones, and a key read first would read all of them but the versions twice.
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -2134,19 +2344,50 @@ in `pkg/json/__init__.py`; its stored qualified name remains intact. Constructor
 names remain explicit, and ambiguous matches stay unlinked unless the memory's
 file scope selects one definition.
 
-| Op                               | Path                          | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| -------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.search`                    | `code/app/search/pipeline.py` | Routes first (pattern, path, history question), then runs legs under the deadline (`gather.py`): lexical (idf-weighted token count), vector (a scan with no vector index, or twin shortlist), PR history, the definitions the query names (`definitions.py`: the functions of the innermost two frames inside the repository of a pasted Python traceback, read by file and name and each served as the chunk that holds the frame's source line, then the names the rest of the text spells out as code, each one written with its owner and after them the first other name, three definitions in all; for a name the text only calls without a receiver inside a fenced block marked as Python, outside its comments, its string literals and its lines that lead with a dotted name or a path and a colon (the form of a pasted exception or warning line), a method or a nested definition of a Python file is left out, and a definition in another language is read as for any other name; a traceback whose frames name nothing in the index adds no name of its own; in the places those leave, the functions outside test and vendored paths that hold a literal the text marks as code and no identifier rule reads, a token with a hyphen inside written between backticks or quotes or the name of a long option with underscores, found as a whole token by one read through the n-gram index that the leg waits half a second for, and under a request budget no more than half the leg window, a literal that more than three functions hold or whose read runs longer being dropped, the cut counted as `retrieval_work.literal_read_cut` and kept out of every cache (the `code.search` memo, a `code.ask` answer, a `memory.ask` precedent); a frame, name or literal lookup that fails counted as `retrieval_work.definition_leg_failed`, which makes the answer partial (`partial_reason: retrieval unavailable: definition`); the text is the request's `report` when it sends one, the whole of a report it searches with the opening of; when that report pastes a block and the query is past `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes, a name the report writes without an owner places no class, struct or Java record, which a bug report names as a noun, and no member function named after one, under every kind prior), fuzzy symbol vote. `fusion.py` fuses by reciprocal rank (k = 60); `rank.py` applies the priors and then serves the named definitions directly after the first unit, at its score; `serve.py` pages into the token budget or abstains. A repeat within the memo window is one read of `code_search_memo`, except a search whose history looked up numbered items, which is read under the caller's grant on the linked tracker and never stored ([restricted namespaces](security.md#restricted-namespaces)). |
-| `code.grep`                      | `code/store/index/grep.py`    | The 3-gram index narrows granules; `position()` or `match()` decides; each hit joins its enclosing unit. `mode=presence` spans up to eight branch namespaces. A default call's first page also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `code.symbol`                    | `code/app/symbol/`            | A qualified name is a key-prefix read of `code_symbols`; a short name goes through `code_symbol_names`; several definitions rank by `near_paths` or the PR under review. A default call also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `code.callers`, `code.impact`    | `code/store/index/edges.py`   | Callers are the `to_symbol_id` range of `code_edges`, compiler rows preferred, with the unresolved count. `code.impact` maps diff hunks to seed symbols and walks outward; an empty walk answers `no_indexed_paths`, `no_seeds_in_hunks` or `no_static_callers`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `code.trace`                     | `code/app/symbol/trace.py`    | Reads the frames of the text: qualified `a::b` names, C/C++ `dir/file.cpp:N` locations, and Python frames in the interpreter, notebook and test-runner forms, which `frames` returns as `path:line in function`. A name resolves through the symbol table and a location to the innermost symbol that holds its line. A Python frame resolves to the definition of its function in the file under the longest tail of its printed path, as written or under `src/` or `lib/`; its line chooses only among several definitions of the name. Over `max_frames` a native backtrace keeps its first frames and a Python traceback its last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Op                               | Path                          | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `code.search`                    | `code/app/search/pipeline.py` | Routes first (pattern, path, history question), then runs legs under the deadline (`gather.py`): lexical (the idf-weighted whole tokens a chunk holds), vector (a scan with no vector index, or twin shortlist), PR history, the definitions the query names (`definitions.py`: the functions of the innermost two frames inside the repository of a pasted Python traceback, read by file and name and each served as the chunk that holds the frame's source line, then the names the rest of the text spells out as code, each one written with its owner and after them the first other name, three definitions in all; for a name the text only calls without a receiver inside a fenced block marked as Python, outside its comments, its string literals and its lines that lead with a dotted name or a path and a colon (the form of a pasted exception or warning line), a method or a nested definition of a Python file is left out, and a definition in another language is read as for any other name; a traceback whose frames name nothing in the index adds no name of its own; in the places those leave, the functions outside test and vendored paths that hold a literal the text marks as code and no identifier rule reads, a token with a hyphen inside written between backticks or quotes or the name of a long option with underscores, found as a whole token by one read through the n-gram index that the leg waits half a second for, and under a request budget no more than half the leg window, a literal that more than three functions hold or whose read runs longer being dropped, the cut counted as `retrieval_work.literal_read_cut` and kept out of every cache (the `code.search` memo, a `code.ask` answer, a `memory.ask` precedent); a frame, name or literal lookup that fails counted as `retrieval_work.definition_leg_failed`, which makes the answer partial (`partial_reason: retrieval unavailable: definition`); the text is the request's `report` when it sends one, the whole of a report it searches with the opening of; when that report pastes a block and the query is past `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes, a name the report writes without an owner places no class, struct or Java record, which a bug report names as a noun, and no member function named after one, under every kind prior), fuzzy symbol vote. `fusion.py` fuses by reciprocal rank (k = 60); `rank.py` applies the priors and then serves the named definitions directly after the first unit, at its score; `serve.py` pages into the token budget or abstains. A repeat within the memo window is one read of `code_search_memo`, except a search whose history looked up numbered items, which is read under the caller's grant on the linked tracker and never stored ([restricted namespaces](security.md#restricted-namespaces)). |
+| `code.grep`                      | `code/store/index/grep.py`    | The 3-gram index narrows granules; `position()` or `match()` decides; each hit joins its enclosing unit. `mode=presence` spans up to eight branch namespaces. A default call's first page also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `code.symbol`                    | `code/app/symbol/`            | A qualified name is a key-prefix read of `code_symbols`; a short name goes through `code_symbol_names`; several definitions rank by `near_paths` or the PR under review. A default call also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code.callers`, `code.impact`    | `code/store/index/edges.py`   | Callers are the `to_symbol_id` range of `code_edges`, compiler rows preferred, with the unresolved count. `code.impact` maps diff hunks to seed symbols and walks outward; an empty walk answers `no_indexed_paths`, `no_seeds_in_hunks` or `no_static_callers`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `code.trace`                     | `code/app/symbol/trace.py`    | Reads the frames of the text: qualified `a::b` names, C/C++ `dir/file.cpp:N` locations, and Python frames in the interpreter, notebook and test-runner forms, which `frames` returns as `path:line in function`. A name resolves through the symbol table and a location to the innermost symbol that holds its line. A Python frame resolves to the definition of its function in the file under the longest tail of its printed path, as written or under `src/` or `lib/`; its line chooses only among several definitions of the name. Over `max_frames` a native backtrace keeps its first frames and a Python traceback its last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
-The lexical text-index gate tokenizes the query with `splitByNonAlpha`, matching the
-index tokenizer. The score counts only whole app lexemes and rejects partial matches
-from the gate. Underscore-only lexemes use the exact score within the same tenant,
-model and path scope because the text index has no token for them.
+A `code.search` query of one token that reads as a name or a file path takes the symbol
+route (`code/app/search/symbol.py`), which computes no embedding when it answers. A name
+is read from the symbol table first. A query that can be a file, with any ending and with
+or without a line (`src/app.py`, `app.py`, `web/App.tsx:18`), is then looked up in
+`code_files` as a whole path or the end of one, inside the request's namespace and
+`path_prefix`. A document heading or a test's statement spelled like the file
+(`## values.yaml`) answers only when no file has the name. A file serves:
+
+- With a line, the innermost definition around it, read as `code.symbol` reads a
+  `path:line` but with the kinds that hold other lines too: a class, an interface, an
+  enum, a trait. A line in no definition serves the chunk around it. Of the files that
+  share a name, the first 40 are read and those that reach the line answer.
+- Without one, or when no file reaches the line, the file's definitions in source order,
+  with the kinds `code.outline` lists. A file with none of those serves its chunks.
+- A whole path names its file alone. Files that share a name take turns, those outside
+  tests and vendored code first.
+
+A file with nothing to serve ends the search with `no_match` instead of an answer from
+other files: the index holds only its row (it is over the size limit, or it gave no
+chunk), or `exclude_unit_ids` holds all of its results.
+
+When neither table answers, a name's last component confines the legs to the chunks that
+contain it, or ends the search when no chunk does or when more files than
+`LOOM_CODE_SEARCH_PATTERN_MAX_FILES` do. After a dot that holds only for a component with
+an underscore, or a capital after its first letter unless it is all capitals
+(`Foo.wait_ready`): another word there can be a file ending, so the legs run over the
+whole namespace.
+
+The lexical leg looks each query token up whole in the text index on `lexemes`, which splits
+on the spaces the writer joins a chunk's tokens with, so an underscore identifier is one
+token. The lookups sit in the statement's `WHERE`, where ClickHouse answers them from the
+index, and the score, each held token's idf summed, reuses those answers: a part that
+carries the index has none of its `lexemes` read. A part written before the index gives the
+same answers from the column, more slowly, until `scripts/ops/materialize_partitions.py`
+builds it ([upgrades](../operations/upgrades.md#code-searchs-text-index)).
 
 ClickHouse returns rows that are equal in a sort in the order it read them, which
 changes with the parts of the table and the threads of the read. So that the same
@@ -2200,8 +2441,8 @@ the rows (`code/domain/index/search_confidence.py`, `code/app/search/calibrate.p
 - **A second vector model.** The scale is the served embedder's. A request's
   `vector_model` with no shortlist ranks on its own cosines, which are read on that
   scale all the same, as its abstention is.
-- **No vector leg to read.** An exact symbol match reads a fixed 0.95 and the history
-  route 0.5.
+- **No vector leg to read.** An exact symbol or file match reads a fixed 0.95 and the
+  history route 0.5.
 - **Not abstention.** Abstention is decided apart from the confidence, on the fused
   list: its top cosine under the abstain threshold (`below_threshold`), or a
   route-aware score (that cosine, its margin over the second hit, route agreement and

@@ -21,8 +21,16 @@ import pytest
 from server.clients import _http, recording
 from server.core.errors import BadConfigError
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import discussion_hits, source_probes, source_sync, source_sync_recording
-from server.knowledge.domain import source_fields
+from server.knowledge.app import (
+    discussion_hits,
+    extractors,
+    ingest_jobs,
+    media_sources,
+    source_probes,
+    source_sync,
+    source_sync_recording,
+)
+from server.knowledge.domain import media, recording_scope, source_fields
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import CitedSpan, ItemMeta, Participant, offset_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
@@ -89,6 +97,10 @@ class _Stores:
         self.participants: dict[str, list[dict[str, Any]]] = {}
         self.participants_status: dict[str, int] = {}
         self.participants_answer: dict[str, httpx.Response | Exception] = {}
+        # The meeting transcript and summary answers of an instance, by uuid; 404 for one
+        # not named.
+        self.meeting_transcripts: dict[str, dict[str, Any]] = {}
+        self.summaries: dict[str, dict[str, Any]] = {}
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -129,6 +141,13 @@ class _Stores:
             if (status := self.meeting_status.get(meeting, 200)) != 200:
                 return httpx.Response(status)
             return httpx.Response(200, json={"meetings": self.instances})
+        if path.startswith("meetings/") and path.endswith(("/transcript", "/meeting_summary")):
+            uuid = unquote(unquote(request.url.raw_path.decode().split("/")[3]))
+            held = self.meeting_transcripts if path.endswith("/transcript") else self.summaries
+            found_answer = held.get(uuid)
+            if found_answer is None:
+                return httpx.Response(404, json={"code": 3322})
+            return httpx.Response(200, json=found_answer)
         if path.startswith("meetings/") and path.endswith("/recordings"):
             uuid = unquote(unquote(request.url.raw_path.decode().split("/")[3]))
             if (status := self.recording_status.get(uuid, 200)) != 200:
@@ -198,7 +217,9 @@ def _meta(uuid: str = "rec1", started: str = "2026-11-03T14:00:00Z") -> ItemMeta
 def _zoom_source(*, links: bool = False, scopes: str = ZOOM_SCOPES) -> Any:
     session = source_sync_recording.Session("zoom", "tok", frozenset(scopes.split()))
     src = _source("zoom", [MEETING], ZOOM_KEY)
-    return source_sync_recording.ZoomDiscussionSource(src, session, recording_links=links)
+    return source_sync_recording.ZoomDiscussionSource(
+        src, session, recording_links=links, fleet_reads_options=True
+    )
 
 
 # config
@@ -1514,3 +1535,571 @@ def test_a_check_slice_asks_once_per_transcript_and_downloads_nothing(
     assert not any(r.url.host == "files.zoom.us" for r in stores.requests)
     assert recorded == [["https://api.zoom.us/v2/meetings/rec2/recordings"]]
     assert (state.state, state.checked, state.missing_at_store, tally.missing) == ("done", 3, 1, 1)
+
+
+# meeting transcripts made without a cloud recording
+
+MEETING_TRANSCRIPT_SCOPE = "cloud_recording:read:meeting_transcript:admin"
+TRANSCRIPT_URI = "https://api.zoom.us/v2/meetings/rec1/recordings"
+
+
+def _meeting_transcripts(stores: _Stores, **config: Any) -> KnowledgeSource:
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {MEETING_TRANSCRIPT_SCOPE}"
+    src = _source("zoom", [MEETING], ZOOM_KEY)
+    src.config.update(config)
+    return src
+
+
+def _ready(created: str) -> dict[str, Any]:
+    return {
+        "can_download": True,
+        "download_url": "https://files.zoom.us/rec/download/mt-rec1",
+        "transcript_created_time": created,
+        "meeting_topic": "Index review",
+    }
+
+
+def _asked_transcript(stores: _Stores) -> list[str]:
+    return [r.url.path for r in stores.requests if r.url.path.endswith("/transcript")]
+
+
+def test_an_instance_with_no_cloud_transcript_is_read_from_its_meeting_transcript(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_meeting_transcripts(stores)]
+    started = _ago(5)
+    created = (datetime.fromisoformat(started) + timedelta(minutes=70)).isoformat()
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.meeting_transcripts = {"rec1": _ready(created)}
+    asyncio.run(source_sync.run_sync())
+    ((inp, _),) = world.upserts
+    assert inp.source_uri == TRANSCRIPT_URI
+    assert inp.content == transcript_markdown(parse_vtt(VTT))
+    assert inp.metadata["source_revision"] == f"{started}#meeting"
+    assert inp.source_modified_at == source_fields.stored_date(created)
+    assert inp.title == f"Index review · {started[:10]} {started[11:16]} UTC"
+    assert _downloads_of(stores) == ["/rec/download/mt-rec1"]
+    # An incremental turn reads the stored meeting transcript as unchanged.
+    stores.requests.clear()
+    world.upserts.clear()
+    asyncio.run(source_sync.run_sync())
+    assert world.upserts == [] and _asked_transcript(stores) == []
+    assert _downloads_of(stores) == []
+    # A cloud transcript listed later replaces it at the same address, titled by its
+    # topic as the meeting transcript was, not by the listing's name.
+    stores.recordings = {"rec1": {**_zoom_recording(), "topic": "Index review"}}
+    asyncio.run(source_sync.run_sync(full=True))
+    ((inp, _),) = world.upserts
+    assert inp.source_uri == TRANSCRIPT_URI
+    assert inp.title == f"Index review · {started[:10]} {started[11:16]} UTC"
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == started
+
+
+def _downloads_of(stores: _Stores) -> list[str]:
+    return [r.url.path for r in stores.requests if r.url.host == "files.zoom.us"]
+
+
+@pytest.mark.parametrize(
+    ("hours", "answer", "given_up"),
+    [
+        (47, {"can_download": False}, False),
+        (49, {"can_download": False}, True),
+        (3, {"can_download": False, "download_restriction_reason": "NO_TRANSCRIPT_DATA"}, True),
+        (3, {"can_download": False, "download_restriction_reason": "UNSUPPORTED"}, True),
+        (3, {"can_download": False, "download_restriction_reason": "DELETED_OR_TRASHED"}, True),
+    ],
+)
+def test_a_meeting_transcript_not_ready_waits_until_the_meeting_settles(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    hours: float,
+    answer: dict[str, Any],
+    given_up: bool,
+) -> None:
+    """Not ready waits until SETTLE_S after the meeting's start, read from the start and
+    never from the `#meeting` revision; a store saying none will come, or that it was
+    deleted, gives up at once."""
+    world.sources = [_meeting_transcripts(stores)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(hours)}]
+    stores.meeting_transcripts = {"rec1": answer}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert world.docs == {}
+    assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    assert detail["no_transcript"] == 1
+    assert ("rec1" in detail["file_waits"]) is given_up
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(_asked_transcript(stores)) == (0 if given_up else 1)
+
+
+def test_no_meeting_transcript_for_a_cloud_recording_still_processing_waits(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    """A cloud recording whose transcript file is still processing may list it later: the
+    store having no meeting transcript of it waits until the meeting settles, as a file
+    still processing does, and is asked again next turn."""
+    world.sources = [_meeting_transcripts(stores)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(3)}]
+    stores.recordings = {"rec1": _zoom_recording(status="processing")}
+    stores.meeting_transcripts = {
+        "rec1": {"can_download": False, "download_restriction_reason": "NO_TRANSCRIPT_DATA"}
+    }
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert world.docs == {} and "rec1" not in detail["file_waits"]
+    assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert len(_asked_transcript(stores)) == 1
+    # Once the file completes, the cloud transcript is written.
+    stores.recordings = {"rec1": _zoom_recording()}
+    asyncio.run(source_sync.run_sync())
+    assert list(world.docs) == [TRANSCRIPT_URI]
+
+
+def test_no_meeting_transcript_is_asked_for_while_an_older_process_runs(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    """An older process's store check would ask the store about a meeting transcript's
+    copy as about a cloud transcript and find it missing, so none is read below the
+    option's marker; the instance waits as one with no transcript does."""
+    world.sources = [_meeting_transcripts(stores)]
+    world.rolling_fleet = False
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(4))}
+    asyncio.run(source_sync.run_sync())
+    assert world.docs == {} and _asked_transcript(stores) == []
+    assert world.fleet_reads == [recording_scope.RECORDING_CONTENT_MIGRATION]
+    assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+    world.rolling_fleet = True
+    asyncio.run(source_sync.run_sync())
+    assert list(world.docs) == [TRANSCRIPT_URI]
+
+
+def test_a_source_of_cloud_transcripts_never_asks_for_a_meeting_transcript(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_meeting_transcripts(stores, transcripts="cloud")]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(4))}
+    asyncio.run(source_sync.run_sync())
+    asyncio.run(source_sync.run_sync(full=True))
+    assert world.docs == {} and _asked_transcript(stores) == []
+    assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+
+
+def test_a_token_without_the_meeting_transcript_scope_asks_for_none(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(4))}
+    asyncio.run(source_sync.run_sync())
+    assert world.docs == {} and _asked_transcript(stores) == []
+    assert _detail(world, "calls")["missing_scopes"] == [
+        {"feature": "meeting_transcripts", "scope": MEETING_TRANSCRIPT_SCOPE}
+    ]
+
+
+def _audio_only() -> dict[str, Any]:
+    """A cloud recording with an audio file and no transcript file."""
+    audio = {
+        "id": "a1",
+        "file_type": "M4A",
+        "status": "completed",
+        "file_size": 4_096,
+        "download_url": "https://files.zoom.us/rec/download/a1",
+    }
+    return {"share_url": "https://zoom.us/rec/share/x", "recording_files": [audio]}
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_a_settled_meeting_with_no_transcript_is_handed_to_transcription(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    routed: bool,
+) -> None:
+    """With `transcribe` on, a settled meeting whose recording has audio and no transcript
+    is queued as a job naming the instance, its audio file and its start, and the turn
+    fetches no media; with no transcriber for the format it counts no_extractor."""
+    queued: list[Any] = []
+    route = object()
+
+    async def media_route(fmt: str, media_type: str = "") -> object | None:
+        assert (fmt, media_type) == ("audio", "audio/mp4")
+        return route if routed else None
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref)
+        assert kw["route"] is route  # the route the turn read: none is read again
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        """The turn's count of the source's open items: one for each item queued."""
+        return len(queued)
+
+    monkeypatch.setattr(source_sync_recording.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync_recording.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    started = _ago(49)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": {"can_download": False}}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert world.docs == {}
+    assert not any("/download/" in r.url.path for r in stores.requests)
+    if not routed:
+        assert queued == [] and detail["unconverted_reasons"] == {"no_extractor": 1}
+        return
+    [ref] = queued
+    assert (ref.kind, ref.item_id, ref.file_id, ref.revision, ref.size_bytes) == (
+        "recording",
+        "rec1",
+        "a1",
+        started,
+        4_096,
+    )
+    assert ref.address == "https://api.zoom.us/v2/meetings/rec1/recordings"
+    assert detail["pending_transcription"] == 1
+
+
+def _transcribing(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """A transcriber for every format, and the refs a turn hands to `queue_item`, each
+    then an open item as the turn's count of the source's open items finds it."""
+    queued: list[Any] = []
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len({r.address for r in queued})
+
+    monkeypatch.setattr(source_sync_recording.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync_recording.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    return queued
+
+
+NOT_READY = {"can_download": False}
+NO_DATA = {"can_download": False, "download_restriction_reason": "NO_TRANSCRIPT_DATA"}
+GONE = {"can_download": False, "download_restriction_reason": "DELETED_OR_TRASHED"}
+
+
+@pytest.mark.parametrize(
+    ("hours", "answer", "queued", "rechecked"),
+    [
+        (1, NOT_READY, False, True),  # the store makes it yet
+        (49, NOT_READY, True, False),
+        (1, NO_DATA, False, True),  # none will come: transcribed once it settled
+        (49, NO_DATA, True, False),
+        (49, GONE, False, False),  # deleted at the store: never transcribed
+    ],
+)
+def test_a_meeting_with_no_transcript_is_transcribed_only_once_it_settled(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    hours: int,
+    answer: dict[str, Any],
+    queued: bool,
+    rechecked: bool,
+) -> None:
+    """Read from the meeting's start: before it settled the meeting is checked again and
+    nothing is queued, whatever the store answered; after it, one job of the bare start,
+    unless the store deleted the transcript."""
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    started = _ago(hours)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": answer}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert [r.revision for r in jobs] == ([started] if queued else [])
+    assert ("rec1" in detail["file_waits"]) is not (queued or rechecked)
+    if not queued:
+        assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    assert world.docs == {} and _downloads(stores) == []
+
+
+def test_a_meeting_whose_start_does_not_read_is_never_transcribed(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": "not a time"}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+    asyncio.run(source_sync.run_sync())
+    assert jobs == [] and world.docs == {}
+
+
+# Fails when a read before the job (the transcriber's capabilities here) that fails waits
+# a meeting given up for a code never submitted again: the wait replaces the code, which
+# then no longer keeps a later listing from handing the same audio to a paid job.
+def test_a_meeting_given_up_for_good_stays_given_up_when_a_read_before_its_job_fails(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queued: list[Any] = []
+    down = False
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        if down:
+            raise extractors.ExtractorUnavailable("no answer")
+        return object()
+
+    async def queue_item(
+        src: KnowledgeSource, ref: Any, *, f: dict[str, Any], turn: Any, **kw: Any
+    ) -> str:
+        """The job of the meeting's audio ended `no_speech`, a code never submitted again."""
+        queued.append(ref)
+        return source_sync.give_up(f, turn, media.transcription_failed("no_speech"))
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 0
+
+    monkeypatch.setattr(extractors, "media_route", media_route)
+    monkeypatch.setattr(media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+    asyncio.run(source_sync.run_sync())
+    assert len(queued) == 1
+    # Every later turn is a periodic full listing, which grants a given-up item a retry.
+    monkeypatch.setattr(source_sync, "full_due", lambda detail: True)
+    down = True
+    asyncio.run(source_sync.run_sync())
+    down = False
+    asyncio.run(source_sync.run_sync())
+    assert len(queued) == 1
+    reason = _detail(world, "calls")["file_waits"]["rec1"][2]
+    assert reason == "transcription_failed:no_speech"
+
+
+def test_a_copy_of_the_stores_transcript_is_never_replaced_by_a_machine_one(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy the store's transcript made stays when the store no longer answers that
+    transcript (the source now reads cloud transcripts alone, the file was deleted):
+    no listing queues a job that the write would end `superseded`, again and again."""
+    jobs = _transcribing(monkeypatch)
+    src = _meeting_transcripts(stores, transcribe=True)
+    world.sources = [src]
+    started = _ago(49)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(48))}
+    asyncio.run(source_sync.run_sync())
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
+    src.config["transcripts"] = "cloud"
+    stores.recordings["rec1"] = _audio_only()
+    for _ in range(2):
+        asyncio.run(source_sync.run_sync(full=True))
+    assert jobs == []
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
+    assert _detail(world, "calls")["unconverted_reasons"] == {"no_transcript": 1}
+
+
+def _counted_fetches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The address of each item a turn fetches, which costs one of the pass bound."""
+    fetched: list[str] = []
+    real = source_sync._fetched
+
+    async def counted(src: KnowledgeSource, uri: str, *rest: Any) -> str:
+        fetched.append(uri)
+        return await real(src, uri, *rest)
+
+    monkeypatch.setattr(source_sync, "_fetched", counted)
+    return fetched
+
+
+def test_a_machine_copy_is_described_again_by_a_full_listing_alone(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transcriber's copy of a meeting that had no transcript is unchanged to an
+    incremental turn, which reads nothing of it and charges none of the pass bound. A full
+    listing describes it again: with no store transcript yet the copy stands and no job is
+    queued; once the store's transcript has come, it replaces the machine copy."""
+    jobs = _transcribing(monkeypatch)
+    fetched = _counted_fetches(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    started = _ago(49)
+    stores.instances = [{"uuid": "rec1", "start_time": started}]
+    stores.meeting_transcripts = {"rec1": _ready(_ago(48))}
+    asyncio.run(source_sync.run_sync())
+    # The copy a transcription job wrote for a meeting whose recording has audio alone.
+    machine = media.machine_revision(started)
+    world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] = machine
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": NOT_READY}
+
+    def turn(*, full: bool) -> list[str]:
+        """The paths a turn reads of the instance, after its listing."""
+        stores.requests.clear()
+        fetched.clear()
+        world.upserts.clear()
+        asyncio.run(source_sync.run_sync(full=full))
+        assert _detail(world, "calls")["status"] == "ok"
+        return [r.url.path for r in stores.requests if r.url.path.startswith("/v2/meetings/")]
+
+    assert turn(full=False) == [] and fetched == []
+    assert turn(full=True) == ["/v2/meetings/rec1/recordings", "/v2/meetings/rec1/transcript"]
+    assert fetched == [TRANSCRIPT_URI] and world.upserts == [] and jobs == []
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == machine
+    stores.meeting_transcripts = {"rec1": _ready(_ago(1))}
+    assert turn(full=False) == [] and fetched == [] and world.upserts == []
+    turn(full=True)
+    assert fetched == [TRANSCRIPT_URI] and jobs == []
+    assert world.docs[TRANSCRIPT_URI]["metadata"]["source_revision"] == f"{started}#meeting"
+
+
+def test_a_rule_keeps_a_meeting_with_no_transcript_from_transcription(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A title rule judges the recording's topic and a participant rule who attended, read
+    for it, before any job: a meeting either keeps out is remembered and never queued, so
+    no audio reaches the transcriber for a copy the write would refuse."""
+    kept = rules_in_force(
+        monkeypatch,
+        "recording",
+        ("title_contains", {"text": "1:1"}),
+        ("participant", {"email": "ana@example.com"}),
+    )
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {MEETING_TRANSCRIPT_SCOPE} {PARTICIPANTS_SCOPE}"
+    for uuid, topic, email in (
+        ("rec1", "1:1 Ana and Ben", "ben@example.com"),
+        ("rec2", "Board sync", "ana@example.com"),
+        ("rec3", "Planning", "ben@example.com"),
+    ):
+        stores.instances.append({"uuid": uuid, "start_time": _ago(49 + len(stores.instances))})
+        stores.recordings[uuid] = {**_audio_only(), "topic": topic}
+        stores.participants[uuid] = [[{"id": email, "name": email, "user_email": email}]]
+        stores.meeting_transcripts[uuid] = NOT_READY
+    asyncio.run(source_sync.run_sync())
+    assert [r.item_id for r in jobs] == ["rec3"]
+    assert sorted((r["item_id"], r["reason"]) for r in kept) == [("rec1", "r_1"), ("rec2", "r_2")]
+    assert world.docs == {} and _downloads(stores) == []
+
+
+def test_a_meeting_is_not_transcribed_unless_the_source_says_so(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    world.sources = [_meeting_transcripts(stores)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.meeting_transcripts = {"rec1": {"can_download": False}}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert detail["unconverted_reasons"] == {"no_transcript": 1}
+    assert detail["file_waits"]["rec1"][2] == "no_transcript"
+
+
+def test_a_recording_the_listing_says_is_too_large_is_given_up_unqueued(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+) -> None:
+    """A recording file whose listed size is past knowledge_stt_max_media_bytes is given
+    up `too_large` before any job, as a Drive file is: no job is queued that could only
+    fail."""
+    queued: list[Any] = []
+
+    async def media_route(fmt: str, media_type: str = "") -> object:
+        return object()
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(ref)
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return 0
+
+    monkeypatch.setattr(source_sync_recording.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync_recording.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    settings_override(knowledge_stt_max_media_bytes=1024**2)
+    world.sources = [_meeting_transcripts(stores, transcribe=True)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(49)}]
+    stores.recordings["rec1"] = _audio_only()
+    stores.recordings["rec1"]["recording_files"][0]["file_size"] = 1024**2 + 1
+    stores.meeting_transcripts = {"rec1": {"can_download": False}}
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world, "calls")
+    assert queued == []
+    assert detail["unconverted_reasons"] == {"too_large": 1}
+    assert detail["file_waits"]["rec1"][2] == "too_large"
+
+
+def test_the_probe_names_each_scope_an_option_lacks(stores: _Stores) -> None:
+    config = {"provider": "zoom", "ids": [MEETING]}
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert found.missing_scopes == [
+        {"feature": "meeting_transcripts", "scope": MEETING_TRANSCRIPT_SCOPE}
+    ]
+    # The participant scope stays in `missing_scope`.
+    assert (found.participants, found.missing_scope) == (
+        "unavailable",
+        recording.PARTICIPANTS_SCOPE_NAMED,
+    )
+    cloud = config | {"transcripts": "cloud"}
+    assert (
+        asyncio.run(source_probes.probe("recording", cloud, ZOOM_KEY, items=[])).missing_scopes
+        == []
+    )
+    summaries = cloud | {"summaries": True}
+    found = asyncio.run(source_probes.probe("recording", summaries, ZOOM_KEY, items=[]))
+    assert found.missing_scopes == [{"feature": "summaries", "scope": "meeting:read:summary:admin"}]
+    # A token lacking only the participant scope names no option.
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {MEETING_TRANSCRIPT_SCOPE}"
+    found = asyncio.run(source_probes.probe("recording", config, ZOOM_KEY, items=[]))
+    assert found.missing_scopes == [] and found.missing_scope
+
+
+def test_a_meeting_transcript_answer_is_read_as_its_state(stores: _Stores) -> None:
+    stores.meeting_transcripts = {
+        "ready": _ready("2026-11-03T15:10:00Z"),
+        "wait": {"can_download": False, "download_restriction_reason": "PROCESSING"},
+        "trash": {"can_download": False, "download_restriction_reason": "DELETED_OR_TRASHED"},
+    }
+    ready = asyncio.run(recording.meeting_transcript("tok", "ready"))
+    assert ready == recording.Ready(
+        "https://files.zoom.us/rec/download/mt-rec1",
+        datetime(2026, 11, 3, 15, 10, tzinfo=UTC),
+        "Index review",
+    )
+    assert "Index review" not in repr(ready)
+    assert asyncio.run(recording.meeting_transcript("tok", "wait")) == recording.NotReady()
+    assert asyncio.run(recording.meeting_transcript("tok", "trash")) == recording.Gone()
+    assert asyncio.run(recording.meeting_transcript("tok", "none")) == recording.NoData("not_found")
+    assert asyncio.run(recording.summary("tok", "none")) is None
+    stores.summaries = {"blank": {"summary_content": "  "}}
+    assert asyncio.run(recording.summary("tok", "blank")) is None

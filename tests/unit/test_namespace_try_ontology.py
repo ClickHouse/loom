@@ -497,3 +497,37 @@ async def test_a_preview_reads_the_relation_fields_a_save_sends(stored: Ontology
         await _preview(inverse="billed_by")
     assert misplaced.value.extra["reason"] == "relation_fields_on_kind"
     assert stored.ch.inserted("namespace_ontology") == stored.final()
+
+
+async def test_a_preview_line_names_the_parent_type_and_the_inverse_a_save_leaves(
+    stored: Ontology,
+) -> None:
+    await stored.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("invoice", kind="entity_type", parent_type="document", usage_notes="Net."),
+            _stored("billed_to", inverse="billed_by", aliases=["charged_to"]),
+        ],
+    )
+    kept = await _preview(description="A bill.")
+    assert kept.preview is not None and kept.preview.line == (
+        "invoice (a kind of document) — A bill. Notes: Net."
+    )
+    moved = await _preview(parent_type="record")
+    assert moved.preview is not None and moved.preview.line.startswith(
+        "invoice (a kind of record). "
+    )
+    top = await _preview(parent_type="")
+    assert top.preview is not None and top.preview.line == "invoice. Notes: Net."
+    verb = await _preview(kind="relation_verb", name="billed_to", usage_notes="Who pays.")
+    assert verb.preview is not None and verb.preview.line == (
+        "billed_to (relation; inverse billed_by; also: charged_to). Notes: Who pays."
+    )
+    # A seed relation's row serves the seed's inverse.
+    seed = await _preview(kind="relation_verb", name="caused_by", usage_notes="Root cause.")
+    assert seed.preview is not None
+    assert seed.preview.line.startswith("caused_by (relation; inverse causes) — ")
+    with pytest.raises(ValidationError) as misplaced:
+        await _preview(kind="relation_verb", name="billed_to", parent_type="")
+    assert misplaced.value.extra["reason"] == "parent_on_kind"
+    assert stored.ch.inserted("namespace_ontology") == stored.final()

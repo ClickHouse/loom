@@ -332,6 +332,15 @@ def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path
     assert "NPM_TOKEN" not in registry
 
 
+def test_harness_env_disables_pnpm_package_manager_downloads(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("pnpm_config_pm_on_fail", "download")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "pnpm_config_pm_on_fail")
+    config_env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg())
+    registry_env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg(source="registry"))
+    assert config_env["pnpm_config_pm_on_fail"] == "ignore"
+    assert registry_env["pnpm_config_pm_on_fail"] == "ignore"
+
+
 @pytest.mark.asyncio
 async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     monkeypatch, tmp_path: Path, checkout: Path

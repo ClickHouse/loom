@@ -16,11 +16,12 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 import server.auth.revocation as rev
-from server.auth import authz, bot_flags, ceiling_access, routes, sharing
+from server.auth import authz, bot_flags, ceiling_access, namespace_labels, routes, sharing
 from server.auth.directory import ClassificationUnavailable
 from server.auth.fail_closed import note_unreadable
 from server.auth.jwt import mint_token
-from server.core import grant_cache
+from server.core import ch_schema_guard, grant_cache
+from server.core.schema import status
 from server.identity.app import namespace_classification
 from server.operations.base import Role
 from server.settings import settings
@@ -101,8 +102,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     monkeypatch.setattr(sharing, "tree", tree)
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(namespace_classification, "restricted_set", restricted_set)
-    # whoami's `bot_flags` reads the fleet once a process: not a statement under test.
+    # whoami's `bot_flags`, `write_labels` and `private_notes` read the fleet through the
+    # process's own client, whose schema guard can send its ledger read to `ch`: not under test.
     monkeypatch.setattr(bot_flags, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(namespace_labels, "capability", AsyncMock(return_value="enforced"))
+    available = {"available": True, "why": "", "fix": ""}
+    monkeypatch.setattr(routes, "_private_notes_check", AsyncMock(return_value=available))
+    # `declassifies` reads the org's label sets through `ch`: not under test either.
+    monkeypatch.setattr(namespace_labels, "declassifies", AsyncMock(return_value=False))
+    # Both caches start cold, so a fleet read whoami gains later lands in `ch` in every case.
+    monkeypatch.setitem(ch_schema_guard._schema_guard, "at", None)
+    monkeypatch.setitem(status._cache, "value", None)
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     return ch
 

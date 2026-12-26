@@ -126,7 +126,11 @@ def test_context_pack_section_order_is_independent_of_completion_order(
         "server.memory.app.working_memory.handle_working_memory_render",
         _stub(
             "working_memory",
-            NS(rendered="<wm>x</wm>", blocks=[NS(block_key="b1", content="x")], block_count=1),
+            NS(
+                rendered="<wm>x</wm>",
+                blocks=[NS(block_key="b1", content="x", _row={"namespace": "ns"})],
+                block_count=1,
+            ),
         ),
     )
     install_pack_stack(
@@ -363,7 +367,11 @@ def _stub_all_sections(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "server.memory.app.working_memory.handle_working_memory_render",
         _stub(
-            NS(rendered="<wm>note</wm>", blocks=[NS(block_key="b1", content="x")], block_count=1)
+            NS(
+                rendered="<wm>note</wm>",
+                blocks=[NS(block_key="b1", content="x", _row={"namespace": "ns"})],
+                block_count=1,
+            )
         ),
     )
     monkeypatch.setattr(
@@ -833,3 +841,27 @@ async def test_the_pack_counts_the_copies_its_knowledge_section_withheld_alone(
     assert out.coverage is not None
     assert [leg.leg for leg in out.coverage.legs] == ["memory_stack", "knowledge"]
     assert out.coverage.withheld == {"unverified_copy": 1}
+
+
+def test_the_pack_counts_the_namespaces_withheld_for_their_label_apart_from_the_copies() -> None:
+    """Fails when the namespaces the request withheld for their default label are added
+    to, or replace, the knowledge section's count of copies: a namespace and its copies
+    are no one number."""
+    from server.auth import reach
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import _pack_coverage, _PackState
+
+    asked = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="deploy",
+        include_knowledge=True,
+        only_sections=["knowledge"],
+    )
+    st = _PackState(asked, {})
+    st.tally.withheld["label"] = {("ns", "doc-1"), ("ns", "doc-2")}
+    with reach.bound(reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))):
+        reach.note_withheld("col-k", "labelled_namespace")
+        cov = _pack_coverage(st, empty=False)
+    assert cov.withheld == {"label": 2, "labelled_namespace": 1}

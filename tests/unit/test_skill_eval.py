@@ -682,9 +682,15 @@ def test_manual_runner_prints_the_task_without_a_server(capsys: pytest.CaptureFi
 # ------------------------------------------------------------------ plugin eval suite
 
 
-# The MCP tools that write a durable memory: memory.set, memory.update, and
-# loom_op dispatching either.
-_DURABLE_WRITE_TOOLS = ("loom_memory_set", "loom_memory_update", "loom_op")
+# The MCP tools that write a durable memory: memory.set, memory.update, memory.delete
+# (its tombstone), decision.record (the decision's row), and loom_op dispatching any.
+_DURABLE_WRITE_TOOLS = (
+    "loom_memory_set",
+    "loom_memory_update",
+    "loom_memory_delete",
+    "loom_decision_record",
+    "loom_op",
+)
 
 
 def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:

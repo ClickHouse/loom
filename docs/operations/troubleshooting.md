@@ -30,6 +30,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 - **Busy, not down:** a 503 whose `clickhouse_unreachable` problem names `OVERLOADED` or
   `BACKEND_TIMEOUT`, or `DatabaseError` with code 202 in the server log, belongs to
   [Requests fail with BACKEND_TIMEOUT or OVERLOADED](#requests-fail-with-backend_timeout-or-overloaded).
+  On `/v1/health`, `BACKEND_TIMEOUT` is also what a ClickHouse that accepts no connection
+  within `LOOM_READINESS_CHECK_TIMEOUT_S` shows (a paused service, a network that drops
+  packets): when `loom doctor` cannot connect either, it is down, not busy.
 - **Fix:** correct `LOOM_CH_HOST` / `LOOM_CH_PORT` / `LOOM_CH_USER` / `LOOM_CH_PASSWORD`.
   Port 8443 implies TLS; set `LOOM_CH_SECURE=true` for TLS on any other port. On
   ClickHouse Cloud, check that the service is running (idle services pause) and that its
@@ -111,7 +114,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
   downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
   bodies counted at their parsed size), `upload_bytes` or `uploads`
-  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`), `claim_upload_bytes`
+  (a source worker's originals, five times
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`). A body that needs more
   than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts. A refused
   request's `detail.criticality` names its op's class: bulk writes, imports and re-embeds
   (`batch`) are refused once `LOOM_ADMISSION_SHARE_BATCH` (0.5) of the request pool is in
@@ -174,7 +179,7 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 
 ## Providers and search quality
 
-A provider failure can be silent: an LLM's fallback to the fake client, a cache hit, a
+A provider failure can be silent: a main model that runs on the fake client, a cache hit, a
 spend cap or an abstention can each return a result without a model call.
 [Diagnose silent model or provider failures](../getting-started/models-and-keys.md#diagnose-silent-model-or-provider-failures)
 lists the checks that prove a call reached the intended provider.
@@ -403,7 +408,8 @@ lists the checks that prove a call reached the intended provider.
   - If the effect differs, write a new migration that reconciles the schema; never edit
     an applied file ([migrations](../development/migrations.md)).
   - A boot that fails on a table "with rows in the old layout" needs
-    `scripts/ops/table_rebuild.py` for that table first
+    `python -P -m scripts.ops.table_rebuild --table <t> --dry-run` for that table first,
+    then again with `--yes` in place of `--dry-run`
     ([upgrades](./upgrades.md#how-migrations-run)).
 
 ### Requests fail with 503 SCHEMA_PENDING

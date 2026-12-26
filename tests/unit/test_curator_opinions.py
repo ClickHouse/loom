@@ -50,7 +50,7 @@ world = _worker_tests.world
 ORG, DAY, COUNTS = _worker_tests.ORG, _worker_tests.DAY, _worker_tests.COUNTS
 NS = "team"
 
-FITS = '{"verdict": "fits", "reason": "in_scope"}'
+FITS = '{"reason": "in_scope"}'
 GUIDE = "GUIDE-MARK This namespace holds how the team deploys."
 
 
@@ -564,8 +564,11 @@ async def test_output_outside_the_closed_sets_is_no_opinion(assist: _Assist) -> 
     """A stored word the model wrote is shown to every viewer of the namespace's runs,
     and it can be the proposal's own text handed back."""
     refused = [
-        '{"verdict": "fits", "reason": "in_scope", "note": "SECRET-PROSE"}',
-        '{"verdict": "fits", "reason": "SECRET-PROSE because the guide says so"}',
+        '{"reason": "in_scope", "note": "SECRET-PROSE"}',
+        '{"reason": "SECRET-PROSE because the guide says so"}',
+        '{"verdict": "fits", "reason": "sensitive"}',
+        '{"reason": "sensitive", "reason": "in_scope"}',
+        '{"reason": ["in_scope"]}',
         "SECRET-PROSE The fact fits the guide.",
         '{"verdict": "accept", "reason": "in_scope"}',
         '{"verdict": "fits"}',
@@ -575,13 +578,19 @@ async def test_output_outside_the_closed_sets_is_no_opinion(assist: _Assist) -> 
     ]
     for text in refused:
         assert prompts.parse_opinion(text) is None, text
-    for verdict in prompts.VERDICT_TITLES:
-        for reason in prompts.REASON_TITLES:
-            answer = json.dumps({"reason": reason, "verdict": verdict})
-            assert prompts.parse_opinion(answer) == (verdict, reason)
+    expected = {
+        "in_scope": "fits",
+        "not_durable": "does_not_fit",
+        "outside_scope": "does_not_fit",
+        "sensitive": "does_not_fit",
+        "unclear": "unclear",
+    }
+    assert expected.keys() == prompts.REASON_TITLES.keys()
+    for reason, verdict in expected.items():
+        assert prompts.parse_opinion(json.dumps({"reason": reason})) == (verdict, reason)
 
     assist.proposals = [_proposal(n) for n in (1, 2, 3, 4)]
-    kept = '```json\n{"verdict": "does_not_fit", "reason": "not_durable"}\n```'
+    kept = '```json\n{"reason": "not_durable"}\n```'
     assist.model.script = [refused[0], refused[1], kept, refused[2]]
     row = await assist.tick()
     # The refused answers are failures of the call, not opinions.
@@ -597,6 +606,43 @@ async def test_output_outside_the_closed_sets_is_no_opinion(assist: _Assist) -> 
     ]
     stored = json.dumps(row["metadata"])
     assert "SECRET-PROSE" not in stored and "MARK" not in stored and "deploy/" not in stored
+
+
+@pytest.mark.asyncio
+async def test_a_contradiction_neither_reaches_reviewers_nor_blocks_a_fresh_opinion(
+    assist: _Assist,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass can hold both a valid opinion and a verdict that contradicts its reason."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1), _proposal(2)]
+    stored = [
+        {
+            "memory_id": _id(n),
+            "hash_prefix": opinions.hash_prefix(_sha(n)),
+            "verdict": "fits",
+            "reason": reason,
+            "guide_revision": 3,
+        }
+        for n, reason in [(1, "sensitive"), (2, "in_scope")]
+    ]
+    row = await run.open_pass(ORG, NS, int(assist.world.clock.time()), {})
+    metadata = {"prompt_version": 1, "opinions": stored}
+    await run.close_pass(row, failed=False, metadata=metadata)
+    assert opinions.answered(metadata) == 1
+    current = await opinions.current_opinions(ORG, NS)
+    assert [o.memory_id for o in current.items] == [_id(2)]
+    assert current.items[0].prompt_version == 1
+    assert not current.withheld
+
+    assist.model.default = '{"reason": "sensitive"}'
+    await assist.tick()
+    assert assist.model.asked() == [1]
+    after = await opinions.current_opinions(ORG, NS)
+    assert [(o.verdict.code, o.reason.code) for o in after.items] == [
+        ("does_not_fit", "sensitive"),
+        ("fits", "in_scope"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -828,9 +874,8 @@ async def test_the_largest_assist_row_stays_under_the_metadata_bound(assist: _As
     ids, keyed prefixes and codes only."""
     assist.proposals = [_proposal(n) for n in range(1, 40)]
     assist.guide = (2**31, GUIDE)
-    verdict = max(prompts.VERDICT_TITLES, key=len)
     reason = max(prompts.REASON_TITLES, key=len)
-    assist.model.default = json.dumps({"verdict": verdict, "reason": reason})
+    assist.model.default = json.dumps({"reason": reason})
     row = await assist.tick()
     assert len(row["metadata"]["opinions"]) == codes.OPINIONS_A_PASS == 20
     # A proposal the pass took up is in one of the two lists, and an opinion is the
@@ -1152,8 +1197,8 @@ async def test_status_serves_the_opinions_on_the_current_content(
     assist.proposals = [_proposal(n) for n in (1, 2, 3)]
     assist.model.script = [
         FITS,
-        '{"verdict": "does_not_fit", "reason": "outside_scope"}',
-        '{"verdict": "unclear", "reason": "unclear"}',
+        '{"reason": "outside_scope"}',
+        '{"reason": "unclear"}',
     ]
     await assist.tick()
 

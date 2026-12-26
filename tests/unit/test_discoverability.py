@@ -32,7 +32,7 @@ from server.knowledge.domain.access_list import (
     effective_discoverability,
     named_only,
 )
-from server.knowledge.domain.assigned_source import AssignedSourceRefused, with_discovery
+from server.knowledge.domain.assigned_source import AssignedSourceRefused, with_options
 from server.knowledge.domain.sources import KnowledgeSource, discovers_org_wide, json_object
 from server.knowledge.store import sources as store
 from tests.unit import test_assigned_source as assigned
@@ -199,16 +199,16 @@ def test_a_crawl_rows_selectors_read_the_same_beside_the_key() -> None:
 
 
 def test_an_assigned_row_keeps_it_in_its_stored_options() -> None:
-    row = with_discovery(assigned._row(), True)
+    row = with_options(assigned._row(), discover_org_wide=True)
     assert row.worker_history is not None and row.worker_history.options_json == ON
     assert store._history_columns(row, row.worker_history)["options_json"] == ON
     read = store._source(_row(row, store._history_columns(row, row.worker_history)))
     assert read.discover_org_wide and read.worker_history == row.worker_history
-    off = with_discovery(row, False)
+    off = with_options(row, discover_org_wide=False)
     assert off.worker_history is not None and off.worker_history.options_json == "{}"
     assert not off.discover_org_wide
     with pytest.raises(AssignedSourceRefused):
-        with_discovery(dataclasses.replace(row, worker_history=None), True)
+        with_options(dataclasses.replace(row, worker_history=None), discover_org_wide=True)
 
 
 @pytest.mark.parametrize(
@@ -455,7 +455,7 @@ def test_update_keeps_it_in_an_assigned_sources_stored_options(
     assert registry.written == [row]
     registry.fleet_behind.add(DISCOVERABILITY_MIGRATION)
     _assigned_update(registry, monkeypatch, discover_org_wide=False)
-    assert registry.rows["notes"] == with_discovery(row, False)
+    assert registry.rows["notes"] == with_options(row, discover_org_wide=False)
 
 
 def test_only_the_registrant_sets_it_on_an_assignment_this_build_reads(

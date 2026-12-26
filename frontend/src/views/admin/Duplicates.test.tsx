@@ -169,6 +169,26 @@ describe("DuplicatesPanel", () => {
     ]);
   });
 
+  it("shows the first write times when copies arrive seconds apart", async () => {
+    const group = {
+      ...datedGroup,
+      canonical_created_at: "2026-01-01 10:45:01",
+      duplicates: [
+        { ...datedGroup.duplicates[0], created_at: "2026-01-01 10:45:03.500" },
+        { ...datedGroup.duplicates[1], created_at: "2026-01-01 10:45:03" },
+      ],
+    };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [group] });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(screen.getByText("Keep latest")).toBeVisible();
+    expect(screen.getByText("2026-01-01 10:45:03.500 UTC")).toBeVisible();
+    expect(screen.getByText("2026-01-01 10:45:03 UTC")).toBeVisible();
+    expect(screen.getByText("2026-01-01 10:45:01 UTC")).toBeVisible();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   it("stops before deleting the original when a sibling cannot be removed", async () => {
     vi.mocked(api.listMemoryDuplicates)
       .mockResolvedValueOnce({ clusters: [datedGroup] })

@@ -21,8 +21,8 @@ from fastapi.testclient import TestClient
 from server.auth.jwt import mint_token
 from server.memory.app import instructions, instructions_plan
 from server.settings import settings
-from tests.unit.test_instructions_plan import World as PlanWorld
-from tests.unit.test_instructions_plan import mid
+from tests.unit.instructions_world import World as PlanWorld
+from tests.unit.instructions_world import mid
 from tests.unit.test_instructions_sync import ORG, TAG, World
 
 _BODY = {

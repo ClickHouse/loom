@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
+import { listGrants } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { humanizeError } from "../../lib/errorWords";
 import {
   type ExtractorListing,
   extractorListing,
+  isAssignedSource,
   isWorkerSource,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
@@ -28,10 +30,12 @@ export const EXTRACTORS_SINCE = "Since this version first ran";
 /**
  * The place's administrator's view of what the source's copies hold: the files a required
  * regression suite holds back, then, for a source this server syncs, the reference
- * extractors its profile runs and its link profile. The extractors and the defaults the
- * editor offers are the namespace's list answer's, which inspect does not hold: the
- * page's (`listed`) when it has read one, which an apply that changed the profile has the
- * page read again (`onChanged`), else one read here, and again after each such apply.
+ * extractors its profile runs, and its link profile, which a source assigned to a worker
+ * subject takes too. The extractors and the defaults the editor offers are the
+ * namespace's list answer's, which inspect does not hold: the page's (`listed`) when it
+ * has read one, which an apply that changed the profile has the page read again
+ * (`onChanged`), else one read here, and again after each such apply. The field classes a
+ * facet rule may name are the grant list's.
  */
 export function Content({
   org,
@@ -48,8 +52,11 @@ export function Content({
   /** The server stored a change of the source's profile. */
   onChanged?: () => void;
 }) {
-  // A worker source's items are its worker's: it takes no profile.
-  const profiled = !isWorkerSource(detail);
+  // A source worker's own registration takes no profile: its items are its worker's. An
+  // assigned source's copies take its profile at their next upload, and the list counts
+  // no extractor of theirs.
+  const synced = !isWorkerSource(detail);
+  const profiled = synced || isAssignedSource(detail);
   const [applies, setApplies] = useState(0);
   const [read, setRead] = useState<ExtractorListing | null>(null);
   const [listError, setListError] = useState<unknown>(null);
@@ -69,10 +76,24 @@ export function Content({
     [org, namespace, detail.name, reads, applies],
   );
   const shown = listed ?? read;
+  // The deployment's field classes: one row of the grant list answers them.
+  const [fieldClasses, setFieldClasses] = useState<string[] | null>(null);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!profiled) return;
+      try {
+        const page = await listGrants({ org, namespace }, { limit: 1, signal });
+        if (live()) setFieldClasses(page.defined_field_classes ?? null);
+      } catch {
+        // No class picker: a facet rule's JSON still names one, and the dry run checks it.
+      }
+    },
+    [org, namespace, profiled],
+  );
   return (
     <div className="space-y-6">
       <HeldFiles org={org} namespace={namespace} detail={detail} />
-      {profiled && (
+      {synced && (
         <Extractors listed={shown} error={listed ? null : listError} source={detail.name} namespace={namespace} />
       )}
       {profiled && (
@@ -85,6 +106,7 @@ export function Content({
             setApplies((n) => n + 1);
             onChanged?.();
           }}
+          fieldClasses={fieldClasses}
         />
       )}
     </div>

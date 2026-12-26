@@ -140,6 +140,13 @@
         "addition": {
           "type": "string",
           "description": "The line to add"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words."
         }
       },
       "required": ["addition"],

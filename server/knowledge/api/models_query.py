@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, SparseEnvelope
 from server.knowledge.api.models_facets import FacetField
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.arguments import PerItemInput
@@ -263,10 +263,12 @@ class QueryReceipt(BaseModel):
     items: int | None = None
 
 
-class KnowledgeQueryOutput(AudienceEcho):
+class KnowledgeQueryOutput(SparseEnvelope, AudienceEcho):
     # The result's columns, in order.
     columns: list[QueryResultColumn]
-    # The result's rows; a decimal or an integer JSON cannot hold exactly is its text.
+    # The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and
+    # a facets dataset groups a field whose class your access does not include as
+    # `masked`, with null for every aggregate of it but `count`.
     rows: list[list[Any]]
     # With no aggregates, each returned row's row id in each dataset, in the plan's dataset order.
     row_ids: list[list[int]] = Field(default_factory=list)

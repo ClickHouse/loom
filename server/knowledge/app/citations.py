@@ -37,7 +37,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
-from server.knowledge.app import copy_freshness, discussion_hits, hidden_reads
+from server.knowledge.app import copy_freshness, discussion_hits, field_masking, hidden_reads
 from server.knowledge.domain import citation_pointer, discussion, media
 from server.knowledge.domain.citations import (
     compared_text,
@@ -51,6 +51,7 @@ from server.knowledge.domain.citations import (
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
+from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -110,6 +111,8 @@ async def handle_knowledge_citations_check(
     output = await check_citations(input.org, input.namespace, input.citations, turns=True)
     found = [answer for answer in output.citations if answer.verdict == "found"]
     await discussion_hits.attach_discussion(input.org, found, include_turns=input.include_turns)
+    cited = [((a._cited.namespace, a._cited.source_uri), a) for a in found if a._cited is not None]
+    await field_masking.mask_answers(input.org, cited, "citations")
     return output
 
 
@@ -373,13 +376,14 @@ async def _compared(
                     if answer.verdict == "found":
                         answer._doc_sha256 = row.content_sha256
                         answer._cited = _cited_span(answer, row, kind)
+                        answer._stored_at = (row.namespace, row.source_uri)
                     if answer.verdict != "unchecked":
                         # The row holds the cited text. Its writer wrote the cited
                         # revision only when the row is that revision: a hash names
                         # the text, whichever revision holds it.
                         answer._doc_revision = row.revision
                         answer._doc_actor = row.actor
-                        answer._doc_source_class = row.source_class
+                        answer._doc_source_class = fenced_class(row.source_class)
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
 
