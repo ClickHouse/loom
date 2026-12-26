@@ -109,7 +109,7 @@ def answers_before_verdict(w: _SetWrite) -> bool:
     input = w.input
     return not (
         pg.enabled()
-        or w.head is not None
+        or (w.head is not None and w.head.tombstoned_at is None)
         or w.stored_apart
         or input.relations
         or input.pinned

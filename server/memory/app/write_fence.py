@@ -9,8 +9,9 @@ delete's tombstone, the rows below the newest one move just above it, and every 
 keeps its order without any moving down; their embedding rows follow. A write whose
 version is above the tombstone's by more than the spread below stays above them, and a
 write the key had moved past before the delete (a later version came and went) is not
-brought back. A blacklist sweep's tombstone is not a delete: a write it caught stays
-under it.
+brought back. A blacklist sweep's tombstone is not a delete, and neither lift passes it: a
+write that did not read it starts over before its insert (`store.write_fence`), so its
+value is checked against the patterns again.
 
 memory.delete_version names a version, so a write after it stays whichever lands first.
 A plain write takes no key lock, so a delete_version can tombstone the key after the

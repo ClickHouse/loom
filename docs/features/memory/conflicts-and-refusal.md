@@ -339,11 +339,10 @@ refine the other leave one of them served.
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                                                                                    |
 
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
-and again each time the call starts over, which happens only under the Postgres
-authority, when another write changed the namespace or one of its keys. Its verdicts,
-same-key marks and supersessions follow that read, so a change made during the call
-applies to them from the next call or the next start. When the read fails, each step
-reads them itself. The retirement of a row whose single-valued relation a new value
+and again each time the call starts over because another write reached its keys first.
+Its verdicts, same-key marks and supersessions follow that read, so a change made during
+the call applies to them from the next call or the next start. When the read fails, each
+step reads them itself. The retirement of a row whose single-valued relation a new value
 closes reads the policy again when it runs.
 
 Superseded rows are served only to reads that pass `include_superseded=true` (or an
@@ -1159,6 +1158,9 @@ with `memory.dedup_resolve`, replacing the canonical last. A failure
 stops that group. Earlier decisions stand. Documents and model-assisted merges are separate.
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
+`keep_duplicate` deletes the canonical only while it holds the text it had when the call
+read the pair. A canonical rewritten since, or one that keeps changing, stays: the answer
+has `canonical_tombstoned: false`, both memories are active and the pair is resolved.
 `memory.restore` brings back the side that `keep_canonical` or `keep_duplicate` deleted,
 within 14 days. A restored duplicate is a duplicate of its canonical again, back in
 `memory.dedup_list`, while the canonical is served. Once the canonical is gone, it comes
@@ -1305,12 +1307,17 @@ person stands behind come last, so in one namespace a page of them hides no othe
 The sweep of an `org` or `global` pattern puts them last whatever their namespace's
 `memory_protection` says. Once protected rows fill its page, it does not reach a row a
 person stands behind in a namespace whose rule is `off`: add the pattern to that namespace
-with `sweep` to remove it. Each sweep leaves one `loom.memory_drops` row, so `loom drops`
-shows what it removed. The sweep runs in ClickHouse with RE2, the engine the write path
-uses, and judges each row's current text once more before it tombstones it: a row rewritten
-in between stays when the pattern no longer matches it. A server process judges one sweep's
-rows at a time, on a thread that no other request uses, so a costly regex delays other
-sweeps and nothing else.
+with `sweep` to remove it. `loom.memory_drops` counts the rows a sweep removed by
+namespace, so `loom drops` shows what it removed. The sweep runs in ClickHouse
+with RE2, the engine the write path uses, and judges each row's current text once more
+before it tombstones it: a row rewritten in between stays when the pattern no longer
+matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
+the sweep deleted and no other. A row that changes under each of its tries stays, and
+`error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or
+`memory.bulk_set` under way while its key is swept is checked against the patterns again
+before it is stored, so a clean value is kept, as a new memory, and one the pattern
+matches is refused. A server process judges one sweep's rows at a time, on a thread that
+no other request uses, so a costly regex delays other sweeps and nothing else.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/blacklist.add \
@@ -1325,7 +1332,8 @@ curl -sX POST http://localhost:7777/v1/blacklist.add \
 ClickHouse-only, adding or removing one bumps a one-row version watermark
 (`loom.blacklist_version`); replicas poll it every
 `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), so for up to one interval another
-replica can still accept a newly refused value. Under the Postgres authority a change
+replica can still accept a newly refused value. A write to a key a sweep deleted reads the
+watermark at once, whatever the interval. Under the Postgres authority a change
 bumps its org's blacklist generation (the global one for a global pattern) and its policy
 generation in one transaction, then notifies every web process, and fails if the notice
 was not sent. A memory write that captures policy generations reads its org's blacklist
