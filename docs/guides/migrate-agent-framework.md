@@ -15,7 +15,7 @@ List every read tool the framework's agents call, and each data set a tool reads
 channel, a repository, a table, a store of metrics. Then classify each data set with the
 first row that matches it:
 
-| Step | The data set                                                                | Read it                                                               |
+| Rule | The data set                                                                | Read it                                                               |
 | ---- | --------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | 0    | is a write or an action: a post, a new ticket, a started job                | stays with the framework                                              |
 | 1    | is worth its current state, or is too large to copy: logs, metrics, traces  | live, through a named operation (step 4)                              |
@@ -44,10 +44,11 @@ writes by role.
 
 A framework that defines its own tools builds them from the server's listing with
 `agent.tools(toolset="context")`, or `toolset="core+context"` for an agent that keeps
-memory, never Loom's memory verbs beside `context`. The tools keep the listing's names,
-descriptions and schemas, so the framework writes no docstrings of its own, and
-`execute()` sends each call as an MCP `tools/call`, so the model reads what an MCP client
-would.
+memory. It does not add the memory verbs that `agent.tools()` builds with no toolset
+beside the `context` tools: `core+context` holds the memory tools. The tools keep the
+listing's names, descriptions and schemas, so the framework writes no docstrings of its
+own, and `execute()` sends each call as an MCP `tools/call`, so the model reads what an
+MCP client would.
 
 A framework that caps tool results sets `reply_chars` on the helper, or `?reply_chars=` on
 the connection, at or below its own cap. A call's arguments cannot raise it, and the
@@ -351,8 +352,8 @@ A refused write stores nothing:
 
 `run_label_unavailable` means the record of the run's reads could not be read or stored.
 It refuses a write before the write stores anything, a `run.begin` before its run opens,
-and a read by a bot that can write with nothing the read found reaching the bot. Each is
-sent again after `Retry-After`.
+and a read by a bot that can write with nothing the read found reaching the bot; a
+refused `run.begin` or read is sent again after `Retry-After` too.
 
 A bot's write that declares nothing after reading nothing is refused 422
 `derivation_required` by `memory.pin`, `knowledge.upsert`, `working_memory.append` and
@@ -431,10 +432,15 @@ async def answer_with_citations(
 async def _link_cited(
     agent: Agent, key: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> None:
-    for _, uri in cited:
-        await agent.client.memory.link(
-            {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+    # One link a cited item, sent side by side: a run cites up to 50.
+    await asyncio.gather(
+        *(
+            agent.client.memory.link(
+                {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+            )
+            for _, uri in cited
         )
+    )
 ```
 
 An answer, report or summary that cites cases, threads, issues, incidents or changes
