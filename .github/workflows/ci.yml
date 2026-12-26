@@ -2435,6 +2435,7 @@ jobs:
           tests/integration/test_pg_records.py
           tests/integration/test_decision_records_pg.py
           tests/integration/test_decision_maker_backfill_pg.py
+          tests/integration/test_decision_lineage_pg.py
           tests/integration/test_records_writers_pg.py
           tests/integration/test_pg_reports_erasure.py
           tests/integration/test_pg_reports_writes.py

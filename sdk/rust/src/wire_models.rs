@@ -4791,6 +4791,10 @@ pub enum ContextUseGuidanceOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -11451,6 +11455,10 @@ pub enum MemoryGetOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -12979,6 +12987,10 @@ pub enum MemorySearchHitOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -16259,6 +16271,10 @@ pub enum CitationDecisionOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -22176,6 +22192,10 @@ pub enum DecisionRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -22261,6 +22281,8 @@ pub struct DecisionRow {
     pub question_id: String,
     #[serde(default = "default_decision_row_record_id")]
     pub record_id: String,
+    #[serde(default = "default_decision_row_lineage_folded")]
+    pub lineage_folded: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40218,6 +40240,10 @@ pub enum ConflictRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -48569,6 +48595,10 @@ pub enum QueueRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -48748,6 +48778,10 @@ pub enum DecisionReviewQueueInputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100959,6 +100993,10 @@ pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -106444,6 +106482,10 @@ pub enum MemoryEvidenceOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -107502,6 +107544,10 @@ pub enum MemoryForFileHitOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -108189,6 +108235,10 @@ pub enum MemoryGetByIdOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -110305,6 +110355,10 @@ pub enum InspectRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -111903,6 +111957,10 @@ pub enum MemoryListEntryOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -117808,6 +117866,10 @@ pub enum MemoryRelatedHitOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -120685,6 +120747,10 @@ pub enum StackEntryOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -121840,6 +121906,10 @@ pub enum MemoryTimelineEntryOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -135777,6 +135847,10 @@ pub enum WorklistItemOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -142649,6 +142723,10 @@ pub enum QuestionPrecedentOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -166697,6 +166775,9 @@ fn default_decision_row_question_id() -> String {
 }
 fn default_decision_row_record_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_lineage_folded() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")

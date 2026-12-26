@@ -320,8 +320,9 @@ async def _precision(
 
 
 def _origin(row: Mapping[str, Any]) -> str:
-    """A candidate document's origin, read from its origin keys alone."""
-    return origin_of({k: row[k] for k in ORIGIN_KEYS if row[k]})
+    """A candidate document's origin, read from its origin keys alone, as decision mining
+    reads it once every live server serves the `email` and `issue` origins."""
+    return origin_of({k: row[k] for k in ORIGIN_KEYS if row[k]}, widened=True)
 
 
 def _in_hash_order(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

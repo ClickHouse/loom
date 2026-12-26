@@ -222,7 +222,7 @@ export interface DocSetWindow {
 
 export interface CitationDecision {
   /** Where the decision came from: meeting, chat, document or recorded. */
-  origin: "meeting" | "chat" | "document" | "recorded";
+  origin: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   /** The title of the source the decision's quote is from, on one line. */
   source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
@@ -1700,7 +1700,7 @@ export interface DecisionRow {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded";
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
   memory_key: string;
@@ -1726,6 +1726,7 @@ export interface DecisionRow {
   addressed_to?: string;
   question_id?: string;
   record_id?: string;
+  lineage_folded?: number;
 }
 
 export interface Confirmation {
@@ -5086,7 +5087,7 @@ export interface ConflictsListInput {
 }
 
 export interface ConflictRow {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_id: string;
@@ -5479,7 +5480,7 @@ export interface ContextBlock {
 
 export interface ContextUseGuidance {
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   section: string;
@@ -6985,7 +6986,7 @@ export interface DecisionReviewQueueInput {
   reply_set?: string | null;
   org: string;
   namespace: string;
-  origin?: "meeting" | "chat" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7009,7 +7010,7 @@ export interface QueueRow {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded";
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
   memory_id: string;
@@ -19492,7 +19493,7 @@ export interface MemorySearchHit {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -19852,7 +19853,7 @@ export interface MemoryGetOutput {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   dependencies_changed?: DependencyChange[];
@@ -20990,7 +20991,7 @@ export interface MemoryEvidenceItem {
 
 export interface MemoryEvidenceOutput {
   audience?: string | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   found: boolean;
@@ -21191,7 +21192,7 @@ export interface MemoryForFileHit {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -21406,7 +21407,7 @@ export interface MemoryGetByIdOutput {
   owner_address?: string | null;
   due?: string | null;
   due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
@@ -21815,7 +21816,7 @@ export interface InspectCount {
 }
 
 export interface InspectRow {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -22185,7 +22186,7 @@ export interface MemoryListEntry {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
@@ -23107,7 +23108,7 @@ export interface MemoryRelatedInput {
 }
 
 export interface MemoryRelatedHit {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -23636,7 +23637,7 @@ export interface MemoryStackInput {
 
 export interface StackEntry {
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   use_guidance?: UseGuidance | null;
@@ -23835,7 +23836,7 @@ export interface MemoryTimelineInput {
 }
 
 export interface MemoryTimelineEntry {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
@@ -26111,7 +26112,7 @@ export interface WorklistKind {
 
 export interface WorklistItem {
   kind_state?: KindState | null;
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   kind: string;
@@ -27601,7 +27602,7 @@ export interface QuestionAskInput {
 }
 
 export interface QuestionPrecedent {
-  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
   memory_key: string;
