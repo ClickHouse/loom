@@ -16,9 +16,19 @@ aside, is not read from that call's result, since a result may echo them:
 * error         the judge failed, every call of its run failed or was refused and one
                 failed in Loom, or a budget ran out: a broken run, never a wrong answer
 
-An answer is ERROR when any decision errored, CORRECT when every operative claim is
-verified, and WRONG otherwise. An answer that declines to answer is CORRECT on a
-no-answer item and WRONG on any other.
+A claim goes through a cascade of tiers. A local grounding checker, when the spec names
+one, scores an assertion against windows of its item's gold evidence, fetched through the
+same read tools: support at or above the scoring file's bar verifies it, and anything
+else goes on to the verifier. The verifier's tool loop makes its first decision; more
+decisions over the results that loop read, each in another seeded order, give its
+confidence, the share that agree. Below the scoring file's threshold for the tier it
+abstains, and the claim goes to a second model family, which decides the same way, or is
+left undecided. Thresholds are chosen at a recorded risk level by `judge_calibration.py
+--mode thresholds`.
+
+An answer is ERROR when any decision errored, WRONG when an operative claim is refuted,
+UNDECIDED when one is undecided, WRONG when one is unverifiable, and CORRECT otherwise.
+An answer that declines to answer is CORRECT on a no-answer item and WRONG on any other.
 
 The verifier only reads. A call to another tool, an op that writes, or an argument holding
 SQL text is refused before anything is sent, and its token must be a viewer token whose
@@ -36,9 +46,13 @@ bench/judge_configs.py names for it, from building the prompts to reading the re
         --judgments DIR/judgments.jsonl --suite NAME --revision N --content-sha256 HEX \\
         (--memory-key KEY | --source-uri URI) --model MODEL --out results.json
 
-`run` pays two models for every answer and repeat: it runs on request only. `suite-body`
-writes a release-tier `knowledge.suites.submit_results` body that names the judge, for
-`loom suites submit`.
+`run` pays two models or more for every answer and repeat: it runs on request only.
+`--full-cascade` also runs the verifier on the claims the checker supported, to measure
+how often they agree; `--record-confidence` runs every tier on every claim and records each
+tier's decision and confidence, the input of `judge_calibration.py --mode thresholds`;
+`--held-out` judges only the answers of the scoring file's held-out half, which the trust
+snapshot reads. `suite-body` writes a release-tier `knowledge.suites.submit_results` body
+that names the judge, for `loom suites submit`.
 """
 
 from __future__ import annotations
@@ -47,7 +61,9 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
+import random
 import re
 import sys
 from collections import Counter
@@ -55,10 +71,10 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from bench._gate import (
     GATE_REPEATS,
@@ -98,15 +114,18 @@ from bench.agent_loop import (
 )
 from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
+from server.core.llm_provider import provider_for_model
 from server.core.naming import DECLARED_ID
 from server.identity.api.models import NamespaceListAccessibleOutput
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
 from server.observability.judge_trust import (
+    TIERS,
     JudgeConfig,
     file_digest,
     fingerprint,
     json_digest,
     text_digest,
+    tier_coverage,
 )
 from server.transport.mcp_op import op_of
 
@@ -122,7 +141,7 @@ JUDGE: Final = "claim_verifier"
 SCORING_PATH: Final = "bench/rubrics/claim_verifier/scoring.json"
 # The spec whose fingerprint bench/fixtures/judge_fingerprints.json pins.
 EXAMPLE_SPEC: Final = "bench/fixtures/judge_trust/judge_spec.json"
-PROMPT_FILES: Final = ("extract.md", "verify.md")
+PROMPT_FILES: Final = ("decide.md", "extract.md", "verify.md")
 RUBRIC_FILE: Final = "rubric.md"
 # The context listing's read tools: search.query, knowledge.get and live.query.
 VERIFIER_TOOLS: Final = ("loom_search", "loom_fetch", "loom_query")
@@ -130,6 +149,7 @@ VERIFIER_TOOLS: Final = ("loom_search", "loom_fetch", "loom_query")
 VERIFIER_EFFORT: Final = "medium"
 SQL_KEYS: Final = frozenset({"sql", "statement", "query_sql"})
 EXCERPT_MIN, EXCERPT_MAX, VALUE_MAX = 12, 1000, 300
+REF_MAX: Final = 256  # a citation's ref: a hit ref, an address or a handle
 EXTRACT_MAX_TOKENS: Final = 2048
 ANSWER_MAX_CHARS: Final = 20_000
 ARM_MODELS_MAX: Final = 8
@@ -173,8 +193,18 @@ GATE_EXIT: Final[Mapping[str, int]] = {"pass": 0, "fail": 1}
 # A suite case's outcome by its item's majority label; any other label is `unavailable`.
 SUITE_OUTCOMES: Final[Mapping[str, str]] = {"CORRECT": "pass", "WRONG": "fail"}
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
+# Where `run` finds the grounding checker when `--grounding-url` is not given.
+GROUNDING_URL_ENV: Final = "BENCH_GROUNDING_URL"
+CHECKER_TIMEOUT_S: Final = 30.0
+# The pages of one gold evidence document the checker's windows read, each as long as the
+# server's reply budget allows; the text past them gets no window.
+EVIDENCE_PAGES_MAX: Final = 8
+# The outcomes of a tier that decided. A tie between them keeps the first: the one
+# furthest from CORRECT.
+DECIDED: Final = ("refuted", "unverifiable", "verified")
+_WORD: Final = re.compile(r"\w+")
 
-Outcome = Literal["verified", "refuted", "unverifiable", "error"]
+Outcome = Literal["verified", "refuted", "unverifiable", "undecided", "error"]
 Reason = Literal[
     "supported",
     "contradicted",
@@ -184,10 +214,14 @@ Reason = Literal[
     "refutation_without_value",
     "refutation_unsupported",
     "absence_not_exhaustive",
+    "abstained",
     "judge_failure",
     "budget_cut",
 ]
-Label = Literal["CORRECT", "WRONG", "ERROR"]
+Label = Literal["CORRECT", "WRONG", "UNDECIDED", "ERROR"]
+# The tier that decided a claim (judge_trust.TIERS), and the tiers that can abstain.
+Tier = Literal["checker", "verifier", "second_family", "undecided"]
+AbstainTier = Literal["verifier", "second_family"]
 
 
 # ---------------------------------------------------------------- the judge spec
@@ -219,9 +253,22 @@ class Reach(_Strict):
     namespaces: tuple[str, ...] = Field(min_length=1, max_length=64)
 
 
+_FAMILY = r"^[a-z0-9_-]{1,32}$"
+
+
+class SecondFamily(_Strict):
+    """The model a claim goes to when the verifier abstains. Its family and the verifier's
+    are declared, and must differ, as must the providers the two model names run on."""
+
+    model: str = Field(min_length=1, max_length=128)
+    family: str = Field(pattern=_FAMILY)
+    verifier_family: str = Field(pattern=_FAMILY)
+
+
 class VerifierSpec(_Strict):
     """The judge's configuration, which a run's plan names. Every field but `reach` (where
-    it reads) and `prompts_dir` (whose files count by their bytes) is a fingerprint input."""
+    it reads), `prompts_dir` (whose files count by their bytes) and the second family's
+    two declared families (which only the preflight reads) is a fingerprint input."""
 
     extract_model: str = Field(min_length=1, max_length=128)
     verifier_model: str = Field(min_length=1, max_length=128)  # served by the bench tool loop
@@ -230,45 +277,110 @@ class VerifierSpec(_Strict):
     reach: Reach
     verifier_toolset_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompts_dir: str = "bench/rubrics/claim_verifier"  # relative to the checkout
+    second_family: SecondFamily | None = None
+    decision_repeats: int = Field(default=3, ge=1, le=7)  # decisions per tier and claim
+    # The identity the grounding checker reports; "" runs no checker. Never a model name in
+    # code: the operator's endpoint names its checker.
+    grounding_checker: str = Field(default="", pattern=r"^[A-Za-z0-9._:/@+-]{0,128}$")
+
+
+class CheckerScoring(_Strict):
+    support_min: float = Field(default=0.9, gt=0, le=1)  # support that verifies a claim
+    window_chars: int = Field(default=1000, ge=200, le=4000)
+    window_overlap: int = Field(default=200, ge=0, le=1000)
+    batch_pairs: int = Field(default=32, ge=1, le=128)  # pairs a checker request carries
+
+    @model_validator(mode="after")
+    def _windows_advance(self) -> CheckerScoring:
+        if self.window_overlap >= self.window_chars:
+            raise ValueError("checker: window_overlap must be below window_chars")
+        return self
+
+
+class Holdout(_Strict):
+    """The labelled answers kept out of choosing thresholds, so trust is measured on
+    answers that did not choose them."""
+
+    seed: int = Field(ge=0)
+    share: float = Field(gt=0, lt=1)
+
+    def holds_out(self, answer_id: str) -> bool:
+        """Whether an answer is in the held-out half: the first 8 bytes of
+        sha256("<seed>:<answer_id>"), as a share of 2**64, below `share`. The same answers
+        on every run."""
+        digest = hashlib.sha256(f"{self.seed}:{answer_id}".encode()).digest()
+        return int.from_bytes(digest[:8], "big") / 2**64 < self.share
 
 
 class Scoring(_Strict):
     version: Literal[1] = 1
     label_rule: Literal["all_operative_verified"] = "all_operative_verified"
+    alpha: float | None = Field(default=None, gt=0, lt=0.5)  # the recorded risk level
+    delta: float = Field(default=0.1, gt=0, lt=0.5)  # P(the risk exceeds alpha) is below it
+    # A tier left out never abstains; None decides nothing, as no threshold met alpha; a
+    # value abstains below it.
+    abstain_thresholds: dict[AbstainTier, Annotated[float, Field(ge=0.5, le=1)] | None] = Field(
+        default_factory=dict
+    )
+    checker: CheckerScoring = CheckerScoring()
+    holdout: Holdout | None = None
+
+    @model_validator(mode="after")
+    def _thresholds_have_a_risk_level(self) -> Scoring:
+        missing = [name for name in ("alpha", "holdout") if getattr(self, name) is None]
+        if self.abstain_thresholds and missing:
+            raise ValueError(
+                f"scoring: abstain_thresholds without {' and '.join(missing)}; thresholds "
+                "come from judge_calibration --mode thresholds, which records the risk level "
+                "and the held-out half"
+            )
+        return self
 
 
 def load_spec(path: Path) -> VerifierSpec:
     return VerifierSpec.model_validate_json(path.read_bytes())
 
 
-def judge_config(spec: VerifierSpec, scoring_path: Path) -> JudgeConfig:
-    """The judge's configuration: both models; the prompt files' bytes; the rubric's bytes;
-    the budgets; the scoring file's bytes with the reply schemas; the three tools' digest;
-    and the code, constants and fixed budgets its bench/judge_configs.py entry names, from
-    building the prompts and sending the requests to reading the replies."""
-    Scoring.model_validate_json(scoring_path.read_bytes())
+def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, Scoring]:
+    """The judge's configuration, and the scoring file it read once. The configuration
+    holds its models in tier order; the prompt files' bytes; the rubric's bytes; the
+    budgets and the decisions per tier; the scoring file's bytes, with its risk level and
+    thresholds, and the reply schemas; the three tools' digest; the grounding checker's
+    identity; and the code, constants and fixed budgets its bench/judge_configs.py entry
+    names, from building the prompts and sending the requests to reading the replies and
+    running the cascade."""
+    raw = scoring_path.read_bytes()
+    scoring = Scoring.model_validate_json(raw)
     prompts = ROOT / spec.prompts_dir
     code = config_from(SPEC_JUDGES[JUDGE])
-    budgets = {**spec.budgets.model_dump(), **spec.claims.model_dump(), **dict(code.budgets)}
-    return JudgeConfig(
-        models=(spec.extract_model, spec.verifier_model),
+    budgets = {
+        **spec.budgets.model_dump(),
+        **spec.claims.model_dump(),
+        "decision_repeats": spec.decision_repeats,
+        **dict(code.budgets),
+    }
+    second = (spec.second_family.model,) if spec.second_family else ()
+    config = JudgeConfig(
+        models=(spec.extract_model, spec.verifier_model, *second),
         prompt_sha256=text_digest(
             *(file_digest(prompts / name) for name in PROMPT_FILES), code.prompt_sha256
         ),
         rubric_sha256=file_digest(prompts / RUBRIC_FILE),
         budgets=tuple(sorted(budgets.items())),
         scoring_sha256=text_digest(
-            file_digest(scoring_path),
+            hashlib.sha256(raw).hexdigest(),
             code.scoring_sha256,
-            json_digest([m.model_json_schema() for m in (Extraction, Decision)]),
+            json_digest([m.model_json_schema() for m in (Extraction, Decision, GoldEvidence)]),
         ),
         verifier_toolset_sha256=spec.verifier_toolset_sha256,
+        grounding_checker=spec.grounding_checker,
     )
+    return config, scoring
 
 
 def pinned_config() -> JudgeConfig:
     """The example spec's configuration, which bench/judge_configs.py pins."""
-    return judge_config(load_spec(ROOT / EXAMPLE_SPEC), ROOT / SCORING_PATH)
+    return judge_config(load_spec(ROOT / EXAMPLE_SPEC), ROOT / SCORING_PATH)[0]
 
 
 def verifier_descriptors(descriptors: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -301,6 +413,36 @@ class Item:
     cohort: str
     question: str
     gold: Mapping[str, Any]  # {provenance, by, answer?, nuggets?, evidence[], no_answer?}
+
+
+class GoldEvidence(BaseModel):
+    """A gold evidence entry as the grounding checker reads it, by `loom_fetch`, and cites
+    it, by its `source_uri`. Its other keys are the gold's own."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    namespace: str = Field(min_length=1)
+    source_uri: str = Field(min_length=1, max_length=REF_MAX)
+    revision: int | None = Field(default=None, ge=1)
+
+
+def gold_evidence(item: Item) -> list[GoldEvidence]:
+    """The item's gold evidence entries. ValueError names the first the checker can neither
+    read nor cite."""
+    evidence = item.gold.get("evidence") or []
+    if not isinstance(evidence, list):
+        raise ValueError(f"item {item.id}: gold evidence is not a list")
+    out = []
+    for n, entry in enumerate(evidence):
+        try:
+            out.append(GoldEvidence.model_validate(entry))
+        except ValidationError:
+            raise ValueError(
+                f"item {item.id}: gold evidence {n} is not an object with a namespace, a "
+                f"source_uri of at most {REF_MAX} characters and, when it names one, a "
+                "revision from 1; the grounding checker reads and cites it"
+            ) from None
+    return out
 
 
 class AnswerRow(_Strict):
@@ -405,16 +547,45 @@ def render(template: str, **values: str) -> str:
     return _SLOT.sub(lambda m: values[m[1]], template)
 
 
-def render_claim(question: str, claim: ExtractedClaim) -> list[dict[str, Any]]:
-    """The verifier's first message: the item's question and the claim, and nothing of the
-    answer the claim came from."""
+def claim_text(question: str, claim: ExtractedClaim) -> str:
+    """The item's question and the claim, and nothing of the answer the claim came from."""
     shape = (
         "an absence: it says that something does not exist, did not happen or is not recorded"
         if claim.shape == "absence"
         else "an assertion"
     )
-    text = f"Question: {question}\n\nThe claim to check, {shape}:\n{claim.text}"
-    return [{"type": "text", "text": text}]
+    return f"Question: {question}\n\nThe claim to check, {shape}:\n{claim.text}"
+
+
+def render_claim(question: str, claim: ExtractedClaim) -> list[dict[str, Any]]:
+    """The verifier's first message."""
+    return [{"type": "text", "text": claim_text(question, claim)}]
+
+
+def render_results(read: Sequence[ToolCall], order: Sequence[int]) -> str:
+    """The results a verifier run read, numbered in `order`: each its tool and the text
+    the model read."""
+    if not order:
+        return "(the run read no result)"
+    return "\n\n".join(
+        f"### Result {n} ({read[i].tool})\n{read[i].text}" for n, i in enumerate(order, start=1)
+    )
+
+
+def seeded_orders(results: int, count: int, seed: str) -> list[tuple[int, ...]]:
+    """`count` orders of `results` results, each shuffled by a generator seeded with `seed`
+    and its place, so a run gives the same orders again. They differ while an unused
+    order is left: decisions at temperature 0 over one prompt would all agree."""
+    orders: list[tuple[int, ...]] = []
+    left = math.factorial(results)
+    for n in range(count):
+        rng = random.Random(f"{seed}:{n}")
+        order = list(range(results))
+        rng.shuffle(order)
+        while tuple(order) in orders and len(set(orders)) < left:
+            rng.shuffle(order)
+        orders.append(tuple(order))
+    return orders
 
 
 # ---------------------------------------------------------------- the dispatcher
@@ -479,11 +650,151 @@ class VerifierDispatcher:
         return ToolOutcome(REFUSALS[kind], is_error=True, op=op, trace={"refused": kind})
 
 
+# ---------------------------------------------------------------- the grounding checker
+
+
+class CheckerError(Exception):
+    """A grounding checker that did not answer, or answered what cannot be read: the
+    claim goes on to the verifier."""
+
+
+class GroundingChecker:
+    """The operator's local grounding checker, named only by the identity it reports.
+
+        POST <url>  {"pairs": [{"id": <str>, "claim": <str>, "passage": <str>}, ...]}
+        200         {"checker": <identity>, "scores": [{"id": <str>, "support": <0..1>}, ...]}
+
+    A request carries at most `batch_pairs` pairs; `{"pairs": []}` asks only its identity.
+    A score counts only from an answer that names `identity`, the spec's: the fingerprint
+    covers the checker, so one restarted as another during a run scores nothing."""
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        identity: str,
+        *,
+        batch_pairs: int,
+    ) -> None:
+        self.client = client
+        self.url = url
+        self.identity = identity
+        self.batch_pairs = batch_pairs
+
+    async def reported(self) -> str:
+        """The identity the checker reports."""
+        checker = (await self._post([])).get("checker")
+        if not isinstance(checker, str) or not checker:
+            raise CheckerError("the answer names no checker")
+        return checker
+
+    async def scores(self, pairs: Sequence[tuple[str, str, str]]) -> dict[str, float]:
+        """id -> support for each (id, claim, passage). CheckerError for a non-200, a
+        timeout, an answer that names another checker than `identity`, a missing id or a
+        support that is not a number in [0, 1]."""
+        out: dict[str, float] = {}
+        for start in range(0, len(pairs), self.batch_pairs):
+            batch = pairs[start : start + self.batch_pairs]
+            answer = await self._post(batch)
+            if (named := answer.get("checker")) != self.identity:
+                raise CheckerError(f"the answer names checker {named!r}, not {self.identity}")
+            scored = answer.get("scores")
+            for entry in scored if isinstance(scored, list) else ():
+                pair_id = entry.get("id") if isinstance(entry, dict) else None
+                support = entry.get("support") if isinstance(entry, dict) else None
+                if isinstance(support, bool) or not isinstance(support, int | float):
+                    raise CheckerError(f"pair {pair_id}: support {support!r} is not a number")
+                if not 0 <= support <= 1:
+                    raise CheckerError(f"pair {pair_id}: support {support} is outside [0, 1]")
+                out[str(pair_id)] = float(support)
+            if missing := [pair_id for pair_id, _, _ in batch if pair_id not in out]:
+                raise CheckerError(f"no support for pair {missing[0]}")
+        return out
+
+    async def _post(self, pairs: Sequence[tuple[str, str, str]]) -> dict[str, Any]:
+        body = {"pairs": [{"id": i, "claim": c, "passage": p} for i, c, p in pairs]}
+        try:
+            r = await self.client.post(self.url, json=body, timeout=CHECKER_TIMEOUT_S)
+        except httpx.HTTPError as e:
+            raise CheckerError(type(e).__name__) from e
+        if r.status_code != 200:
+            raise CheckerError(f"http {r.status_code}")
+        try:
+            answer = r.json()
+        except ValueError as e:
+            raise CheckerError("the answer is not JSON") from e
+        if not isinstance(answer, dict):
+            raise CheckerError("the answer is not a JSON object")
+        return answer
+
+
+@dataclass(frozen=True, slots=True)
+class Window:
+    """A passage of a gold evidence document, as the checker scores it."""
+
+    source_uri: str
+    text: str
+
+
+def evidence_windows(source_uri: str, text: str, size: int, overlap: int) -> list[Window]:
+    """`text` in windows of `size` characters, each starting `size - overlap` after the one
+    before, the last reaching the end. A window shorter than an excerpt, once trimmed, is
+    left out: it cannot back a citation."""
+    out = []
+    for start in range(0, len(text), size - overlap):
+        piece = text[start : start + size].strip()
+        if len(piece) >= EXCERPT_MIN:
+            out.append(Window(source_uri, piece))
+        if start + size >= len(text):
+            break
+    return out
+
+
+def best_span(window: str, claim: str) -> str:
+    """The excerpt of a window the checker supported: the window when it fits an excerpt,
+    else the slice of EXCERPT_MAX characters, stepping by a tenth of that, that holds the
+    most of the claim's words (the first on a tie)."""
+    if len(window) <= EXCERPT_MAX:
+        return window
+    words = set(_WORD.findall(claim.lower()))
+    starts = [*range(0, len(window) - EXCERPT_MAX, EXCERPT_MAX // 10), len(window) - EXCERPT_MAX]
+    return max(
+        (window[i : i + EXCERPT_MAX] for i in starts),
+        key=lambda span: len(words & set(_WORD.findall(span.lower()))),
+    )
+
+
+async def fetched_document(dispatcher: VerifierDispatcher, args: dict[str, Any]) -> str:
+    """A document's text, read with `loom_fetch` a page at a time while each page's
+    `cut.next` reads on, up to EVIDENCE_PAGES_MAX pages; "" for a document not found
+    (deleted, or out of the token's reach). An error, or a page of a document changed
+    since the first, ends the read with the text before it."""
+    text = ""
+    for _ in range(EVIDENCE_PAGES_MAX):
+        outcome = await dispatcher.call("loom_fetch", args)
+        if outcome.is_error or not isinstance(outcome.text, str):
+            break
+        try:
+            page = json.loads(outcome.text)
+        except ValueError:
+            break
+        if not isinstance(page, dict) or not page.get("found") or page.get("set_changed"):
+            break
+        if not isinstance(content := page.get("content"), str):
+            break
+        text += content
+        call = (page.get("cut") or {}).get("next") or {}
+        if call.get("tool") != "loom_fetch":
+            break
+        args = call["arguments"]
+    return text
+
+
 # ---------------------------------------------------------------- decisions
 
 
 class Citation(_Strict):
-    ref: str = Field(min_length=1, max_length=256)  # the hit ref, address or handle cited
+    ref: str = Field(min_length=1, max_length=REF_MAX)  # the hit ref, address or handle cited
     excerpt: str = Field(min_length=EXCERPT_MIN, max_length=EXCERPT_MAX)
 
 
@@ -494,8 +805,19 @@ class Decision(_Strict):
 
 
 @dataclass(frozen=True, slots=True)
+class TierOutcome:
+    """What one tier decided on a claim: its outcome ("escalated" for a checker's support
+    below the bar) and its confidence, None for an error."""
+
+    tier: Tier
+    outcome: Outcome | Literal["escalated"]
+    confidence: float | None
+
+
+@dataclass(frozen=True, slots=True)
 class ClaimDecision:
-    """One claim's decision as the checks leave it, and what its verifier run cost."""
+    """One claim's decision as the checks leave it, the tier that made it, and what its
+    tiers cost."""
 
     outcome: Outcome
     reason: Reason
@@ -505,6 +827,13 @@ class ClaimDecision:
     usd: float = 0.0
     detail: str = ""  # what failed, for an error
     refused: Mapping[str, int] = field(default_factory=dict)
+    tier: Tier = "verifier"
+    confidence: float | None = None  # the checker's support, or the share of decisions agreeing
+    checker_failed: bool = False  # the checker did not answer: the claim went to the verifier
+    # On a full cascade, the verifier's decision on a claim the checker supported.
+    verifier: TierOutcome | None = None
+    # On a confidence run, every tier's decision.
+    tier_outcomes: tuple[TierOutcome, ...] = ()
 
 
 def read_haystacks(text: str) -> tuple[str, str]:
@@ -599,17 +928,46 @@ def decide(result: LoopResult, claim: ExtractedClaim, usd: float) -> ClaimDecisi
     return ClaimDecision(outcome, why, tuple(d.citations), d.corrected_value, calls, usd)
 
 
+def vote(decisions: Sequence[ClaimDecision]) -> tuple[ClaimDecision, float]:
+    """A tier's decision and its confidence, over decisions none of which errored: the
+    outcome most of them reached and the share that did, the first to reach it standing
+    for them. A tie between outcomes has confidence 0 and keeps the first of `DECIDED`."""
+    counts = Counter(d.outcome for d in decisions)
+    top = max(counts.values())
+    tied = [o for o in DECIDED if counts[o] == top]
+    first = next(d for d in decisions if d.outcome == tied[0])
+    return first, 0.0 if len(tied) > 1 else top / len(decisions)
+
+
+def stands(
+    tier: AbstainTier, confidence: float, thresholds: Mapping[AbstainTier, float | None]
+) -> bool:
+    """Whether a tier's decision stands: a tier with no threshold never abstains, one whose
+    threshold is None decides nothing, and any other decides at or above it."""
+    if tier not in thresholds:
+        return True
+    threshold = thresholds[tier]
+    return threshold is not None and confidence >= threshold
+
+
 def answer_label(
     decided: Sequence[tuple[ExtractedClaim, ClaimDecision]],
 ) -> tuple[Label, Reason | None]:
-    """ERROR with the first error's reason when any decision errored, CORRECT when every
-    operative claim is verified, else WRONG. Supporting claims never move the label."""
+    """ERROR with the first error's reason when any decision errored; else, over the
+    operative claims, WRONG when one is refuted, UNDECIDED when one is undecided, WRONG
+    when one is unverifiable, and CORRECT when all are verified. Supporting claims never
+    move the label."""
     for _, d in decided:
         if d.outcome == "error":
             return "ERROR", d.reason
-    if all(d.outcome == "verified" for c, d in decided if c.role == "operative"):
-        return "CORRECT", None
-    return "WRONG", None
+    operative = {d.outcome for c, d in decided if c.role == "operative"}
+    if "refuted" in operative:
+        return "WRONG", None
+    if "undecided" in operative:
+        return "UNDECIDED", None
+    if "unverifiable" in operative:
+        return "WRONG", None
+    return "CORRECT", None
 
 
 # ---------------------------------------------------------------- the run
@@ -633,13 +991,19 @@ class Prompts:
     extract: str  # the template, rendered per answer
     verify: str  # the verifier's system prompt
     rubric: str
+    decide: str  # the template of a decision over a run's results, rendered per call
 
 
 def load_prompts(spec: VerifierSpec) -> Prompts:
     d = ROOT / spec.prompts_dir
     rubric = (d / RUBRIC_FILE).read_text(encoding="utf-8")
     verify = render((d / "verify.md").read_text(encoding="utf-8"), rubric=rubric)
-    return Prompts((d / "extract.md").read_text(encoding="utf-8"), verify, rubric)
+    return Prompts(
+        (d / "extract.md").read_text(encoding="utf-8"),
+        verify,
+        rubric,
+        (d / "decide.md").read_text(encoding="utf-8"),
+    )
 
 
 async def _retried[T](send: Callable[[], Awaitable[T]]) -> T:
@@ -674,19 +1038,33 @@ def claim_key(question: str, claim: ExtractedClaim, repeat: int) -> str:
 
 @dataclass
 class Verifier:
-    """What every answer's judgment shares: the spec, the clients, the session, the spend
-    ledger and the verifier runs by `claim_key`."""
+    """What every answer's judgment shares: the spec and scoring, the clients, the
+    session, the grounding checker, the spend ledger, the cascades by claim, the
+    evidence windows by item and repeat, and the run's refusals and checker failures."""
 
     spec: VerifierSpec
     prompts: Prompts
     tools: list[dict[str, Any]]  # the three read tools as the verifier is offered them
     session: McpSession
-    chat: httpx.AsyncClient  # the extraction model's requests carry their own key
+    chat: httpx.AsyncClient  # the extraction and decision requests carry their own key
     loop: httpx.AsyncClient  # built with the Anthropic key and version headers
     ledger: SpendLedger
     model_sem: asyncio.Semaphore
+    scoring: Scoring
+    checker: GroundingChecker | None
+    full_cascade: bool  # the verifier also decides what the checker supported
+    record_confidence: bool  # every tier decides every claim
     runs: dict[str, asyncio.Task[ClaimDecision]] = field(default_factory=dict)
+    windows: dict[str, asyncio.Task[tuple[Window, ...]]] = field(default_factory=dict)
     refused: Counter[str] = field(default_factory=Counter)
+    # Cascades whose checker failed, each once; every answer that reads one counts it too.
+    checker_failed: int = 0
+
+    @property
+    def full(self) -> bool:
+        """Whether the verifier also decides the claims the checker supported: on a full
+        cascade, and on a confidence run, where every tier decides every claim."""
+        return self.full_cascade or self.record_confidence
 
     async def judge_answer(self, answer: AnswerRow, item: Item, repeat: int) -> RepeatJudgment:
         """The answer's judgment in one repeat, within its reserved budget."""
@@ -711,9 +1089,11 @@ class Verifier:
             return counted("ERROR", "judge_failure", "no_operative_claim", usd=spent)
         decided: list[tuple[ExtractedClaim, ClaimDecision]] = []
         for claim in claims:
+            # Checked between claims only: one cascade serves every answer to the item that
+            # makes the claim in this repeat, so no one answer's budget may cut it.
             if spent >= budget:
                 return counted("ERROR", "budget_cut", "item_budget", tuple(decided), usd=spent)
-            decision = await self._decision(item.question, claim, repeat)
+            decision = await self._decision(item, claim, repeat)
             spent += decision.usd
             decided.append((claim, decision))
         label, reason = answer_label(decided)
@@ -732,46 +1112,212 @@ class Verifier:
             supporting_max=str(self.spec.claims.supporting_max),
         )
 
-        usage: dict[str, Any] = {}  # every billed reply, a failed send's included
+        text, usd, failure = await self._ask(model, prompt, EXTRACT_MAX_TOKENS, "extract")
+        if text is None:
+            return None, usd, failure
+        try:
+            return Extraction.model_validate_json(json_object_text(text)), usd, ""
+        except ValueError as e:
+            return None, usd, f"extract: {type(e).__name__}"
+
+    async def _ask(
+        self, model: str, prompt: str, max_tokens: int, step: str
+    ) -> tuple[str | None, float, str]:
+        """(the reply or None, what every billed reply cost, a failed send's included, why
+        it failed). The request is sent again as the tool loop's are (`_retried`)."""
+        usage: dict[str, Any] = {}
 
         async def send() -> str:
             async with self.model_sem:  # not held while a retry waits
                 return await achat(
-                    self.chat,
-                    model,
-                    prompt,
-                    max_tokens=EXTRACT_MAX_TOKENS,
-                    json_object=True,
-                    usage=usage,
+                    self.chat, model, prompt, max_tokens=max_tokens, json_object=True, usage=usage
                 )
 
-        def usd() -> float:
-            return turn_cost_usd(
-                model, input_tokens=usage.get("tin", 0), output_tokens=usage.get("tout", 0)
-            )
-
+        text, failure = None, ""
         try:
             text = await _retried(send)
         except httpx.HTTPStatusError as e:
-            return None, usd(), f"extract: http {e.response.status_code}"
+            failure = f"{step}: http {e.response.status_code}"
         except httpx.HTTPError as e:
-            return None, usd(), f"extract: {type(e).__name__}"
-        try:
-            return Extraction.model_validate_json(json_object_text(text)), usd(), ""
-        except ValueError as e:
-            return None, usd(), f"extract: {type(e).__name__}"
+            failure = f"{step}: {type(e).__name__}"
+        usd = turn_cost_usd(
+            model, input_tokens=usage.get("tin", 0), output_tokens=usage.get("tout", 0)
+        )
+        return text, usd, failure
 
-    async def _decision(self, question: str, claim: ExtractedClaim, repeat: int) -> ClaimDecision:
-        """The claim's decision. An equal claim of another answer in the same repeat reads
-        the one run's decision, whose cost and refusals count on the answer that ran it."""
-        key = claim_key(question, claim, repeat)
+    async def _decision(self, item: Item, claim: ExtractedClaim, repeat: int) -> ClaimDecision:
+        """The claim's decision. An equal claim of another answer to the item in the same
+        repeat reads the one cascade's decision, whose cost and refusals count on the
+        answer that ran it. The cascade is stored before anything is awaited, so two
+        answers never both start it, and its key seeds the orders its decisions read."""
+        key = f"{item.id}\0{claim_key(item.question, claim, repeat)}"
         if key in self.runs:
             return replace(await self.runs[key], usd=0.0, refused={})
-        self.runs[key] = asyncio.create_task(self.verify_claim(question, claim))
+        self.runs[key] = asyncio.create_task(self.cascade_claim(item, claim, repeat, seed=key))
         return await self.runs[key]
 
-    async def verify_claim(self, question: str, claim: ExtractedClaim) -> ClaimDecision:
-        """One blind verifier run: the question and the claim, the three read tools."""
+    async def _windows(self, item: Item, repeat: int) -> tuple[Window, ...]:
+        """The checker's passages for the item in one repeat, fetched once."""
+        key = f"{item.id}\0{repeat}"
+        if key not in self.windows:
+            self.windows[key] = asyncio.create_task(self._fetch_windows(item))
+        return await self.windows[key]
+
+    async def _fetch_windows(self, item: Item) -> tuple[Window, ...]:
+        """Windows of each gold evidence document, read with `loom_fetch` under the
+        verifier's token, so a checker decision cites what the run read. A document the
+        token cannot read, or that is gone, gives none."""
+        c = self.scoring.checker
+        dispatcher = VerifierDispatcher(self.session)
+        out: list[Window] = []
+        for evidence in gold_evidence(item):
+            text = await fetched_document(dispatcher, evidence.model_dump(exclude_none=True))
+            out += evidence_windows(evidence.source_uri, text, c.window_chars, c.window_overlap)
+        return tuple(out)
+
+    async def cascade_claim(
+        self, item: Item, claim: ExtractedClaim, repeat: int, *, seed: str
+    ) -> ClaimDecision:
+        """The claim through the tiers: the checker when it is an assertion (no passage
+        supports an absence) and there are windows of the item's gold evidence to read,
+        then the verifier, then the second family, until one decides; an error ends the
+        cascade, and a claim no tier decided is undecided. A full cascade also runs the
+        verifier on what the checker supported, keeping the checker's decision; a
+        confidence run runs every tier and keeps the first that decided. On those runs an
+        error after a tier decided ends the cascade and leaves that decision standing."""
+        question, record = item.question, self.record_confidence
+        recorded: list[TierOutcome] = []
+        decided: ClaimDecision | None = None
+        failed = False
+        checked = self.checker is not None and claim.shape == "assertion"
+        windows = await self._windows(item, repeat) if checked else ()
+        if windows:
+            try:
+                decided, support = await self.checker_decision(claim, windows)
+            except CheckerError:
+                failed = True
+                self.checker_failed += 1
+            else:
+                recorded.append(
+                    TierOutcome("checker", "escalated" if decided is None else "verified", support)
+                )
+                if decided is not None and not self.full:
+                    return decided
+        first, calls = await self.verify_claim(question, claim)
+        tiers: list[tuple[AbstainTier, str, ClaimDecision | None]] = [
+            ("verifier", self.spec.verifier_model, first)
+        ]
+        if self.spec.second_family is not None:
+            tiers.append(("second_family", self.spec.second_family.model, None))
+        usd, beside = 0.0, None
+        for tier, model, opening in tiers:
+            d = await self.tier_decision(tier, model, question, claim, calls, seed, opening)
+            usd += d.usd
+            recorded.append(TierOutcome(tier, d.outcome, d.confidence))
+            if tier == "verifier" and decided is not None:
+                beside = recorded[-1]
+            if d.outcome == "error":
+                decided = decided or d
+                break
+            if decided is None and stands(
+                tier, d.confidence or 0.0, self.scoring.abstain_thresholds
+            ):
+                decided = d
+            if decided is not None and not record:
+                break
+        return replace(
+            decided or ClaimDecision("undecided", "abstained", tier="undecided"),
+            calls=len(calls),
+            usd=usd,
+            refused=first.refused,
+            checker_failed=failed,
+            verifier=beside,
+            tier_outcomes=tuple(recorded) if record else (),
+        )
+
+    async def checker_decision(
+        self, claim: ExtractedClaim, windows: Sequence[Window]
+    ) -> tuple[ClaimDecision | None, float]:
+        """The checker's decision, None below its bar (it never refutes), and its support:
+        the best window's, which the citation quotes."""
+        assert self.checker is not None
+        scores = await self.checker.scores(
+            [(f"w{n}", claim.text, w.text) for n, w in enumerate(windows)]
+        )
+        n = max(range(len(windows)), key=lambda i: scores[f"w{i}"])
+        support, window = scores[f"w{n}"], windows[n]
+        if support < self.scoring.checker.support_min:
+            return None, support
+        citation = Citation(ref=window.source_uri, excerpt=best_span(window.text, claim.text))
+        return ClaimDecision(
+            "verified", "supported", (citation,), tier="checker", confidence=support
+        ), support
+
+    async def tier_decision(
+        self,
+        tier: AbstainTier,
+        model: str,
+        question: str,
+        claim: ExtractedClaim,
+        calls: Sequence[ToolCall],
+        seed: str,
+        opening: ClaimDecision | None,
+    ) -> ClaimDecision:
+        """A tier's decision over the verifier run's results, with its confidence: the
+        run's own decision (`opening`) when there is one, then decisions over the results
+        it read, each in another seeded order, up to `decision_repeats`, each checked
+        against the run. When the run read too few results for an unused order, an order
+        that comes again counts its one decision again: at temperature 0 the same prompt
+        gives the same answer, so a second request would pay for nothing new. Any error is
+        the tier's decision, with no confidence."""
+        if opening is not None and opening.outcome == "error":
+            return replace(opening, tier=tier)
+        read = [c for c in calls if not c.is_error]
+        count = self.spec.decision_repeats - (opening is not None)
+        orders = seeded_orders(len(read), count, f"{seed}:{tier}")
+        distinct = list(dict.fromkeys(orders))
+        made = await asyncio.gather(
+            *(self.decide_once(model, question, claim, read, order) for order in distinct)
+        )
+        by_order = dict(zip(distinct, made, strict=True))
+        opened = [opening] if opening is not None else []
+        decisions = [*opened, *(by_order[order] for order in orders)]
+        usd = sum(d.usd for d in (*opened, *made))
+        if error := next((d for d in decisions if d.outcome == "error"), None):
+            return replace(error, usd=usd, tier=tier)
+        d, confidence = vote(decisions)
+        return replace(d, usd=usd, tier=tier, confidence=confidence)
+
+    async def decide_once(
+        self,
+        model: str,
+        question: str,
+        claim: ExtractedClaim,
+        read: Sequence[ToolCall],
+        order: Sequence[int],
+    ) -> ClaimDecision:
+        """One decision over the run's results in `order`, checked against them."""
+        prompt = render(
+            self.prompts.decide,
+            rubric=self.prompts.rubric,
+            claim=claim_text(question, claim),
+            results=render_results(read, order),
+        )
+        text, usd, failure = await self._ask(model, prompt, self.spec.budgets.max_tokens, "decide")
+        if text is None:
+            return ClaimDecision("error", "judge_failure", usd=usd, detail=failure)
+        try:
+            d = Decision.model_validate_json(json_object_text(text))
+        except ValueError:
+            return ClaimDecision("error", "judge_failure", usd=usd, detail="decision_unparseable")
+        outcome, why = check_decision(d, claim, read)
+        return ClaimDecision(outcome, why, tuple(d.citations), d.corrected_value, usd=usd)
+
+    async def verify_claim(
+        self, question: str, claim: ExtractedClaim
+    ) -> tuple[ClaimDecision, list[ToolCall]]:
+        """One blind verifier run, the question and the claim with the three read tools:
+        its decision and the calls it made."""
         b = self.spec.budgets
         model = self.spec.verifier_model
         dispatcher = VerifierDispatcher(self.session)
@@ -783,6 +1329,7 @@ class Verifier:
             max_tokens=b.max_tokens,
             effort=VERIFIER_EFFORT,
         )
+        calls: list[ToolCall] = []
         try:
             result = await run_loop(
                 self.loop,
@@ -800,12 +1347,17 @@ class Verifier:
             decision = ClaimDecision("error", "judge_failure", usd=usd, detail=detail)
         else:
             decision = decide(result, claim, observed_cost_usd(model, result.requests))
+            calls = result.calls
         self.refused.update(dispatcher.refused)
-        return replace(decision, refused=dict(dispatcher.refused))
+        return replace(decision, refused=dict(dispatcher.refused)), calls
+
+
+def _tier_outcome(t: TierOutcome) -> dict[str, Any]:
+    return {"tier": t.tier, "outcome": t.outcome, "confidence": t.confidence}
 
 
 def _claim_row(repeat: int, claim: ExtractedClaim, d: ClaimDecision) -> dict[str, Any]:
-    return {
+    row: dict[str, Any] = {
         "repeat": repeat,
         "role": claim.role,
         "shape": claim.shape,
@@ -816,14 +1368,37 @@ def _claim_row(repeat: int, claim: ExtractedClaim, d: ClaimDecision) -> dict[str
         "corrected_value": d.corrected_value,
         "citations": [c.model_dump() for c in d.citations],
         "calls": d.calls,
+        "tier": d.tier,
+        "confidence": d.confidence,
     }
+    if d.verifier is not None:
+        row["verifier"] = _tier_outcome(d.verifier)
+    if d.tier_outcomes:
+        row["tier_outcomes"] = [_tier_outcome(t) for t in d.tier_outcomes]
+    return row
+
+
+def grounding(decisions: Sequence[ClaimDecision]) -> dict[str, int]:
+    """The checker against the verifier over the operative claims the checker supported
+    and the verifier also decided: how many, and how many the verifier verified too."""
+    beside = [d.verifier for d in decisions if d.tier == "checker" and d.verifier is not None]
+    checked = [t for t in beside if t.outcome != "error"]
+    return {"checked": len(checked), "agreed": sum(t.outcome == "verified" for t in checked)}
 
 
 def judgment_row(
-    answer: AnswerRow, item: Item, judge: str, budget_usd: float, repeats: Sequence[RepeatJudgment]
+    answer: AnswerRow,
+    item: Item,
+    judge: str,
+    budget_usd: float,
+    repeats: Sequence[RepeatJudgment],
+    *,
+    with_grounding: bool = False,
 ) -> dict[str, Any]:
     """One answer's judgments line. It keeps no answer text: claims and excerpts stay for
-    the people who audit the judge."""
+    the people who audit the judge. `tiers` counts its operative claims by the tier that
+    decided them, an error in none; `grounding` is counted `with_grounding`, on a run where
+    the verifier also decides what the checker supported, else None."""
     labels = [r.label for r in repeats]
     label = majority_label(labels)
     errors = [(n, r) for n, r in enumerate(repeats) if r.label == "ERROR"]
@@ -831,6 +1406,8 @@ def judgment_row(
     for r in repeats:
         for _, d in r.decided:
             refused.update(d.refused)
+    operative = [d for r in repeats for c, d in r.decided if c.role == "operative"]
+    tiers = Counter(d.tier for d in operative if d.outcome != "error")
     return {
         "answer_id": answer.answer_id,
         "item_id": answer.item_id,
@@ -853,6 +1430,10 @@ def judgment_row(
             c.role == "supporting" and d.outcome == "refuted" for r in repeats for c, d in r.decided
         ),
         "refused": {kind: refused[kind] for kind in REFUSALS},
+        "tiers": {t: tiers[t] for t in TIERS},
+        "grounding": grounding(operative) if with_grounding else None,
+        "checker_supported": bool(operative) and all(d.tier == "checker" for d in operative),
+        "checker_failed": sum(d.checker_failed for r in repeats for _, d in r.decided),
         "claims": [_claim_row(n, c, d) for n, r in enumerate(repeats) for c, d in r.decided],
     }
 
@@ -890,10 +1471,23 @@ def input_lines(items: Mapping[str, Item], answers: Sequence[AnswerRow]) -> list
     return lines
 
 
+def evidence_lines(items: Mapping[str, Item]) -> list[str]:
+    """Items whose gold evidence the grounding checker can neither read nor cite."""
+    lines = []
+    for item in items.values():
+        try:
+            gold_evidence(item)
+        except ValueError as e:
+            lines.append(f"items: {e}")
+    return lines
+
+
 def model_lines(spec: VerifierSpec) -> list[str]:
-    """Models the spend cap cannot price or the tool loop cannot serve, and missing keys."""
-    models = dict.fromkeys((spec.extract_model, spec.verifier_model))
-    lines = [
+    """Models the spend cap cannot price or the tool loop cannot serve, missing keys, and a
+    second family that is the verifier's."""
+    second = (spec.second_family.model,) if spec.second_family else ()
+    models = dict.fromkeys((spec.extract_model, spec.verifier_model, *second))
+    lines = family_lines(spec) + [
         f"model {m} has no price in the price table; the spend cap cannot hold"
         for m in models
         if not is_priced(m)
@@ -904,6 +1498,54 @@ def model_lines(spec: VerifierSpec) -> list[str]:
     return lines + [
         f"{key} is not set; {m} needs it" for key, m in keys.items() if not os.environ.get(key)
     ]
+
+
+def family_lines(spec: VerifierSpec) -> list[str]:
+    """A second family declared as the verifier's, or whose model runs on the verifier's
+    provider: a declared family cannot hide one provider."""
+    sf = spec.second_family
+    if sf is None:
+        return []
+    if sf.family == sf.verifier_family:
+        return [
+            f"second_family: {sf.family} is the verifier's family; the cascade needs another family"
+        ]
+    provider = provider_for_model(sf.model, "")
+    if provider and provider == provider_for_model(spec.verifier_model, ""):
+        return [
+            f"second_family: {sf.model} runs on {provider}, the verifier's provider; the cascade "
+            "needs another family"
+        ]
+    return []
+
+
+async def checker_lines(
+    spec: VerifierSpec, checker: GroundingChecker | None, *, flag_url: str
+) -> list[str]:
+    """A spec that names a checker no URL reaches, a URL given for a spec that names none,
+    and a checker whose reported identity is not the spec's: the fingerprint covers it."""
+    if not spec.grounding_checker:
+        if flag_url:
+            return [
+                "--grounding-url is set, but the judge spec names no grounding_checker; name "
+                "the identity the checker reports there, so the fingerprint covers it"
+            ]
+        return []
+    if checker is None:
+        return [
+            f"the judge spec names grounding checker {spec.grounding_checker}; pass "
+            f"--grounding-url or set {GROUNDING_URL_ENV}"
+        ]
+    try:
+        identity = await checker.reported()
+    except CheckerError as e:
+        return [f"grounding checker at {checker.url} could not be read ({e})"]
+    if identity != spec.grounding_checker:
+        return [
+            f"grounding checker at {checker.url} reports {identity}; the judge spec names "
+            f"{spec.grounding_checker}; the fingerprint covers the checker"
+        ]
+    return []
 
 
 def _reach(org: str, namespaces: Iterable[str]) -> str:
@@ -1024,10 +1666,20 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
     each answer and repeat, and `judgments.jsonl` and `run.json` in `--out`."""
     try:
         spec, items, answers = _load_inputs(args)
-        config = judge_config(spec, Path(args.scoring))
+        config, scoring = judge_config(spec, Path(args.scoring))
     except (OSError, ValueError) as e:
         return _refused([str(e)])
     lines = input_lines(items, answers) + model_lines(spec)
+    if spec.grounding_checker:
+        lines += evidence_lines(items)
+    if args.held_out:
+        if scoring.holdout is None:
+            lines.append(
+                f"--held-out: {args.scoring} has no held-out half; choose the thresholds with "
+                "judge_calibration.py --mode thresholds"
+            )
+        else:
+            answers = [a for a in answers if scoring.holdout.holds_out(a.answer_id)]
     high = len(answers) * args.repeats * spec.budgets.item_usd
     if high > args.max_spend_usd:
         lines.append(
@@ -1049,6 +1701,15 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
             endpoint_query="toolset=context",
             headers={},
         )
+        url = args.grounding_url or os.environ.get(GROUNDING_URL_ENV, "")
+        checker = (
+            GroundingChecker(
+                chat, url, spec.grounding_checker, batch_pairs=scoring.checker.batch_pairs
+            )
+            if url and spec.grounding_checker
+            else None
+        )
+        lines += await checker_lines(spec, checker, flag_url=args.grounding_url)
         try:
             live: list[Mapping[str, Any]] = []
             if not token:
@@ -1061,6 +1722,8 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
                 return _refused(lines)
             judge = fingerprint(config)
             print(f"judge {judge}")
+            if args.held_out:
+                print(f"the held-out half: {len(answers)} answers")
             print(f"spend cap: ${args.max_spend_usd:,.2f}")
             # Every tool offered from the first request: no tool search step.
             tools = [
@@ -1069,7 +1732,20 @@ async def run(args: argparse.Namespace, transport: httpx.AsyncBaseTransport | No
             ]
             sem = asyncio.Semaphore(args.concurrency)
             ledger = SpendLedger(args.max_spend_usd)
-            v = Verifier(spec, load_prompts(spec), tools, session, chat, loop, ledger, sem)
+            v = Verifier(
+                spec,
+                load_prompts(spec),
+                tools,
+                session,
+                chat,
+                loop,
+                ledger,
+                sem,
+                scoring=scoring,
+                checker=checker,
+                full_cascade=args.full_cascade,
+                record_confidence=args.record_confidence,
+            )
             rows = await _judge_all(v, items, answers, args.repeats, args.concurrency, judge)
             _write(Path(args.out), rows, v, args, judge)
         finally:
@@ -1095,9 +1771,25 @@ async def _judge_all(
     judged = await asyncio.gather(*(one(a, r) for a in answers for r in range(repeats)))
     budget = v.spec.budgets.item_usd
     return [
-        judgment_row(a, items[a.item_id], judge, budget, judged[n * repeats : (n + 1) * repeats])
+        judgment_row(
+            a,
+            items[a.item_id],
+            judge,
+            budget,
+            judged[n * repeats : (n + 1) * repeats],
+            with_grounding=v.full,
+        )
         for n, a in enumerate(answers)
     ]
+
+
+def coverage_line(
+    coverage: float, by_tier: Sequence[tuple[str, float]], alpha: float | None
+) -> str:
+    """The share of operative claims the cascade decided, by tier, and its risk level."""
+    tiers = ", ".join(f"{t} {share:.4f}" for t, share in by_tier) or "no operative claim"
+    risk = "no abstention" if alpha is None else f"alpha {alpha:g}"
+    return f"coverage {coverage:.4f} ({tiers}); {risk}"
 
 
 def _write(
@@ -1106,10 +1798,25 @@ def _write(
     out.mkdir(parents=True, exist_ok=True)
     with (out / "judgments.jsonl").open("w", encoding="utf-8") as f:
         f.writelines(json.dumps(row, sort_keys=True) + "\n" for row in rows)
+    coverage, by_tier = tier_coverage(row["tiers"] for row in rows)
+    second = [v.spec.second_family.model] if v.spec.second_family else []
+    mode = (
+        "record_confidence"
+        if v.record_confidence
+        else "full_cascade"
+        if v.full_cascade
+        else "cascade"
+    )
     summary = {
         "judge": judge,
         "spec_sha256": file_digest(Path(args.spec)),
-        "models": [v.spec.extract_model, v.spec.verifier_model],
+        "models": [v.spec.extract_model, v.spec.verifier_model, *second],
+        "grounding_checker": v.spec.grounding_checker,
+        "mode": mode,
+        "alpha": v.scoring.alpha,
+        "coverage": coverage,
+        "coverage_by_tier": dict(by_tier),
+        "checker_failed": v.checker_failed,
         "answers": len(rows),
         "repeats": args.repeats,
         "spend": v.ledger.summary(),
@@ -1120,10 +1827,19 @@ def _write(
     }
     (out / "run.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
     print(f"wrote {out / 'judgments.jsonl'}: {len(rows)} answers; spent ${v.ledger.spent:,.4f}")
+    if v.record_confidence:
+        print(
+            "confidence run: every tier decided every claim; choose the thresholds with "
+            "judge_calibration.py --mode thresholds. These rows carry no verdict."
+        )
+    else:
+        print(coverage_line(coverage, by_tier, v.scoring.alpha))
 
 
-def _arm_lines(rows_of: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[str]:
-    """Length and cost beside the verdict, never scored."""
+def _arm_lines(
+    rows_of: Mapping[str, Sequence[Mapping[str, Any]]], alpha: float | None
+) -> list[str]:
+    """Length, cost and the cascade's coverage beside the verdict, never scored."""
     lines = ["answer length and cost, beside the verdict and not scored:"]
     for arm, rows in rows_of.items():
         n = len(rows)
@@ -1134,6 +1850,8 @@ def _arm_lines(rows_of: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[str]:
             f"  {arm}: answers={n} mean answer_chars={chars:.0f} mean answer_usd=${answer_usd:.4f} "
             f"judge_usd=${judge_usd:.4f} judge_usd per answer=${judge_usd / n:.4f}"
         )
+        coverage, by_tier = tier_coverage(r.get("tiers") or {} for r in rows)
+        lines.append(f"  {arm}: {coverage_line(coverage, by_tier, alpha)}")
     rows = [r for group in rows_of.values() for r in group]
     reasons = Counter(e["reason"] for r in rows for e in r.get("errors") or ())
     refused = Counter(
@@ -1171,13 +1889,18 @@ def gate(args: argparse.Namespace) -> int:
         ]
         if twice:
             raise ValueError(f"{args.judgments}: judged twice: {'; '.join(twice)}")
+        if any("tier_outcomes" in c for r in rows for c in r.get("claims") or ()):
+            raise ValueError(
+                f"{args.judgments} is a --record-confidence run: its rows choose thresholds "
+                "and carry no verdict; gate a run without that flag"
+            )
         judged = require_one_fingerprint(
             *(
                 {"judge": rows_fingerprint(g, source=f"arm {arm}"), "source": f"arm {arm}"}
                 for arm, g in rows_of.items()
             )
         )
-        config = judge_config(load_spec(Path(args.spec)), Path(args.scoring))
+        config, scoring = judge_config(load_spec(Path(args.spec)), Path(args.scoring))
         if judged != (fp := fingerprint(config)):
             raise ValueError(
                 f"{args.judgments} was judged by {judged}; --spec and --scoring describe {fp}"
@@ -1209,7 +1932,7 @@ def gate(args: argparse.Namespace) -> int:
         broken_a=broken[0],
         broken_b=broken[1],
     )
-    print("\n".join([*result.lines(), *_arm_lines(rows_of)]))
+    print("\n".join([*result.lines(), *_arm_lines(rows_of, scoring.alpha)]))
     return GATE_EXIT.get(result.verdict, 3)
 
 
@@ -1362,6 +2085,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     r.add_argument(
         "--concurrency", type=_at_least_one, default=4, help="answers and model requests at once"
+    )
+    r.add_argument(
+        "--grounding-url",
+        default="",
+        help=f"the grounding checker the spec names (default: ${GROUNDING_URL_ENV})",
+    )
+    r.add_argument(
+        "--full-cascade",
+        action="store_true",
+        help="also run the verifier on the claims the checker supported, keeping the "
+        "checker's decision: the run that measures how often the two agree",
+    )
+    r.add_argument(
+        "--record-confidence",
+        action="store_true",
+        help="run every tier on every claim and record each tier's decision and confidence, "
+        "for judge_calibration.py --mode thresholds; its rows carry no verdict",
+    )
+    r.add_argument(
+        "--held-out",
+        action="store_true",
+        help="judge only the answers in the scoring file's held-out half, the ones its "
+        "trust snapshot reads",
     )
     r.add_argument("--out", required=True, help="the folder judgments.jsonl and run.json go to")
     g.add_argument("--judgments", required=True, help="a run's judgments.jsonl")

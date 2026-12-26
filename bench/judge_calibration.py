@@ -33,7 +33,19 @@ per answer, the judge's label on each repeat) and people's labels, from a `Human
 file or read from Loom. Only labels whose stored labeler is a person count: `correct` is
 CORRECT, `wrong` and `partly_correct` are WRONG, `unsure` counts for neither, and an
 answer whose people tie has no majority. It makes no model call, and no labeler id
-reaches the snapshot or the output.
+reaches the snapshot or the output. Judgments of the claim verifier's cascade also need its
+`--spec` and `--scoring`: the snapshot then reads only the labelled answers its held-out
+half keeps, records its risk level, and measures its coverage and, when it has a
+grounding checker, the checker's agreement with the verifier and with people.
+
+`--mode thresholds` chooses the claim verifier's abstention thresholds from a run of it
+with `--record-confidence` over people's labels, at the risk level `--alpha` (or the
+scoring file's) with the scoring file's `delta`, by fixed-sequence testing, on the
+labelled answers outside the held-out half. An answer whose first repeat erred gives no
+point, and a share of them above `--failure-limit` is refused. Its `--spec` and `--scoring`
+must describe the run's judge. It writes the scoring file with them, which changes the
+judge's fingerprint: judge the held-out answers with it
+(`claim_verifier.py run --held-out`), then measure the snapshot.
 
     python bench/judge_calibration.py --dataset bench/datasets/locomo10.json \\
         --n 100 --judge-model gpt-4.1 --out bench/judge_calibration.json
@@ -41,6 +53,9 @@ reaches the snapshot or the output.
         --since <date> --labels-out bench/out/answer_labels.jsonl
     python bench/judge_calibration.py --mode snapshot --judgments judgments.jsonl \\
         --labels bench/out/answer_labels.jsonl --out bench/out/trust_snapshot.json
+    python bench/judge_calibration.py --mode thresholds --judgments confidences.jsonl \\
+        --labels bench/out/answer_labels.jsonl --spec spec.json --scoring scoring.json \\
+        --scoring-out bench/out/scoring.json --alpha 0.1
 """
 
 from __future__ import annotations
@@ -61,7 +76,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import httpx
 
@@ -78,8 +93,18 @@ from bench._gate import (
 from bench._http import post_json
 from bench.locomo_qa import _DEFAULT_JUDGE_MODEL, gold_answer, judge_label
 from server.core.naming import DECLARED_ID
-from server.observability.judge_trust import TrustSnapshot, passes, snapshot_json
+from server.observability.judge_trust import (
+    TIERS,
+    TrustSnapshot,
+    fingerprint,
+    passes,
+    snapshot_json,
+    tier_coverage,
+)
 from server.tracker.domain.test_signal import wilson_lower
+
+if TYPE_CHECKING:
+    from bench.claim_verifier import Holdout, Scoring, VerifierSpec
 
 POSITIVE_SHAPE = "Based on their conversations, {gold}."
 # The answer a reader gives when the conversations do not hold one.
@@ -93,6 +118,11 @@ LABELS_PAGE = 200
 PERSON_VOTES = {"correct": "CORRECT", "partly_correct": "WRONG", "wrong": "WRONG"}
 # The labels a judge repeat may carry in a judgments file.
 JUDGE_LABELS = frozenset({"CORRECT", "WRONG", "UNDECIDED", "ERROR"})
+# The thresholds `--mode thresholds` tests, walked down from the first.
+DEFAULT_GRID = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5)
+# Fewer answers kept than this at a threshold fail its test: a bound on a few is not one.
+DEFAULT_MIN_KEPT = 30
+DEFAULT_HOLDOUT_SHARE = 0.5
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -218,6 +248,21 @@ class JudgedAnswer:
     repeat_labels: tuple[str, ...]  # CORRECT, WRONG, UNDECIDED or ERROR per repeat
     usd: float  # what judging the answer cost
     budget_usd: float  # what judging it was allowed to cost
+    # A cascade judge's rows only: operative claims by the tier that decided them; on a
+    # full cascade, the claims the checker supported that the verifier also decided and
+    # how many it verified; whether the checker supported every operative claim.
+    tiers: Mapping[str, int] | None = None
+    grounding: tuple[int, int] | None = None
+    checker_supported: bool = False
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Cascade:
+    """What a cascade judge's configuration says about measuring it."""
+
+    alpha: float | None  # its recorded risk level
+    holdout: Holdout | None  # the answers that measure trust
+    checker: bool  # it has a grounding checker
 
 
 def read_judgments(path: Path) -> list[JudgedAnswer]:
@@ -248,9 +293,46 @@ def _judged_answer(row: Mapping[str, Any]) -> JudgedAnswer:
     usd, budget = float(row["usd"]), float(row["budget_usd"])
     if not all(math.isfinite(x) and x >= 0 for x in (usd, budget)):
         raise ValueError("usd and budget_usd are not finite amounts")
+    checker_supported = row.get("checker_supported", False)
+    if not isinstance(checker_supported, bool):
+        raise ValueError(f"checker_supported {checker_supported!r} is not true or false")
     return JudgedAnswer(
-        answer_id, str(row["item_id"]), cohort, str(row["judge"]), labels, usd, budget
+        answer_id,
+        str(row["item_id"]),
+        cohort,
+        str(row["judge"]),
+        labels,
+        usd,
+        budget,
+        tiers=_tier_counts(row.get("tiers")),
+        grounding=_grounding(row.get("grounding")),
+        checker_supported=checker_supported,
     )
+
+
+def _count(value: Any, what: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{what} {value!r} is not a count")
+    return value
+
+
+def _tier_counts(value: Any) -> Mapping[str, int] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not set(value) <= set(TIERS):
+        raise ValueError(f"tiers are not counts by tier, each one of {', '.join(TIERS)}")
+    return {t: _count(n, f"tiers {t}") for t, n in value.items()}
+
+
+def _grounding(value: Any) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("grounding is not {checked, agreed}")
+    checked, agreed = (_count(value.get(k), f"grounding {k}") for k in ("checked", "agreed"))
+    if agreed > checked:
+        raise ValueError(f"grounding agreed {agreed} is above checked {checked}")
+    return checked, agreed
 
 
 def human_majority(labels: Iterable[HumanLabel]) -> dict[str, str]:
@@ -292,17 +374,14 @@ def build_snapshot(
     *,
     failure_limit: float,
     created_at: str,
+    cascade: Cascade | None = None,
 ) -> TrustSnapshot:
     """The judge measured against people's majority over the answers both hold. Raises
     SnapshotError for rows of two judges, an answer judged twice or once, and a broken
-    share above `failure_limit`."""
-    try:
-        fp = rows_fingerprint(({"judge": j.judge} for j in judged), source="judgments")
-    except MixedFingerprintError as e:
-        raise SnapshotError(str(e)) from e
-    seen = Counter(j.answer_id for j in judged)
-    if twice := next((a for a, n in seen.items() if n > 1), None):
-        raise SnapshotError(f"answer {twice} has {seen[twice]} judgments rows; one per answer")
+    share above `failure_limit`. A cascade judge's snapshot records its risk level and
+    coverage; with a grounding checker it needs full-cascade rows, which give the
+    checker's agreement with the verifier and with people."""
+    fp = _one_judge(judged)
     rows = [(j, majority[j.answer_id]) for j in judged if j.answer_id in majority]
     for j, _ in rows:
         if len(j.repeat_labels) < 2:
@@ -313,11 +392,7 @@ def build_snapshot(
     said = {j.answer_id: answer_label(j.repeat_labels) for j, _ in rows}
     usable = [(j, people) for j, people in rows if said[j.answer_id] != "ERROR"]
     broken = len(rows) - len(usable)
-    if rows and broken / len(rows) > failure_limit:
-        raise SnapshotError(
-            f"broken {100 * broken / len(rows):.1f}% of labelled answers is above the failure "
-            f"limit {100 * failure_limit:g}%; fix the judge run before measuring trust"
-        )
+    _within_failure_limit(broken, len(rows), failure_limit, before="measuring trust")
     decided = [
         (said[j.answer_id], people) for j, people in usable if said[j.answer_id] != "UNDECIDED"
     ]
@@ -330,6 +405,19 @@ def build_snapshot(
     # Identical repeats are steady, a repeated abstention included: undecided_rate counts it.
     steady = sum(len(set(j.repeat_labels)) == 1 for j, _ in usable)
     usd, budget = sum(j.usd for j, _ in rows), sum(j.budget_usd for j, _ in rows)
+    coverage, by_tier = tier_coverage(j.tiers for j, _ in usable if j.tiers is not None)
+    grounding_agreement = grounding_human_agreement = None
+    if cascade is not None and cascade.checker:
+        if any(j.grounding is None for j, _ in usable):
+            raise SnapshotError(
+                "the judge has a grounding checker; measure the snapshot on a --full-cascade run"
+            )
+        checked = sum(j.grounding[0] for j, _ in usable if j.grounding)
+        agreed = sum(j.grounding[1] for j, _ in usable if j.grounding)
+        grounding_agreement = _rate(agreed, checked) if checked else None
+        supported = [people for j, people in usable if j.checker_supported]
+        if supported:
+            grounding_human_agreement = _rate(supported.count("CORRECT"), len(supported))
     return TrustSnapshot(
         fingerprint=fp,
         labels=len(usable),
@@ -347,14 +435,74 @@ def build_snapshot(
         n_neg=len(neg),
         cost_ratio=round(usd / budget, 4) if budget else 0.0,
         judge_usd_per_item=round(usd / len(rows), 6) if rows else 0.0,
-        alpha=None,
-        coverage=1.0,
-        coverage_by_tier=(),
-        grounding_agreement=None,
-        grounding_human_agreement=None,
+        alpha=None if cascade is None else cascade.alpha,
+        coverage=coverage,
+        coverage_by_tier=by_tier,
+        grounding_agreement=grounding_agreement,
+        grounding_human_agreement=grounding_human_agreement,
         broken=broken,
         created_at=created_at,
     )
+
+
+def cascade_of(args: argparse.Namespace, judged: Sequence[JudgedAnswer]) -> Cascade | None:
+    """The cascade judge `--spec` and `--scoring` describe, None without them. Raises
+    SnapshotError when rows of a cascade judge come without them, when one comes without
+    the other, or when they describe another fingerprint than the rows'."""
+    if not args.spec and not args.scoring:
+        if any(j.tiers is not None for j in judged):
+            raise SnapshotError(
+                "the judgments are a cascade judge's: pass its --spec and --scoring, so the "
+                "held-out half and the checker rule apply"
+            )
+        return None
+    if not (args.spec and args.scoring):
+        raise SnapshotError("pass --spec and --scoring together: the judge's configuration")
+    spec, scoring = described_judge(args, _one_judge(judged))
+    return Cascade(scoring.alpha, scoring.holdout, bool(spec.grounding_checker))
+
+
+def described_judge(args: argparse.Namespace, judged: str) -> tuple[VerifierSpec, Scoring]:
+    """The claim verifier's spec and scoring file, `--spec` and `--scoring`. Raises
+    SnapshotError when they describe another judge than `judged`, the rows' fingerprint."""
+    from bench import claim_verifier as cv
+
+    spec = cv.load_spec(Path(args.spec))
+    config, scoring = cv.judge_config(spec, Path(args.scoring))
+    if judged != (described := fingerprint(config)):
+        raise SnapshotError(
+            f"the judgments were judged by {judged}; --spec and --scoring describe {described}"
+        )
+    return spec, scoring
+
+
+def _one_judge(judged: Sequence[JudgedAnswer]) -> str:
+    return _one_fingerprint(
+        [{"answer_id": j.answer_id, "judge": j.judge} for j in judged], source="judgments"
+    )
+
+
+def _one_fingerprint(rows: Sequence[Mapping[str, Any]], *, source: str) -> str:
+    """The one judge of judgments rows, each an answer's. Raises SnapshotError for rows of
+    two judges, and for an answer with two rows."""
+    try:
+        judge = rows_fingerprint(rows, source=source)
+    except MixedFingerprintError as e:
+        raise SnapshotError(str(e)) from e
+    seen = Counter(r["answer_id"] for r in rows)
+    if twice := next((a for a, n in seen.items() if n > 1), None):
+        raise SnapshotError(f"answer {twice} has {seen[twice]} judgments rows; one per answer")
+    return judge
+
+
+def _within_failure_limit(broken: int, labelled: int, failure_limit: float, *, before: str) -> None:
+    """Raises SnapshotError when `broken` of `labelled` answers is a share above
+    `failure_limit`."""
+    if labelled and broken / labelled > failure_limit:
+        raise SnapshotError(
+            f"broken {100 * broken / labelled:.1f}% of labelled answers is above the failure "
+            f"limit {100 * failure_limit:g}%; fix the judge run before {before}"
+        )
 
 
 def snapshot_command(args: argparse.Namespace) -> int:
@@ -369,10 +517,17 @@ def snapshot_command(args: argparse.Namespace) -> int:
             )
         # The local file first: a bad one is refused before a call to the server.
         judged = read_judgments(Path(args.judgments))
+        cascade = cascade_of(args, judged)
         majority = human_majority(_snapshot_labels(args))
+        if cascade is not None and cascade.holdout is not None:
+            majority = {a: m for a, m in majority.items() if cascade.holdout.holds_out(a)}
         created_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         snapshot = build_snapshot(
-            judged, majority, failure_limit=args.failure_limit, created_at=created_at
+            judged,
+            majority,
+            failure_limit=args.failure_limit,
+            created_at=created_at,
+            cascade=cascade,
         )
         text = snapshot_json(snapshot)
     except (OSError, ValueError, httpx.HTTPError) as e:
@@ -402,6 +557,211 @@ def _snapshot_labels(args: argparse.Namespace) -> list[HumanLabel]:
     return loom_labels(
         base_url, os.environ.get("LOOM_API_KEY", ""), org, args.namespace, args.since
     )
+
+
+def binom_cdf(k: int, n: int, p: float) -> float:
+    """P(X <= k) for X ~ Binomial(n, p): each term's log from math.lgamma, summed."""
+    if k < 0:
+        return 0.0
+    if k >= n or p <= 0:
+        return 1.0
+    if p >= 1:
+        return 0.0
+    log_p, log_q, head = math.log(p), math.log1p(-p), math.lgamma(n + 1)
+    terms = (
+        head - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * log_p + (n - i) * log_q
+        for i in range(k + 1)
+    )
+    return min(1.0, sum(math.exp(t) for t in terms))
+
+
+def choose_threshold(
+    points: Sequence[tuple[float, bool]],
+    *,
+    alpha: float,
+    delta: float,
+    grid: Sequence[float],
+    min_kept: int,
+) -> float | None:
+    """The lowest threshold a fixed-sequence test accepts, over (answer confidence,
+    whether the tier's label agrees with people) points: P(risk <= alpha) >= 1 - delta for
+    the answers kept at or above it. Walking `grid` down, a threshold is accepted when at
+    least `min_kept` points are kept and so few of them disagree that a risk above alpha
+    would give that few with probability at most delta. The walk stops at the first it
+    does not accept, since testing on past it loses the guarantee; None when that is the
+    first."""
+    chosen = None
+    for threshold in sorted(set(grid), reverse=True):
+        kept = [agrees for confidence, agrees in points if confidence >= threshold]
+        if len(kept) < min_kept or binom_cdf(kept.count(False), len(kept), alpha) > delta:
+            break
+        chosen = threshold
+    return chosen
+
+
+def tier_label(claims: Sequence[Mapping[str, Any]], tier: str) -> tuple[str, float] | None:
+    """An answer's label by one tier's decisions alone on the operative claims of its
+    first repeat, and its confidence, the lowest of theirs; None when the tier did not
+    decide each of them (it erred, or never ran)."""
+    from bench.claim_verifier import DECIDED
+
+    outcomes: list[tuple[str, float]] = []
+    for claim in claims:
+        if claim.get("repeat") != 0 or claim.get("role") != "operative":
+            continue
+        said = next((t for t in claim.get("tier_outcomes") or () if t["tier"] == tier), None)
+        confidence = (said or {}).get("confidence")
+        if not said or said["outcome"] not in DECIDED or confidence is None:
+            return None
+        outcomes.append((said["outcome"], float(confidence)))
+    if not outcomes:
+        return None
+    label = "CORRECT" if all(o == "verified" for o, _ in outcomes) else "WRONG"
+    return label, min(c for _, c in outcomes)
+
+
+def read_confidences(path: Path) -> tuple[str, list[dict[str, Any]]]:
+    """The judge and the rows of a claim verifier run with `--record-confidence`. Raises
+    SnapshotError for rows of two judges, an answer twice, or rows that hold no tier's
+    confidence."""
+    rows = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not (
+            isinstance(row, dict)
+            and isinstance(row.get("answer_id"), str)
+            and isinstance(row.get("repeat_labels"), list)
+            and row["repeat_labels"]
+            and isinstance(row.get("claims"), list)
+        ):
+            raise SnapshotError(
+                f"{path.name}:{n}: a row has a string answer_id, its repeat_labels and its claims"
+            )
+        rows.append(row)
+    judged = _one_fingerprint(rows, source=path.name)
+    if not any("tier_outcomes" in c for r in rows for c in r.get("claims") or ()):
+        raise SnapshotError(
+            f"{path.name} holds no tier's confidence; judge the labelled answers with "
+            "claim_verifier.py run --record-confidence"
+        )
+    return judged, rows
+
+
+def calibration_answers(
+    rows: Sequence[Mapping[str, Any]],
+    majority: Mapping[str, str],
+    holdout: Holdout,
+    *,
+    failure_limit: float,
+) -> list[tuple[Sequence[Mapping[str, Any]], str]]:
+    """The claims and people's majority of each answer that chooses thresholds: labelled,
+    outside the held-out half, and with a first repeat, the one a tier's label reads, that
+    did not err. An answer cut short by its budget holds only the claims decided before
+    the cut, so its label would read a part as the whole. Raises SnapshotError when the
+    share that erred is above `failure_limit`."""
+    labelled = [
+        r for r in rows if r["answer_id"] in majority and not holdout.holds_out(r["answer_id"])
+    ]
+    usable = [r for r in labelled if r["repeat_labels"][0] != "ERROR"]
+    _within_failure_limit(
+        len(labelled) - len(usable), len(labelled), failure_limit, before="choosing thresholds"
+    )
+    return [(r["claims"], majority[r["answer_id"]]) for r in usable]
+
+
+def thresholds_command(args: argparse.Namespace) -> int:
+    """`--mode thresholds`: each abstaining tier's threshold at the risk level, from a
+    confidence run of the judge `--spec` and `--scoring` describe over the labelled
+    answers outside the held-out half, written into the scoring file `--scoring-out`. Exit
+    2 when the inputs cannot choose them, and 1, with nothing written, when no tier decides
+    at the risk level and the judge has no checker."""
+    from bench import claim_verifier as cv
+
+    try:
+        judged, rows = read_confidences(Path(args.judgments))
+        spec, scoring = described_judge(args, judged)
+        alpha = scoring.alpha if args.alpha is None else args.alpha
+        if alpha is None:
+            raise SnapshotError("no risk level: pass --alpha, or set alpha in the scoring file")
+        majority = human_majority(_snapshot_labels(args))
+        holdout = cv.Holdout(seed=args.seed, share=args.holdout_share)
+        calibration = calibration_answers(rows, majority, holdout, failure_limit=args.failure_limit)
+    except (OSError, ValueError, httpx.HTTPError) as e:
+        print(f"no thresholds: {e}", file=sys.stderr)
+        return 2
+    ran = {t["tier"] for r in rows for c in r["claims"] for t in c.get("tier_outcomes") or ()}
+    thresholds: dict[str, float | None] = {}
+    for tier in (t for t in get_args(cv.AbstainTier) if t in ran):
+        points = [
+            (said[1], said[0] == people)
+            for claims, people in calibration
+            if (said := tier_label(claims, tier))
+        ]
+        thresholds[tier] = chosen = choose_threshold(
+            points, alpha=alpha, delta=scoring.delta, grid=args.grid, min_kept=args.min_kept
+        )
+        print(_threshold_line(tier, chosen, points, alpha))
+    if all(t is None for t in thresholds.values()) and not spec.grounding_checker:
+        print(
+            f"no thresholds: no tier decides at risk level {alpha:g} and there is no grounding "
+            "checker; label more answers or raise alpha",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        chosen_scoring = cv.Scoring.model_validate(
+            {
+                **scoring.model_dump(),
+                "alpha": alpha,
+                "abstain_thresholds": thresholds,
+                "holdout": holdout,
+            }
+        )
+    except ValueError as e:
+        print(f"no thresholds: {e}", file=sys.stderr)
+        return 2
+    out = Path(args.scoring_out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(chosen_scoring.model_dump(mode="json"), indent=2) + "\n")
+    print(
+        f"new scoring: {out}; its bytes change the judge fingerprint; judge the held-out "
+        "answers with it (claim_verifier.py run --held-out) and measure the snapshot"
+    )
+    return 0
+
+
+def _threshold_line(
+    tier: str, chosen: float | None, points: Sequence[tuple[float, bool]], alpha: float
+) -> str:
+    if chosen is None:
+        return (
+            f"{tier}: no threshold keeps the risk at most {alpha:g} over {len(points)} answers; "
+            "it decides nothing"
+        )
+    kept = [agrees for confidence, agrees in points if confidence >= chosen]
+    return (
+        f"{tier}: threshold {chosen:g}, {len(kept)} of {len(points)} answers kept, "
+        f"{kept.count(False)} disagree"
+    )
+
+
+def _grid(text: str) -> tuple[float, ...]:
+    try:
+        grid = tuple(float(x) for x in text.split(",") if x.strip())
+    except ValueError as e:
+        raise argparse.ArgumentTypeError("comma-separated thresholds") from e
+    if not grid or not all(0.5 <= x <= 1 for x in grid):
+        raise argparse.ArgumentTypeError("thresholds between 0.5 and 1")
+    return grid
+
+
+def _share(text: str) -> float:
+    share = float(text)
+    if not 0 < share < 1:
+        raise argparse.ArgumentTypeError("a share between 0 and 1")
+    return share
 
 
 def _norm(s: str) -> str:
@@ -720,10 +1080,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument(
         "--mode",
-        choices=["probes", "snapshot"],
+        choices=["probes", "snapshot", "thresholds"],
         default="probes",
         help="probes: the judge's TPR and FPR on answers of known truth; snapshot: the "
-        "judge's trust snapshot from people's labels",
+        "judge's trust snapshot from people's labels; thresholds: the claim verifier's "
+        "abstention thresholds at a recorded risk level",
     )
     p.add_argument(
         "--harness",
@@ -746,8 +1107,54 @@ def main(argv: Sequence[str] | None = None) -> int:
         "(default: the server's 30 days)",
     )
     p.add_argument("--labels-out", default="bench/out/answer_labels.jsonl")
-    p.add_argument("--judgments", default="", help="snapshot: the judge's JudgedAnswer lines")
-    p.add_argument("--labels", default="", help="snapshot: people's labels as HumanLabel lines")
+    p.add_argument(
+        "--judgments",
+        default="",
+        help="snapshot: the judge's JudgedAnswer lines; thresholds: the rows of a claim "
+        "verifier run with --record-confidence",
+    )
+    p.add_argument(
+        "--labels", default="", help="snapshot, thresholds: people's labels as HumanLabel lines"
+    )
+    p.add_argument(
+        "--spec",
+        default="",
+        help="snapshot, thresholds: the claim verifier's judge spec, with --scoring, for its "
+        "judgments",
+    )
+    p.add_argument(
+        "--scoring",
+        default="",
+        help="snapshot: the claim verifier's scoring file, whose held-out half the snapshot "
+        "reads; thresholds: the scoring file to choose thresholds for",
+    )
+    p.add_argument("--scoring-out", default="", help="thresholds: where the new scoring goes")
+    p.add_argument(
+        "--alpha",
+        type=float,
+        default=None,
+        help="thresholds: the risk level, in (0, 0.5) (default: the scoring file's alpha)",
+    )
+    p.add_argument(
+        "--grid",
+        type=_grid,
+        default=DEFAULT_GRID,
+        help="thresholds: the thresholds to test, comma-separated, walked from the highest "
+        "(default 1.0,0.95,...,0.5)",
+    )
+    p.add_argument(
+        "--min-kept",
+        type=int,
+        default=DEFAULT_MIN_KEPT,
+        help=f"thresholds: the fewest answers a threshold may keep (default {DEFAULT_MIN_KEPT})",
+    )
+    p.add_argument(
+        "--holdout-share",
+        type=_share,
+        default=DEFAULT_HOLDOUT_SHARE,
+        help="thresholds: the share of labelled answers held out to measure trust (default "
+        f"{DEFAULT_HOLDOUT_SHARE})",
+    )
     p.add_argument(
         "--cohorts",
         default="",
@@ -758,7 +1165,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--failure-limit",
         type=float,
         default=DEFAULT_FAILURE_LIMIT,
-        help="snapshot: the largest share of labelled answers the judge may fail to judge",
+        help="snapshot, thresholds: the largest share of the labelled answers read that the "
+        "judge may fail to judge",
     )
     p.add_argument(
         "--trust-thresholds",
@@ -766,7 +1174,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="snapshot: a JSON file of the figures the snapshot must reach; '' = the defaults",
     )
     p.add_argument("--n", type=int, default=100, help="known-correct probes (and as many wrong)")
-    p.add_argument("--seed", type=int, default=7)
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="probes: the sampling seed (default 7); thresholds: the held-out half's seed "
+        "(default 0)",
+    )
     p.add_argument("--judge-model", default="", help="default: the harness's own judge model")
     p.add_argument("--concurrency", type=int, default=8)
     p.add_argument(
@@ -774,6 +1188,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("--probes-out", default="", help="write every probe + label as JSONL")
     args = p.parse_args(argv)
+    if args.seed is None:
+        args.seed = 0 if args.mode == "thresholds" else 7
+    if args.mode == "thresholds":
+        if not (args.judgments and args.spec and args.scoring and args.scoring_out):
+            p.error("--mode thresholds needs --judgments, --spec, --scoring and --scoring-out")
+        if (args.labels_from == "loom") == bool(args.labels):
+            p.error("--mode thresholds needs one of --labels and --labels-from loom")
+        if args.alpha is not None and not 0 < args.alpha < 0.5:
+            p.error("--alpha is a risk level between 0 and 0.5")
+        if args.seed < 0:
+            p.error("--seed must be 0 or more")
+        return thresholds_command(args)
     if args.mode == "snapshot":
         if not args.judgments or not args.out:
             p.error("--mode snapshot needs --judgments and --out")

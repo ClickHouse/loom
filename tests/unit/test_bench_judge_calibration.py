@@ -8,11 +8,13 @@ import asyncio
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
 from bench import judge_calibration as jc
+from server.observability.judge_trust import fingerprint
 
 _DATA = [
     {
@@ -150,6 +152,11 @@ def test_longmemeval_output_parses_as_calibration(
 # ------------------------------------------------------------------ snapshot mode
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "judge_trust"
+LABELS = FIXTURES / "labels.jsonl"
+SPEC = FIXTURES / "judge_spec.json"
+SCORING = (
+    Path(__file__).resolve().parents[2] / "bench" / "rubrics" / "claim_verifier" / "scoring.json"
+)
 FP = "jf1:9f5df3169a2302961b02c3cfb12d89b6"
 
 
@@ -458,3 +465,247 @@ def test_a_label_source_failure_is_refused_after_the_judgments_are_read(
     assert jc.main([*argv, str(FIXTURES / "judgments.jsonl")]) == 2
     assert calls == ["/v1/assistant.feedback.list"] and not out.exists()
     assert capsys.readouterr().err.startswith("no trust snapshot: 401 Unauthorized")
+
+
+# ------------------------------------------------------------------ abstention thresholds
+
+
+@pytest.mark.parametrize("n", [1, 5, 12, 30])
+def test_the_binomial_cdf_is_the_direct_sum_and_grows_with_k(n: int) -> None:
+    for p in (0.05, 0.1, 0.3):
+        cdfs = [jc.binom_cdf(k, n, p) for k in range(n + 1)]
+        for k, got in enumerate(cdfs):
+            direct = sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+            assert abs(got - direct) < 1e-12
+        assert cdfs == sorted(cdfs) and cdfs[-1] == 1.0
+    assert jc.binom_cdf(-1, n, 0.1) == 0.0
+
+
+def _points(spec: list[tuple[float, int, int]]) -> list[tuple[float, bool]]:
+    """(confidence, agreeing points, disagreeing points) as points."""
+    return [(c, True) for c, ok, _ in spec for _ in range(ok)] + [
+        (c, False) for c, _, bad in spec for _ in range(bad)
+    ]
+
+
+def test_the_threshold_walk_stops_at_the_first_threshold_it_cannot_accept() -> None:
+    def choose(points: list[tuple[float, bool]], grid: tuple[float, ...] = jc.DEFAULT_GRID) -> Any:
+        return jc.choose_threshold(points, alpha=0.1, delta=0.1, grid=grid, min_kept=30)
+
+    # Disagreement falls as confidence rises: the answers at 0.85 and above keep the risk
+    # under 0.1, and taking in the 0.7 ones breaks it, so 0.75 is the last accepted.
+    assert choose(_points([(1.0, 40, 0), (0.85, 20, 1), (0.7, 10, 10), (0.55, 5, 15)])) == 0.75
+    # Twenty points above 0.9 are too few: the walk stops at 0.9 and never reaches 0.85,
+    # where sixty would pass.
+    few = _points([(0.95, 20, 0), (0.85, 40, 0)])
+    assert choose(few, (0.9, 0.85, 0.8)) is None
+    assert choose(few, (0.85, 0.8)) == 0.8
+    # A threshold that fails ends the walk, though a lower one would pass again.
+    assert choose(_points([(1.0, 40, 0), (0.9, 5, 5), (0.8, 100, 0)])) == 0.95
+    # The first threshold already fails.
+    assert choose(_points([(1.0, 30, 10), (0.6, 30, 0)])) is None
+
+
+def _in_holdout(answer_id: str, seed: int = 0, share: float = 0.5) -> bool:
+    from bench import claim_verifier as cv
+
+    return cv.Holdout(seed=seed, share=share).holds_out(answer_id)
+
+
+def test_the_held_out_half_is_the_same_on_every_run_and_near_its_share() -> None:
+    ids = [f"answer-{n:05d}" for n in range(10_000)]
+    held = [_in_holdout(i) for i in ids]
+    assert held == [_in_holdout(i) for i in ids]
+    assert 0.48 < sum(held) / len(ids) < 0.52
+    assert 0.18 < sum(_in_holdout(i, 3, 0.2) for i in ids) / len(ids) < 0.22
+    assert held != [_in_holdout(i, 1) for i in ids]
+
+
+def _confidence_judge(tmp_path: Path) -> tuple[Path, Path]:
+    """A spec with a second family, as the fixture's confidence run had, and that run's
+    rows judged by it."""
+    from bench import claim_verifier as cv
+
+    spec = tmp_path / "spec.json"
+    second = {"model": "gpt-4.1", "family": "family-b", "verifier_family": "family-a"}
+    spec.write_text(json.dumps({**json.loads(SPEC.read_text()), "second_family": second}))
+    judge = fingerprint(cv.judge_config(cv.load_spec(spec), SCORING)[0])
+    rows = [json.loads(line) for line in (FIXTURES / "confidences.jsonl").read_text().splitlines()]
+    return spec, _write_judgments(
+        tmp_path / "confidences.jsonl", [{**r, "judge": judge} for r in rows]
+    )
+
+
+def _thresholds(tmp_path: Path, *argv: str, judgments: Path | None = None) -> tuple[int, Path]:
+    spec, confidences = _confidence_judge(tmp_path)
+    out = tmp_path / "chosen" / "scoring.json"
+    code = jc.main(
+        [
+            "--mode",
+            "thresholds",
+            "--judgments",
+            str(judgments or confidences),
+            "--labels",
+            str(FIXTURES / "labels.jsonl"),
+            "--spec",
+            str(spec),
+            "--scoring",
+            str(SCORING),
+            "--scoring-out",
+            str(out),
+            *argv,
+        ]
+    )
+    return code, out
+
+
+def test_thresholds_mode_writes_the_scoring_with_each_tiers_threshold(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _thresholds(tmp_path, "--alpha", "0.1")
+    assert code == 0
+    chosen = json.loads(out.read_text())
+    assert chosen["alpha"] == 0.1 and chosen["delta"] == 0.1
+    assert chosen["abstain_thresholds"] == {"verifier": 0.7, "second_family": None}
+    assert chosen["holdout"] == {"seed": 0, "share": 0.5}
+    assert chosen["checker"] == json.loads(SCORING.read_text())["checker"]
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0].startswith("verifier: threshold 0.7, ")
+    assert printed[1].startswith("second_family: no threshold keeps the risk at most 0.1")
+    assert printed[-1].startswith(f"new scoring: {out}; its bytes change the judge fingerprint")
+    assert "claim_verifier.py run --held-out" in printed[-1]
+    # Only the answers outside the held-out half chose them.
+    held = sum(_in_holdout(a) for a in jc.human_majority(jc.read_labels(LABELS)))
+    assert f"of {131 - held} answers kept" in printed[0]
+
+
+def test_thresholds_mode_refuses_what_cannot_choose_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No tier decides at so low a risk, and no checker would: exit 1.
+    code, out = _thresholds(tmp_path, "--alpha", "0.001")
+    assert code == 1 and not out.exists()
+    assert "no tier decides at risk level 0.001" in capsys.readouterr().err
+    # No risk level anywhere.
+    code, out = _thresholds(tmp_path)
+    assert code == 2 and not out.exists()
+    assert "no risk level" in capsys.readouterr().err
+    # Rows of a run without --record-confidence.
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", judgments=FIXTURES / "judgments.jsonl")
+    assert code == 2 and not out.exists()
+    # Rows of another judge than the one --spec and --scoring describe: its thresholds would
+    # bound a judge that is not run.
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", judgments=FIXTURES / "confidences.jsonl")
+    assert code == 2 and not out.exists()
+    err = capsys.readouterr().err
+    assert "the judgments were judged by jf1:5e5e" in err and "--spec and --scoring describe" in err
+
+
+def test_an_answer_whose_first_repeat_erred_gives_no_point(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An answer cut at its budget holds only the claims decided before the cut: its one
+    decided operative claim would read as the whole answer."""
+    _, confidences = _confidence_judge(tmp_path)
+    rows = [json.loads(line) for line in confidences.read_text().splitlines()]
+    majority = jc.human_majority(jc.read_labels(LABELS))
+    choosing = [r for r in rows if r["answer_id"] in majority and not _in_holdout(r["answer_id"])]
+    choosing[0]["repeat_labels"] = ["ERROR"]
+    choosing[0]["errors"] = [{"repeat": 0, "reason": "budget_cut", "detail": "item_budget"}]
+    cut = _write_judgments(tmp_path / "cut.jsonl", rows)
+    # One broken answer in the answers that choose is above a 1% failure limit.
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", "--failure-limit", "0.01", judgments=cut)
+    assert code == 2 and not out.exists()
+    assert "above the failure limit 1%; fix the judge run before choosing thresholds" in (
+        capsys.readouterr().err
+    )
+    code, out = _thresholds(tmp_path, "--alpha", "0.1", judgments=cut)
+    assert code == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert f"of {len(choosing) - 1} answers kept" in printed[0]
+    assert f"over {len(choosing) - 1} answers" in printed[1]
+
+
+def _cascade_rows(tmp_path: Path, judge: str, *, grounding: bool) -> Path:
+    """The fixture judgments as a cascade judge's rows: each answer's operative claims by
+    tier, and on a full cascade the checker's agreement with the verifier."""
+    rows = []
+    for n, line in enumerate((FIXTURES / "judgments.jsonl").read_text().splitlines()):
+        row = json.loads(line)
+        row["judge"] = judge
+        row["tiers"] = {
+            "checker": n % 2,
+            "verifier": 1,
+            "second_family": 0,
+            "undecided": int(n % 5 == 0),
+        }
+        row["checker_supported"] = n % 7 == 0
+        row["grounding"] = {"checked": n % 2, "agreed": n % 2 * (n % 3 != 0)} if grounding else None
+        rows.append(row)
+    return _write_judgments(tmp_path / "cascade.jsonl", rows)
+
+
+def _cascade_config(tmp_path: Path, *, checker: str = "") -> tuple[Path, Path, str]:
+    from bench import claim_verifier as cv
+
+    scoring = tmp_path / "scoring.json"
+    scoring.write_text(
+        json.dumps(
+            {
+                **json.loads(SCORING.read_text()),
+                "alpha": 0.1,
+                "abstain_thresholds": {"verifier": 0.7},
+                "holdout": {"seed": 0, "share": 0.5},
+            }
+        )
+    )
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({**json.loads(SPEC.read_text()), "grounding_checker": checker}))
+    return spec, scoring, fingerprint(cv.judge_config(cv.load_spec(spec), scoring)[0])
+
+
+def test_a_cascade_snapshot_reads_only_the_held_out_answers_and_its_coverage(
+    tmp_path: Path,
+) -> None:
+    spec, scoring, judge = _cascade_config(tmp_path)
+    judgments = _cascade_rows(tmp_path, judge, grounding=False)
+    out = tmp_path / "snapshot.json"
+    argv = ["--mode", "snapshot", "--judgments", str(judgments), "--labels", str(LABELS)]
+    assert jc.main([*argv, "--out", str(out), "--spec", str(spec), "--scoring", str(scoring)]) == 0
+    snapshot = json.loads(out.read_text())
+    majority = jc.human_majority(jc.read_labels(LABELS))
+    judged = {json.loads(line)["answer_id"] for line in judgments.read_text().splitlines()}
+    held = {a for a in majority.keys() & judged if _in_holdout(a)}
+    assert snapshot["labels"] + snapshot["broken"] == len(held) < len(majority.keys() & judged)
+    assert snapshot["alpha"] == 0.1
+    shares = dict(snapshot["coverage_by_tier"])
+    assert list(shares) == ["checker", "verifier", "second_family", "undecided"]
+    assert sum(shares.values()) == pytest.approx(1.0, abs=1e-3)
+    assert snapshot["coverage"] == pytest.approx(1 - shares["undecided"], abs=1e-4)
+    assert snapshot["grounding_agreement"] is None
+    assert snapshot["grounding_human_agreement"] is None
+    # Cascade rows without the configuration that says which answers measure trust.
+    assert jc.main([*argv, "--out", str(tmp_path / "no.json")]) == 2
+    assert not (tmp_path / "no.json").exists()
+
+
+def test_a_judge_with_a_checker_is_measured_on_a_full_cascade(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec, scoring, judge = _cascade_config(tmp_path, checker="checker:example@1")
+    argv = ["--mode", "snapshot", "--labels", str(LABELS), "--spec", str(spec)]
+    argv += ["--scoring", str(scoring)]
+    out = tmp_path / "snapshot.json"
+    plain = _cascade_rows(tmp_path, judge, grounding=False)
+    assert jc.main([*argv, "--judgments", str(plain), "--out", str(out)]) == 2
+    assert not out.exists()
+    assert "measure the snapshot on a --full-cascade run" in capsys.readouterr().err
+    full = _cascade_rows(tmp_path, judge, grounding=True)
+    assert jc.main([*argv, "--judgments", str(full), "--out", str(out)]) == 0
+    snapshot = json.loads(out.read_text())
+    assert 0 < snapshot["grounding_agreement"] < 1
+    assert 0 <= snapshot["grounding_human_agreement"] <= 1
+    # Rows of another configuration are refused.
+    other = _cascade_rows(tmp_path, "jf1:" + "0" * 32, grounding=True)
+    assert jc.main([*argv, "--judgments", str(other), "--out", str(tmp_path / "o.json")]) == 2
+    assert "--spec and --scoring describe" in capsys.readouterr().err

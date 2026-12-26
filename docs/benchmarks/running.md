@@ -578,8 +578,67 @@ answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one 
 answer with its repeat labels, each claim's decision and citations and no answer text, and
 `run.json` with the spend and the counts by reason. `gate` always prints the verdict
 block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
-of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
-arm that judges one item and trial twice.
+of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
+that judges one item and trial twice, or rows of a `--record-confidence` run.
+
+A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
+identity the checker reports) and a second family to ask after it (`second_family`); the
+scoring file holds the thresholds below which a tier abstains and the risk level they were
+chosen at ([the cascade](./methodology.md#the-cascade)). The checker is a service the
+operator runs, reached at `--grounding-url` or `$BENCH_GROUNDING_URL`:
+
+```text
+POST <url>  {"pairs": [{"id": "w0", "claim": "...", "passage": "..."}, ...]}
+200         {"checker": "<identity>", "scores": [{"id": "w0", "support": 0.93}, ...]}
+```
+
+`{"pairs": []}` asks only its identity, which the preflight compares with the spec's. A
+scoring answer that names another checker is a checker failure, and its claims go on to
+the verifier. A support is a number from 0 to 1 for each id sent. The requests carry claim
+text and passages of the gold documents, so the checker runs where the corpus may be read.
+
+The thresholds are chosen on answers people labelled, in this order:
+
+1. Judge the labelled answers once each with every tier on every claim. The thresholds
+   mode reads the first repeat only, so a second would be paid for and never read:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --items items.jsonl --answers labelled.jsonl \
+     --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --repeats 1 --record-confidence \
+     --out bench/out/confidence
+   ```
+
+2. Choose each tier's threshold at a risk level, on the answers outside the held-out half.
+   `--spec` and `--scoring` are the judge of step 1. An answer whose judgment erred gives
+   no point, and a share of them above `--failure-limit` refuses:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode thresholds \
+     --judgments bench/out/confidence/judgments.jsonl \
+     --labels bench/out/answer_labels.jsonl --alpha <risk level> --spec spec.json \
+     --scoring bench/rubrics/claim_verifier/scoring.json --scoring-out scoring.json
+   ```
+
+3. Judge the held-out answers with the new scoring, whose fingerprint is a new judge's:
+   `run --scoring scoring.json --held-out --out bench/out/held_out`, with `--full-cascade`
+   when the spec names a checker. `--held-out` judges only the answers the snapshot reads,
+   so the half that chose the thresholds is not paid for again.
+4. Measure the snapshot, which reads only the held-out half:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode snapshot \
+     --judgments bench/out/held_out/judgments.jsonl \
+     --labels bench/out/answer_labels.jsonl --spec spec.json --scoring scoring.json \
+     --out bench/out/trust_snapshot.json
+   ```
+
+5. Judge the arms with `run --scoring scoring.json`, then gate them with
+   `gate --scoring scoring.json --trust-snapshot bench/out/trust_snapshot.json`.
+
+`run` prints the coverage, the share of operative claims some tier decided, and the gate
+prints it per arm. An arm whose undecided answers exceed `--gate-undecided-limit` (0.10 by
+default) is withheld ([run health](./methodology.md#run-health)).
 
 `suite-body` writes the judgments of the arm that ran a candidate as the body of a
 release-tier regression suite result set, which names the judge's fingerprint, and calls
@@ -787,7 +846,8 @@ the reports read another `--top-k`; the path the dataset was read from is not co
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
-has an item with no result or more broken runs than `--gate-failure-limit` allows.
+has an item with no result, more broken runs than `--gate-failure-limit` allows or more
+undecided items than `--gate-undecided-limit` allows.
 `--gate` adds the statistical verdict block. A judged verdict reads `advisory` unless
 `--trust-snapshot` names a passing snapshot of its judge
 ([release and regression gates](#release-and-regression-gates)).
