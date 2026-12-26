@@ -71,7 +71,7 @@ from server.knowledge.api.models_decision_strata import (
 )
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.document_reads import known_documents
-from server.knowledge.domain import addresses, rolling
+from server.knowledge.domain import addresses, hidden_text, rolling
 from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain import sources as source_rules
 from server.knowledge.domain.decision_strata import (
@@ -441,15 +441,44 @@ async def item_heads(
     return await live_heads(org, map(ds.item_address, items))
 
 
-async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Address, str]:
-    """The live text of each sampled item's document, '' for one gone, read per namespace
-    (`_per_namespace`)."""
+@dataclass(frozen=True, slots=True)
+class ItemText:
+    """An item's text as its spans count it: `served`, the text a read serves, without
+    the passages it leaves out, for a span of the whole text; `blanked`, the stored text
+    with those passages read as blanks, for a span in a turn, whose turn map's offsets
+    index the stored text. Both '' for a document gone or a copy the reads withhold."""
 
-    async def read(ns: str, uris: list[str]) -> dict[str, str]:
-        return {d.source_uri: d.content for d in await documents.get_many_by_uris(org, ns, uris)}
+    served: str = ""
+    blanked: str = ""
 
-    at = set(map(ds.item_address, items))
-    return dict.fromkeys(at, "") | await _per_namespace(at, read)
+    def of(self, span: ds.Span) -> str:
+        """The text `span` counts characters of."""
+        return self.blanked if span.turn else self.served
+
+
+NO_TEXT: Final = ItemText()
+
+
+def _text_of(d: documents.DocumentRow) -> ItemText:
+    served = hidden_text.served(d.content, d.hidden_json, d.hidden_visible)
+    return ItemText(served.text, hidden_text.blank_ranges(d.content, served.cuts))
+
+
+async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Address, ItemText]:
+    """The text of each sampled item's live document as its spans count it (`ItemText`):
+    no passage a read leaves out is read into a name, and a copy the reads withhold is not
+    read at all (`copy_freshness.kept_at`). One read of the withhold state, then the
+    documents per namespace (`_per_namespace`)."""
+
+    async def read(ns: str, uris: list[str]) -> dict[str, ItemText]:
+        # served: hidden_text.served
+        return {d.source_uri: _text_of(d) for d in await documents.get_many_by_uris(org, ns, uris)}
+
+    at = sorted(set(map(ds.item_address, items)))
+    if not at:
+        return {}
+    kept = await copy_freshness.kept_at(org, at)
+    return dict.fromkeys(at, NO_TEXT) | await _per_namespace(kept, read)
 
 
 def _key(org: str, uri: str) -> int:
@@ -805,24 +834,25 @@ def _scored_sets(
 class _Names:
     """Who a gold span names in its item at the pinned revision: a whole turn's speaker,
     from the item's turn map (`maps`, set once read), or a span's characters, from its
-    text, read only for the spans asked."""
+    text as the span counts it (`ItemText`), read only for the spans asked."""
 
     def __init__(self, org: str, rows: Mapping[str, Mapping[str, Any]]) -> None:
         self.org, self.rows = org, rows
         self.maps: dict[str, TurnMap] = {}
-        self.texts: dict[str, str] = {}
+        self.texts: dict[str, ItemText] = {}
 
     async def read(self, asked: Iterable[tuple[str, ds.Span]]) -> None:
         """Read the text of each item a span of characters among `asked` needs, once."""
         wanted = {i for i, span in asked if not span.whole_turn and i not in self.texts}
         found = await item_texts(self.org, (self.rows[i] for i in wanted))
-        self.texts |= {i: found.get(ds.item_address(self.rows[i]), "") for i in wanted}
+        self.texts |= {i: found.get(ds.item_address(self.rows[i]), NO_TEXT) for i in wanted}
 
     def turns(self, item_id: str) -> Sequence[Turn] | None:
         return ds.turns_of(self.maps.get(item_id))
 
     def __call__(self, item_id: str, span: ds.Span) -> str:
-        return ds.person_named(span, self.texts.get(item_id, ""), self.turns(item_id))
+        text = self.texts.get(item_id, NO_TEXT).of(span)
+        return ds.person_named(span, text, self.turns(item_id))
 
 
 @dataclass(frozen=True, slots=True)

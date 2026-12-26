@@ -168,7 +168,13 @@ open). `list` with no open task answers `none`; every other action then answers 
 
 Two labels of an item agree when their decisions pair one to one by overlapping support,
 and each pair names the same decision maker and owner, the same due date, and points to
-the same other items. An item's settled gold is its adjudication, else the first of two
+the same other items. A span of an item's whole text counts the characters of the text a
+read serves, without the passages reads leave out
+([hidden text](../knowledge.md#hidden-text)). A span in a turn counts the stored text by
+the turn map's offsets, the offsets of the turn ranges `knowledge.get` serves, with those
+passages read as blanks: where a read leaves a passage out before a turn, its `content`
+no longer lines up with those ranges. A name a span marks is read from that text, so none is read from a hidden passage, and a copy the reads withhold
+holds no text here. An item's settled gold is its adjudication, else the first of two
 labels that agree. Each item reads `claimed`, `labelled` (the caller's label is in),
 `agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
 stands on) or `drifted`.
@@ -224,7 +230,8 @@ pairs with a gold decision when one of its quotes overlaps one of the gold decis
 support spans: a quote's offsets, which count in the whole text of the pinned revision,
 are first made relative to the turn that holds their start. Gold relates documents within
 one set only, so a mined decision that quotes documents of several sets is matched in
-each set apart.
+each set apart. A person a gold span marks, such as the owner `owner_recall` compares, is
+read from the item's text as two labels' names are, so none is read from a hidden passage.
 
 A figure is `pass`, `fail` (below the gate), `too_few` or `not_measured`. A figure over
 fewer than 30 items, none included, reads `too_few` and never fails, so a fresh task, or

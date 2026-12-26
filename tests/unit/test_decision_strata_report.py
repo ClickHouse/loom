@@ -27,6 +27,7 @@ from server.knowledge.api.models_decision_strata import (
 )
 from server.knowledge.app import decision_strata as app
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
@@ -674,7 +675,10 @@ async def test_the_head_and_text_reads_bind_a_form_field_of_addresses_at_a_time(
 
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
         asked.append((ns, uris))
-        return [SimpleNamespace(source_uri=u, content="text") for u in uris]
+        return [
+            SimpleNamespace(source_uri=u, content="text", hidden_json="", hidden_visible=[])
+            for u in uris
+        ]
 
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.documents, "get_many_by_uris", get_many_by_uris)
@@ -685,6 +689,56 @@ async def test_the_head_and_text_reads_bind_a_form_field_of_addresses_at_a_time(
         assert all(ch_params.fits(part) for _, part in asked)
         assert [u for ns, part in asked if ns == NS for u in part] == uris
         assert [part for ns, part in asked if ns != NS] == [["doc://x1"]]
+
+
+async def test_a_reports_names_are_read_from_the_text_a_read_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A document and a chat each hold a hidden passage, and a third document's copy is
+    # withheld. A span of the whole text counts the served text, a span in a turn the
+    # stored text with the passage blanked, and the withheld copy is not read.
+    def hidden(text: str, passage: str, reason: str) -> str:
+        start = text.index(passage)
+        span = hidden_text.HiddenSpan(
+            hidden_text.passage_sha256(passage), reason, "", start, start + len(passage)
+        )
+        return hidden_text.spans_json([span], checked=True)
+
+    plain = "Ana ships.\n\nCy, quietly.\n\nAna owns it."
+    chat = "Ana: see <!-- draft --> plan\nBo: Ana owns it."
+    docs = {
+        "doc://f1": (plain, hidden(plain, "Cy, quietly.", "vanish")),
+        "doc://c1": (chat, hidden(chat, "<!-- draft -->", "markup_comment")),
+        "doc://w1": ("Wes owns it.", ""),
+    }
+    read: list[str] = []
+
+    async def kept_at(org: str, pairs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [pair for pair in pairs if pair != (NS, "doc://w1")]
+
+    async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
+        read.extend(uris)
+        return [
+            SimpleNamespace(
+                source_uri=u, content=docs[u][0], hidden_json=docs[u][1], hidden_visible=[]
+            )
+            for u in uris
+        ]
+
+    monkeypatch.setattr(app.copy_freshness, "kept_at", kept_at)
+    monkeypatch.setattr(app.documents, "get_many_by_uris", get_many_by_uris)
+    names = app._Names(ORG, {i: _row("item", i) for i in ("f1", "c1", "w1")})
+    names.maps = {"c1": _turn_map(_turn(1, "Ana", 0, 28), _turn(2, "Bo", 29, 45))}
+    at = len("Ana ships.\n\n")  # the second "Ana" of the served text, "Cy," stored
+    asked = [
+        ("f1", ds.Span(0, at, at + 3)),
+        ("c1", ds.Span(1, 9, 23)),  # the hidden comment
+        ("c1", ds.Span(2, 4, 7)),
+        ("w1", ds.Span(0, 0, 3)),
+    ]
+    await names.read(asked)
+    assert sorted(read) == ["doc://c1", "doc://f1"], "a withheld copy is not read"
+    assert [names(i, span) for i, span in asked] == ["Ana", " " * 14, "Ana", ""]
 
 
 async def test_a_report_waits_for_the_fleet_before_reading_or_writing_the_tasks_rows(
