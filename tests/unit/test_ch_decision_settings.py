@@ -75,7 +75,7 @@ from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import code_repo_audience
+from server.code.store.index import CodeRepo, code_repo_audience
 from server.core import (
     absorbs_here,
     backup_points,
@@ -3135,6 +3135,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
+    ),
+    "fuzzy symbol vote": lambda c: CodeRepo().symbols_fuzzy(
+        "acme", "code-app", "quota", vote_only=True
     ),
     # The oldest replay start of a restorable backup decides which journal keys go.
     "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
