@@ -1167,11 +1167,12 @@ def item_text(content: str, hidden_json: str, visible: Collection[str]) -> ItemT
 
 
 def hides_passages(hidden_json: str) -> bool:
-    """Whether a revision's hidden spans list a passage a read leaves out while no person
-    shows it (`hidden_text.cut_ranges`). The miner stores the quotes of a revision a read
-    cut without offsets, and a span of its whole text counts the text a read serves where
-    a located quote counts the stored one: no gold of it is scored against the mined."""
-    return bool(hidden_text.cut_ranges(hidden_text.spans_of(hidden_json)))
+    """Whether a revision's hidden spans list a detected passage (`hidden_text.DETECTED`),
+    which reads leave out while no person shows it, as `documents.holds_hidden_sql` reads
+    the column. The miner stores the quotes of a revision a read cut without offsets, and
+    a span of its whole text counts the text a read serves where a located quote counts
+    the stored one: no gold of it is scored against the mined."""
+    return any(s.reason in hidden_text.DETECTED for s in hidden_text.spans_of(hidden_json))
 
 
 def person_named(span: Span, text: str, turns: Sequence[Turn] | None) -> str:

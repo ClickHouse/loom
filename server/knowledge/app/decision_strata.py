@@ -9,7 +9,8 @@ documents alone, never from what the miner made of them, so the sample is fixed 
 any miner output is shown. A sampled document of the namespace itself takes up to
 `LINKED_MAX` documents linked to it into its set; a document read through its own list
 (a mirror's) is drawn alone. A rolling source's items are never drawn: they expire within
-its window, and so would their labels (`drawn_from`).
+its window, and so would their labels (`drawn_from`); nor is a document holding a
+detected hidden passage, which a report never scores (`ds.hides_passages`).
 
 Both samples are drawn from what the caller's own read serves: a document the caller's
 label condition leaves out, or a copy a read withholds (`copy_freshness`), is not drawn,
@@ -461,27 +462,44 @@ async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Ad
     return dict.fromkeys(at, ds.NO_TEXT) | await _per_namespace(kept, read)
 
 
-async def with_hidden_passages(org: str, items: Iterable[Mapping[str, Any]]) -> set[ds.Address]:
-    """The addresses of `items` whose live document is at the item's pinned revision and
-    lists a passage a read leaves out (`ds.hides_passages`), read from its revision and
-    hidden-passage columns alone, no text: a withheld copy reads as no document
-    (`copy_freshness.kept_at`), per namespace (`_per_namespace`)."""
-    pinned = {ds.item_address(r): int(r["revision"]) for r in items}
-    if not pinned:
-        return set()
-    kept = await copy_freshness.kept_at(org, sorted(pinned))
+async def heads_and_hidden(
+    org: str, items: Sequence[Mapping[str, Any]]
+) -> tuple[dict[ds.Address, documents.RevisionHead], set[ds.Address]]:
+    """The live head of each of `items` (`item_heads`), and the addresses of its
+    labelling items a report leaves out for a hidden passage: one withhold read for both
+    (`copy_freshness.kept_at`), then per namespace (`_per_namespace`) the heads and the
+    labelling items' revision and hidden-passage columns, no text, read together. Such an
+    item's head is at its pinned revision, and the columns read at that revision list a
+    detected passage (`ds.hides_passages`), or were read at another revision or not at
+    all: a revision that lands between the two reads is not known to hold none. One whose
+    head is gone or moved is left to the drift rules."""
+    at = {ds.item_address(r) for r in items}
+    if not at:
+        return {}, set()
+    pinned = {
+        ds.item_address(r): int(r["revision"]) for r in items if r["item_kind"] == "labelling"
+    }
+    served = await copy_freshness.kept_at(org, sorted(at))
 
-    async def read(ns: str, uris: list[str]) -> dict[str, bool]:
-        heads = await documents.head_columns(
+    async def columns(ns: str, uris: list[str]) -> dict[str, tuple[int, str]]:
+        found = await documents.head_columns(
             org, ns, uris, ("revision", "hidden_json"), deleted=False
         )
-        return {
-            uri: int(h["revision"]) == pinned[(ns, uri)]
-            and ds.hides_passages(str(h.get("hidden_json") or ""))
-            for uri, h in heads.items()
-        }
+        return {u: (int(h["revision"]), str(h.get("hidden_json") or "")) for u, h in found.items()}
 
-    return {at for at, hides in (await _per_namespace(kept, read)).items() if hides}
+    heads, read = await asyncio.gather(
+        _per_namespace(served, lambda ns, uris: documents.revision_heads(org, ns, uris)),
+        _per_namespace((a for a in served if a in pinned), columns),
+    )
+    hidden: set[ds.Address] = set()
+    for address, revision in pinned.items():
+        head = heads.get(address)
+        if head is None or head.revision != revision:
+            continue
+        found = read.get(address)
+        if found is None or found[0] != revision or ds.hides_passages(found[1]):
+            hidden.add(address)
+    return heads, hidden
 
 
 def _key(org: str, uri: str) -> int:
@@ -811,37 +829,52 @@ def _reviewed(row: Mapping[str, Any], review: decision_sample.Review) -> ds.Revi
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _ScoredSets:
+    """The task's labelling sets as a report reads them, every item kept: `scored`, the
+    items the figures count, and `read`, those whose text and turn map a report reads at
+    the pinned revision."""
+
+    sets: dict[str, ds.SetRows]
+    scored: frozenset[str]
+    read: frozenset[str]
+
+
 def _scored_sets(
     rows: Iterable[dict[str, Any]],
     heads: Mapping[ds.Address, documents.RevisionHead],
     hidden: Collection[ds.Address],
-) -> dict[str, ds.SetRows]:
-    """The task's labelling sets as a report scores them. An item whose address holds no
-    live document is in none of them; nor is one that drifted: marked so, or moved from
-    under its pinned revision under a holder's label (`SetRows.moved`), which the next
-    labelling action marks; nor one whose pinned revision lists a passage a read leaves
-    out (`hidden`, `ds.hides_passages`). An item that moved with no such label stays,
-    unsettled, until labelling pins it again."""
+) -> _ScoredSets:
+    """The task's labelling sets, and which of their items a report scores. It scores no
+    item whose address holds no live document, none that drifted (marked so, or moved from
+    under its pinned revision under a holder's label, `SetRows.moved`, which the next
+    labelling action marks), and none whose pinned revision holds a hidden passage
+    (`hidden`). An item that moved with no such label is scored, unsettled, until
+    labelling pins it again. A report reads the text of the scored items and of the hidden
+    ones, live at their pinned revision, and of no other."""
     sets = ds.set_rows(r for r in rows if r["item_kind"] == "labelling")
+    scored: set[str] = set()
+    read: set[str] = set()
     for s in sets.values():
-        for item_id, r in list(s.items.items()):
+        for item_id, r in s.items.items():
             head = heads.get(ds.item_address(r))
             if (
                 head is None
                 or r["state"] == "drifted"
                 or s.moved(item_id, head.revision) == "drifted"
-                or ds.item_address(r) in hidden
             ):
-                del s.items[item_id]
-        s.labels = {i: by for i, by in s.labels.items() if i in s.items}
-        s.adjudications = {i: by for i, by in s.adjudications.items() if i in s.items}
-    return sets
+                continue
+            read.add(item_id)
+            if ds.item_address(r) not in hidden:
+                scored.add(item_id)
+    return _ScoredSets(sets, frozenset(scored), frozenset(read))
 
 
 class _Names:
     """Who a gold span names in its item at the pinned revision: a whole turn's speaker,
     from the item's turn map (`maps`, set once read), or a span's characters, from its
-    text as the span counts it (`ds.ItemText`), read only for the spans asked."""
+    text as the span counts it (`ds.ItemText`), read only for the spans asked. Only the
+    items of `rows` are read; a span of another names no one."""
 
     def __init__(self, org: str, rows: Mapping[str, Mapping[str, Any]]) -> None:
         self.org, self.rows = org, rows
@@ -850,7 +883,9 @@ class _Names:
 
     async def read(self, asked: Iterable[tuple[str, ds.Span]]) -> None:
         """Read the text of each item a span of characters among `asked` needs, once."""
-        wanted = {i for i, span in asked if not span.whole_turn and i not in self.texts}
+        wanted = {
+            i for i, span in asked if not span.whole_turn and i in self.rows and i not in self.texts
+        }
         found = await item_texts(self.org, (self.rows[i] for i in wanted))
         self.texts |= {i: found.get(ds.item_address(self.rows[i]), ds.NO_TEXT) for i in wanted}
 
@@ -879,14 +914,11 @@ async def _live_and_scored(
     org: str,
     namespace: str,
     rows: Sequence[dict[str, Any]],
-    items: Iterable[Mapping[str, Any]],
+    items: Sequence[Mapping[str, Any]],
 ) -> tuple[dict[ds.Address, documents.RevisionHead], _Scored]:
-    """The live head of each of `items`, and the labelling half scored over them, read
-    with the labelled documents whose pinned revision a read cuts."""
-    heads, hidden = await asyncio.gather(
-        item_heads(org, items),
-        with_hidden_passages(org, (r for r in items if r["item_kind"] == "labelling")),
-    )
+    """The live head of each of `items`, and the labelling half scored over them
+    (`heads_and_hidden`)."""
+    heads, hidden = await heads_and_hidden(org, items)
     return heads, await _scored(org, namespace, rows, heads, hidden)
 
 
@@ -900,22 +932,29 @@ async def _scored(
     """Score the mined decisions that quote the labelled documents against their settled
     gold. A quote's offsets count in its revision's whole text, so each is made relative
     to the turn holding its start before it is matched, and a decision is matched within
-    each set it quotes apart. Turn maps are read for the items that may settle alone."""
-    sets = _scored_sets(rows, heads, hidden)
+    each set it quotes apart. Turn maps are read for the items that may settle alone.
+
+    An item the figures do not score (`_scored_sets`) is settled too, and its gold counts
+    in no figure but joins its group (`ds.figures`), so two scored items its gold joins
+    stay joined: its names are read only while it is live at its pinned revision, so one
+    gone or drifted settles only where its labels agree without a name, or by its
+    adjudication. A set counts in the lineage figures once every item of it is settled."""
+    read = _scored_sets(rows, heads, hidden)
+    sets = read.sets
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
-    settling = set().union(
+    settling = read.read & set().union(
         *(ds.settling_items(s.claims, s.labels, s.adjudications) for s in sets.values())
     )
     keys = {i: (*ds.item_address(by_item[i]), int(by_item[i]["revision"])) for i in settling}
-    names = _Names(org, by_item)
+    names = _Names(org, {i: by_item[i] for i in read.read})
     maps, _ = await asyncio.gather(
         turn_maps_many(org, list(keys.values())),
         names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values()))),
     )
     names.maps = {i: maps[k] for i, k in keys.items() if k in maps}
-    settled: dict[str, tuple[ds.GoldDecision, ...]] = {}
+    every: dict[str, tuple[ds.GoldDecision, ...]] = {}
     for s in sets.values():
-        settled |= ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
+        every |= ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
     items = {
         i: ds.label_item(
             i,
@@ -925,22 +964,23 @@ async def _scored(
             turns=names.turns(i),
             text_chars=0,  # `match` and `figures` never read `turn_chars`
         )
-        for i in settled
+        for i in every
+        if i in read.scored
     }
     # A label's refs are its own; the item's id keeps them apart across the task.
-    gold = [replace(g, ref=f"{i}/{g.ref}") for i, golds in settled.items() for g in golds]
+    renamed = {i: [replace(g, ref=f"{i}/{g.ref}") for g in golds] for i, golds in every.items()}
+    gold = [g for i in items for g in renamed[i]]
+    joining = [g for golds in renamed.values() for g in golds]
     mined = _per_set(await _mined(org, namespace, by_item, items, names), items)
-    m = ds.match(items, gold, mined, unchecked=())
+    m = ds.match(items, joining, mined, unchecked=())
     await names.read(ds.recall_people(gold, mined, m))
     missed = set(m.missed)
-    complete = {
-        set_id for set_id, s in sets.items() if s.items and s.items.keys() <= settled.keys()
-    }
+    complete = {set_id for set_id, s in sets.items() if s.items and s.items.keys() <= every.keys()}
     whole = {i: item for i, item in items.items() if item.set_id in complete}
-    whole_gold = [g for g in gold if g.item in whole]
+    whole_gold = [g for g in joining if str(by_item[g.item]["set_id"]) in complete]
     whole_mined = [d for d in mined if d.quotes[0][0] in whole]  # each quotes one set
     return _Scored(
-        labelled=ds.figures(items, gold, mined, m, person=names, unchecked=()),
+        labelled=ds.figures(items, joining, mined, m, person=names, unchecked=()),
         lineage=ds.figures(
             whole,
             whole_gold,

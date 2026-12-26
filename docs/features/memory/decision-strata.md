@@ -36,7 +36,11 @@ that reading tells only `meeting`, `chat` and `document` apart: an email thread 
 issue thread read as `chat` and fill its share, so `email` and `issue` draw nothing and
 read short by their whole share. The documents are drawn from the documents alone, never
 from what the miner made of them, so the labelling sample is fixed before any mined
-decision is shown.
+decision is shown. A document that holds a passage reads leave out
+([hidden text](../knowledge.md#hidden-text)), such as an HTML comment or a held secret,
+is not drawn and joins no set, and its origin's share is taken from the rest: a report
+scores no such document (see [the report](#the-report)). A hidden slide or sheet is
+served, so its document is drawn.
 
 Both samples take their window by item time: a meeting's start when its copy records one,
 else the date its source last changed the item. A mined decision is dated by the first
@@ -225,18 +229,29 @@ on the document it was first said in, so decision precision counts every decisio
 `precision_reviewed` counts, one whose document is gone included. A people field counts
 only once `decision.review` can correct it; until then its figure counts nothing and reads
 `not_measured`. Recall counts the documents with settled gold, live and not drifted; the
-lineage figures count only the sets whose every such document has it. A document whose
-pinned revision lists a passage reads leave out
-([hidden text](../knowledge.md#hidden-text)), such as an HTML comment, counts in no
-recall or lineage figure, even once a person shows the passage: the miner stores the
-quotes of a text read without the passage with no offsets, and a span of the whole text
-counts the served text where a located quote counts the stored text. The report reads
-this from the revision's hidden-passage list, not its text. A mined decision pairs with a
-gold decision when one of its quotes overlaps one of the gold decision's support spans: a
-quote's offsets, which count in the whole text of the pinned revision, are first made
-relative to the turn that holds their start. Gold relates documents within one set only,
-so a mined decision that quotes documents of several sets is matched in each set apart. A person a gold span marks, such as the owner `owner_recall` compares, is
-read from the item's text as two labels' names are, so none is read from a hidden passage.
+lineage figures count only the sets whose every document, counted or not, has it. A
+document whose pinned revision holds a passage reads leave out
+([hidden text](../knowledge.md#hidden-text)) counts in no figure either, even once a
+person shows the passage: the miner stores the quotes of a text read without the passage
+with no offsets, and a span of the whole text counts the served text where a located quote
+counts the stored text. The draw takes no such document; the report leaves out one whose
+passage was marked after it was drawn, reading the revision's hidden-passage list, not
+its text.
+
+A document the figures leave out still has its gold settled, and the `same_as` pointers
+to and from that gold still join decisions, so two counted documents that each point to
+it are still read as stating one decision. Its names are read only while it is live at its
+pinned revision: a gone or drifted document settles only where its two labels agree
+without reading a name, or by its adjudication, and until it settles its set counts in no
+lineage figure.
+
+A mined decision pairs with a gold decision when one of its quotes overlaps one of the
+gold decision's support spans: a quote's offsets, which count in the whole text of the
+pinned revision, are first made relative to the turn that holds their start. Gold relates
+documents within one set only, so a mined decision that quotes documents of several sets
+is matched in each set apart. A person a gold span marks, such as the owner
+`owner_recall` compares, is read from the item's text as two labels' names are, so none
+is read from a hidden passage.
 
 A figure is `pass`, `fail` (below the gate), `too_few` or `not_measured`. A figure over
 fewer than 30 items, none included, reads `too_few` and never fails, so a fresh task, or

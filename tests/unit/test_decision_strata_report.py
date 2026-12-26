@@ -702,6 +702,79 @@ async def test_owner_recall_reads_a_gold_owner_from_the_text_its_span_counts(
     assert sorted(u for read in world.texts_read for u in read) == ["doc://f1", "doc://m1"]
 
 
+def _joined_through_a(world: World, a_labels: int = 2, **a: Any) -> None:
+    """A set of a1, a document; b1, a meeting; and c1, a chat. b1's and c1's gold point
+    `same_as` to a1's, and one mined decision quotes all three; `a` sets a1's row, and
+    `a_labels` how many labels it holds."""
+    golds = {
+        "a1": [ds.GoldDecision("ad", "a1", (ds.Span(0, 0, 9),))],
+        "b1": [
+            ds.GoldDecision(
+                "bd", "b1", (ds.Span(0, 0, 9),), same_as=(ds.Pointer("a1", ds.Span(0, 0, 9)),)
+            )
+        ],
+        "c1": [
+            ds.GoldDecision(
+                "cd", "c1", (ds.Span(0, 0, 9),), same_as=(ds.Pointer("a1", ds.Span(0, 0, 9)),)
+            )
+        ],
+    }
+    revision = a.pop("revision", 3)
+    rows = {
+        "a1": _row("item", "a1", origin="document", source_name="files", set_id="a1", **a),
+        "b1": _row("item", "b1", origin="meeting", set_id="a1"),
+        "c1": _row("item", "c1", origin="chat", source_name="chat-room", set_id="a1"),
+    }
+    for item_id, row in rows.items():
+        world.add(row, revision=revision if item_id == "a1" else 3)
+        labellers = (ANA, BO)[: a_labels if item_id == "a1" else 2]
+        world.rows += _labelled(row, {who: golds[item_id] for who in labellers})
+    quotes = tuple((NS, f"doc://{i}", 2, 6) for i in rows)
+    world.mined = [MinedOn(NS, "decision:k1", quotes)]
+
+
+@pytest.mark.parametrize(
+    "a",
+    [
+        pytest.param({}, id="hidden"),
+        pytest.param({"state": "drifted"}, id="drifted"),
+        pytest.param({"revision": None}, id="gone"),
+    ],
+)
+async def test_an_item_left_out_still_joins_the_items_its_gold_relates(
+    world: World, a: dict[str, Any]
+) -> None:
+    # a1 counts in no figure, hidden, drifted or gone, but its settled gold still joins
+    # b1's and c1's: the one mined decision pairs with both and joins them rightly.
+    _joined_through_a(world, **a)
+    world.hidden[(NS, "doc://a1")] = _hidden("Ship it <!-- x --> now.", "<!-- x -->")
+
+    out = await app.handle_decision_sample(_input("report"))
+    for origin in ("meeting", "chat"):
+        figs = out.figures[origin]
+        assert (figs.decision_recall.hits, figs.decision_recall.n) == (1, 1), origin
+        assert (figs.lineage_precision.hits, figs.lineage_precision.n) == (1, 1), origin
+        assert (figs.lineage_recall.hits, figs.lineage_recall.n) == (1, 1), origin
+    document = out.figures["document"]
+    assert document.decision_recall.n == document.lineage_recall.n == 0
+    assert world.mined_asked == [([NS], [(NS, "doc://b1", 3), (NS, "doc://c1", 3)])]
+
+
+async def test_a_set_with_an_unsettled_item_left_out_counts_in_no_lineage_figure(
+    world: World,
+) -> None:
+    # a1, hidden, holds one label: it does not settle, so the set is not complete and
+    # how b1 and c1 relate is not known.
+    _joined_through_a(world, a_labels=1)
+    world.hidden[(NS, "doc://a1")] = _hidden("Ship it <!-- x --> now.", "<!-- x -->")
+
+    out = await app.handle_decision_sample(_input("report"))
+    for origin in ("meeting", "chat"):
+        figs = out.figures[origin]
+        assert figs.lineage_precision.n == figs.lineage_recall.n == 0, origin
+        assert figs.decision_recall.n == 1, origin
+
+
 async def test_a_mined_decision_quoting_two_sets_is_judged_within_each_apart(
     world: World,
 ) -> None:
@@ -788,6 +861,69 @@ async def test_the_head_and_text_reads_bind_a_form_field_of_addresses_at_a_time(
         assert all(ch_params.fits(part) for _, part in asked)
         assert [u for ns, part in asked if ns == NS for u in part] == uris
         assert [part for ns, part in asked if ns != NS] == [["doc://x1"]]
+
+    # The report's hidden-passage read of 2,500 labelled documents binds alike, beside
+    # the heads of every item.
+    labelled = [{**r, "item_kind": "labelling"} for r in items[:-1]]
+    columns: list[tuple[str, list[str]]] = []
+
+    async def head_columns(
+        org: str, ns: str, uris: list[str], cols: Sequence[str], *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        columns.append((ns, uris))
+        return {u: {"revision": 3, "hidden_json": ""} for u in uris}
+
+    monkeypatch.setattr(app.documents, "head_columns", head_columns)
+    asked.clear()
+    heads, hidden = await app.heads_and_hidden(ORG, [*labelled, items[-1]])
+    assert heads.keys() == {ds.item_address(r) for r in items} and hidden == set()
+    assert len(columns) > 1 and all(ch_params.fits(part) for _, part in columns)
+    assert [u for ns, part in columns if ns == NS for u in part] == uris
+    assert [part for ns, part in columns if ns != NS] == [["doc://x1"]]
+
+
+async def test_a_hidden_passage_leaves_out_only_an_item_at_its_pinned_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each labelled document is pinned at revision 3. Its head (`revision_heads`) and its
+    # hidden-passage columns (`head_columns`) are read beside each other; w1's copy is
+    # withheld, and p1 is a precision item.
+    comment = _hidden("Ship it <!-- x --> now.", "<!-- x -->")
+    heads = {"at3": 3, "clean": 3, "past": 4, "past_clean": 4, "landed": 3, "p1": 3}
+    columns = {
+        "at3": (3, comment),
+        "clean": (3, ""),
+        "past": (4, comment),
+        "past_clean": (4, ""),
+        "landed": (4, ""),  # a revision landed between the two reads
+    }
+    asked: dict[str, list[str]] = {"heads": [], "columns": []}
+
+    async def kept_at(org: str, pairs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [p for p in pairs if p != (NS, "doc://w1")]
+
+    async def revision_heads(org: str, ns: str, uris: list[str]) -> dict[str, RevisionHead]:
+        asked["heads"] += uris
+        return {u: RevisionHead(heads[u[6:]], 1, 100) for u in uris if u[6:] in heads}
+
+    async def head_columns(
+        org: str, ns: str, uris: list[str], cols: Sequence[str], *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        asked["columns"] += uris
+        return {
+            u: {"revision": columns[u[6:]][0], "hidden_json": columns[u[6:]][1]}
+            for u in uris
+            if u[6:] in columns
+        }
+
+    monkeypatch.setattr(app.copy_freshness, "kept_at", kept_at)
+    monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
+    monkeypatch.setattr(app.documents, "head_columns", head_columns)
+    labelled = [_row("item", i) for i in (*columns, "w1")]
+    _, hidden = await app.heads_and_hidden(ORG, [*labelled, _precision(1, "meeting", "calls")])
+    assert hidden == {(NS, "doc://at3"), (NS, "doc://landed")}
+    assert "doc://w1" not in asked["heads"] + asked["columns"], "a withheld copy is not read"
+    assert sorted(asked["columns"]) == sorted(f"doc://{i}" for i in columns)
 
 
 async def test_a_reports_names_are_read_from_the_text_a_read_serves(
