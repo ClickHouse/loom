@@ -798,6 +798,7 @@ server/memory/app/search/payload.py::_fill_hit_tags::2                          
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback
 server/memory/app/search/taken_up.py::_guarded::1                                      noted_by_caller  # finish names each namespace whose read failed or was cut
+server/memory/app/search/taken_up.py::_read::2                                         noted_by_caller  # an unread type set leaves the namespaces it was read for with no answer: finish notes each as taken_up_namespace_dropped and names it among the failed ones
 server/memory/app/search/telemetry.py::_build_query_node_row::1                        write
 server/memory/app/search/telemetry.py::_build_trace_row::1                             telemetry
 server/memory/app/search/telemetry.py::_ledger_run_label::1                            telemetry
@@ -809,6 +810,7 @@ server/memory/app/search/telemetry.py::_start_actual_work::1                    
 server/memory/app/search/telemetry.py::_trace_operation::1                             telemetry
 server/memory/app/search/telemetry.py::search_shape_sha256::1                          telemetry
 server/memory/app/search/term_leg.py::named_definitions::timeout::1                    noted_by_caller  # returns timed_out: term_leg._read notes memory.search: term_definitions_withheld, glossary_search._outcome notes knowledge.search: glossary_withheld
+server/memory/app/search/type_check.py::_read_sets::1                                  noted_by_caller  # past its row cap every namespace's legs read every type: TypeScope.answer names each in type_check.ranked_only and explain says the type was checked on ranked hits; any other failure refuses (entity_types_unread)
 server/memory/app/search/user_contradicted.py::_load::1                                logged_only_nonanswer  # the deferred load of the contradicted map, shared by the namespace's readers and bound to no op: a failed read marks nothing and is not cached
 server/memory/app/search/verdict.py::_flag_below_threshold::1                          full_answer_fallback
 server/memory/app/search_tag_filter.py::stamp_row_tags::1                              full_answer_fallback
