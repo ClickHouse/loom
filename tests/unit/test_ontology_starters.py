@@ -220,29 +220,65 @@ async def test_a_bulk_accept_keeps_the_starter_on_every_row(
 
 
 @pytest.mark.parametrize(
-    ("fields", "field", "said"),
+    ("fields", "field", "reason", "said"),
     [
         (
             {"starter": "ops"},
             "starter",
+            "starter_unknown",
             "no starter vocabulary ops. Starters: engineering, customer",
         ),
-        ({"starter": "engineering@2"}, "starter", "no starter vocabulary engineering@2"),
-        ({}, "document", "send a document or a starter"),
-        ({"starter": "customer", "document": "terms: []"}, "starter", "not both"),
-        ({"starter": "customer", "keep_source": True}, "keep_source", "without source"),
-        ({"starter": "customer", "base": "terms: []"}, "base", "only adds the terms"),
-        ({"starter": "customer", "prune": True}, "prune", "only adds the terms"),
-        ({"starter": "customer", "source": "x"}, "source", "only adds the terms"),
-        ({"starter": "customer", "commit": "3f2a1c9"}, "commit", "only adds the terms"),
+        (
+            {"starter": "engineering@2"},
+            "starter",
+            "starter_unknown",
+            "no starter vocabulary engineering@2",
+        ),
+        ({}, "document", "document_invalid", "send a document or a starter"),
+        (
+            {"starter": "customer", "document": "terms: []"},
+            "starter",
+            "document_invalid",
+            "not both",
+        ),
+        (
+            {"starter": "customer", "keep_source": True},
+            "keep_source",
+            "document_invalid",
+            "without source",
+        ),
+        (
+            {"starter": "customer", "base": "terms: []"},
+            "base",
+            "document_invalid",
+            "only adds the terms",
+        ),
+        (
+            {"starter": "customer", "prune": True},
+            "prune",
+            "document_invalid",
+            "only adds the terms",
+        ),
+        (
+            {"starter": "customer", "source": "x"},
+            "source",
+            "document_invalid",
+            "only adds the terms",
+        ),
+        (
+            {"starter": "customer", "commit": "3f2a1c9"},
+            "commit",
+            "document_invalid",
+            "only adds the terms",
+        ),
     ],
 )
 async def test_a_starter_sent_with_what_it_cannot_take_is_refused(
-    table: Ontology, fields: dict[str, Any], field: str, said: str
+    table: Ontology, fields: dict[str, Any], field: str, reason: str, said: str
 ) -> None:
     for call in (_plan, _apply):
         with pytest.raises(ValidationError) as refused:
             await call(**fields)
-        assert refused.value.extra["field"] == field
+        assert (refused.value.extra["field"], refused.value.extra["reason"]) == (field, reason)
         assert said in str(refused.value)
     assert table.final() == []

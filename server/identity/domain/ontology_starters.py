@@ -188,7 +188,7 @@ def resolve(ref: str) -> tuple[str, int] | None:
     versions = STARTERS.get(name)
     if versions is None:
         return None
-    number = int(version) if version else max(versions)
+    number = int(version) if version else latest(name)
     return (name, number) if number in versions else None
 
 

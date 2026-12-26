@@ -2,10 +2,11 @@
  * Settings → Structure → More → Add starter vocabulary: the starters listed with their
  * words, the picked one planned, a refused term unticked and locked so "Add 11 terms"
  * stays available, the ticks sent as `only` with Add as, a re-plan on Add as that leaves
- * the focus on its radio, only the latest plan's answer shown, a term the apply refuses
- * put back in the table, a busy apply and a busy vocabulary said, the newer version line,
- * also over rows a bulk Accept kept, the list's loading, failure and absent states, a
- * viewer's preview, and the status line's sentence.
+ * the focus on its radio, only the latest plan's answer shown, the first-types line and
+ * the types warning following the ticks, a term the apply refuses put back in the table, a
+ * busy apply and a busy vocabulary said, the newer version line, also over rows a bulk
+ * Accept kept, the list's loading, failure and absent states, a plan or an apply a server
+ * without starters refused, a viewer's preview, and the status line's sentence.
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -81,6 +82,21 @@ function plan(rows: PlanRow[], extra: Partial<OntologyPlan> = {}): OntologyPlan 
     ...extra,
   };
 }
+
+// What a server a release behind answers a call with `starter`: it ignores the field and
+// requires `document`.
+const OLDER = new ApiError({
+  status: 422,
+  code: "VALIDATION_FAILED",
+  message: "Input validation failed",
+  detail: {
+    code: "VALIDATION_FAILED",
+    message: "Input validation failed",
+    errors: [{ type: "missing", loc: ["document"], msg: "Field required" }],
+    ignored_args: ["starter"],
+  },
+});
+const UNSUPPORTED = "This server does not support starter vocabularies yet; try again after its upgrade.";
 
 const entry = (name: string, source = ""): OntologyEntry =>
   ({ kind: "entity_type", name, status: "accepted", source }) as OntologyEntry;
@@ -218,6 +234,64 @@ describe("StarterDialog", () => {
       only: [{ kind: "entity_type", name: "account" }],
     });
     expect(expected).toEqual(customer.expect);
+  });
+
+  // Fails when the first-types line reads the plan rather than the ticked rows, so it
+  // promises a first entity type that Add no longer writes.
+  it("shows the first-types line only while a ticked term adds the first entity type", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    const first = "billing has no entity types yet: after this, extraction types entities and steers verbs.";
+    vi.mocked(planOntology).mockResolvedValue(
+      plan([row("service", "add", { type_delta: 1 }), row("owns", "add", { kind: "relation_verb" })], {
+        first_types: first,
+      }),
+    );
+    show();
+    await pick(/^Engineering/);
+    expect(screen.getByText(first)).toBeInTheDocument();
+    const service = screen.getByRole("checkbox", { name: "Add service" });
+    await userEvent.click(service);
+    expect(screen.queryByText(first)).toBeNull();
+    expect(screen.getByRole("button", { name: "Add 1 term" })).toBeInTheDocument();
+    await userEvent.click(service);
+    expect(screen.getByText(first)).toBeInTheDocument();
+  });
+
+  // Fails when the types warning counts a type the ticks leave out.
+  it("warns of more types than extraction offers only for the ticked terms", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology).mockResolvedValue(
+      plan([row("service", "add", { type_delta: 1 }), row("team", "add", { type_delta: 1 })], {
+        types_accepted: 19,
+      }),
+    );
+    show();
+    await pick(/^Engineering/);
+    const warning =
+      "After this, billing accepts 21 types; extraction offers 20 per input, those the input names first.";
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Add team" }));
+    expect(screen.queryByText(/^After this, billing accepts/)).toBeNull();
+  });
+
+  // Fails when a server a release behind, which ignores `starter` and requires `document`,
+  // reads as a plan or an apply that failed, though the list answered from a newer server.
+  it("names a server without starters when the plan or the apply reaches one", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology).mockRejectedValueOnce(OLDER);
+    show();
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    expect(await screen.findByText(UNSUPPORTED)).toBeInTheDocument();
+    expect(screen.queryByText("Could not check the starter vocabulary.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    cleanup();
+    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add")]));
+    vi.mocked(applyOntology).mockRejectedValueOnce(OLDER);
+    show();
+    await pick(/^Engineering/);
+    await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+    expect(await screen.findByText(UNSUPPORTED)).toBeInTheDocument();
+    expect(screen.queryByText("Could not add the starter vocabulary.")).toBeNull();
   });
 
   // Fails when a term refused only at Add shows the server's words, which name controls

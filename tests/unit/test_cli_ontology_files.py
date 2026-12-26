@@ -25,6 +25,7 @@ LIST = "namespace.list_ontology"
 EXPORT = "namespace.export_ontology"
 REGISTER = "namespace.register_ontology"
 STARTERS = "namespace.list_ontology_starters"
+ENGINEERING = "starter:engineering@1"
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 SHA = "a" * 64
 
@@ -895,20 +896,27 @@ def test_a_starter_written_otherwise_is_refused_by_the_parser(
     assert server.sent == []
 
 
+@pytest.mark.parametrize("op", [PLAN, APPLY])
 def test_a_server_without_starters_is_named(
-    server: Server, capsys: pytest.CaptureFixture[str]
+    server: Server, capsys: pytest.CaptureFixture[str], op: str
 ) -> None:
     """Fails when a server a release behind, which requires a document, is said to refuse
-    the starter itself."""
+    the starter itself, also when only the apply reaches one."""
     missing = {"type": "missing", "loc": ["body", "document"], "msg": "Field required"}
     detail = {"code": "VALIDATION_FAILED", "message": "invalid", "errors": [missing]}
-    server.plans = [httpx.Response(422, json={"detail": detail})]
-    assert _run(capsys, "apply", "--starter", "engineering") == (
+    refusal = [httpx.Response(422, json={"detail": detail})]
+    if op == PLAN:
+        server.plans = refusal
+    else:
+        server.plan = _plan(ADD)
+        server.applies = refusal
+    assert _run(capsys, "apply", "--starter", "engineering", "--apply") == (
         1,
         "",
         "loom ontology apply: this server does not support starter vocabularies yet; try "
         "again after the upgrade\n",
     )
+    assert server.sent[-1][0] == op
 
 
 def test_accept_source_accepts_every_pending_term_from_that_source(
@@ -960,6 +968,3 @@ def test_accept_source_with_nothing_pending_or_with_names_sends_no_plan(
         "loom ontology accept: give pending terms or --source\n",
     )
     assert server.bodies(PLAN) == []
-
-
-ENGINEERING = "starter:engineering@1"

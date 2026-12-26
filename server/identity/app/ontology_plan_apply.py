@@ -672,7 +672,7 @@ class _Bindings:
 def _check_input[I: OntologyFileInput](input: I) -> I:
     """The input as it is planned: 422 `document_invalid` for fields that do not go
     together, `starter_unknown` for a starter Loom does not ship; a starter is planned
-    create-only."""
+    create-only, and named as `name@version` from here on."""
     if input.document is None and input.starter is None:
         raise ValidationError(_TEXT["no_document"], reason="document_invalid", field="document")
     if input.document is not None and input.starter is not None:
@@ -681,13 +681,13 @@ def _check_input[I: OntologyFileInput](input: I) -> I:
     if input.keep_source and (input.source, input.commit, input.starter) != (None, None, None):
         raise ValidationError(_TEXT["keep_source"], reason="document_invalid", field="keep_source")
     if input.starter is not None:
-        _starter(input)
+        starter = ontology_starters.label(*_starter(input))
         sent = [f for f in ("base", "source", "commit") if getattr(input, f) is not None]
         if sent or input.prune:
             field = sent[0] if sent else "prune"
             text = _TEXT["starter_field"].format(field=field)
             raise ValidationError(text, reason="document_invalid", field=field)
-        return input.model_copy(update={"mode": "create_only"})
+        return input.model_copy(update={"mode": "create_only", "starter": starter})
     if input.prune and input.mode == "create_only":
         raise ValidationError(_TEXT["prune_create_only"], reason="document_invalid", field="prune")
     return input
@@ -702,11 +702,6 @@ def _starter(input: OntologyFileInput) -> tuple[str, int]:
         text = _TEXT["starter_unknown"].format(starter=input.starter, starters=names)
         raise ValidationError(text, reason="starter_unknown", field="starter")
     return named
-
-
-def _starter_label(input: OntologyFileInput) -> str:
-    """The starter the input names, as `name@version`; '' for a document."""
-    return ontology_starters.label(*_starter(input)) if input.starter is not None else ""
 
 
 async def _read(input: OntologyFileInput) -> _Read:
@@ -1016,7 +1011,7 @@ def _source_label(input: OntologyFileInput) -> str | None:
     if input.keep_source:
         return None
     if input.starter is not None:
-        return ontology_starters.SOURCE_PREFIX + _starter_label(input)
+        return ontology_starters.SOURCE_PREFIX + input.starter
     if input.source is None:
         return "file:"
     label = f"file:{input.source}"
@@ -1216,7 +1211,7 @@ def _answer(
         "first_types": first_types,
         "types_accepted": plan.types_accepted,
         "offered_per_input": OFFERED_ONTOLOGY_NAMES,
-        "version": _starter_label(input) or None,
+        "version": input.starter,
     }
 
 
@@ -1425,10 +1420,10 @@ def term_audit_subject(
     after: str,
 ) -> dict[str, Any]:
     """One written term's audit row: what it did (`before` is '' for a new term) and from
-    which commit or starter (Loom's own `name@version`), never the source label, which a
-    writer chose, nor a digest of the document or the plan, which would confirm a guess of
-    a short text they hold: loom.audit_log outlives erasures (`register_audit_subject`'s
-    rule)."""
+    which commit or starter (Loom's own `name@version`, as `_check_input` names it), never
+    the source label, which a writer chose, nor a digest of the document or the plan, which
+    would confirm a guess of a short text they hold: loom.audit_log outlives erasures
+    (`register_audit_subject`'s rule)."""
     return {
         "kind": kind,
         "name": name,
@@ -1438,7 +1433,7 @@ def term_audit_subject(
         "layer": "namespace",
         "source_class": _source_class(input),
         "commit": input.commit or "",
-        "starter": _starter_label(input),
+        "starter": input.starter or "",
     }
 
 

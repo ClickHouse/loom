@@ -82,9 +82,9 @@ export function DraftFromCode() {
   );
 }
 
-/** More: the vocabulary's file actions for any reader, Export vocabulary and Apply file (a
- *  viewer previews). A dialog opened from it gives the focus back to its button when it
- *  closes (`Modal`). */
+/** More: Add starter vocabulary, Apply file and Export vocabulary, for any reader (a viewer
+ *  previews a starter or a file). A dialog opened from it gives the focus back to its
+ *  button when it closes (`Modal`). */
 function MoreMenu({
   onStarter,
   onExport,
