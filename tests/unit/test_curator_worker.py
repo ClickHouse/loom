@@ -1547,7 +1547,7 @@ async def test_an_open_request_is_taken_before_a_scheduled_pass(world: _World, s
         "taken_s": NOW,
         "outcome": "done",
         "priced": True,
-        "prompt_version": 2,
+        "prompt_version": 3,
         "model": "ok",
         "llm_calls": 3,
         "spend_usd": 0.03,

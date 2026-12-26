@@ -6253,7 +6253,7 @@
    }
   },
   "knowledge.bulk_add": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -6831,12 +6831,6 @@
      "type": [
       "boolean",
       "null"
-     ]
-    },
-    "outcomes[].label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
      ]
     },
     "outcomes[].link_warnings": {
@@ -29044,7 +29038,7 @@
    }
   },
   "memory.bulk_set": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -29862,12 +29856,6 @@
       "null"
      ]
     },
-    "written[].label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
-     ]
-    },
     "written[].memory_id": {
      "required": false,
      "type": [
@@ -30014,7 +30002,7 @@
    }
   },
   "memory.set": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -30655,12 +30643,6 @@
      "type": [
       "boolean",
       "null"
-     ]
-    },
-    "label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
      ]
     },
     "memory_id": {
@@ -37137,7 +37119,7 @@
    }
   },
   "working_memory.set": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -37286,12 +37268,6 @@
      "type": [
       "boolean",
       "null"
-     ]
-    },
-    "label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
      ]
     },
     "value_length": {

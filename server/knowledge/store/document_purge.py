@@ -307,7 +307,7 @@ _KEEPS_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
             " AND NOT (startsWith(source_uri, {closing_owner:String}) AND version > if("
             "source_name = {closing_source:String},"
             " transform(source_uri, {closing_uris:Array(String)},"
-            " {closing_changes:Array(UInt64)}, toUInt64(0)),"
+            " {closing_change_tops:Array(UInt64)}, toUInt64(0)),"
             " transform(source_uri, {closing_uris:Array(String)},"
             " {closing_tops:Array(UInt64)}, toUInt64(0))))"
         ),
@@ -546,7 +546,7 @@ def _whole_only(
                 params |= {
                     "closing_uris": list(closing),
                     "closing_tops": [n.version for n in closing.values()],
-                    "closing_changes": [0 if n.change else n.version for n in closing.values()],
+                    "closing_change_tops": [0 if n.change else n.version for n in closing.values()],
                 }
             yield table, col, where, params
         else:

@@ -54,9 +54,12 @@ async def run_task(
     completed ledger response."""
     async with Agent(org, namespace, agent_name, base_url=base_url, api_key=api_key) as agent:
         # A fact the task will rely on — outside the run: it is prior
-        # knowledge, not something this run wrote.
+        # knowledge, not something this run wrote. `labels=[]` declares it
+        # from outside Loom, which a bot's write that read nothing must say.
         # The search below finds it: `wait_for_verdict` answers once it is indexed.
-        await agent.memory.set(DEPLOY_KEY, DEPLOY_FACT, tags=["ops"], wait_for_verdict=True)
+        await agent.memory.set(
+            DEPLOY_KEY, DEPLOY_FACT, tags=["ops"], labels=[], wait_for_verdict=True
+        )
 
         async with agent.run_scope(goal=goal, user_request="When can we ship?") as run:
             # READ — inside the block reads are labelled with run.run_id, writes carry it.

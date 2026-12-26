@@ -604,7 +604,7 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_pass`. A namespace
+  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_promote`. A namespace
   admin adds each source's report of unresolved references, the links whose target no
   namespace the admin reads holds, by relation, scheme and container, with
   `loom call knowledge.source.list unresolved=true`
@@ -5813,17 +5813,21 @@ Turning it on takes two steps. First a store check asks Zoom about each transcri
 source holds, one request per transcript, and changes nothing: `start_store_check: true`,
 sent alone, or **Check Zoom now**. The `knowledge_store_check` worker runs it whether or
 not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts as
-deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
-gone while the meeting's series is still visible to the source's credential, or, for a
-source that reads people's meetings, while Zoom still knows the person it was listed for.
-A refused request, a rate limit, a server error, a meeting the credential no longer sees
-or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
-transcript made without a cloud recording is asked about as one: Zoom answering that it
-deleted it or holds it in the trash is enough, and any other answer about it is no
-evidence. A transcript Loom made from a recording's audio or video is asked about by that
-recording: it counts as deleted when Zoom answers that the recording is gone or holds no
-audio, video or transcript file, under the same visibility terms as a cloud transcript. A
-meeting's summary is not asked about: it goes with its transcript.
+deleted only on Zoom's word: Zoom marks the recording's transcript files deleted, or
+answers that the recording or its transcript file is gone while the meeting's series is
+still visible to the source's credential, or, for a source that reads people's meetings,
+while Zoom still knows the person it was listed for. A refused request, a rate limit, a
+server error, an answer Zoom's API reference does not define for the recording, a meeting
+the credential no longer sees or a person Zoom no longer knows is no evidence, and the
+transcript stays; the server logs the answers the reference does not define, counted for
+each source by status and code: its first at once, then at most once a minute, and the
+rest as each slice of its check or sweep ends. A meeting transcript made without a cloud
+recording is asked about as one: Zoom answering that it deleted it or holds it in the
+trash is enough, and any other answer about it is no evidence. A transcript Loom made
+from a recording's audio or video is asked about by that recording: it counts as deleted
+when Zoom answers that the recording is gone or holds no audio, video or transcript file,
+under the same visibility terms as a cloud transcript, or marks those files deleted, which
+counts at once. A meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -5861,9 +5865,10 @@ removes none of them, since so many at once is more likely a fault than a cleanu
 say so. A source of fewer than 20 copies is never held. To remove them, turn the switch
 off, run a store check, then turn it on again and confirm what the check found. The check
 finds a meeting transcript Zoom deleted at once, but a recording in a person's Zoom trash
-only once Zoom answers it missing, which it may not do until it deletes the recording for
-good, 30 days after it was trashed
-([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)).
+only once Zoom answers it missing or marks its files deleted, which it may not do until it
+deletes the recording for good, up to 30 days after it was trashed
+([a recording in Zoom's trash](../architecture/source-governance.md#a-recording-in-zooms-trash)
+has the answers Loom reads and the script that records Zoom's).
 Until then, once the switch is on again, the next full listing finds the same meetings
 in the trash, and they are held again while they are more than the share.
 
@@ -6494,7 +6499,7 @@ no longer, answers 409 `not_held`; a preview whose counts changed since answers 
 one whose audit row cannot be written answers 503 `BACKEND_UNAVAILABLE` and confirms nothing.
 A call, the preview included, answers 503 `OVERLOADED` while a refresh writes the
 catalogue's state (`retry_after_s` 5), and with `reason: "state_unreadable"` for a state row a
-later build wrote.
+later build wrote. Both are `retryable`: send the same call again after `retry_after_s`.
 
 In the dashboard, the live source page lists each held partition with its counts and a
 **Confirm** that shows the preview before it confirms. A partition held for an hour fires the

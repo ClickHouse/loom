@@ -10,7 +10,8 @@ Covered:
     passed, and under Postgres neither request touches loom.blacklist_version
 
 Live-verified at the SDK layer so transport + auth + cache invalidation
-are all exercised. Blacklist write/remove require ADMIN; list is VIEWER.
+are all exercised. Blacklist write/remove require ADMIN; list is VIEWER. Each write is a
+bot's that read nothing, so it declares its content from outside Loom (`labels=[]`).
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ async def test_clear_write_succeeds_without_blacklist(
     async with Agent(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
-        r = await a.memory.set("k", "anything goes here", memory_type="semantic")
+        r = await a.memory.set("k", "anything goes here", memory_type="semantic", labels=[])
         assert r["content_sha256"]
 
 
@@ -91,12 +92,13 @@ async def test_matching_write_rejected_with_422(
                 "med",
                 "user is taking medical leave",
                 memory_type="semantic",
+                labels=[],
             )
         msg = str(excinfo.value)
         assert "BLACKLISTED" in msg, msg
 
         # Non-matching write still goes through
-        ok = await a.memory.set("other", "unrelated content", memory_type="semantic")
+        ok = await a.memory.set("other", "unrelated content", memory_type="semantic", labels=[])
         assert ok["content_sha256"]
 
         # The hit counter is an asynchronous mutation.
@@ -131,12 +133,12 @@ async def test_remove_unblocks_matching_writes(
         )
         # Matching write is rejected
         with pytest.raises(LoomError):
-            await a.memory.set("s1", "this is a secret token", memory_type="semantic")
+            await a.memory.set("s1", "this is a secret token", memory_type="semantic", labels=[])
         # Remove the pattern
         result = await a.blacklist.remove(added["pattern_id"], removed_by="t")
         assert result["removed"] is True
         # Same value now writes
-        ok = await a.memory.set("s2", "this is a secret token", memory_type="semantic")
+        ok = await a.memory.set("s2", "this is a secret token", memory_type="semantic", labels=[])
         assert ok["content_sha256"]
 
 
@@ -175,6 +177,7 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
             memory_type=memory_type,
             sensitivity=sensitivity,
             wait_for_verdict=True,
+            labels=[],
         )
         await agent.memory.delete("blocked")
         before = [await persisted(table) for table in ("memory", "memory_embeddings")]
@@ -187,7 +190,7 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
 
         after = [await persisted(table) for table in ("memory", "memory_embeddings")]
         assert after == before, "a refusal changes no persisted memory or search field"
-        await agent.memory.set("allowed", "unrelated value", memory_type="semantic")
+        await agent.memory.set("allowed", "unrelated value", memory_type="semantic", labels=[])
         from server.memory.api.models_crud import MemoryDeleteInput
         from tests.integration._memory import retire_reversibly
 

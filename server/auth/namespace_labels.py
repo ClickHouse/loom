@@ -469,17 +469,17 @@ async def label_writes_ready() -> bool:
     row only through the label predicate, since each runs the label-write migration
     (`label_scope.LABEL_MIGRATION`). The build before this one runs it too, and stores
     such a write unlabelled in its target while it serves."""
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(label_scope.LABEL_MIGRATION)
+    return await instances.fleet_at_cached(label_scope.LABEL_MIGRATION)
 
 
 async def removals_ready() -> bool:
     """Whether every live build applies a row's removals: each runs the migration that adds
     the label columns (`label_scope.LABEL_READER_MIGRATION`)."""
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
+    return await instances.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
 
 
 async def capability() -> Literal["pending", "enforced"]:
@@ -490,9 +490,9 @@ async def capability() -> Literal["pending", "enforced"]:
     and one before the working-memory gate a working-memory write, though this one stores
     them labelled while it serves. A build at that gate that computes no label for a bulk
     write's entries answers `enforced` too, and stores them unlabelled."""
-    from server.auth import machines
+    from server.core import instances
 
-    ready = await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
+    ready = await instances.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
     return "enforced" if ready else "pending"
 
 
@@ -594,7 +594,8 @@ async def _whole_summary(org: str) -> tuple[Removal, ...]:
 
 async def lapsed_targets(org: str) -> frozenset[str]:
     """The targets whose removal summary, as this process holds it, holds an entry that
-    no longer holds (`lapsed_of`). Raises `LabelStateUnavailable` when the summary or the
+    no longer holds (`lapsed_of`). Raises `LabelStateUnavailable` when the summary is not
+    held (its read failed, or the org has more entries than `label_removals_max`) or the
     label state cannot be read."""
     return frozenset(t for t, _ in await lapsed_of(org, await _whole_summary(org)))
 
@@ -602,7 +603,8 @@ async def lapsed_targets(org: str) -> frozenset[str]:
 async def lapses(org: str, target: str) -> dict[str, tuple[Removal, LapseReason]]:
     """The removal entries of `target` that no longer hold, by entry, each with its removal
     and why it lapsed (`lapsed_of`), from the summary this process holds. Raises
-    `LabelStateUnavailable` when the summary or the label state cannot be read."""
+    `LabelStateUnavailable` when the summary is not held (its read failed, or the org has
+    more entries than `label_removals_max`) or the label state cannot be read."""
     held = [r for r in await _whole_summary(org) if r.target == target]
     return {entry: lapse for (_, entry), lapse in (await lapsed_of(org, held)).items()}
 

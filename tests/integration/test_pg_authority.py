@@ -37,7 +37,7 @@ from tests.integration._authority_reports import (
 from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import from_outside, past_rate_limit, unique_org
 from tests.integration._review_rule import rules_off
 from tests.integration._stored_memory import seal_as_boot, stored_row, stored_rows
 
@@ -283,7 +283,9 @@ def org() -> str:
 @pytest.fixture
 def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
     # One token per namespace a body names: a bot's write or read of a namespace is in its
-    # token's run, which would label the token's later write into another namespace.
+    # token's run, which would label the token's later write into another namespace. So a
+    # write that declares nothing declares `labels: []` (`from_outside`): its token read
+    # only the namespace it writes.
     tokens: dict[str, str] = {}
 
     async def _call(op: str, body: dict[str, Any], **headers: str) -> httpx.Response:
@@ -301,7 +303,7 @@ def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=timeout) as c:
             return await c.post(
                 f"/v1/{op}",
-                json={"org": org, **body},
+                json={"org": org, **from_outside(op, body)},
                 headers={"Authorization": f"Bearer {token}", **headers},
             )
 
@@ -8657,7 +8659,7 @@ async def test_a_stored_answer_is_filed_under_the_org_its_call_acted_in(
     headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": uuid.uuid4().hex}
 
     async def _set_in(acted_in: str) -> httpx.Response:
-        body = {"org": acted_in, **_set(ns, "k", "a fact an operator wrote")}
+        body = {"org": acted_in, **_set(ns, "k", "a fact an operator wrote", labels=[])}
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
             return await c.post("/v1/memory.set", json=body, headers=headers)
 

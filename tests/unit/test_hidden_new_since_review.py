@@ -80,6 +80,7 @@ async def test_a_passage_that_arrived_after_the_review_is_audited_once(
                 "revision": 4,
                 "passages": [SPAN_NEW.passage_sha256],
                 "reasons": ["vanish"],
+                "row_labels": [],  # the document is not labelled
             },
         }
     ]

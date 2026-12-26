@@ -23,11 +23,11 @@ import re
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth.machines import fleet_at_cached
 from server.core.ch import get_client
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
+from server.core.instances import fleet_at_cached
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import (
     ObserveCrystallizeInput,

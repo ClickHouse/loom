@@ -731,7 +731,8 @@ class AnswerLabelItem(BaseModel):
     # judge's fingerprint.
     labeler: str
     labeler_kind: EffectiveKind
-    # When the label was stored.
+    # When the label was stored. A judge label carries its answer's record time instead,
+    # which the erasure census counts it by.
     recorded_at: datetime
     # The online judge's fingerprint in force when the label was stored; '' for none.
     fingerprint: str = ""

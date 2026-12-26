@@ -152,6 +152,9 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why the online answer judge grades nothing while its sample rate is above 0
+    # (`answer_judge.readiness()`): '' when it is ready or off.
+    answer_judge_unready: str = ""
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
@@ -2121,6 +2124,60 @@ def _sql_surface_problems(state: HealthState) -> list[Problem]:
     return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
 
 
+# Each reason the online answer judge is not ready, in words, and what clears it. The
+# calibration fixes name the docs section first: a chart or image install has no `bench/`
+# until its operator takes a source checkout, which that section says.
+_JUDGE_WHY: Final[Mapping[str, str]] = {
+    "llm_disabled": "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+    "no_model": "no judge model is set",
+    "no_key": "the judge model's provider has no API key",
+    "same_family": "the judge model is of the assistant model's family",
+    "no_calibration": "it has no calibration snapshot",
+    "calibration_mismatch": "its calibration snapshot is for another judge",
+    "calibration_failing": "its calibration snapshot fails the trust thresholds",
+}
+_JUDGE_FIX: Final[Mapping[str, str]] = {
+    "llm_disabled": "Choose an LLM in Settings → Models & keys or set LOOM_LLM_PROVIDER, or "
+    "set answer_judge_sample_rate to 0.",
+    "no_model": "Set a judge model of another family than the assistant's with `loom settings "
+    "set answer_judge_model <model>`, or set answer_judge_sample_rate to 0.",
+    "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
+    "answer_judge_model to a model whose provider key is set.",
+    "same_family": "Set a judge model of another family than the assistant's with `loom "
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is "
+    "anthropic's, with gpt, o1, o3, o4 or chatgpt openai's, and any other is of the "
+    "provider it runs on.",
+    "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
+    "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
+    "online-judge, write its snapshot with --mode snapshot, and set "
+    "answer_judge_calibration to it; or set answer_judge_sample_rate to 0.",
+    "calibration_mismatch": "Follow docs/architecture/assistant.md#calibrate-the-judge for "
+    "the fingerprint /v1/health shows under answer_judge, and set answer_judge_calibration "
+    "to its snapshot.",
+    "calibration_failing": "Follow docs/architecture/assistant.md#calibrate-the-judge with "
+    "more labels or another judge model, or set answer_judge_sample_rate to 0.",
+}
+
+
+def _answer_judge_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """An online answer judge that is on but grades nothing, named in words."""
+    del settings
+    reason = state.answer_judge_unready
+    if not reason:
+        return []
+    return [
+        Problem(
+            "answer_judge_unready",
+            "warn",
+            f"The online answer judge judges nothing: {_JUDGE_WHY.get(reason, 'it is not ready')}.",
+            _JUDGE_FIX.get(reason, "See docs/architecture/assistant.md#online-answer-judge."),
+            # Readiness is read at run time: the assistant's model and the key, not the
+            # settings alone.
+            source="runtime",
+        )
+    ]
+
+
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:
     """Every known problem for this process, worst-first. Pure: reads
     `settings`, `state` and `state.env` only."""
@@ -2145,6 +2202,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _answer_judge_problems(settings, st)
         + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)

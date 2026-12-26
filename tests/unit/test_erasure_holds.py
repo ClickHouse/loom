@@ -559,8 +559,10 @@ def test_the_postgres_people_scrub_keeps_a_held_documents_head(
     )
     with mutations.doc_filter_scope(held):
         done = asyncio.run(steps_pg.scrub_pg_document_people("o", ["ana"], before=None))
-    # The org's fences, read whatever the holds, then one page: the heads, then the owed rows.
-    fences, heads_page, owed_page = conn.statements
+    # The values a spelling widens by and the org's fences, read whatever the holds, then
+    # one page: the heads, then the owed rows.
+    wide, fences, heads_page, owed_page = conn.statements
+    assert "octet_length(v) > length(v)" in wide[0] and wide[1] == ("o",)
     assert "max(d.fenced_until)" in fences[0] and fences[1] == ("o",)
     # The heads' statement answers the addresses of the heads it locks, for the step to wait
     # out their writes.
@@ -594,7 +596,8 @@ def test_the_postgres_people_count_leaves_out_a_held_documents_rows(
     monkeypatch.setattr(steps_pg.pg, "dedicated", dedicated)
     with mutations.doc_filter_scope(HELD_BY_ADDRESS):
         assert asyncio.run(steps_pg.count_pg_document_people("o", ["ana"], before=CUT)) == 0
-    ((sql, args),) = conn.statements
+    ((wide, _), (sql, args)) = conn.statements
+    assert "octet_length(v) > length(v)" in wide
     assert args == ("o", ["ana"], CUT, ["legal"], ["doc://held"])
     assert max(int(n) for n in re.findall(r"\$(\d+)", sql)) == len(args)
     held = " AND NOT (namespace, source_uri) IN (SELECT * FROM unnest($4::text[], $5::text[]))"
@@ -602,12 +605,12 @@ def test_the_postgres_people_count_leaves_out_a_held_documents_rows(
     for table in ("loom.knowledge_heads", "loom.knowledge_deliveries"):
         assert sql.count(f"(SELECT count(*) FROM {table} WHERE org = $1 AND (") == 1
     for key, set_at in PERSON_COLUMNS.items():
-        named = f"row->>'{key}', '{PRINCIPAL_KINDS}', '')) = ANY($2::text[])"
+        named = f"row->>'{key}', '{PRINCIPAL_KINDS}', '') COLLATE \"C\") = ANY($2::text[])"
         assert sql.count(f"{named} AND (row->>'{set_at}')::timestamp < $3)") == 2
     # Nothing is read without the Postgres authority.
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: False)
     assert asyncio.run(steps_pg.count_pg_document_people("o", ["ana"], before=CUT)) == 0
-    assert len(conn.statements) == 1
+    assert len(conn.statements) == 2
 
 
 # ---- the Postgres side of the name rewrite, for a restore's replay and the re-verify ----

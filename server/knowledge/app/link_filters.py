@@ -23,9 +23,9 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from server.auth.machines import fleet_at_cached
 from server.core.ch import caller_shaped, plain_reads, query_tag
 from server.core.errors import ValidationError
+from server.core.instances import fleet_at_cached
 from server.core.tag_sql import exact_tag_filter
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain.relations import RelationIndex
