@@ -66,20 +66,29 @@ def _flags(t: ir.Text) -> int:
     return 2 * (t.bold + t.italic + t.strike + t.code)
 
 
-def _inline_size(i: ir.Inline, indent: int = 0) -> int:
+def _inline_markup(i: ir.Inline) -> int:
+    """What an adapter's markup adds to an inline's plain text: a text's style marks, and
+    for a link whose plain text is its URL alone, the URL again as its label
+    (`<url|url>`)."""
     if isinstance(i, ir.Text):
-        return _chars(i.text, indent) + _flags(i)
-    return _chars(i.label, indent) + _chars(i.url) + 3
+        return _flags(i)
+    return _chars(i.url) + 3 if i.label in ("", i.url) else 0
+
+
+def _inline_size(i: ir.Inline, indent: int = 0) -> int:
+    text = i.text if isinstance(i, ir.Text) else ir.link_text(i.label, i.url)
+    return _chars(text, indent) + _inline_markup(i)
 
 
 def _markup(block: ir.Block) -> int:
-    """What an adapter's markup adds to the block's plain text: style marks, a heading's
-    marks, and the indent of each line of a nested list."""
+    """What an adapter's markup adds to the block's plain text: what it adds to each
+    inline (`_inline_markup`), a heading's marks, and the indent of each line of a nested
+    list."""
     match block:
         case ir.Paragraph(inlines) | ir.Context(inlines):
-            return sum(_flags(i) for i in inlines if isinstance(i, ir.Text))
+            return sum(map(_inline_markup, inlines))
         case ir.Heading(_, inlines):
-            return 2 + sum(_flags(i) for i in inlines if isinstance(i, ir.Text))
+            return 2 + sum(map(_inline_markup, inlines))
         case ir.ListBlock(_, _, items):
             return sum(
                 _markup(b) + _LIST_INDENT * _lines(ir.plain_blocks((b,)))
@@ -350,24 +359,30 @@ def _pack(sized: Sequence[_Sized], limits: Limits) -> list[tuple[ir.Block, ...]]
     return [tuple(m) for m in messages]
 
 
+class Parts(NamedTuple):
+    """An answer as messages, and whether the end of its body was left out to fit."""
+
+    messages: list[tuple[ir.Block, ...]]  # one block tuple each
+    cut: bool
+
+
 def parts(
     body: Sequence[ir.Block],
     tail: Sequence[ir.Block],
     limits: Limits,
     *,
     omission: Callable[[int], ir.Block],
-) -> list[tuple[ir.Block, ...]]:
-    """The answer as messages, one block tuple each: its body, then its tail. Past
-    `MESSAGES_PER_ANSWER` messages the body's last blocks are left out, and
-    `omission(chars)`, given the characters left out, takes their place before the
-    tail, which always posts whole."""
+) -> Parts:
+    """The answer as messages: its body, then its tail. Past `MESSAGES_PER_ANSWER`
+    messages the body's last blocks are left out, and `omission(chars)`, given the
+    characters left out, takes their place before the tail, which always posts whole."""
     kept = [_sized(x) for b in body for x in expand(b, limits)]
     end = [_sized(x) for b in tail for x in expand(b, limits)]
     whole = _Fill(limits)
     for s in (*kept, *end):
         whole.add(s)
     if whole.messages <= MESSAGES_PER_ANSWER:
-        return _pack([*kept, *end], limits)
+        return Parts(_pack([*kept, *end], limits), cut=False)
     # The longest start of the body the omission line and the tail still fit after, in
     # one pass: the characters left out are those of the plain text of the rest.
     shown = [len(ir.plain_blocks((s.block,))) for s in kept]
@@ -389,4 +404,4 @@ def parts(
             break
         best = (k, line)
     k, line = best
-    return _pack([*kept[:k], *line, *end], limits)
+    return Parts(_pack([*kept[:k], *line, *end], limits), cut=True)

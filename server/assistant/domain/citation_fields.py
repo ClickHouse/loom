@@ -8,18 +8,17 @@ them is in the app layer (`server.assistant.app.citation_rows`)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal
 
 from server.core.evidence import clean_iso
 from server.knowledge.domain import source_fields
-from server.knowledge.domain.discussion import Kind, discussion_kind
+from server.knowledge.domain.discussion import KINDS, discussion_kind
 from server.knowledge.domain.sources import json_object
 
 # Which date a citation shows: '' when its item has neither.
 DateKind = Literal["created", "modified", ""]
 CITATION_TAGS_MAX: Final = 20  # not a setting: the wire's bound on a citation's tags
 SNIPPET_CHARS: Final = 200  # not a setting: the wire's bound on a citation's snippet
-_DISCUSSION_KINDS: Final = frozenset(get_args(Kind))
 # The item fields that hold its text; the first one set gives the snippet.
 _TEXT_KEYS = ("content", "text", "value", "body")
 
@@ -48,7 +47,7 @@ def _texts(value: object) -> list[str]:
 
 def _discussion(value: object) -> str:
     """A discussion kind the wire knows; '' for anything else."""
-    return value if isinstance(value, str) and value in _DISCUSSION_KINDS else ""
+    return value if isinstance(value, str) and value in KINDS else ""
 
 
 def _count(value: object) -> int:

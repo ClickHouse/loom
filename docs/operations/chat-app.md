@@ -453,8 +453,11 @@ An answer's Markdown shows in the platform's own blocks, its tables as tables wh
 platform has them, in at most four messages. A longer answer leaves out the end of its
 text, says how many characters it left out and, with `ui.dashboard_url`, links to the
 answer's run in the dashboard; `loom.chat_app.renderer_omissions{kind="answer_cut"}`
-counts these. A link in the answer stays a link only to the host of a source Loom
-verified, `ui.docs_base_url` or `ui.dashboard_url`; any other shows its address as code.
+counts these. `kind="block_cut"` counts the messages whose text a platform block cut
+after the answer was split to fit, which drops text with no note: a value above zero is
+a bug in the splitter, worth reporting. A link in the answer stays a link only to the
+host of a source Loom verified, `ui.docs_base_url` or `ui.dashboard_url`; any other
+shows its address as code.
 
 Each source the answer cites and Loom verified gets a number in the text and a line
 under `Sources`:

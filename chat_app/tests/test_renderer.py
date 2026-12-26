@@ -6,7 +6,7 @@ and keeps its tail, and a lost lease part-way leaves the rest to the lost-answer
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -27,15 +27,18 @@ embedded = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 MARKER = "[doc:handbook/deploys.md § Deploys > Freeze]"
 SENTENCE = "Deploys freeze on Fridays and resume on Mondays after the review. "
 DASHBOARD = "https://loom.example.com"
+DOCS = "https://docs.example.com/handbook/deploys/freeze-window"
 
 
 def omission(chars: int) -> ir.Block:
     return ir.Paragraph((ir.Text(f"left out {chars}"),))
 
 
-def slack_parts(text: str, tail: tuple[ir.Block, ...] = ()) -> list[ir.Payload]:
-    parts = split.parts(markdown.parse(text, []), tail, blocks.LIMITS, omission=omission)
-    return [blocks.render(ir.Document("answer", "thread", p, {})) for p in parts]
+def slack_parts(
+    text: str, tail: tuple[ir.Block, ...] = (), cited: Sequence[str] = ()
+) -> list[ir.Payload]:
+    parts = split.parts(markdown.parse(text, cited), tail, blocks.LIMITS, omission=omission)
+    return [blocks.render(ir.Document("answer", "thread", p, {})) for p in parts.messages]
 
 
 def within(payload: ir.Payload, limits: split.Limits = blocks.LIMITS) -> None:
@@ -84,7 +87,7 @@ def test_tables_show_as_table_blocks_one_a_message_and_one_past_the_row_limit_as
     ]
     # A platform that shows no table shows each as code.
     parts = split.parts(markdown.parse(small, []), [], LIMITS, omission=omission)
-    assert [type(b) for p in parts for b in p] == [ir.CodeBlock]
+    assert [type(b) for p in parts.messages for b in p] == [ir.CodeBlock]
 
 
 def test_a_fenced_block_across_a_natural_boundary_is_split_outside_it() -> None:
@@ -104,6 +107,25 @@ def test_a_paragraph_deep_in_quotes_is_fitted_once_and_keeps_every_word() -> Non
     assert sum(p.text.count("freeze") for p in payloads) == 2000
 
 
+@pytest.mark.parametrize("label", ["", DOCS, "the freeze window"])
+def test_a_link_measures_at_least_its_markup(label: str) -> None:
+    paragraph = ir.Paragraph((ir.Link(label, DOCS),))
+    assert split.size(paragraph) >= len(blocks.mrkdwn(paragraph.inlines))
+
+
+def test_a_list_of_cited_bare_urls_is_split_as_its_links_render() -> None:
+    # Each bare URL is its URL alone in the plain text, and `<url|url>` in markup.
+    urls = [f"{DOCS}/{i:03d}" for i in range(48)]
+    text = "\n".join(f"- {u}" for u in urls)
+    plain = ir.plain_blocks(markdown.parse(text, urls))
+    assert blocks.TEXT_MAX - 100 < len(plain) < blocks.TEXT_MAX
+    payloads = slack_parts(text, cited=urls)
+    for p in payloads:
+        within(p)
+    shown = "".join(b["text"]["text"] for p in payloads for b in p.body["blocks"])
+    assert all(f"<{u}|{u}>" in shown for u in urls)
+
+
 async def test_the_plain_text_holds_every_word_of_the_answer() -> None:
     words = [f"w{i}" for i in range(40)]
     text = (
@@ -121,6 +143,20 @@ async def test_the_plain_text_holds_every_word_of_the_answer() -> None:
 
 def answers(platform: MemoryPlatform) -> list[Any]:
     return [p for p in platform.posts if p.payload.entry == "answer"]
+
+
+async def asked(store: Store, platform: MemoryPlatform, delivery: str) -> str:
+    """A question answered in its thread, or under `asker` delivery one in a private
+    channel answered in the asker's direct conversation; the turn id."""
+    if delivery == "asker":
+        in_channel(platform, "private", "member-2")
+        return await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    return await put(store, platform)
+
+
+def pointed(platform: MemoryPlatform) -> list[str]:
+    """Whom each pointer at the direct conversation was shown to."""
+    return [p.private_to for p in platform.posts if p.payload.entry == "delivered_pointer"]
 
 
 @embedded
@@ -168,11 +204,7 @@ async def test_a_lease_lost_after_the_first_part_leaves_the_rest_to_the_lost_ans
     delivery: str,
 ) -> None:
     fake_loom.answers[QUESTION] = SENTENCE * 450  # three messages
-    if delivery == "asker":
-        in_channel(platform, "private", "member-2")
-        tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
-    else:
-        tid = await put(store, platform)
+    tid = await asked(store, platform, delivery)
     lost = False
     post, fence = platform.post, store.fence
 
@@ -207,9 +239,12 @@ async def test_a_lease_lost_after_the_first_part_leaves_the_rest_to_the_lost_ans
         assert note.payload.place == "dm"
         in_conversation = [p for p in platform.posts if p.target.conversation == "channel-1"]
         assert [p.payload.entry for p in in_conversation if not p.private_to] == []
+        # The asker alone is pointed at the note, as at an answer.
+        assert pointed(platform) == ["member-1"]
 
 
 @embedded
+@pytest.mark.parametrize("delivery", ["thread", "asker"])
 @pytest.mark.parametrize("note_refused", [False, True])
 async def test_a_part_the_platform_refuses_leaves_the_rest_to_the_lost_answer_note(
     store: Store,
@@ -218,9 +253,10 @@ async def test_a_part_the_platform_refuses_leaves_the_rest_to_the_lost_answer_no
     make_runner: Callable[..., Runner],
     monkeypatch: pytest.MonkeyPatch,
     note_refused: bool,
+    delivery: str,
 ) -> None:
     fake_loom.answers[QUESTION] = SENTENCE * 450  # three messages
-    tid = await put(store, platform)
+    tid = await asked(store, platform, delivery)
     post = platform.post
 
     async def posting(*args: Any, **kwargs: Any) -> Posted:
@@ -241,6 +277,7 @@ async def test_a_part_the_platform_refuses_leaves_the_rest_to_the_lost_answer_no
     else:
         assert (done.state, done.outcome, done.reason) == ("failed", "error", "lost_answer")
         assert [n.target for n in notes] == [answer.target]
+    assert pointed(platform) == (["member-1"] if delivery == "asker" and not note_refused else [])
 
 
 @embedded

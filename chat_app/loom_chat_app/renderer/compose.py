@@ -113,20 +113,18 @@ def answer_parts(
     header: Sequence[ir.Block] = (),
     owner: str | None = None,
     files: Sequence[str] = (),
-) -> tuple[list[tuple[ir.Block, ...]], bool]:
+) -> split.Parts:
     """The answer's messages within `limits` (`answer_document`, `split.parts`), and
     whether the end of its body was left out to fit."""
     body, tail = answer_document(
         answer, blocks, numbered, ui=ui, home=home, header=header, owner=owner, files=files
     )
-    cut = False
-
-    def omitted(chars: int) -> ir.Block:
-        nonlocal cut
-        cut = True
-        return omission(chars, ui=ui, home=home, run_id=answer.run_id)
-
-    return split.parts(body, tail, limits, omission=omitted), cut
+    return split.parts(
+        body,
+        tail,
+        limits,
+        omission=lambda chars: omission(chars, ui=ui, home=home, run_id=answer.run_id),
+    )
 
 
 def example_parts(example: Mapping[str, str], limits: split.Limits) -> list[tuple[ir.Block, ...]]:
@@ -146,4 +144,4 @@ def example_parts(example: Mapping[str, str], limits: split.Limits) -> list[tupl
     ui = UiConfig()
     text, numbered = marked(answer, show_statements=ui.show_statements)
     blocks = parse(answer, text, ui)
-    return answer_parts(answer, blocks, numbered, limits, ui=ui, home="example")[0]
+    return answer_parts(answer, blocks, numbered, limits, ui=ui, home="example").messages

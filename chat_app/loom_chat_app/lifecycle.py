@@ -561,7 +561,9 @@ class Runner:
                 )
             else:
                 target = self.answer_target(turn)
-                await self.post_parts(turn, target, "answer", parts, vars, run_id=answer.run_id)
+                await self.post_parts(
+                    turn, target, "answer", parts, vars, run_id=answer.run_id, kind=ctx.kind
+                )
                 noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
         except AnswerLost:
             return
@@ -652,7 +654,7 @@ class Runner:
             )
 
         posted = await self.post_parts(
-            turn, dm, "answer", parts, vars, run_id=run_id, place=place, landed=landed
+            turn, dm, "answer", parts, vars, run_id=run_id, kind=kind, place=place, landed=landed
         )
         last = posted[-1]
         noted = False
@@ -863,7 +865,7 @@ class Runner:
         if not seqs:
             return False
         if not whole(seqs):
-            await self._lost_answer(turn, self.answer_target(turn), run_id=run_id)
+            await self._lost_answer(turn, run_id=run_id)
             return True
         await self.finish(turn, "posted", "ok", "found_post", run_id=run_id)
         return True
@@ -908,6 +910,7 @@ class Runner:
         vars: Mapping[str, str],
         *,
         run_id: str,
+        kind: ConversationKind | None = None,
         place: ir.Place | None = None,
         landed: Callable[[Posted], Awaitable[None]] | None = None,
     ) -> list[Posted]:
@@ -915,8 +918,9 @@ class Runner:
         each the fence, so a lost lease posts nothing further; each with the metadata of
         the answer and its place in the set, `seq` `k/n`, then its record and `landed`.
         A refusal the platform would repeat, after a message landed, posts the
-        lost-answer note in place of the rest and raises `AnswerLost`; a retried attempt
-        finds the messages that landed (`_resume`)."""
+        lost-answer note in place of the rest (`_lost_answer`, `kind` as `Runner.post`
+        takes it) and raises `AnswerLost`; a retried attempt finds the messages that
+        landed (`_resume`)."""
         posted: list[Posted] = []
         for payload in inventory.render_parts(self.adapter, entry_id, parts, vars, place=place):
             if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
@@ -938,7 +942,7 @@ class Runner:
                     raise
                 logs.warning("answer_part_refused", turn_id=turn.turn_id, error=e.code, detail=seq)
                 try:
-                    await self._lost_answer(turn, target, run_id=run_id)
+                    await self._lost_answer(turn, run_id=run_id, kind=kind)
                 except PlatformError:
                     raise e from None
                 raise AnswerLost(turn.turn_id) from e
@@ -948,12 +952,14 @@ class Runner:
             posted.append(post)
         return posted
 
-    async def _lost_answer(self, turn: Turn, target: Target, *, run_id: str) -> None:
-        """The lost-answer note at `target`, in place of the messages of the answer that
-        never posted, and the turn settled `failed` with the reason `lost_answer`."""
+    async def _lost_answer(
+        self, turn: Turn, *, run_id: str, kind: ConversationKind | None = None
+    ) -> None:
+        """The lost-answer note in place of the messages of the answer that never posted,
+        where the answer goes and with the asker's pointer as any note (`_note`), and the
+        turn settled `failed` with the reason `lost_answer`."""
         vars = {"request_id": turn.request_id}
-        place = audience.answer_place(turn.delivery)
-        await self.post(turn, target, "lost_answer", vars, part="note", run_id=run_id, place=place)
+        await self._note(turn, "lost_answer", vars, kind=kind, run_id=run_id)
         await self.finish(turn, "failed", "error", "lost_answer", run_id=run_id)
 
     async def post_stopped(self, turn: Turn) -> None:

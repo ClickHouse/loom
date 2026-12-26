@@ -99,7 +99,7 @@ def _answer_item(header: tuple[Any, ...] = ()) -> dict[str, Any]:
     body, tail = compose.answer_document(
         answer, parsed, numbered, ui=UiConfig(), home="handbook", header=header
     )
-    [part] = split.parts(body, tail, blocks.LIMITS, omission=lambda chars: ir.Rule())
+    [part], _ = split.parts(body, tail, blocks.LIMITS, omission=lambda chars: ir.Rule())
     [rendered] = inventory.render_parts(adapter(Api()), "answer", [part], {})
     payload = {"run_id": "run-1", "turn_id": "turn-1", "part": "answer", "seq": "1/1"}
     return {
