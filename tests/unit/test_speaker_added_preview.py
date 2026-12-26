@@ -17,12 +17,12 @@ namespaces accepted, an org-wide continuation refused a namespace its first call
 or reading across the org again, a row listed to a caller who no longer reads its
 namespace, a first call's added row labelled before the call's own rows are written, an
 added row taken as covered by a recorded row the per-item check hides or one built only
-from the person's copies, an added row the hash does not cover, a page that cannot be followed, a later page that reads
-the whole record again, a cursor or a carried leave-out that names a row its caller is
-not shown, a page of such rows that ends the list, an added document labelled while its
-namespace's holds cannot be read or refused as a bare server error, or a namespace or
-memory id whose grant could not be read left out, answered `missing` or labelled
-`not_erased_outside` unsaid."""
+from the person's copies, an added row the hash does not cover, a page that cannot be
+followed, a later page that reads the whole record again, a cursor or a carried leave-out
+that names a row its caller is not shown, a page of such rows that ends the list, an
+added document labelled while its namespace's holds cannot be read or refused as a bare
+server error, or a namespace or memory id whose grant could not be read left out,
+answered `missing` or labelled `not_erased_outside` unsaid."""
 
 from __future__ import annotations
 

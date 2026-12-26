@@ -60,6 +60,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
+    APPLIED_FIELDS,
     AUTHORED_KINDS,
     CHANGE_CAUSES,
     CHANGE_STATES,
@@ -126,6 +127,10 @@ CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _MOVED = "This source's retention changed meanwhile. Review it and save again."
+_WINDOW_UNREADABLE = (
+    "Loom couldn't read this source's controls: save its retention again, on or off, then "
+    "set its first-run window."
+)
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
 _CHECK_REQUIRED = "Loom needs a finished Zoom check first."
 _FOLLOWING = (
@@ -886,7 +891,8 @@ async def _checked(
 ) -> tuple[KnowledgeSource, SourceState]:
     """The source a save names and its state, read outside the sources lease, once every
     refusal that needs no plan has passed: a source that takes no retention, fields it
-    does not take, unreadable changes, and a fleet behind for a write."""
+    does not take, unreadable changes, a window alone over a controls row that does not
+    decode, and a fleet behind for a write."""
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_retention_governable(src)
@@ -903,6 +909,10 @@ async def _checked(
     state = await read_state(src)
     if not state.changes_readable:
         raise _change_unreadable(state)
+    if state.stored is None and _window_alone(input):
+        # The defaults it would be saved beside would undo the retention, scope and
+        # secret policy the row holds.
+        raise PreconditionFailedError(_WINDOW_UNREADABLE, reason=RETENTION_UNREADABLE)
     if not input.dry_run:
         await require_controls_fleet(src.kind, input.retention_days or 0, assigned=assigned)
     return src, state
@@ -933,6 +943,16 @@ def _previous(controls: Controls) -> RetentionValues:
 
 def _window_sent(input: KnowledgeSourceSetRetentionInput) -> bool:
     return input.backfill_days is not None or input.backfill_all
+
+
+def _window_alone(input: KnowledgeSourceSetRetentionInput) -> bool:
+    """Whether a save sends the first-run window and no retention field."""
+    return (
+        _window_sent(input)
+        and input.retention_days is None
+        and not input.retention_scope
+        and input.follow_store is None
+    )
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
@@ -1664,9 +1684,8 @@ def _acting(row: Mapping[str, Any], since: datetime) -> bool:
 # Audit subject: values and counts, never an address or a title
 # ======================================================================================
 
-# The fields a pending change carries; a first-run window is in force at once.
-PENDING_FIELDS = ("retention_days", "retention_scope", "follow_store")
-AUDITED_FIELDS = (*PENDING_FIELDS, "backfill_days")
+# A pending change carries APPLIED_FIELDS; a first-run window is in force at once.
+AUDITED_FIELDS = (*APPLIED_FIELDS, "backfill_days")
 
 
 def set_retention_audit_subject(
@@ -1712,7 +1731,7 @@ def _opens_change(asked: Mapping[str, Any], in_force: Mapping[str, Any]) -> bool
     """Whether a call that answered a pending change asked for it: a value a change
     carries differs from the one in force. A save of the window alone, or of the values in
     force, answers the change that waits and opens none."""
-    return any(asked.get(k) != in_force.get(k) for k in PENDING_FIELDS)
+    return any(asked.get(k) != in_force.get(k) for k in APPLIED_FIELDS)
 
 
 def _asked(input: KnowledgeSourceSetRetentionInput, in_force: Mapping[str, Any]) -> dict[str, Any]:

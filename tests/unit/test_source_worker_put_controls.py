@@ -100,6 +100,25 @@ def test_unreadable_controls_start_no_turn_and_name_the_source_blocked(
     ]
 
 
+def test_an_acting_change_row_that_does_not_decode_starts_no_turn(
+    world: ops._World, controls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn starts on a source whose pending change row does not decode,
+    which the served sync gate and the source's listed state block on."""
+    _assigned(world)
+    sid = _sid(world)
+
+    async def read_changes(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"source_id": sid, "change_id": "pc_1", "state": "pending"}]
+
+    monkeypatch.setattr(turns.source_controls.store, "read_changes", read_changes)
+    out = ops._claim()
+    assert out.status == "none"
+    assert [(a.name, a.status, a.reason) for a in out.attention] == [
+        ("notes", "blocked", "retention_unreadable")
+    ]
+
+
 def test_a_put_past_retention_is_unchanged_and_stores_nothing(
     world: ops._World, library: ops._Library, controls: dict[str, Any]
 ) -> None:

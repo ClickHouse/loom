@@ -565,6 +565,12 @@ def turn_body(text: str, turn: Turn) -> str:
     return body[len(head) :] if turn.speaker and body.startswith(head) else body
 
 
+def turn_bodies(text: str, turn_map: TurnMap, turn_ids: Iterable[int]) -> list[str]:
+    """The words of each turn of `turn_map` among `turn_ids` (a match's), in turn order."""
+    mine = set(turn_ids)
+    return [turn_body(text, t) for t in turn_map.turns if t.turn_id in mine]
+
+
 def turn_sha256(label: str, body: str) -> str:
     """A turn's hash: its speaker and its words, spacing and case ignored."""
     return sha256_value([_TURN_HASH_VERSION, normalize_name(label), refusals.tokens(body)])
@@ -1143,6 +1149,7 @@ __all__ = [
     "selection_hash",
     "text_run_hashes",
     "turn_bases",
+    "turn_bodies",
     "turn_body",
     "turn_sha256",
     "upstream_id_of",

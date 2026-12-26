@@ -713,6 +713,21 @@ async def test_a_per_item_row_with_no_line_is_counted_nowhere(d: DerivedWorld) -
     assert run.counts["derived_erased_memory"] == 0
 
 
+async def test_a_row_in_a_mirror_an_earlier_build_recorded_with_no_flag_is_per_item(
+    d: DerivedWorld,
+) -> None:
+    """A preview of a build before the per-item flag records a row stored in a mirror with
+    none: it is per-item whatever its flag, so it is erased and counted in no figure."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}", ns=MIRROR)
+    d.preview_row(dw.memo_key(m), "memory", MIRROR, [PLANNING])
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["per_item"], item["line"]) == ("erase", True, "")
+    assert m.tombstoned and run.counts["derived_erased_memory"] == 0
+    assert speaker_derived.line_counts(run.counts) == {}
+
+
 async def test_a_per_item_row_outside_the_reach_is_recorded_per_item(d: DerivedWorld) -> None:
     """It is left and recorded so a later confirmation judges it, marked per-item so no
     later preview lists or counts it, and counted on its line alone."""
