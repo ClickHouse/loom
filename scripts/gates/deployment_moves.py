@@ -638,8 +638,10 @@ def bulk_seed(url: str, token: str, ch_port: int, n: int) -> dict[str, Any]:
     ident = {"org": ORG, "namespace": BULK_NS, "agent": "bulk"}
     memories = min(n, BULK_MEMORIES)
     for start in range(0, memories, 1000):
+        # The token is a bot's that has read nothing, and each entry of such a write
+        # declares where its content comes from: `labels: []`, from outside Loom.
         entries = [
-            {"memory_key": f"bulk-{i:07d}", "value": bulk_value(i)}
+            {"memory_key": f"bulk-{i:07d}", "value": bulk_value(i), "labels": []}
             for i in range(start, min(memories, start + 1000))
         ]
         _call(url, token, "memory.bulk_set", {**ident, "entries": entries})
@@ -1047,8 +1049,10 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         if org == "globex":
             print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
             print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
-            # Written after the pass: the last pass brings what changed since.
-            _call(d.url, mint(secret, org=org), "memory.set", {**later, "value": "landed late"})
+            # Written after the pass: the last pass brings what changed since. A fresh
+            # token has read nothing, so the write declares content from outside Loom.
+            late = {**later, "value": "landed late", "labels": []}
+            _call(d.url, mint(secret, org=org), "memory.set", late)
         d.stop()
         print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
         print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
@@ -1183,8 +1187,10 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     started = time.monotonic()
     _absorb_api(central, body, live=True, apply=True)
     later = {"org": "umbrella", "namespace": "team", "agent": "agent-u", "memory_key": "after-live"}
-    # A fresh token: the one above read both namespaces, which would label this write.
-    _call(team.url, mint(secret, org="umbrella"), "memory.set", {**later, "value": "landed late"})
+    # A fresh token: the one above read both namespaces, which would label this write. One
+    # that has read nothing declares content from outside Loom.
+    late = {**later, "value": "landed late", "labels": []}
+    _call(team.url, mint(secret, org="umbrella"), "memory.set", late)
     # The operator's wait: the source's queues to its ClickHouse empty before it stops.
     # Each check is a dry run, and one that fails ends the gate with its report.
     deadline = time.monotonic() + 600

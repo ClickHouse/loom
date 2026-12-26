@@ -290,10 +290,14 @@ def seed(
             },
         )
         memories: dict[str, str] = {}
+        # The seed's token is a bot's that has read nothing yet, and such a write declares
+        # where its content comes from: `labels: []`, from outside Loom. A build without
+        # labels stores the write and names the field in `ignored_args`.
+        fact = {**base, "agent": agent, "labels": []}
         for i in range(5):
             key = f"fact-{tag}-{i}"
             value = f"{_words(tag, ns, i)}: the tide token is zq{tag}{i}x."
-            api.retry("memory.set", {**base, "agent": agent, "memory_key": key, "value": value})
+            api.retry("memory.set", {**fact, "memory_key": key, "value": value})
             memories[key] = value
         # A revised memory: three versions in its history.
         revised = f"fact-{tag}-0"
