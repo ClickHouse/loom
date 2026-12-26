@@ -148,26 +148,33 @@ async def _status(**asked: Any) -> Any:
     )
 
 
-def _memory_scopes(world: World) -> None:
-    for scope in ("private", "shared", *AGENTS):
-        method = "codes_first" if scope != "shared" else "exact"
+def _scopes(world: World) -> None:
+    """Memory's two scopes and two agents' conversations scopes, each with a row."""
+    for scope, method in (("private", "codes_first"), ("shared", "exact")):
         world.memory_slots[(NS, methods.slot("method", "memory", scope))] = method
-    world.present = frozenset({"documents", "memory"})
+    for agent in AGENTS:
+        world.slots[(NS, methods.slot("method", "conversations", agent))] = "codes_first"
+    world.present = frozenset({"documents", "memory", "conversations"})
+
+
+def _scopes_of(answer: Any, cls: str) -> list[str]:
+    return [s.scope for s in next(c for c in answer.classes if c.vector_class == cls).scopes]
 
 
 @pytest.mark.parametrize("admin", [False, None])
 async def test_a_viewers_status_names_no_agent(world: World, admin: bool | None) -> None:
     """A viewer, and a caller whose admin check could not be verified, read the agent
     scopes as `agent#1` and `agent#2`, and nothing of the budget."""
-    _memory_scopes(world)
+    _scopes(world)
     world.admin = admin
     answer = await _status()
 
     assert "bot-alpha" not in answer.model_dump_json()
     assert "bot-beta" not in answer.model_dump_json()
-    memory = next(c for c in answer.classes if c.vector_class == "memory")
-    assert [s.scope for s in memory.scopes] == ["", "agent#1", "agent#2", "private", "shared"]
-    assert all(s.refused == {} and s.rows is None and s.partitions is None for s in memory.scopes)
+    assert _scopes_of(answer, "conversations") == ["", "agent#1", "agent#2"]
+    assert _scopes_of(answer, "memory") == ["private", "shared", "chunks"]
+    scopes = [s for c in answer.classes if c.vector_class != "documents" for s in c.scopes]
+    assert all(s.refused == {} and s.rows is None and s.partitions is None for s in scopes)
     assert answer.org_budget is None
     documents = next(c for c in answer.classes if c.vector_class == "documents")
     assert documents.scopes[0].refused == {} and documents.scopes[0].parts is None
@@ -195,8 +202,8 @@ async def test_a_viewer_reads_the_agent_scopes_in_the_order_of_their_labels(
 
 
 async def test_an_admin_reads_the_agent_ids(world: World) -> None:
-    _memory_scopes(world)
+    _scopes(world)
     answer = await _status()
-    memory = next(c for c in answer.classes if c.vector_class == "memory")
-    assert {s.scope for s in memory.scopes} == {"", "private", "shared", *AGENTS}
+    assert _scopes_of(answer, "conversations") == ["", *AGENTS]
+    assert _scopes_of(answer, "memory") == ["private", "shared", "chunks"]
     assert answer.org_budget is not None

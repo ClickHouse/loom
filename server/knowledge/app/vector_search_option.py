@@ -6,8 +6,11 @@ method and `default` the class default, each named in `applied`; `default` write
 word `default`, which clears the scope's override so it follows a later change of the
 default too. Every refusal comes before any write, and a dry run meets the same ones:
 
-- 422 `invalid_scope` for a scope the class does not take, `method_unavailable` for a
-  method this release does not serve for the class (`methods.SERVED`);
+- 422 `scope_not_settable` for a scope the status lists and no set writes
+  (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes),
+  `invalid_scope` for a scope the class does not take (memory takes `private` and
+  `shared`), `method_unavailable` for a method this release does not serve for the
+  class (`methods.SERVED`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included, and for clusters
   while the namespace's graph is in place (`methods.Switch.graph_in_place`): nothing
@@ -23,7 +26,10 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
-naming the method and the one reads use until it is built, then the `method` row.
+naming the method and the one reads use until it is built, then the `method` row. A
+memory scope's graph is the namespace's, built under the namespace-wide rows the set
+keeps (`methods.MemoryBuild`): a set queues and weighs it only when no scope asked for
+it before, or over a failed build.
 Setting the configured method again writes nothing, except on a failed build, which is
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
@@ -35,14 +41,16 @@ build reads it yet.
 The status answers one `ClassStatus` per class with its default, and one `ScopeStatus`
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
 `method` or `build` row of it: the namespace-wide scope, and each scope with a row of
-its own. A status that names a class answers that class alone, with its scopes whatever
-the namespace holds. A scope's method is `methods.method_for`'s. The documents class's
-whole-namespace scope also reads what its index holds (the graph's parts and loaded
-bytes, or the clusters) and whether a search that sets only its query reads it now, by
-asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
-bytes are the figure the namespace's `build` row records as its own, else the block
-model of its parts: a row the release before this one wrote as failed for the index
-cache sums every org's graphs. For a graph a search may read it lists each ClickHouse
+its own; for memory, `private`, `shared` and `chunks`, whose reason is
+`follows_memory_scopes`. A status that names a class answers that class alone, with
+its scopes whatever the namespace holds. A scope's method is `methods.method_for`'s.
+The documents class's whole-namespace scope also reads what its index holds (the
+graph's parts and loaded bytes, or the clusters) and whether a search that sets only
+its query reads it now, by asking the read path's own plan
+(`vector_index_read.default_search_skip`). Its loaded bytes are the figure the
+namespace's `build` row records as its own, else the block model of its parts: a row
+the release before this one wrote as failed for the index cache sums every org's
+graphs. For a graph a search may read it lists each ClickHouse
 replica and whether that replica holds the graph loaded (`replicas`, from the build's
 warm-ups: `server/core/vectors/index/warm.py`), and a ready graph some replica has not
 loaded is in phase `warming`; a host name is deployment data, so only a platform admin
@@ -504,7 +512,8 @@ async def _scope(
     """One scope's status. The documents whole-namespace scope (`docs` given) also
     reads what its index holds."""
     state = await methods.method_for(org, namespace, cls, scope, spec=state_spec(cls))
-    fields: dict[str, Any] = {"reason": state.reason or ""}
+    read_only = rules.READ_ONLY.get((cls, scope))
+    fields: dict[str, Any] = {"reason": read_only.reason if read_only else state.reason or ""}
     facts: dict[str, Any] = {}
     if docs is not None:
         fields["rows"] = docs.rows
@@ -626,7 +635,7 @@ async def _class(
         refused = {
             m: text for m in _INDEXED if (text := rules.refusal(facts, m, graph_in_place=graph))
         }
-    for scope in ["", *sorted(held - {""})]:
+    for scope in rules.listed_scopes(cls, held):
         whole = docs if not scope else None
         out.scopes.append(
             await _scope(
@@ -821,7 +830,7 @@ async def _dry_run(
 def _asks_index(change: methods.Switch) -> bool:
     """Whether the change queues the build of a graph or clusters. A cleared override
     asks for none: no build reads the word `default` as a graph."""
-    return change.value in _INDEXED and change.builds
+    return change.queued in _INDEXED
 
 
 def _budget_refusal(
@@ -862,6 +871,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     """Set, or with `dry_run` weigh, the method of one class and scope. The answer is
     the status after the call: of the asked class alone on a dry run."""
     org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
+    if read_only := rules.READ_ONLY.get((cls, scope)):
+        raise ValidationError(read_only.refusal, reason="scope_not_settable")
     if not rules.valid_scope(cls, scope):
         raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
     method = rules.resolve(

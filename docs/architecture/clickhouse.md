@@ -2162,7 +2162,8 @@ A tombstone keeps the row's version and its vector in `memory_embeddings`, so it
 no change in the index: the audit counts the copy dead.
 
 **Which namespaces get an index.** A namespace whose `method` row says `hnsw`, which
-`knowledge.vector_search_set` writes for the `memory` class; the worker
+`knowledge.vector_search_set` writes while either memory scope's method is `hnsw`
+([memory scopes](vector-index-methods.md#memory-scopes)); the worker
 `memory_vector_index` writes no such row. Migration 450 writes `default` over each one
 written in the worker's name by a build of the memory index that chose its own
 namespaces ([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and

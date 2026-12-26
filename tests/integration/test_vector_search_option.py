@@ -195,10 +195,13 @@ async def test_a_dry_run_below_the_minimum_warns_and_a_refusal_writes_nothing(
     assert warned["below_min_size"]["setting"] == MIN_CHUNKS, dry
     assert dry["changed"] is False, dry
 
-    # A scope the class does not have, and a method the class does not serve.
+    # A scope the class does not have, one it lists and no set writes, and a method the
+    # class does not serve.
     for body, reason in (
         ({"method": "hnsw", "vector_class": "memory", "scope": "nowhere"}, "invalid_scope"),
-        ({"method": "ivf", "vector_class": "memory"}, "method_unavailable"),
+        ({"method": "hnsw", "vector_class": "memory"}, "invalid_scope"),
+        ({"method": "exact", "vector_class": "memory", "scope": "chunks"}, "scope_not_settable"),
+        ({"method": "ivf", "vector_class": "memory", "scope": "private"}, "method_unavailable"),
     ):
         for dry_run in (True, False):
             refused = await ns.post("knowledge.vector_search_set", dry_run=dry_run, **body)

@@ -321,8 +321,8 @@ the index.
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
-method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
+method: the `private` scope's row, else the namespace's memory `method` row, or
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where it has neither. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
 On `exact`, every write reads its candidates at full precision, which on a large
 namespace costs several times the CPU of a codes-first read. An install that set the
 setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
@@ -366,7 +366,8 @@ vector beside its value vector; searches scan the namespace until the new graph 
 ready.
 
 After the upgrade a namespace admin turns a namespace's memory graph on with
-`knowledge.vector_search_set`, here for `support`; the server before this one refuses
+`knowledge.vector_search_set` for each memory scope that should read it, here both
+scopes of `support`; the server before this one refuses
 the memory class's `hnsw` (`method_unavailable`). `memory_vector_index` then builds the
 graph, and searches read it once the build is ready. A
 `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph, and a save of it with
@@ -374,7 +375,8 @@ graph, and searches read it once the build is ready. A
 migration.
 
 ```bash
-loom knowledge vector-search set hnsw --namespace support --class memory --apply
+loom knowledge vector-search set hnsw --namespace support --class memory --scope private --apply
+loom knowledge vector-search set hnsw --namespace support --class memory --scope shared --apply
 ```
 
 The migration adds the column `leg` to `loom.memory_vectors` and
@@ -3455,8 +3457,10 @@ older build runs waits for a drop that never comes: write `brute_force` over its
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with
-`loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
-for a row of `loom.memory_vector_state`).
+`loom knowledge vector-search set default --namespace <ns> --apply`. For a row of
+`loom.memory_vector_state`, clear each memory scope instead (`--class memory --scope
+private`, then `--scope shared`): both then follow the class default, and the
+namespace-wide row they no longer read turns no graph on.
 
 Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
 `loom.memory_vector_state` in its place, which is in ClickHouse under either authority:

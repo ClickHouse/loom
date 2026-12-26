@@ -73,9 +73,11 @@ budget, the org share or any other deployment setting.
 
 ## Scopes and their state rows
 
-A scope is `''`, the whole namespace, for every class, and `agent:<agent>`, one agent's
-conversations, for `conversations`; the set refuses any other (`invalid_scope`). A
-class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
+A scope is `''`, the whole namespace, for every class but memory, and `agent:<agent>`,
+one agent's conversations, for `conversations`. Memory's scopes are `private` and
+`shared`, the two scopes of its rows, and `chunks`, the namespace's memory chunks, which
+follow them ([memory scopes](#memory-scopes)). The set refuses any other scope
+(`invalid_scope`), and `chunks` (`scope_not_settable`). A class's slots are rows of `chunk_vector_state` (under the Postgres authority, its
 Postgres table), or of `memory_vector_state` for memory. The namespace-wide scope of
 documents in the first and of memory in the second keeps the bare names the builds write
 (`method`, `build`, `reset`, `purge`, `purge_due`, `size`); every other class or scope is
@@ -98,6 +100,27 @@ slot of another class or scope, or of a method other than `hnsw` and `brute_forc
 waits until every live process runs the migration that adds `vector_class`
 (`METHOD_SLOTS_MIGRATION`, [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
 
+### Memory scopes
+
+Each of memory's `private` and `shared` scopes holds a `method` row of its own
+(`method/memory/private`, `method/memory/shared`). Their index rows are partitions of
+one graph table, `memory_vectors`, which one build of the namespace fills, reading the
+namespace-wide `method` and `build` rows. So a set on a memory scope keeps the
+namespace-wide `method` row `hnsw` while either scope's method is `hnsw`, through its own
+row or the namespace-wide row a scope without one takes, and writes it `default` once
+neither is, which drops the graph; otherwise it leaves that row as it is. A
+namespace-wide memory row written before stays the override a scope without a row of
+its own takes. A set that changes it first writes the other scope's row with the method
+that scope read through it, `default` where it read none, so the other scope keeps
+serving what it served. A scope whose method is not `hnsw` reads no graph, though the
+build fills its partition while the other scope's is `hnsw`, and a dry run prices the
+graph by both scopes' rows ([setting a method](#setting-a-method)).
+
+The `chunks` scope is the namespace's memory chunks in `memory_chunks`. Its `configured`
+is the first of `hnsw`, `ivf`, `codes_first` and `exact` that either memory scope is
+configured with, its `source` that scope's (`private`'s where both are), and it serves
+its table's scan, with `reason` `follows_memory_scopes` on every row.
+
 ## The status
 
 `knowledge.vector_search_status` (a namespace viewer) answers one block per class, in the
@@ -107,7 +130,8 @@ with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
 the `(org, namespace)` key prefix) or a `method` or `build` row of it; the whole-namespace
-scope comes first. No class holds a request trace, a table whose rows record only that a
+scope comes first, and memory lists `private`, `shared` and `chunks`, in that order, and
+no other. No class holds a request trace, a table whose rows record only that a
 call ran, such as the latency readings on `events`: how long a call took lists no scope
 (`tests/unit/test_vector_classes.py`). While the existence read fails, every class lists
 its scopes. A call that names a class in `vector_class` answers that class alone, with its
@@ -150,6 +174,7 @@ and writes nothing on a refusal:
 | Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                         |
 | ------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                          |
+| 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes                                                                                                                                                                                                                                                              |
 | 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                          |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read; for `ivf` also, the namespace's graph is still in place (below) |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                      |
@@ -191,6 +216,12 @@ consistency, so a row another replica wrote a moment ago is in them, then
 2. When the stored value changes, or the row is the upgrade's, it writes the `method`
    row: the method, or `default`. Setting the method the upgrade's row holds makes it
    the admin's, with no build.
+
+A memory scope's `build` row is the namespace-wide one, queued when the namespace-wide
+`method` row newly names `hnsw` or `hnsw` is asked again over a failed build, with the
+`reset` before it. After it come the other scope's row, when the set pins it, the
+scope's own row, and last the namespace-wide `method` row ([memory
+scopes](#memory-scopes)), so no build reads a graph before a scope asks for one.
 
 Setting the method a scope holds writes nothing and answers `changed: false`. The
 process drops its cached state of the org once a write was attempted, a failed one

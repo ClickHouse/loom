@@ -271,6 +271,11 @@ def reporting() -> Iterator[Report]:
         _report.reset(token)
 
 
+def reported() -> bool:
+    """Whether a leg run now is recorded: inside `reporting()`."""
+    return _report.get() is not None
+
+
 @dataclass(frozen=True)
 class LegPlan:
     """How one vector leg ranks one namespace."""

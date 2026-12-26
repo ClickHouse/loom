@@ -62977,7 +62977,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The scope: '' for the whole namespace (default), agent:<agent> for one agent's conversations",
+               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations",
                "metavar": null
               },
               {

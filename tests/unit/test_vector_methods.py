@@ -7,9 +7,13 @@ value it does not know, served as itself instead of as the class's scan; a store
 `brute_force` or a cleared override read as anything but the scan and the class default;
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
 is ready, or the scan served while a build keeps the graph it replaces serving; a build
-the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
-namespace-wide row; a class default setting that admits a method the build cannot serve,
-or one read once and kept; and a migration constant that names no file.
+the release before failed for the index cache read as failed rather than held; an
+unreadable state that serves anything but the scan; a scope that ignores the
+namespace-wide row; a memory scope that reads the other scope's row, or a build row
+other than the namespace's; a chunks scope that follows one memory scope alone, or
+serves a method its table's scan does not; a class default setting that admits a method
+the build cannot serve, or one read once and kept; and a migration constant that names
+no file.
 """
 
 from __future__ import annotations
@@ -398,6 +402,106 @@ async def test_a_cleared_override_reads_the_class_default_without_the_namespace_
     assert (cleared.configured, cleared.source, cleared.reason) == ("hnsw", "default", "not_built")
     rows[(NS, "method")] = "default"
     assert (await _method("documents")).source == "default"
+
+
+async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """A memory scope's own row wins over the namespace-wide row, which a scope without
+    one reads and a stored `default` does not; a memory scope's graph is ready when the
+    namespace's build is, whose one graph holds both scopes' partitions."""
+    rows.update({(NS, "method"): "exact", (NS, "method/memory/private"): vi.HNSW})
+    rows[(NS, "build")] = vi.READY
+    private = await _method("memory", "private")
+    assert (private.configured, private.serving, private.source, private.table) == (
+        "hnsw",
+        "hnsw",
+        "override",
+        "loom.memory_vectors",
+    )
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.serving, shared.source) == ("exact", "exact", "override")
+    rows[(NS, "method/memory/shared")] = vi.DEFAULT
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.source) == ("codes_first", "default")
+
+    rows.update({(NS, "build"): vi.BUILDING, (NS, "build/memory/private"): vi.READY})
+    building = await _method("memory", "private")
+    assert (building.serving, building.phase, building.reason) == (
+        "codes_first",
+        "building",
+        "building",
+    )
+
+
+@pytest.mark.parametrize(
+    ("private", "shared", "chunks"),
+    [
+        ("exact", "exact", "exact"),
+        ("exact", "codes_first", "codes_first"),
+        ("codes_first", "hnsw", "hnsw"),
+        ("hnsw", "exact", "hnsw"),
+        ("ivf", "codes_first", "ivf"),
+        ("hnsw", "ivf", "hnsw"),
+    ],
+)
+def test_chunks_take_the_first_method_either_memory_scope_names(
+    private: classes.Method, shared: classes.Method, chunks: classes.Method
+) -> None:
+    assert classes.chunks_method(private, shared) == chunks
+    assert classes.chunks_method(shared, private) == chunks
+
+
+async def test_the_chunks_scope_follows_the_memory_scopes(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """The chunks scope is configured with what the memory scopes name, from the source of
+    the one that names it, and serves its table's scan: a graph either scope names is
+    no graph of the chunks, which `method_not_served` says."""
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        None,
+    )
+    rows[(NS, "method/memory/shared")] = vi.HNSW
+    chunks = await _method("memory", "chunks")
+    assert (chunks.scope, chunks.configured, chunks.serving, chunks.phase) == (
+        "chunks",
+        "hnsw",
+        "codes_first",
+        "ready",
+    )
+    assert (chunks.source, chunks.reason, chunks.table) == (
+        "override",
+        "method_not_served",
+        None,
+    )
+    rows.update({(NS, "method/memory/shared"): "exact", (NS, "method"): "exact"})
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source) == ("exact", "exact", "override")
+
+    codes_state.set_coded(set())
+    rows.pop((NS, "method"))
+    plain = await _method("memory", "chunks")
+    assert (plain.configured, plain.serving, plain.reason) == ("exact", "exact", None)
+
+
+async def test_an_unreadable_state_serves_the_chunks_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable(spec: vi.IndexSpec, org: str) -> None:
+        return None
+
+    monkeypatch.setattr(state, "slot_values", unreadable)
+    found = await _method("memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        "state_unread",
+    )
 
 
 def test_each_class_reads_its_slots_from_its_own_state_table() -> None:

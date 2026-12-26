@@ -48,7 +48,9 @@ A scope whose `hnsw` is the class default, with no `method` row, is ranked by it
 with no reason: a build begins only for a namespace whose `method` row says `hnsw`.
 A scan is named as the statement reads it: `codes_first` while the fact statement
 reads the codes first (`patch_parts.fact_codes_first`), else `exact`. A search at a past
-record time runs its own statement (`past_time_search.vector_leg`) and plans none.
+record time runs its own statement (`past_time_search.vector_leg`), which reads no
+graph: `past_leg` names it as that scan, with `version_resolved` for a scope whose
+graph would serve a search with no time field.
 """
 
 from __future__ import annotations
@@ -318,6 +320,20 @@ async def plan_leg(
     ):
         return _scanned(q, scan, vi.SKIP_MERGING)
     return await _graph(q, count, fallback, scan)
+
+
+async def past_leg(org: str, namespace: str, scope: str, *, ch: _CHClient) -> MemoryLegPlan:
+    """How a search at a past record time ranks the scope: by its own statement over the
+    versions held then, which reads the codes first as the fact statement does. The
+    scope's method is weighed as `plan_leg` weighs it before the request: a scope whose
+    graph serves is named `version_resolved`, one whose graph does not serve yet with
+    why, and any other with no reason."""
+    state = await methods.method_for(org, namespace, "memory", scope, spec=MEMORY_INDEX)
+    scan = await _scan(ch)
+    reason = None
+    if not budget.switched_off() and "hnsw" in (state.configured, state.serving):
+        reason = vi.SKIP_VERSION_RESOLVED if state.serving == "hnsw" else state.graph_skip()
+    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan)
 
 
 async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method) -> MemoryLegPlan:

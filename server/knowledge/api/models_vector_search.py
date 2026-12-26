@@ -11,7 +11,9 @@ which clears the scope's override so it follows the class default.
 The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tracker`
 and `other`. Each has a default method, a platform setting, and each scope of it an
 override. The status lists a class's scopes only where the namespace holds its vectors
-or set its method.
+or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
+namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
+`exact` that either is configured with.
 
 A search ranks a document namespace with no `method` row by the documents default, and
 `hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
@@ -57,7 +59,8 @@ class VectorSearchSetInput(BaseModel):
     namespace: str
     # The class whose method is set.
     vector_class: VectorClass = "documents"
-    # '' for the whole namespace; agent:<agent> for one agent's conversations.
+    # '' for the whole namespace; private or shared for memory; agent:<agent> for one
+    # agent's conversations.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default.
@@ -187,7 +190,9 @@ class ScopeStatus(BaseModel):
     """One scope's method and the state of its index. A viewer reads the sizes of the
     documents class's whole-namespace scope only."""
 
-    # '' for the whole namespace; agent:<agent>, read by a viewer as agent#<n>.
+    # '' for the whole namespace; private, shared or chunks for memory, where chunks
+    # follows the other two and no set writes it; agent:<agent>, read by a viewer as
+    # agent#<n>.
     scope: str
     # A display name where the scope id does not say it; '' otherwise.
     label: str = ""

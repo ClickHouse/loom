@@ -5,7 +5,9 @@ prints, and what a viewer of the status may see.
 A set names one of the four methods, `brute_force` (the class's scan method, named in
 the reply) or `default` (the scope's override cleared, so it reads the class default
 and follows a later change of it). A scope is `''` (the whole namespace) for every
-class, or `agent:<agent>` for conversations.
+class but memory, or `agent:<agent>` for conversations; memory's are `private` and
+`shared`, and its status lists `chunks` beside them, which follows them and no set
+writes (`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -27,7 +29,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.classes import Method, VectorClass
+from server.core.vectors.index.classes import CHUNKS_SCOPE, MEMORY_SCOPES, Method, VectorClass
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
@@ -65,7 +67,7 @@ _AGENT_PREFIX: Final = "agent:"
 # The scopes each class takes, as the invalid-scope sentence lists them.
 _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
     "documents": "'' (the whole namespace)",
-    "memory": "'' (the whole namespace)",
+    "memory": "private or shared",
     "code": "'' (the whole namespace)",
     "conversations": "'' (the whole namespace) or agent:<agent>",
     "entities": "'' (the whole namespace)",
@@ -75,6 +77,12 @@ _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
 
 # Refusals of a set, raised before any write.
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
+# The memory scope `chunks`, which takes the method its two scopes name
+# (`classes.chunks_method`).
+CHUNKS_NOT_SETTABLE: Final = (
+    "The chunks scope follows the namespace's private and shared memory scopes; set "
+    "those scopes to change it."
+)
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
 BUDGET_EXCEEDED: Final = (
     "This build needs {size} of loaded memory, past the deployment's index memory "
@@ -117,6 +125,8 @@ REASON_DELETES_PENDING: Final = "deletes_pending"
 # The warning of a scope the upgrade kept on its scan although it holds the graph
 # minimum's chunks: its class default would serve it a graph.
 KEPT_BY_UPGRADE: Final = "kept_by_upgrade"
+# A scope whose method follows the memory scopes (`READ_ONLY`).
+REASON_FOLLOWS_MEMORY: Final = "follows_memory_scopes"
 # A ready graph that a ClickHouse replica has not loaded, or read too slowly: the read
 # path's `cold`.
 REASON_WARMING: Final = "warming"
@@ -207,6 +217,9 @@ DETAIL: Final[Mapping[str, str]] = {
         "Kept on {configured} by the upgrade although past the minimum size; choose the "
         "class default ({default}) to adopt it."
     ),
+    REASON_FOLLOWS_MEMORY: (
+        "Follows the private and shared memory scopes; set those scopes to change it."
+    ),
     "not_built": "The graph is not built; {serving} serves until it is.",
     "failed": "The build failed; {serving} keeps serving.",
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
@@ -283,14 +296,38 @@ def detail(reason: str, **facts: Any) -> str:
     return template.format_map(_Facts({**facts, **named, "limit": limit}))
 
 
+class ReadOnly(NamedTuple):
+    """A scope the status lists and no set writes: the reason its status names, and the
+    sentence a set of it is refused with (`scope_not_settable`)."""
+
+    reason: str
+    refusal: str
+
+
+READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
+    ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
+}
+
+
 def valid_scope(cls: VectorClass, scope: str) -> bool:
-    """Whether `scope` is a scope of `cls`: `''` for every class, and `agent:<agent>`
-    for conversations."""
+    """Whether a set takes `scope` for `cls`: `private` or `shared` for memory, `''` for
+    every other class, and `agent:<agent>` for conversations too."""
+    if cls == "memory":
+        return scope in MEMORY_SCOPES
     return scope == "" or (cls == "conversations" and AGENT_SCOPE.fullmatch(scope) is not None)
 
 
 def invalid_scope(cls: VectorClass, scope: str) -> str:
-    return INVALID_SCOPE.format(scope=scope, cls=cls, scopes=_SCOPES_TAKEN[cls])
+    return INVALID_SCOPE.format(scope=scope or "''", cls=cls, scopes=_SCOPES_TAKEN[cls])
+
+
+def listed_scopes(cls: VectorClass, held: Iterable[str]) -> list[str]:
+    """The scopes a class's status lists: memory's `private`, `shared` and `chunks`;
+    any other class's whole namespace first, then each scope of `held` (those with a
+    row of their own) in order."""
+    if cls == "memory":
+        return [*MEMORY_SCOPES, CHUNKS_SCOPE]
+    return ["", *sorted(set(held) - {""})]
 
 
 def unavailable(cls: VectorClass, method: Method) -> str:

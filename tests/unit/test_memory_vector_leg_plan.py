@@ -20,7 +20,8 @@ another order than the scan's, or sent with a statement that does not name them;
 short page of a graph that had more to give served as it is, or noted in `degraded`
 when only the terms every search carries filtered it; the search's other legs held back
 until the plan's reads end; a report that names none of it, or that a supplemental leg
-over the namespace rewrites.
+over the namespace rewrites; a search at a past record time named otherwise than its
+scan, reading a graph, or not saying that a graph would have served the scope.
 """
 
 from __future__ import annotations
@@ -702,3 +703,48 @@ async def test_searches_with_the_same_filters_and_other_queries_count_once(
             await vector_search(q, ch=ch)  # type: ignore[arg-type]
         assert report.ranked == {NS: "hnsw"}
     assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1
+
+
+@pytest.mark.parametrize(
+    ("values", "skipped"),
+    [
+        ({("team", "method"): "hnsw", ("team", "build"): vi.READY}, vi.SKIP_VERSION_RESOLVED),
+        (
+            {("team", "method/memory/shared"): "hnsw", ("team", "build"): vi.BUILDING},
+            vi.SKIP_BUILDING,
+        ),
+        # The other scope's graph is none of this scope's.
+        (
+            {
+                ("team", "method"): "hnsw",
+                ("team", "method/memory/shared"): "exact",
+                ("team", "build"): vi.READY,
+            },
+            None,
+        ),
+        ({}, None),
+    ],
+    ids=["ready", "building", "other-scope", "default"],
+)
+async def test_a_search_at_a_past_time_names_its_scan_and_the_graph_it_does_not_read(
+    world: dict[str, Any], values: dict, skipped: str | None
+) -> None:
+    """A search at a past record time ranks by its own statement over the versions held
+    then: the report names its scan, `version_resolved` for a scope whose graph would
+    have served it, and no degradation; no graph is read."""
+    world["values"] = values
+    with vector_index_read.reporting() as report, degradations.scoped() as notes:
+        plan = await leg.past_leg(ORG, NS, "shared", ch=_CH())  # type: ignore[arg-type]
+        leg.record(plan)
+    assert (plan.leg.method, plan.scan, plan.leg.skipped) == ("codes_first", "codes_first", skipped)
+    assert report.ranked == {NS: "codes_first"}
+    assert report.skipped == ({NS: skipped} if skipped else {})
+    assert world["reads"] == [] and notes == []
+
+
+async def test_a_search_at_a_past_time_over_a_patch_part_names_the_exact_scan(
+    world: dict[str, Any],
+) -> None:
+    patch_parts.set_reading(1)
+    plan = await leg.past_leg(ORG, NS, "private", ch=_CH())  # type: ignore[arg-type]
+    assert (plan.leg.method, plan.leg.skipped) == ("exact", vi.SKIP_VERSION_RESOLVED)
