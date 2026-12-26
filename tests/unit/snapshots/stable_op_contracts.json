@@ -34,6 +34,13 @@
       "boolean"
      ]
     },
+    "citation_retry": {
+     "default": true,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "effort": {
      "default": "",
      "enum": [
@@ -174,6 +181,13 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "require_quotes": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "turn_key": {
@@ -719,6 +733,13 @@
      "type": []
     },
     "citations[].parameter_digest": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].quote": {
+     "maxLength": 2000,
      "required": false,
      "type": [
       "string"
@@ -38094,6 +38115,13 @@
       "string"
      ]
     },
+    "citations[].quote": {
+     "maxLength": 2000,
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].reason": {
      "required": false,
      "type": [
@@ -39371,6 +39399,38 @@
      ]
     }
    },
+   "event:loom.text_retry": {
+    "$": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "choices": {
+     "maxItems": 0,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "choices[]": {
+     "required": true,
+     "type": []
+    },
+    "id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "object": {
+     "const": "loom.text_retry",
+     "required": true,
+     "type": [
+      "string"
+     ]
+    }
+   },
    "event:mirrored": {
     "$": {
      "required": true,
@@ -39427,6 +39487,13 @@
       "boolean"
      ]
     },
+    "loom.citation_retry": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "loom.effort": {
      "default": "",
      "enum": [
@@ -39473,6 +39540,13 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "loom.require_quotes": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "loom.turn_key": {
@@ -40156,6 +40230,13 @@
      "type": []
     },
     "citations[].parameter_digest": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].quote": {
+     "maxLength": 2000,
      "required": false,
      "type": [
       "string"
