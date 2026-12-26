@@ -45,8 +45,8 @@ async def _serve_unfused(
     if intent is not None and history_section:
         # nothing ranked, but the question was about a change: say what
         # the ledger knows even while abstaining on the code
-        history_section = code_history.fit_section_budget(history_section, token_budget)
         if bodies != "preview":
+            history_section = code_history.fit_section_budget(history_section, token_budget)
             result.tokens_returned = int(history_section.get("tokens", 0))
             result.history = history_section
         if history_section.get("prs") or history_section.get("items"):
