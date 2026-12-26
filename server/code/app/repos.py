@@ -40,7 +40,7 @@ from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, STAGE_KEY, s
 from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
-from server.core.grant_sql import LIVE_GRANT
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT
 from server.identity.domain.join_policy import effective_join_policy, listed_when_restricted
 from server.knowledge.domain import mark_notes
 from server.memory.app import code_plane_reads
@@ -1093,14 +1093,15 @@ async def _policy_rows(ch: Any, keys: list[tuple[str, str]]) -> list[dict[str, A
 async def _keyed_grants(
     ch: Any, subs: list[tuple[str, str]], keys: list[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """The rows not revoked on `keys` under any of `subs`, (org, lowered spelling) pairs."""
+    """The rows not ended on `keys` under any of `subs`, (org, lowered spelling) pairs: an
+    expired grant's role must not reach the gate as a known grant."""
     if pg.enabled():
         return await pg.fetch_rows(
-            """
+            f"""
             SELECT org, namespace, status, role, lower(subject) AS spelling
             FROM loom.namespace_grants
             WHERE (org, lower(subject)) IN (SELECT * FROM unnest($1::text[], $2::text[]))
-              AND revoked_at IS NULL
+              AND {UNENDED_GRANT}
               AND (org, namespace) IN (SELECT * FROM unnest($3::text[], $4::text[]))
             """,
             [o for o, _ in subs],
@@ -1115,9 +1116,9 @@ async def _keyed_grants(
                        lower(subject) AS spelling
                 FROM loom.namespace_grants FINAL
                 WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
-                  AND revoked_at IS NULL
+                  AND {unended}
                   AND (org, namespace) IN {keys:Array(Tuple(String, String))}
-                """,
+                """.replace("{unended}", UNENDED_GRANT),
             params={"subs": subs, "keys": keys},
         )
     )

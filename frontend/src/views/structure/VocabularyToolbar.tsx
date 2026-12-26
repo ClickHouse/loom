@@ -1,10 +1,12 @@
 import type { RefObject } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { OntologyEntry } from "../../api/structure";
 import { ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
 import { toastError } from "../../components/Toast";
+import { MenuTrigger } from "../../components/ui/Menu";
 import { openAssistantSoon, useDock } from "../../lib/assistantDock";
 import { roleReason } from "../../lib/callReason";
 import { docsText } from "../../lib/docsText";
@@ -80,9 +82,26 @@ export function DraftFromCode() {
   );
 }
 
-/** The team vocabulary's toolbar, on one row: Find, Show, Origin, Add term and Draft from
- *  code. The page owns every value; `filterBox` holds Show, whose checked choice takes the
- *  focus when the last possibly stale row leaves. */
+/** More: the vocabulary's file actions, Export vocabulary for any reader. A dialog opened
+ *  from it gives the focus back to its button when it closes (`Modal`). */
+function MoreMenu({ onExport }: { onExport: () => void }) {
+  return (
+    <Dropdown modal={false}>
+      <MenuTrigger>
+        <Button type="secondary" htmlType="button" iconRight="chevron-down">
+          {docsText("ui.structure.more")}
+        </Button>
+      </MenuTrigger>
+      <Dropdown.Content align="end" aria-label={docsText("ui.structure.more")} aria-labelledby={undefined}>
+        <Dropdown.Item onSelect={onExport}>{docsText("ui.structure.export.open")}</Dropdown.Item>
+      </Dropdown.Content>
+    </Dropdown>
+  );
+}
+
+/** The team vocabulary's toolbar, on one row: Find, Show, Origin, Add term, Draft from code
+ *  and More. The page owns every value; `filterBox` holds Show, whose checked choice takes
+ *  the focus when the last possibly stale row leaves. */
 export function VocabularyToolbar({
   namespace,
   find,
@@ -95,6 +114,7 @@ export function VocabularyToolbar({
   filterBox,
   registerReason,
   onAdd,
+  onExport,
 }: {
   namespace: string;
   find: string;
@@ -107,6 +127,7 @@ export function VocabularyToolbar({
   filterBox: RefObject<HTMLDivElement>;
   registerReason: string | null;
   onAdd: () => void;
+  onExport: () => void;
 }) {
   return (
     <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -133,6 +154,7 @@ export function VocabularyToolbar({
       </div>
       <AddTermButton reason={registerReason} onAdd={onAdd} />
       <DraftFromCode />
+      <MoreMenu onExport={onExport} />
     </div>
   );
 }

@@ -91,6 +91,8 @@ export class Loom implements INodeType {
             {
               memory_key: String(this.getNodeParameter("memoryKey", i)),
               value: String(this.getNodeParameter("value", i)),
+              // The node is a model's tool too: it acts on the receipt and reads no row again.
+              wait_for_verdict: true,
             },
             scope,
           );

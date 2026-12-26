@@ -1,5 +1,6 @@
 """The bot behind a call (`server.auth.agents.bot_of`) is the one principal a bot's quota,
-its ledger rows and its read receipts key on, whatever the call reads as."""
+its ledger rows and its read receipts key on, whatever the call reads as. One subject names
+its bot through `server.core.principals.bot_of`: the bot's own, or one of its agents'."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import pytest
 
 from server.auth import agents
 from server.auth.jwt import AuthInfo
+from server.core import principals
 from tests.unit.bot_auth_shapes import auth_shapes, person
 
 
@@ -28,6 +30,14 @@ def test_the_token_subject_wins_over_the_principal_it_acts_for() -> None:
     """A bot acting for another bot's person is the calling bot's call."""
     auth: AuthInfo = dataclasses.replace(auth_shapes("b1")["own"], act="sa:b2")
     assert agents.bot_of(auth) == "b1"
+
+
+@pytest.mark.parametrize(
+    ("subject", "name"),
+    [("sa:helper", "helper"), ("sa:helper:triage", "helper"), ("ana@example.com", ""), ("", "")],
+)
+def test_a_subject_names_its_bot(subject: str, name: str) -> None:
+    assert principals.bot_of(subject) == name
 
 
 @pytest.mark.parametrize(

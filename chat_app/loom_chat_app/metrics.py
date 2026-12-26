@@ -64,9 +64,14 @@ def gauge(name: str, labels: Sequence[str] = (), *, unit: str = "1") -> _Gauge:
     return _meter.create_gauge(_checked(name), unit=unit, description=_by(labels))
 
 
-def histogram(name: str, labels: Sequence[str], buckets: Sequence[float]) -> Histogram:
+def histogram(
+    name: str, labels: Sequence[str], buckets: Sequence[float], *, unit: str = "1"
+) -> Histogram:
     return _meter.create_histogram(
-        _checked(name), description=_by(labels), explicit_bucket_boundaries_advisory=buckets
+        _checked(name),
+        unit=unit,
+        description=_by(labels),
+        explicit_bucket_boundaries_advisory=buckets,
     )
 
 
@@ -80,8 +85,7 @@ LOOM_DUPLICATES = counter("loom.chat_app.loom_duplicates", ("reason",))
 # how the team is told.
 MISCONFIGURED_TURNS = counter("loom.chat_app.misconfigured_turns", ("reason",))
 # Turns refused for their conversation, their person or a limit, by the app before it
-# asked Loom or by Loom for the person, by reason. A question outside a direct
-# conversation counts only in `answers`.
+# asked Loom or by Loom for the person, by reason.
 REFUSALS = counter("loom.chat_app.refusals", ("reason",))
 # Turns Loom had no room for that went back to wait, by Loom's reason.
 REQUEUED = counter("loom.chat_app.requeued", ("reason",))
@@ -104,3 +108,53 @@ NOT_READY = gauge("loom.chat_app.not_ready", ("check",), unit="{check}")
 READINESS_FAILURES = counter("loom.chat_app.readiness_failures", ("check",))
 # Days until the app's token ends, at the last readiness pass.
 TOKEN_DAYS_LEFT = gauge("loom.chat_app.token_days_left", unit="d")
+# 1 for each readiness warning active at the last pass, 0 for each cleared one.
+READINESS_WARNINGS = gauge("loom.chat_app.readiness_warnings", ("warning",), unit="{warning}")
+# Full workspace members outside each group an audience names, as the answers count them:
+# 1 while the group is unchecked.
+AUDIENCE_GROUP_OUTSIDE = gauge(
+    "loom.chat_app.audience_group_outside_members", ("group",), unit="{person}"
+)
+# Answered turns in a conversation `audience.map` lists, answered under another rule: the
+# conversation is public, or its membership check failed.
+AUDIENCE_MAP_FALLBACK = counter("loom.chat_app.audience_map_fallback")
+# Answers refused because Loom did not echo the audience asked for, or read a namespace
+# outside the answer set.
+AUDIENCE_MISMATCH = counter("loom.chat_app.audience_mismatch")
+# Notes telling the asker that sources they may read were left out for the audience.
+WITHHELD_NOTES = counter("loom.chat_app.withheld_notes")
+# Answers whose conversation, read again just before the post, no longer took an answer
+# read for their audience: sent to the asker alone, or not posted for an automation.
+DESTINATION_CHANGED = counter("loom.chat_app.destination_changed")
+# Seconds from a question's intake until its start mark is placed, by where it was asked:
+# im_thread, im_top, public or private.
+FIRST_SIGNAL = histogram(
+    "loom.chat_app.first_signal", ("surface",), (0.25, 0.5, 1, 2, 3, 5, 10), unit="s"
+)
+# Stops by source (button, platform) and result: stopped; refused, a click by someone
+# other than the asker; ended, no open turn for the Stop to stop, or an answer already
+# posting.
+STOPS = counter("loom.chat_app.stops", ("source", "result"))
+# Progress updates dropped: the platform refused one, or asked the app to wait.
+PROGRESS_UPDATES_DROPPED = counter("loom.chat_app.progress_updates_dropped")
+# Ended turns the sweep visited, by result: settled, retry, or abandoned with a signal
+# left on the platform.
+UNSETTLED_MARKS = counter("loom.chat_app.unsettled_marks", ("result",))
+# The thread messages each question sent before it.
+HISTORY_SENT = histogram(
+    "loom.chat_app.history_messages_sent", (), (0, 1, 5, 10, 20, 50), unit="{message}"
+)
+# History messages cut to Loom's bound on one message.
+HISTORY_CUT = counter("loom.chat_app.history_messages_cut")
+# Messages past `threads.dm_message_cap` in a thread of a direct conversation, given the
+# cap note in place of an answer.
+DM_CAP = counter("loom.chat_app.dm_cap")
+# Questions told they wait for the asker's earlier answer in the thread.
+QUEUED_NOTES = counter("loom.chat_app.queued_notes")
+# Answers cut to fit the messages one answer may take (answer_cut), and blocks a
+# platform's renderer cut to its limit (block_cut).
+RENDERER_OMISSIONS = counter("loom.chat_app.renderer_omissions", ("kind",))
+# Home views by result: published (the sources, or that there are none), refused (the
+# person may not use the app), unavailable (the replica is not ready) or failed (Loom or
+# the platform did not answer).
+HOME_VIEWS = counter("loom.chat_app.home_views", ("result",))

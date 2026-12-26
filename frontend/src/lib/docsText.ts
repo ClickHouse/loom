@@ -907,6 +907,28 @@ export const DOCS_TEXT = {
   "ui.structure.verbs.stored_as": "Facts store this verb as {stored}; write it as people say it.",
   "ui.structure.verbs.stored_other":
     "Stored as {form}, not {stored}; facts stored as {stored} would stay outside the vocabulary.",
+  // The toolbar's More menu, and Export vocabulary (`namespace.export_ontology`): its dialog
+  // and the status line's sentence.
+  "ui.structure.more": "More",
+  "ui.structure.export.open": "Export vocabulary",
+  "ui.structure.export.title": "Export vocabulary",
+  "ui.structure.export.format": "Format",
+  "ui.structure.export.yaml": "YAML",
+  "ui.structure.export.json": "JSON",
+  "ui.structure.export.with_meta": "Include Loom's version of each term",
+  "ui.structure.export.with_meta_help":
+    "Leave this off for a file you keep in a repository: these lines change with every write to a term in Loom.",
+  "ui.structure.export.submit": "Export",
+  "ui.structure.export.busy": "Exporting the vocabulary…",
+  "ui.structure.export.failed": "Could not export the vocabulary.",
+  "ui.structure.export.retry": "Retry",
+  "ui.structure.export.done": "Exported {n} terms.",
+  "ui.structure.export.done_one": "Exported 1 term.",
+  "ui.structure.export.refs_hidden": "{n} code refs in repositories you cannot read were left out.",
+  "ui.structure.export.refs_hidden_one": "1 code ref in a repository you cannot read was left out.",
+  "ui.structure.export.unreadable": "{n} terms this server cannot read were left out ({names}).",
+  "ui.structure.export.unreadable_one": "1 term this server cannot read was left out ({names}).",
+  "ui.structure.files_unsupported": "This server does not support ontology files yet; try again after its upgrade.",
   // A possibly stale term: its filter, row, "What changed" panel, confirmation and dialog notes.
   "ui.structure.empty_stale": "No possibly stale term.",
   "ui.structure.no_longer_stale": "{name} is no longer possibly stale.",

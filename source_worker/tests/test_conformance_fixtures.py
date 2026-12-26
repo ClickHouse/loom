@@ -18,7 +18,7 @@ from loom_source_worker.conformance.fixtures import (
     load_fixtures,
 )
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 
 _PAIR = Path(__file__).parent / "fixtures" / "conformance" / "listing" / "meets" / "fixtures"
 
@@ -139,7 +139,7 @@ async def test_a_recorders_epoch_replays_as_it_was_recorded(tmp_path: Path) -> N
     (directory / "manifest.json").write_text(json.dumps({**manifest, "expect": {}}))
     (epoch,) = load_fixtures(directory, sha256=fixtures_digest(directory)).epochs
     mapping = load((example / "mapping.json").read_bytes())
-    reader = MappedReader(mapping, epoch.caller(), items=[], scope=epoch.scope)
+    reader = mcp_reader(mapping, epoch.caller(), items=[], scope=epoch.scope)
     deadline = asyncio.get_running_loop().time() + 30
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     assert [item.id for page in pages for item in page.items] == [

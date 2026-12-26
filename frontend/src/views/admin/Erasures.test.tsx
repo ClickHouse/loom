@@ -829,6 +829,64 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).queryByText(/objects\.noncurrent_versions|loom\.knowledge_chunks/)).toBeNull();
   });
 
+  // Fails when the details leave out a source owner the erasure told, its channel, how far
+  // the notice got and why it failed, show a count a mirror receipt withholds, or leave
+  // out the sources past the notices one erasure sends.
+  it("lists each source owner the erasure told, and how far the notice got", async () => {
+    vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [ROW] });
+    vi.mocked(api.getErasureStatus).mockResolvedValueOnce({
+      found: true,
+      erasure_id: "e1",
+      scope_type: "namespace",
+      scope_value: "ns1",
+      requester: "alice",
+      status: "completed",
+      current_step: 3,
+      requested_at: "2000-01-01 00:00:00",
+      completed_at: "2000-01-01 00:00:09",
+      failure_reason: null,
+      residue_count: 0,
+      residue: {},
+      verified_at: "2000-01-01 00:00:09",
+      owner_notices: [
+        {
+          source: "pages",
+          namespace: "ns1",
+          channel: "webhook",
+          state: "delivered",
+          reason: "",
+          documents: 12,
+          raw_copy: "owner_managed",
+        },
+        {
+          source: "pushed",
+          namespace: "ns1",
+          channel: "none",
+          state: "failed",
+          reason: "no_channel",
+          documents: null,
+          raw_copy: "owner_managed",
+        },
+      ],
+      owner_notices_cut: 3,
+    });
+    render(<ErasuresPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
+    expect(await within(dialog).findByText("Source owners told")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("3 more sources past the notices one erasure sends: owners not told"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("ns1/pages · 12 copies · owner webhook · delivered · raw records kept by the owner"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "ns1/pushed · no channel · failed (no owner webhook or verified email) · raw records kept by the owner",
+      ),
+    ).toBeInTheDocument();
+  });
+
   // Fails when a scope shows its raw ledger value (`namespace_list={"namespaces": …}`,
   // `user_id=dana`), when a long list fills the row, or when the list's external flag is
   // not said in words; the details dialog names every namespace.
@@ -1086,6 +1144,15 @@ describe("ErasuresPanel", () => {
       expect(await screen.findByText("22 documents, 312 turns, 9 decisions, 3 derived records")).toBeInTheDocument();
     });
 
+    it("counts the kept decisions a speaker erasure removed the person from", async () => {
+      const row = { ...SPEAKER_ROW, decisions_person_removed: 2 };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(
+        await screen.findByText("22 documents, 312 turns, 9 decisions, 2 decisions kept with this person removed"),
+      ).toBeInTheDocument();
+    });
+
     it("finds the speaker erasures of one email for an admin", async () => {
       signIn(["writer"], "admin");
       render(<ErasuresPanel />);
@@ -1127,6 +1194,7 @@ describe("ErasuresPanel", () => {
         titles_rewritten: 3,
         titles_kept: 1,
         decisions_purged: 9,
+        decisions_person_removed: 1,
         decisions_outside_scope: 2,
         found_after_preview: 1,
         name_only_not_erased: 2,
@@ -1135,7 +1203,7 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
       expect(
         within(dialog).getByText(
-          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted · 1 decision kept with this person removed",
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
@@ -1208,6 +1276,41 @@ describe("ErasuresPanel", () => {
       expect(
         within(dialog).getByText("A derived record is judged against the person's words in its sources."),
       ).toBeInTheDocument();
+    });
+
+    // Fails when a platform admin's receipt hides the rows behind its mirrors, or a receipt
+    // whose lines carry no figure (anyone else's), or a line that counts none, shows them.
+    it("details the derived rows behind mirrors only when a receipt line carries them", async () => {
+      const status = {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+      };
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...status,
+        mirror_lines: [
+          { code: "acl-0123456789abcdef0123abcd", choice: "include", count: 0, derived: 2 },
+          { code: "acl-fedcba9876543210fedcba98", choice: "leave", count: null, derived: 1 },
+          { code: "acl-fedcba9876543210fedcabcd", choice: "leave", count: null, derived: 0 },
+        ],
+      });
+      expect(within(dialog).getByText("Derived rows behind mirrors")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("acl-0123456789abcdef0123abcd: 2 · acl-fedcba9876543210fedcba98: 1"),
+      ).toBeInTheDocument();
+    });
+
+    it("shows no derived rows behind mirrors on a receipt without the figure", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+        mirror_lines: null,
+      });
+      expect(within(dialog).getByText("Derived records erased")).toBeInTheDocument();
+      expect(within(dialog).queryByText("Derived rows behind mirrors")).toBeNull();
     });
 
     it("details a speaker erasure's namespaces reached and who erases what it left outside", async () => {

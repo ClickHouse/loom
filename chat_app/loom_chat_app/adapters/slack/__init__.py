@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING, Final
 import httpx
 
 from loom_chat_app.adapters.slack.adapter import SlackAdapter
-from loom_chat_app.adapters.slack.blocks import render
+from loom_chat_app.adapters.slack.blocks import LIMITS, render
 from loom_chat_app.adapters.slack.calls import WebApi
 
 if TYPE_CHECKING:
     from loom_chat_app.config import ChatAppConfig
 
-__all__ = ["REQUIRED_CREDENTIALS", "SlackAdapter", "factory", "render"]
+__all__ = ["LIMITS", "REQUIRED_CREDENTIALS", "SlackAdapter", "factory", "render"]
 
 # The bot token answers and reads; the app-level token opens the event connection.
 REQUIRED_CREDENTIALS: Final = ("bot_token", "app_token")

@@ -107,6 +107,7 @@ class LoomMemory(Memory):
                 text,
                 tags=self._tags or None,
                 user_id=self._user_id,
+                wait_for_verdict=True,  # a query right after the add finds the memory
             )
 
     async def query(

@@ -17,6 +17,7 @@ from server.memory.app.search.digest_descent import (
     digest_descent_enabled,
 )
 from server.memory.app.search.evidence import keep_one_hint
+from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _staged, record_page
@@ -78,7 +79,10 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     agent-scope drop, the review check under `reviewed_only`, the code-removed note, and
     then, under the quality filter, the hint cap (`keep_one_hint`), so no earlier drop
     takes the hint it kept. On the whole fused pool, so a dropped row leaves no hole in
-    top_k and a parked page's tail is as clean as the first page."""
+    top_k and a parked page's tail is as clean as the first page. When asked, the facts the
+    found ones replaced join the pool first and take their places once their successors are
+    named (`replaced`)."""
+    brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)
@@ -98,6 +102,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     )
     count_stated(ctx.actual_work, stated)
     await annotate_pool_superseded(ctx)  # name the successor when asked
+    place_replaced(ctx, brought)
     ctx.all_hits = await _enforce_hard_tag_filter(
         ctx.all_hits, ctx.input, ctx.actual_work, list(ctx.namespaces)
     )

@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Literal, Protocol, cast
 
-from server.auth import authz, sharing
+from server.auth import authz, reach, sharing
 from server.auth.context import current_auth, principal_of
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
@@ -86,6 +86,7 @@ from server.knowledge.app import (
     contract_view,
     mirrors,
     mode_advice,
+    source_passes,
     sync_health,
 )
 from server.knowledge.app import source_access as access
@@ -144,9 +145,10 @@ CHAIN_MAX_S = 3_600
 NAMESPACES_AT_ONCE = 4  # not a setting: namespaces one answer reads at once
 # The parts the contract view fills.
 _CONTRACT_PARTS: tuple[CatalogField, ...] = ("mode", "capabilities", "data_sets", "contract")
-# The parts `fields: []` leaves out: the contract repeats the mode, capabilities and data
-# sets, so a card carries it only when `fields` names it.
-_ASKED_ONLY: frozenset[CatalogField] = frozenset({"contract"})
+# The parts `fields: []` leaves out, each carried only when `fields` names it: the
+# contract repeats the mode, capabilities and data sets, and the progress reads every
+# namespace's pass records.
+_ASKED_ONLY: frozenset[CatalogField] = frozenset({"contract", "progress"})
 REPOSITORY_KIND = "repository"  # a repository document set's kind
 # The input fields a refusal of a budget too small offers to narrow the answer by.
 NARROW = ("sources", "kinds", "fields", "include_items")
@@ -369,7 +371,10 @@ def may_count(
 
 
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
-    """The caller's admin roles on `namespace`: an unverifiable grant is no grant."""
+    """The caller's admin roles on `namespace`: an unverifiable grant is no grant, and a
+    request narrowed to an audience holds neither role."""
+    if reach.narrowed():
+        return Viewer(namespace_admin=False, platform_admin=False)
     return Viewer(
         namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True,
         platform_admin=authz.is_platform_admin(auth),
@@ -1075,6 +1080,21 @@ async def _namespace_cards(
         out.cards.append(built.card)
         if built.line is not None:
             out.lines.append(Line(namespace, src.name, built.line))
+    if want.has("progress") and details is not None:
+        covered = await source_passes.coverage(
+            org,
+            namespace,
+            srcs,
+            held,
+            mirror_figures_shown=viewer.platform_admin,
+            op=OP,
+            sync_block_shown=(),  # a card carries no last good pass
+            admitted={card.name: card.documents for card in out.cards},
+        )
+        for card in out.cards:
+            # The card's own engine word: a card never says how a worker or a crawl reads
+            # its source.
+            card.progress = covered[card.name].progress.model_copy(update={"engine": card.engine})
     return out
 
 
@@ -1310,12 +1330,12 @@ async def _namespaces(input: KnowledgeCatalogInput) -> list[str]:
     does not exist; one whose grant could not be read is left out too, and marks the
     answer unverified."""
     extra = [ns for ns in dict.fromkeys(input.namespaces) if ns != input.namespace]
-    reach = await bounded_gather(
+    reached = await bounded_gather(
         NAMESPACES_AT_ONCE, [authz.row_reach(input.org, ns, Role.VIEWER) for ns in extra]
     )
-    if None in reach:
+    if None in reached:
         note_answered_unverified()
-    return [input.namespace, *(ns for ns, r in zip(extra, reach, strict=True) if r is True)]
+    return [input.namespace, *(ns for ns, r in zip(extra, reached, strict=True) if r is True)]
 
 
 async def _repository_cards(
@@ -1393,7 +1413,9 @@ async def _sets(
 
 def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: AuthInfo | None) -> str:
     """The digest a cursor is bound to: the request's filters, the namespaces read in
-    their order, and who asks, so a cursor another principal replays is refused."""
+    their order, and who asks with the audience it reads for (`principal_of`), so a cursor
+    another principal replays, or the same one under another audience or none, is
+    refused."""
     return filters_digest(
         {
             "org": input.org,
@@ -1410,9 +1432,17 @@ def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: Auth
 
 def _arguments(input: KnowledgeCatalogInput, cursor: str) -> dict[str, Any]:
     """The arguments of the call that reads on: the request's own, less the org the
-    caller's token names, at `cursor`."""
-    sent = input.model_dump(mode="json", exclude_defaults=True, exclude={"org", "cursor"})
-    return {**sent, "namespace": input.namespace, "cursor": cursor}
+    caller's token names, at `cursor`, and the `audience` the request named by its
+    argument, header or token (`reach.sent_argument`), which the cursor's digest binds."""
+    sent = input.model_dump(
+        mode="json", exclude_defaults=True, exclude={"org", "cursor", "audience"}
+    )
+    return {
+        **sent,
+        **reach.sent_argument(),
+        "namespace": input.namespace,
+        "cursor": cursor,
+    }
 
 
 def _without_entries(

@@ -57,6 +57,17 @@ async def row(store: Store, t: NewTurn) -> Turn:
     return found
 
 
+async def waited(backend: Backend, seconds: int) -> None:
+    """Every open turn has waited `seconds` more for a slot."""
+    backend.clock.advance(seconds)
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_turns SET queued_since = queued_since - make_interval(secs => $1) "
+            "WHERE state IN ('stored', 'admitted')",
+            float(seconds),
+        )
+
+
 async def test_put_stores_a_turn_once(store: Store) -> None:
     q = new("m1")
     assert await store.put(q)
@@ -348,6 +359,25 @@ async def test_counts_and_due_report_the_turns_by_state_and_those_due(
     assert due.turns == 2 and due.oldest_s >= 9
 
 
+async def test_the_slot_wait_leaves_out_a_turn_held_back_and_a_retry_not_yet_due(
+    store: Store, backend: Backend
+) -> None:
+    q1, q2, q3 = new("m1"), new("m2", seconds=1), new("m3", "member-2", seconds=2)
+    await admitted(store, q1, q2)
+    assert await store.pick("a", TTL) is not None  # Q1, which holds Q2 back
+    await waited(backend, 20)
+    assert await store.slot_wait() == 0.0
+    # A retry waits for its next attempt first.
+    to = await store.requeue(
+        q1.turn_id, "a", to="admitted", counted=True, delay_s=5, reason="busy", max_attempts=5
+    )
+    assert to == "admitted"
+    assert await store.slot_wait() == 0.0
+    await admitted(store, q3)
+    await waited(backend, 10)
+    assert 10 <= await store.slot_wait() < 15
+
+
 async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -413,3 +443,131 @@ async def test_one_process_at_a_time_owns_an_embedded_file(store: Store, backend
         assert await second.take_owner()
     finally:
         await second.close()
+
+
+async def test_set_delivery_records_where_the_answer_went_and_keeps_it(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    assert (await row(store, q)).delivery == "thread"
+    assert await store.pick_stored("a", TTL) is not None
+    assert await store.set_delivery(q.turn_id, "a", "asker")
+    landed = {"dm_conversation": "D1", "dm_message_key": "171.2"}
+    assert await store.set_delivery(q.turn_id, "a", "asker", **landed)
+    # A later call that names no direct message keeps the one recorded.
+    assert await store.set_delivery(q.turn_id, "a", "asker")
+    stored = await row(store, q)
+    assert (stored.delivery, stored.dm_conversation, stored.dm_message_key) == (
+        "asker",
+        "D1",
+        "171.2",
+    )
+
+
+async def test_set_delivery_writes_only_under_the_turns_lease(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    assert not await store.set_delivery(q.turn_id, "a", "asker")  # not running
+    assert await store.pick_stored("a", TTL) is not None
+    assert not await store.set_delivery(q.turn_id, "b", "asker")
+    assert (await row(store, q)).delivery == "thread"
+
+
+async def test_turn_by_dm_finds_the_turn_whose_answer_is_that_direct_message(
+    store: Store,
+) -> None:
+    q, other = new("m1"), new("m2")
+    assert await store.put(q)
+    assert await store.pick_stored("a", TTL) is not None
+    landed = {"dm_conversation": "D1", "dm_message_key": "171.2"}
+    assert await store.set_delivery(q.turn_id, "a", "asker", **landed)
+    assert await store.put(other)
+    found = await store.turn_by_dm("testing", "workspace-1", "D1", "171.2")
+    assert found is not None and found.turn_id == q.turn_id
+    assert await store.turn_by_dm("testing", "workspace-1", "D1", "171.3") is None
+    assert await store.turn_by_dm("testing", "workspace-2", "D1", "171.2") is None
+    # A turn whose answer went nowhere direct is never found by an empty key.
+    assert await store.turn_by_dm("testing", "workspace-1", "", "") is None
+
+
+async def older_meta(backend: Backend, seconds: int) -> None:
+    """Every meta row written `seconds` earlier, as if that much time passed."""
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_app_meta SET updated_at = updated_at - make_interval(secs => $1)",
+            seconds,
+        )
+    else:
+        backend.clock.advance(seconds)
+
+
+async def test_a_meta_claim_is_taken_once_until_dropped_or_released(
+    store: Store, backend: Backend
+) -> None:
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:a")
+    await store.meta_delete(["alerted:kind:a"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert await store.meta_claim("alerted:kind:b")
+    assert await store.meta_claim("alerted:kind:c")
+    assert await store.meta_claim("alerted:other:a")
+    await store.meta_delete(["alerted:kind:a", "alerted:kind:b"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert await store.meta_claim("alerted:kind:b")
+    await store.meta_release("alerted:kind:", keep=["alerted:kind:b"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:b")
+    assert await store.meta_claim("alerted:kind:c")
+    assert not await store.meta_claim("alerted:other:a")
+    # Only the keys written at least that long ago go.
+    await older_meta(backend, 600)
+    assert await store.meta_claim("alerted:kind:d")
+    await store.meta_release("alerted:kind:", keep=["alerted:kind:b"], older_than_s=600)
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:b")
+    assert not await store.meta_claim("alerted:kind:d")
+
+
+async def test_a_meta_lease_is_held_for_its_period(store: Store, backend: Backend) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    assert not await store.meta_lease("lease:a", "replica-b", 600)
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_app_meta SET updated_at = updated_at - interval '601 seconds' "
+            "WHERE key = 'lease:a'"
+        )
+    else:
+        backend.clock.advance(601)
+    assert await store.meta_lease("lease:a", "replica-b", 600)
+    assert await store.meta_get("lease:a") == "replica-b"
+
+
+async def test_a_meta_lease_its_holder_renews_starts_its_period_again(
+    store: Store, backend: Backend
+) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    assert not await store.meta_renew("lease:a", "replica-b")
+    await older_meta(backend, 500)
+    assert await store.meta_renew("lease:a", "replica-a")
+    await older_meta(backend, 500)
+    # Taken a thousand seconds ago, but renewed half way.
+    assert await store.meta_lease_held("lease:a", 600)
+    assert not await store.meta_lease("lease:a", "replica-b", 600)
+    assert not await store.meta_renew("lease:missing", "replica-a")
+    await older_meta(backend, 101)
+    assert not await store.meta_lease_held("lease:a", 600)
+    assert not await store.meta_lease_held("lease:missing", 600)
+
+
+async def test_a_meta_lease_is_released_only_by_its_holder(store: Store) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    await store.meta_release_lease("lease:a", "replica-b")
+    assert await store.meta_get("lease:a") == "replica-a"
+    await store.meta_release_lease("lease:a", "replica-a")
+    assert await store.meta_lease("lease:a", "replica-b", 600)
+
+
+async def test_meta_put_writes_a_value_meta_get_reads(store: Store) -> None:
+    assert await store.meta_get("group_check:group:staff") is None
+    await store.meta_put("group_check:group:staff", '{"outside": 1}')
+    await store.meta_put("group_check:group:staff", '{"outside": 0}')
+    assert await store.meta_get("group_check:group:staff") == '{"outside": 0}'

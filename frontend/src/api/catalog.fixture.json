@@ -1146,6 +1146,7 @@
           "probe_state": "failing",
           "probed_at": "2026-12-01T09:30:00Z",
           "probe_reason": "TimeoutError",
+          "credential_mode": "service",
           "example": {
             "op": "live.query",
             "arguments": {

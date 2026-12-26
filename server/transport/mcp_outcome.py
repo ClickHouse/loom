@@ -19,9 +19,10 @@ from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import named, present
 from server.core.read_envelope import lists_at, value_at, with_values
-from server.memory.app import read_receipts
+from server.memory.app import read_receipts, served_reads
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
+from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
 from server.transport._common import http_exception_note, ledger_identity
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
@@ -48,7 +49,6 @@ from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
-    from server.operations.reply_shape import ReplyShape
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
@@ -348,10 +348,10 @@ def _answer_kept(
 ) -> dict[str, tuple[int, int, int]]:
     """The fit's `kept`, of the reply's lists, as the answer's, for its read receipts: a
     list the transport shortened before the fit (`shortened`, as (first, end, held):
-    `request_work.note_reply_carried`, MCP's `code.search` places or an assistant
-    connection's `namespace.worklist` rows) holds the items of what that cut left that the
-    fit kept, of every item the answer's list held, so an item the cut left out has no
-    receipt either."""
+    `request_work.note_reply_carried`, MCP's `code.search` places and lessons or an
+    assistant connection's `namespace.worklist` rows) holds the items of what that cut left
+    that the fit kept, of every item the answer's list held, so an item the cut left out has
+    no receipt either."""
     out = dict(kept)
     for path, (start, stop, held) in shortened.items():
         first, end, _ = kept.get(path, (0, stop - start, stop - start))
@@ -403,7 +403,7 @@ def _kept_hits(
     out = reply_budget.without(with_values(full, kept), left)
     if "degraded" in fitted:
         out["degraded"] = fitted["degraded"]
-    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow_for(full))
 
 
 def _clipped_text(hit: Any) -> dict[str, Any]:
@@ -537,6 +537,9 @@ async def _success_response(
         lambda payload: shaped(payload, op.name, input_obj),
         fenced=call.fenced_structured,
     )
+    # Activation has no continuation. A prefix of the rendered pack would
+    # leave out pins just before their read receipts commit.
+    whole_pack = op.name == "context.pack" and served_reads.embedding_pack()
     fitted = await fit_answer(
         op,
         handled,
@@ -550,6 +553,7 @@ async def _success_response(
             fenced=sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
+        shape=ReplyShape(kind="whole") if whole_pack else None,
     )
     # The receipts follow each kept hit whole, never the form it is sent as.
     kept = _answer_kept(fitted.kept, shortened)
@@ -600,7 +604,7 @@ def _handler_failed(
     logged with its traceback and returns guidance tied to the request id."""
     from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
-    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
+    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
     failure = server_failure(e) if refused is None else None
@@ -677,7 +681,7 @@ def _handler_failed(
         message = f"Loom hit an internal error while running {op.name}. {guidance}"
     else:
         message = f"{op.name} failed. {refusal_text(failure)}"
-        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+        if failure["retryable"] and step_of(failure) is None:
             wait = failure.get("retry_after_s")
             message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(

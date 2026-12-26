@@ -560,7 +560,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Filter memory and knowledge by ANY supplied tag; profile, conversations and tracker search ignore tags."
+            "description": "Memory and knowledge with ANY of these tags; no other section takes tags."
           },
           "recipe": {
             "type": "string",
@@ -581,7 +581,7 @@
           },
           "explain": {
             "type": "boolean",
-            "description": "A `why:` note per memory hit: its ranking terms and provenance."
+            "description": "A `why:` note per memory hit: ranking terms and provenance."
           },
           "live": {
             "type": "boolean",
@@ -594,6 +594,10 @@
           "include_scoped": {
             "type": "boolean",
             "description": "Also memories kept for one session, branch or person; true when the user means this task, session or branch."
+          },
+          "include_superseded": {
+            "type": "boolean",
+            "description": "Also replaced facts: what held before."
           },
           "known_as_of": {
             "type": "string",

@@ -46,9 +46,10 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `search`, `auth`, `retention`, `meter`, `sources`, `access` and `governance`
-  always render; `postgres` and `delivery` render with `postgres.host`, under the Postgres
-  memory authority. The thresholds are starting values: the ones the chart takes from
+  `vector-index`, `search`, `auth`, `retention`, `meter`, `erasure`, `labels`, `live`,
+  `sources`, `access`, `governance`, `backup`, `credentials`, `links` and `answers` always
+  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
+  authority. The thresholds are starting values: the ones the chart takes from
   `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -508,6 +509,59 @@ that stopped running it.
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
 [monitoring](monitoring.md#audit-verifier-behind).
 
+## LoomConversationEmbedRepairBehind
+
+The conversation embedding repair walk has trailed the end of its window by more than an
+hour, for 30 minutes (gauge `loom.conversation.embed_repair_lag_seconds`).
+`conversation.append` answers once the turn is stored and builds its vector after the
+answer; a turn whose vector did not land then is found by its words at once and by meaning
+only once the `conversation_embed_repair` worker embeds it. The walk takes turns five
+minutes old that still owe a vector, at most 100 tries a pass, and never reaches a turn
+older than `conversation_embed_repair_window_seconds` (a day by default). A turn whose text
+failed its embed on the walk (too long for the model, or refused or not answered while the
+provider embedded a probe) is not tried again. A turn of a thread whose lock stays busy, of
+an identity whose calls are held, or of an org whose key a metering gateway refuses is left
+for a later pass: the walk goes on with the other turns, but its cursor stays before the
+first such turn, which sets the lag this alert reads, and a later pass embeds them once the
+hold ends. A pass that walks every page it may read steps past them.
+
+First step: the worker's `last_outcome` in `loom workers status`. `tried` counts the walk's
+tries; each ends `embedded`, `failed` (the turn's text was too long for the model, or the
+provider refused it or answered no call of it while it embedded a probe, or the store
+failed), `busy` (its thread's lock stayed held; the thread's later turns in the pass are
+counted `busy` without a try), `held`, or none of them, for a turn whose embed failed as
+every turn's would, where the walk stops. `held`: the call was held for the turn's identity
+(its org and whatever of its namespace, writer and user the gateway's identity headers name)
+or, behind a metering gateway that refuses the org's key, for its org; until the hold ends,
+the passes leave that identity's or org's turns without a try and count them `held`. An org
+whose model calls were switched off during the pass is counted once, and its turns are
+passed over. A turn the walk finds deleted, expired, high or embedded meanwhile is counted
+in none and costs no try.
+
+- `failed` near `tried`: the turns' texts are too long for the model, or the provider
+  refuses them or answers no call of them while it embeds a probe, or the store fails; the
+  errors are in the server log. The appends' own embeds failed too, which is why the walk
+  has this many turns.
+- `tried` at 100 on every pass with `embedded` near it: more turns lack a vector than a pass
+  embeds, so the appends' own stores are failing. Look in the server log for
+  `its vector was not stored` and for embedder errors.
+- `busy` high: some threads' locks stay held past the walk's 30 s wait, by their own stores
+  after a burst of turns; their turns hold the cursor, and a later pass embeds them once the
+  lock is free.
+- The cursor stays on one turn pass after pass, the pass's error naming
+  `ProviderUnavailableError`, `RetryBudgetExhaustedError`, `ProviderRefusedError`,
+  `CredentialsRefused`, `EgressRefused`, `GatewayRequiredError` or `SwitchUnread`: every
+  turn would fail alike, so the walk waits on that turn until the cause ends. The embedder
+  fails the turn and then a probe sent after it, sheds calls (past this server's retry
+  share, or rate limited) or fails in a way no text explains; the provider refuses the
+  deployment's key or model; the deployment's outbound or gateway settings refuse its host;
+  or this process cannot read the model-call switch. With no such error, a turn left for a
+  later pass holds it, and `busy` or `held` is counted on every pass.
+- `held` on every pass: the gateway refuses or defers an identity's calls or an org's key,
+  or what names an identity cannot be read. A later pass embeds the held turns once the hold
+  ends, except those of an org whose model calls are off, which stay without a vector, found
+  by their words.
+
 ## LoomIntegrityInvariantBroken
 
 One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity
@@ -570,6 +624,35 @@ Causes and remedies:
   `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
+
+## LoomCatalogueHeld
+
+An entity catalogue partition has been held by the removal guard for an hour (gauge
+`loom.knowledge.entity_catalog_held_partitions`, one series for the deployment). A refresh
+returned fewer rows for the partition than `knowledge_entity_catalog_partition_keep_ratio`
+of its last accepted count, or no row at all. Loom does not apply such a refresh to the
+partition: its previous records stay current, so an operation that answers short (an
+upstream outage, a narrowed view, a lost grant) does not retire records that still exist
+upstream. The other partitions of the catalogue apply as usual.
+
+First step: `ops.incidents` lists the held partitions in `sources.catalogues_held_sample`,
+each with its namespace, live source, operation, last accepted count and proposed count.
+`loom live source list --namespace <namespace>` prints each held partition by name under
+its live source, with the dry-run command that reviews the confirmation.
+
+Causes and remedies:
+
+- **The upstream system lost rows it still holds.** A failing view, a credential that
+  reads less than it did, or an operation edited to filter more. Fix the upstream system
+  or the operation; the next refresh that returns the whole partition is accepted and the
+  hold clears with no confirmation.
+- **The partition really shrank.** A namespace admin confirms it on the dashboard
+  (Library → Sources → Live → Confirm) or with `loom live catalogue confirm`, which shows
+  the accepted and proposed counts first. The next refresh applies the partition; its
+  missing records retire and keep resolving for `knowledge_entity_catalog_history_days`.
+- **Shrinks that should apply on their own.** Set
+  `knowledge_entity_catalog_auto_confirm_runs` so that that many later refreshes agreeing
+  with the proposed count confirm it, or lower the keep ratio (0 never holds).
 
 ## LoomUnshareBoundMissed
 
@@ -690,8 +773,11 @@ longest gaps between readings have passed, ten minutes at least, so the series s
 between readings. Jobs in a mirror are left out. A job that waits is
 never dropped: it runs once a transcriber answers. A job of a namespace past its daily
 audio quota or its spend share waits on purpose, and keeps that wait while the route is
-down; a job of an org the passes refuse (suspended, being deleted or deleted) waits for
-the org. Neither is in the age, so a short route restart beside them pages no one.
+down. So does a source's media job whose source is paused or held by its environment tier
+(`source_busy`); one whose source's credential checkout did not answer waits `source_busy`
+until its next run. A job of an org the passes refuse (suspended, being deleted or
+deleted) waits for the org. None of them is in the age while it waits, so a short route
+restart beside them pages no one.
 
 First steps:
 
@@ -937,13 +1023,15 @@ still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
 For 15 minutes a vector index build has been `held`, or the loaded bytes of the graphs
 already counted (`loom.vector_index.budget_used_bytes`) have passed the vector index
 memory budget (`loom.vector_index.budget_bytes`). A build is held once it has filled
-its index and its graphs would pass `vector_index_memory_budget_bytes` (unset: 80% of
-each replica's `vector_similarity_index_cache_size`) or, for its org,
+its staging table and its graphs would pass `vector_index_memory_budget_bytes` (unset:
+80% of each replica's `vector_similarity_index_cache_size`) or, for its org,
 `vector_index_memory_org_share_max` of it: a graph the cache cannot keep is loaded again
 by every read. The held namespace's searches rank by the exact scan meanwhile, correct
-and slower; writers keep copying into its index, and each pass checks it again, so the
-build goes on once there is room and a build slot is free. An index that has been ready
-keeps serving past the budget, and only new builds are held.
+and slower, except that a rebuild of a worn index keeps its previous graph serving for
+up to an hour from the build's start. Writers keep copying into its index, and each
+pass checks it again, so the build goes on once there is room and a build slot is free.
+An index that has been ready keeps serving past the budget, and only new builds are
+held.
 
 First step: the held builds' rows in the index's state table name the setting under
 `limit`, and every row its graph's `graph_bytes` and whether they were `observed` or
@@ -975,26 +1063,37 @@ Raise the bound the queued rows name under `limit` once the builds in flight mov
 ## LoomVectorBuildFailed
 
 In the last hour a vector index build wrote `failed`, for the `reason` the alert names,
-under the table the build writes: `index` is the graph's table (`chunk_vectors`) for an
-`hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
-`recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
-of the exact neighbours than its floor. An `hnsw` index stays unread, and its
-namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and
-then the probes up to the scan threshold first. `deletes_unapplied`: an `ivf` build
-waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved. A
-failed `ivf` build leaves the namespace's serving clusters as they were: its searches
-read the generation it served before, or the whole coded copy as one cluster when it
-served none.
+under the table the build writes: `index` is the graph's table (`chunk_vectors` or
+`memory_vectors`) for an `hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
+`recall_check_failed`: on 30 of its namespace's own vectors the build's read found fewer
+of the exact neighbours than its floor. An `ivf` namespace's build raised the codes
+multiplier and then the probes up to the scan threshold first. `materialize_failed`: the
+mutation that builds an `hnsw` build's graphs in its staging table
+(`chunk_vectors_staging` or `memory_vectors_staging`) was killed, or an attempt of it
+still failed an hour after the mutation was created. `deletes_unapplied`: an `ivf` build
+waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved.
+
+A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
+rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
+hour after the build began; after that, and at once for any other build, the
+namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
+as they were: its searches read the generation it served before, or the whole coded
+copy as one cluster when it served none.
 
 First step: `loom knowledge vector-search status` for the namespaces of the index the
-alert names: the failed scope reports its phase and checked recall. Data whose vectors
-crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
-method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
-after it failed, on a new sample, or at its next reset, such as an erasure in it or an
-embedding model change; a higher `vector_method_threshold_documents` lets its check
-raise the probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf`
-rows of `system.mutations` not yet done, and their `latest_fail_reason`, say what keeps
-them unapplied; the build begins again a day later.
+alert names: the failed scope reports its phase, its reason and its checked recall. Data
+whose vectors crowd together (many near-identical chunks) checks low. For
+`materialize_failed`, read the staging table's rows of `system.mutations` whose
+`command` names `MATERIALIZE INDEX embedding_hnsw`, newest first: `latest_fail_reason`
+says why an attempt failed, and the server logged it once at warning. A MergeTree table
+drops a killed mutation from `system.mutations`, and the log line then reads
+`the mutation was killed`. Setting an `hnsw` namespace's method to `hnsw` again is a
+reset, which builds it again. An `ivf` namespace's build begins again a day after it
+failed, on a new sample, or at its next reset, such as an erasure in it or an embedding
+model change; a higher `vector_method_threshold_documents` lets its check raise the
+probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf` rows of
+`system.mutations` not yet done, and their `latest_fail_reason`, say what keeps them
+unapplied; the build begins again a day later.
 
 ## LoomDocumentIndexCacheMisses
 
@@ -1010,6 +1109,35 @@ the workers-lease holder.
 First step: the cache size and the graphs' bytes on that replica. The other replicas'
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomVectorIndexCold
+
+For 15 minutes a ClickHouse replica has not held the graphs of one or more vector
+indexes a search may read (`loom.vector_index.cold_scopes`, by replica). A search reads
+an index's graphs only while every replica of `LOOM_CH_CLUSTER` has loaded them since it
+started and none of its searches missed them in its vector index cache since, so the
+searches of those namespaces scan their coded copies meanwhile: correct, and slower. The
+index worker loads each ready index's graphs on every replica in each pass, the cold
+indexes first, until the pass's budget is spent, so a restart or an eviction is cold for
+a pass or two; one that stays cold is a replica that does not finish loading the graphs
+within the warm-up read's 60 seconds, a cache too small to keep them, more cold indexes
+than a pass's budget warms, or a warm-up read that fails on the index itself, not at
+its time limit or on a ClickHouse that is busy or not reached, which marks the index
+cold on every replica. The replica `unread` counts every index of a pass that could not read the
+replica list, or whose warm-up a server outside that list answered: every graph is cold
+then.
+
+First step: `loom knowledge vector-search status --namespace NS` lists each replica and
+whether it holds the index loaded. The index worker's log names a warm-up that failed
+(`vector index warm-up <org>/<namespace> failed`) with ClickHouse's error. For `unread`,
+read the index worker's log for `vector index replicas unread`, a replica that does not
+answer, or for the warning that the connected server does not know `LOOM_CH_CLUSTER`: a
+ClickHouse of more than one replica needs it set to its cluster. Compare that replica's
+`vector_similarity_index_cache_size` and its document searches' cache misses
+(`loom.vector_index.document_cache_misses`) with the others': a cache that cannot keep
+every graph needs to be larger, or fewer indexes held within the vector index memory
+budget ([LoomVectorIndexBudget](#loomvectorindexbudget),
+[document vector index](deployment.md#document-vector-index)).
 
 ## LoomSearchLegCpuHigh
 
@@ -1034,7 +1162,8 @@ SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
        formatReadableSize(avg(read_bytes)) AS read_avg,
        count() AS statements
 FROM clusterAllReplicas('<cluster>', system.query_log)
-WHERE event_time > now() - INTERVAL 1 HOUR
+WHERE event_date >= toDate(now() - INTERVAL 1 HOUR)
+  AND event_time > now() - INTERVAL 1 HOUR
   AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND position(log_comment, 'leg:') > 0
 GROUP BY leg, op ORDER BY cpu_s_p95 DESC
@@ -1046,7 +1175,7 @@ Then the settings that bound each leg:
   `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
   ([document vector search method](../features/document-vector-search.md)). A brute-force
   read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
-  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_DOCUMENTS`
   times the page. `hnsw`, which a namespace may set once it holds
   `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
   clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
@@ -1057,7 +1186,8 @@ Then the settings that bound each leg:
 - `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
   chunks that hold the literal; a literal that most chunks hold reads most of them.
 - `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
-  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_MEMORY` times the page, or at full precision when
+  `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or its table holds patch parts, and
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
@@ -1215,8 +1345,10 @@ of the newest round, with the answer's status and refusal code or why it did not
 
 ## LoomRetentionRestampBehind
 
-A table's oldest retention change is not on the rows written before it after two days.
-The runbook is in [monitoring](monitoring.md#retention-restamp-behind).
+A table's oldest retention change is not on the rows written before it after the later of
+two days and two of the table's restamp intervals: by default a day each, or a week each
+where a restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The
+runbook is in [monitoring](monitoring.md#retention-restamp-behind).
 
 ## LoomRetentionHoldUnapplied
 
@@ -1860,8 +1992,13 @@ failing item with its fix. The `live.source.notice` audit rows name the sources 
 worker's runs turned refused. Fix the item on the target, then run `live.source.check` for
 the source, which answers the new verdict. A source that stays `stale` while its runs
 never finish within 40 seconds has a slow target or too many objects; the
-`loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
-should not serve any more with `live.source.remove`.
+`loom.live.check_failures` counter reads `reason="timeout"` for it. A source held for
+its environment tier (`tier_check.state` `mismatch`) is not counted here but in
+`loom.live.registrations_tier_held`: the hold is a namespace admin's to lift, by setting
+its tier or recording an override reason with `live.source.add`, or an operator's, when
+`LOOM_ENVIRONMENT_TIER` changed by mistake
+([environment tiers](../architecture/security.md#environment-tiers)).
+Remove a source that should not serve any more with `live.source.remove`.
 
 ## LoomLiveProbeFailing
 
@@ -2314,12 +2451,23 @@ Then, for the source it names:
 
 - Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
   `withheld_n1` counts the documents the worker kept back because the server stored no
-  lists, which a server upgrade ends.
+  lists or took no files, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
+- For a `table` source whose profile sets `access: per_document`, the worker sends only
+  the lists the table holds, and counts `acl_stale` for each row it reads with a list
+  past the bound. A row whose copy holds its revision is not read again, as that copy
+  has the newest list the table holds. The job that fills the table must read each row's
+  list again and move its `acl_checked_at` well within the bound
+  ([table contract 1](../guides/document-worker-as-a-service.md#table-contract-1)).
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
-  longer bound. The bound is how late a revoked reader may still be shown a copy.
+  longer bound. The bound is how late a revoked reader may still be shown a copy. A
+  per-document table source serves no bound longer than its profile's
+  `permission_lag_s`, and ends each turn `blocked` with `tool_not_allowed` until the
+  profile allows it: raise `permission_lag_s` first, print the new digest with
+  `loom-source-sync --check`, and assign the source again with the new
+  `--profile-digest` and the longer bound.
 
 ## LoomChatAppDeadLetters
 
@@ -2401,6 +2549,8 @@ a call served could not be stored, so nothing the call found was sent
 - `fleet_unread`: the record had begun in the deployment, or the process could not read
   whether it had, and the process could not read which releases its replicas run.
 - `store`: a person's read whose incomplete marker failed too: the store took no write.
+- `items`: a read of mirrored documents whose item reads could be neither recorded nor
+  marked lost; refused for a person too, since a later write could carry what it read.
 
 First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
 stored, and `clickhouse_reachable` whether ClickHouse answers.
@@ -2446,6 +2596,70 @@ Then, for that source:
   read the whole directory in one turn.
 - Designate another source with `org.set_identity_source` only if this one no longer
   reads the directory; the new source's first complete turn replaces the evidence.
+
+## LoomAnswerQualityShift
+
+Within a day of a build or live-settings change, the share of assistant answers that are
+`unsupported` or have a citation or name that failed its check rose above
+`answerTrailShiftRatio` (1.5) times its share over the 7 days before, over at least
+`answerTrailMinAnswers` (50) answers in the last 24 hours (`loom.answer.support`). The
+change is the later of this build's first start among the live processes and the newest
+live-settings override (`loom.config.changed_at_seconds`), which only a process with a
+live read of the heartbeat rows reports. A week before with no such answer sets the bar at
+0, so after a change any such answer counts once the minimum is met. A restart reads as a
+build change too whenever it removes the build's oldest live process while every other
+process of the build started within the day: a node drain, the eviction or out-of-memory
+kill of the oldest replica while the others are new from a scale-up or a crash, or any
+restart of a single replica. The ratio and the minimum still need a real rise, but that
+rise then has no build or setting behind it.
+
+The 24 hours hold the hours before the change too. At a steady answer rate, a rise to r
+times the week's share passes a ratio R after 24 × (R − 1) / (r − 1) hours and fires half
+an hour later: at 1.5, a doubling fires about 12.5 hours after the change, a rise to 1.6
+times about 20.5 hours after it, and a rise to about 1.5 times or less never does. The
+group runs every 10 minutes, as each comparison reads a week of samples of every series.
+
+First step: tell a restart from a change. Read the time of the change,
+`max(loom_config_changed_at_seconds)`, against the deploys and `loom settings history`
+(every setting's changes, newest first): a time that matches neither is a restart, which
+the pods' restart counts and ages confirm. The rise is then real but no change caused it,
+so revert nothing and read what rose as below.
+
+Then find what rose and since when, with
+`sum by (grade, check_failed) (increase(loom_answer_support_total[24h]))` against the
+same with `offset 24h`, and compare the `assistant.ask` rows of `loom.agent_events` on
+each side of the change: `args['out_support']` and `args['out_check_failed']` by
+`build_commit` tell a build from a setting, and `loom settings history <name>` names how
+a setting changed ([quality trail](../architecture/assistant.md#quality-trail)). Revert
+the build or the setting that changed.
+
+## LoomLabelledReviewBacklog
+
+A labelled output has waited for review for more than 7 days, as the `label_upkeep` pass
+last read it (`loom.governance.labelled_awaiting_review_oldest_s`;
+`loom.governance.labelled_awaiting_review` counts the items). An item is one run's rows
+labelled with a namespace, or one run's Declared complete writes, in a target whose
+settings ask for review (`declassify_review`)
+([labels](../architecture/labels.md#declassify)). A memory row or a block waits from its
+latest version's write, so one written again since, by a declassify of another of its
+label namespaces among others, waits from that write. The gauges are reported for an
+hour after the pass last counted every org; while a count takes longer, or while an org's
+count keeps failing (the `label_upkeep` worker's failures name the labelled backlog), the
+alert has no data. An org that is suspended, being deleted or deleted is not counted.
+
+Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
+label namespace's declassify role, or the target's admin, sees Waiting for review.
+
+What clears an item depends on its kind:
+
+- a run's labelled rows: declassify them (Declassify, or `loom compliance declassify`), or
+  delete them;
+- a run's Declared complete writes: mark the run reviewed (Mark reviewed, or
+  `loom compliance declassify` with `--run <run> --reviewed`). The item counts the
+  writes, not the rows they stored, so declassifying or deleting those rows leaves it
+  waiting until its writes are more than 90 days old;
+- either kind: turn `declassify_review` off on the target in Namespace settings →
+  Governance.
 
 ## Related
 

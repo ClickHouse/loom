@@ -495,6 +495,7 @@ class LoomStore(BaseStore):
             "tags": [*self._tags, *tags_for(tuple(op.namespace))],
             # index=False: keep the row but do not rank it (LangGraph's contract)
             "memory_type": "episodic" if op.index is False else "semantic",
+            "wait_for_verdict": True,  # a search right after the put finds the item
         }
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))

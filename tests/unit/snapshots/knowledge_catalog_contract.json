@@ -1544,6 +1544,16 @@
       "type": "array<any>",
       "required": true
     },
+    "repository_sets[].live.operations[].credential_mode": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "connected",
+        "none",
+        "obo",
+        "service"
+      ]
+    },
     "repository_sets[].live.operations[].description": {
       "type": "string",
       "required": false
@@ -1946,6 +1956,54 @@
     "repository_sets[].probe.ran_at": {
       "type": "string",
       "required": true
+    },
+    "repository_sets[].progress": {
+      "type": "KnowledgeSourceProgress | null",
+      "required": false
+    },
+    "repository_sets[].progress.documents_done": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].progress.documents_total_estimate": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].progress.engine": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].progress.items_done": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].progress.items_total": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].progress.listing_ended_at": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].progress.listing_started_at": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].progress.pages_listed": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].progress.rate_per_hour": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].progress.scope": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "admitted",
+        "all"
+      ]
     },
     "repository_sets[].quality_tier": {
       "type": "null | string",
@@ -2922,6 +2980,16 @@
       "type": "array<any>",
       "required": true
     },
+    "sources[].live.operations[].credential_mode": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "connected",
+        "none",
+        "obo",
+        "service"
+      ]
+    },
     "sources[].live.operations[].description": {
       "type": "string",
       "required": false
@@ -3324,6 +3392,54 @@
     "sources[].probe.ran_at": {
       "type": "string",
       "required": true
+    },
+    "sources[].progress": {
+      "type": "KnowledgeSourceProgress | null",
+      "required": false
+    },
+    "sources[].progress.documents_done": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].progress.documents_total_estimate": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].progress.engine": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].progress.items_done": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].progress.items_total": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].progress.listing_ended_at": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].progress.listing_started_at": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].progress.pages_listed": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].progress.rate_per_hour": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].progress.scope": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "admitted",
+        "all"
+      ]
     },
     "sources[].quality_tier": {
       "type": "null | string",

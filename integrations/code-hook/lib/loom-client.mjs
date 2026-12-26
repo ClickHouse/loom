@@ -1405,9 +1405,11 @@ function spoolInflight() {
 
 /**
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
- * requestTimeoutMs() (or a tighter `timeoutMs`), and its outcome ignored. A
- * capture hook never awaits it; its unref'd exit timer (scheduleExit) keeps
- * a slow socket from holding the host.
+ * requestTimeoutMs() (or a tighter `timeoutMs`). A capture hook never awaits
+ * it; its unref'd exit timer (scheduleExit) keeps a slow socket from holding
+ * the host. Returns the request's answer as requestJson gives it, a promise
+ * that never rejects, for a hook that reads a refusal if it comes before the
+ * exit; undefined with no credential.
  *
  * An op in SPOOLED_OPS sent with a token that has a jti carries an
  * Idempotency-Key, and a request that got no answer (spoolable: refused or
@@ -1417,17 +1419,14 @@ function spoolInflight() {
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
-  if (!bearer) return; // no credential: do nothing
+  if (!bearer) return undefined; // no credential: do nothing
   const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs(), requestTimeoutMs());
   const url = opUrl(opName, serverUrl);
   const headers = { "x-request-id": `loomhook-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` };
   const send = () => requestJson(url, { body, token: bearer, timeoutMs: bound, headers });
   // A send the off-record gate holds is no write to keep.
   const tid = SPOOLED_OPS.has(opName) ? tokenId(bearer) : "";
-  if (!tid || sendBlocked(url, body)) {
-    void send();
-    return;
-  }
+  if (!tid || sendBlocked(url, body)) return send();
   const key = randomUUID();
   headers["Idempotency-Key"] = key;
   const sessionId = body?.session_id ?? hookCall().payload?.session_id;
@@ -1456,16 +1455,19 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
     _exitListens = true;
     process.on("exit", spoolInflight);
   }
-  void send()
-    .then((res) => {
+  return send().then((res) => {
+    try {
       const entry = _inflight.get(key);
       _inflight.delete(key);
-      if (!entry) return;
+      if (!entry) return res;
       if (spoolable(res)) appendWrite(entry.line, { bearer });
       // The server answered: what waited for it can go now.
       else if (res.status >= 200 && res.status < 300) startReplay({ srv: entry.line.srv, tid });
-    })
-    .catch(() => {});
+    } catch {
+      /* the answer goes to the caller whatever the spool did */
+    }
+    return res;
+  });
 }
 
 /**

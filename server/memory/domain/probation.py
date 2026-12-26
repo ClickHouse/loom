@@ -12,11 +12,12 @@ does not touch the stored vectors.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.trust import attests
 
 # Set while memory.ask fills a pool that holds such rows out, so a figure a search computes
@@ -49,6 +50,15 @@ def row_is_probationary(row: Any) -> bool:
         getattr(row, "verified_by", ""),
         getattr(row, "verified_sha256", ""),
         getattr(row, "content_sha256", ""),
+    )
+
+
+def read_row_is_probationary(row: Mapping[str, Any]) -> bool:
+    """`is_probationary` for a fact row a read returns as a mapping, whose attestation is
+    the `verified` flag the read computed and whose class is the one its hit names
+    (`fenced_class`)."""
+    return fenced_class(str(row.get("source_class") or "")) == "external" and not bool(
+        int(row.get("verified") or 0)
     )
 
 

@@ -15,9 +15,12 @@ renewal without preventing secret resealing or setup retirement.
 - `server/knowledge/app/source_push.py` (`receive`, `_fresh`, `_put`, `renew_drive`,
   `reseal_registry`) authenticates hints and coordinates registry lifecycle writes.
 - `server/knowledge/domain/source_push.py` (`fingerprint`, `verify_drive`,
-  `verify_notion`, `verify_linear`, `IRRELEVANT_TYPES`) binds setup, verifies provider
-  proof and says whether a proven delivery requests a sync;
-  `server/knowledge/store/source_push.py` (`get`, `put`) persists registry versions.
+  `verify_notion`, `verify_linear`, `IRRELEVANT_TYPES`, `lifecycle_event`, `count_hint`)
+  binds setup, verifies provider proof and says whether a proven delivery requests a
+  sync; `server/knowledge/store/source_push.py` (`get`, `put`) persists registry
+  versions.
+- `server/core/webhooks.py` (`verify`) proves a Standard Webhooks delivery, and
+  `_take_hint` in `server/knowledge/app/source_push.py` claims its id once.
 - `server/knowledge/app/sources.py` (`sources_lease`, `deactivate_namespace_sources`)
   coordinates source lifecycle changes;
   `server/erasure/store/steps_ledgers.py` (`delete_source_push_by_namespace`) settles
@@ -71,6 +74,11 @@ Provider identity is read using the source's existing credential during setup.
 Notification bodies have a fixed size limit. Duplicate valid notifications
 coalesce with the existing pending sync request; a waiting full sync is preserved.
 Successful callbacks answer HTTP 200 within a four-second handler budget.
+A delivery refused for its proof or its setup is answered 403 with no body, except
+where a Standard Webhooks setup answers 401 (below). A refusal after the proof answers
+its error with a JSON body, such as `ERASURE_RUNNING` (409) while an erasure that will
+still run covers the namespace, or `OVERLOADED` (503) when the namespace's sources lease
+stayed busy or the handler budget ran out.
 
 ## From a delivery to a turn
 
@@ -182,6 +190,77 @@ A payload is never evidence of a deletion: a turn decides what to retire from th
 provider's API ([syncing a source](../features/knowledge.md#syncing-a-source)). A
 delivery requests an incremental turn, so a `notion` or `gdrive` document of a page in
 the trash or a removed file stays until the next complete full listing.
+
+## Standard Webhooks change hints
+
+A `slack`, `recording`, `github` or `linear` source can take change hints from a sender
+that signs them as [Standard Webhooks](https://www.standardwebhooks.com/):
+`knowledge.source.push_configure` with `scheme: standard_webhooks`, the dashboard's
+Signing choice, or `loom knowledge source push enable --scheme standard_webhooks`. A
+`linear` source takes either scheme; the other three take only this one. The setup row's
+`provider` is `standard_webhooks`, and `knowledge.source.push_status` answers the
+source's kind as `provider` and the setup's `scheme`. Setup asks the provider nothing.
+The admin gives the sender the pending notification address, then confirms the same
+generation with the `whsec_` secret the sender signs with, whose base64 body decodes to
+24 to 64 bytes (`check_signing_secret`). The secret is sealed like the provider secrets
+and never answered.
+
+A delivery is proven on the setup row alone, before any other read
+(`webhooks.verify`):
+
+- `webhook-id` holds 1 to 128 printable ASCII characters.
+- `webhook-timestamp` is Unix seconds with no leading zero, within 300 seconds of the
+  receiver's clock either way.
+- `webhook-signature` holds space-separated entries. A `v1,` entry proves the delivery
+  when it is the base64 HMAC-SHA256 of `<id>.<timestamp>.<body>` under the secret,
+  compared in constant time. Only the first eight entries are compared, and an entry of
+  another version is ignored.
+
+An unproven delivery is answered 401 with `{"code": "PUSH_UNVERIFIED"}`. A pending setup
+has no secret yet and refuses the same way. The provider schemes keep their 403 with no
+body, as does a refusal made before the setup row is read (push paused, an unknown or
+retired generation), when the scheme is not known yet. A proven delivery whose source was
+removed, replaced or rotated is refused with 403. A delivery to a Standard Webhooks
+setup that requests nothing is logged with the org, namespace, source ID and what stopped
+it, never a header or the body: the check that failed, the error code of a refusal after
+the proof, such as an open erasure (`ERASURE_RUNNING`) or a busy sources lease
+(`OVERLOADED`), or `cancelled` for one the four-second handler budget or a stopping
+server cut short. A delivery waits at most two seconds for the sources lease, so a busy
+lease refuses inside that budget. A delivery cut short by any other error, such as a
+failed read, is logged with the error's type and answered 500.
+`loom.source.hint_events` counts a delivery as `unavailable` when it was answered 503 or
+500, which the sender retries, or cancelled, and as `refused` otherwise.
+
+**Duplicates.** A proven delivery claims its `webhook-id` for its source for 600
+seconds, twice the timestamp tolerance: a replay of a signed delivery within the
+tolerance finds the claim held, requests nothing and is answered 200. The claim is a
+lease, so it holds across replicas. A lease store that cannot answer refuses the
+delivery with 503 and `Retry-After: 1`, having requested nothing, and the sender sends
+it again. A delivery that fails after its claim releases it, so the retry is not taken
+for a replay. A claim that served its delivery is never released: it expires.
+
+**What a hint requests.** The body is a JSON object; its `type` is read only after the
+proof. `container.created`, `container.deleted` and `container.access_changed` are
+lifecycle events: each requests a full turn, recorded as a person's full request is.
+Over a plain request, or a full one that a running recording walk by scope already took
+(the walk takes every request made before it began), it records a full request with a
+stamp of its own, so the turn that started with the earlier request clears only that one
+and the full turn still runs. Every other type, and a body that names none, is a plain
+hint, which requests an incremental turn as a provider delivery does (the table above).
+A body that is not a JSON object is refused with 401.
+
+**Hint share.** A request a push delivery records is named a hint's by its stamp:
+`hint_requested_at` in the sync state holds the stamp of that request, and a request a
+person makes later has a stamp of its own. The turn that serves a hint's request counts
+the documents it writes in `hints.first_by_hint`, a scheduled turn counts its writes in
+`hints.first_by_poll`, and a turn a person asked for counts nothing. A source starts
+counting at the first turn a hint started, so a source no hint reaches has no share.
+`knowledge.source.push_status` answers `hint_share`, the hint count over the sum,
+rounded to three places and null before either counts. `knowledge.source.list` and
+`knowledge.source.inspect` answer it with `last_hint_at`, the last delivery that
+recorded a request, to a namespace admin alone. A share that stays low says that the
+hints come late or not at all, and that polling finds the changes first. Each pass
+record carries the turn's counts as `hint_first` and `poll_first`.
 
 ## Drive coverage and renewal
 

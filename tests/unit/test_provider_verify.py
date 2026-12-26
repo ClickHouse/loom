@@ -11,17 +11,15 @@ from server.insights.store.provider_verify import (
     verify_live_key_uniqueness,
     verify_reembedded_target,
 )
+from server.knowledge.domain import vector_copy
 from tests.unit._fake_credentials import AWS_KEY_ID
 
+_COLUMNS = ("embedding_model", "embedding", "memory_key_embedding", "verified", "tombstoned_at")
 
-def _verification(table: str = "memory_embeddings"):
+
+def _verification(table: str = "memory_embeddings", columns: tuple[str, ...] = _COLUMNS):
     names = StagingNames(uuid4(), table)
-    schema = SourceSchema(
-        uuid4(),
-        "ReplacingMergeTree",
-        ("embedding_model", "embedding", "memory_key_embedding", "verified", "tombstoned_at"),
-        "a" * 64,
-    )
+    schema = SourceSchema(uuid4(), "ReplacingMergeTree", columns, "a" * 64)
     snapshot, target = uuid4(), uuid4()
     result = {
         "source_rows": 3,
@@ -61,6 +59,26 @@ async def test_complete_verified_target_returns_logical_count(verification):
     assert "isNotDistinctFrom(s.`tombstoned_at`, t.`tombstoned_at`)" in sql
     assert "memory_key_embedding" in sql and "isFinite" in sql
     assert params == {"model": "target", "dim": 3}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["chunks", "memory_embeddings"])
+async def test_a_chunk_may_leave_the_vector_its_copy_holds_out_beside_its_width(table):
+    """A rebuilt chunk of a namespace whose vector is in its copy is staged again without
+    it, its width kept: no vector error and no lost vector, where a mirror's or a
+    shadow's chunk, and a row of any other table, must hold the vector its width names."""
+    columns = ("embedding_model", "namespace", "embedding", "embedding_dim", "verified")
+    args, client, _ = _verification(table, columns)
+    assert await verify_reembedded_target(*args, model="target", dimensions=3, ch=client) == 3
+    sql, _ = client.query_one.await_args_list[2].args
+    width = "t.`embedding_dim` != length(t.`embedding`)"
+    keeps = vector_copy.keeps_vector_sql("t.namespace")
+    copied = f"({width} AND NOT (empty(t.`embedding`) AND NOT {keeps}))"
+    staged = "(empty(t.`embedding`) AND t.embedding_dim = 0 AND (arrayExists("
+    if table == "chunks":
+        assert copied in sql and staged in sql and " OR s.embedding_dim > 0)" in sql
+    else:
+        assert width in sql and copied not in sql and staged not in sql
 
 
 def _emptied_rows(texts: list[str]) -> list[list[dict]]:

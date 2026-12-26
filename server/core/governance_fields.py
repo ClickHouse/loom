@@ -28,9 +28,14 @@ from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
+from server.core.environment_tier import TIERS
 from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    PER_ITEM_MIGRATION,
+)
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -160,6 +165,10 @@ _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
 _LABELS = "loom.namespace_label_settings"
+# schemas/migrations/416_grant_expiry.sql, which adds a grant's expiry.
+_GRANT_EXPIRY_SINCE: Final = 416
+# schemas/migrations/424_knowledge_source_tier.sql, which adds a source's tier columns.
+_SOURCE_TIER_SINCE: Final = 424
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -189,6 +198,10 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     # revocation lists none, so it reads as each class removed.
     ("loom.namespace_grants", "field_classes"): FieldRule(
         "set_diff", "namespace", "grants.create", since=FIELD_CLASSES_MIGRATION
+    ),
+    # An earlier expiry restricts; none is no limit.
+    ("loom.namespace_grants", "expires_at"): FieldRule(
+        "limit", "namespace", "grants.create", live_when=_LIVE_GRANT, since=_GRANT_EXPIRY_SINCE
     ),
     # -- namespaces
     ("loom.namespaces", "visibility"): FieldRule(
@@ -360,6 +373,26 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         json_path=("options_json", "paused"),
         default=False,
         since=_SOURCE_PAUSE_SINCE,
+    ),
+    # A source's environment tier. Whether it syncs follows the deployment's tier, a
+    # setting, so a change may hold the source or let its upstream's content in again.
+    ("loom.knowledge_sources", "tier"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        values=dict.fromkeys(("", *TIERS), "both"),
+        default="",
+        since=_SOURCE_TIER_SINCE,
+    ),
+    # A namespace admin's override, which lets a source of another tier than the
+    # deployment's sync (`server.core.environment_tier`). Its reason is never recorded.
+    ("loom.knowledge_sources", "tier_override"): FieldRule(
+        "presence",
+        "namespace",
+        "knowledge.source.update",
+        set_restricts=False,
+        default="",
+        since=_SOURCE_TIER_SINCE,
     ),
     # On, search and listing show the source's org-wide and link-shared copies to every
     # reader their list admits (`sources.discovers_org_wide`).
@@ -543,6 +576,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.machine_identities", "declares_derivation"): _bot_flag(
         "flag_off_restrictive", default=False, since=LABEL_MIGRATION
     ),
+    # A bot that keeps contexts apart has fewer of its writes attributed to per-item reads,
+    # so more readers read them: setting the flag widens, clearing it restricts.
+    ("loom.machine_identities", "isolates_contexts"): _bot_flag(
+        "flag_off_restrictive", default=False, since=PER_ITEM_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
@@ -674,7 +712,6 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
 # adds the setting. The change that defines one takes its key out, and the rule applies
 # from then on (tests/unit/test_governance_fields.py).
 PENDING_SETTINGS: Final[Mapping[str, str]] = {
-    "labels_token_run_window_s": "per-item write attribution",
     "write_label_max_items": "per-item write labels",
     "kept_label_max_items": "per-item write labels",
     "knowledge_recall_per_item_default": "per-item read defaults",
@@ -737,6 +774,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.namespace_grants", _KEY, "org", "namespace", "subject"),
     **_ordinary("loom.namespace_grants", _BOOK, "granted_at", "granted_by", "version"),
     **_ordinary("loom.namespace_grants", _PENDING, "pending_role", "pending_since"),
+    **_ordinary("loom.namespace_grants", _LABEL, "reason"),
     **_ordinary("loom.namespaces", _KEY, "org", "namespace"),
     **_ordinary(_LABELS, _KEY, "org", "namespace"),
     **_ordinary(_LABELS, _BOOK, "set_by", "set_at", "version"),
@@ -792,6 +830,12 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "loom.namespaces",
         "whether a read may group by a person facet; who reads which item is unchanged",
         "facet_person_grouping",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "the namespaces an answer reads when its request names none, each within the "
+        "asker's reach; no access",
+        "assistant_default_namespaces",
     ),
     **_ordinary(
         "loom.namespaces",

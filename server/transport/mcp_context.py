@@ -92,6 +92,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "live_deadline_ms",
             "reviewed_only",
             "include_scoped",
+            "include_superseded",
             "include_turns",
             "coverage",
             "lifecycle",

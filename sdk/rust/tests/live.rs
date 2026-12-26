@@ -148,7 +148,8 @@ async fn authenticated_memory_and_namespace_contracts() {
             SetRequest::new("legacy", value.clone())
                 .memory_type("semantic")
                 .tags(["orchid"])
-                .confidence(0.75),
+                .confidence(0.75)
+                .wait_for_verdict(true), // the search below reads it
         )
         .await
         .unwrap();

@@ -52,7 +52,8 @@ def _row(key: str, value: str, *, status: str = "active") -> SimpleNamespace:
     )
 
 
-def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("pins_only", [False, True])
+def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch, pins_only: bool) -> None:
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
@@ -93,17 +94,27 @@ def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None
                 query="",
                 mode="startup",
                 top_k=5,
+                startup_pins_only=pins_only,
             )
         )
     )
 
     assert out.sections.get("memories"), "startup pack recalled no memories"
     meta = out.section_meta["memories"]
-    assert meta["recall_mode"] == "startup_pins_recency"
+    assert meta["recall_mode"] == ("startup_pins" if pins_only else "startup_pins_recency")
     assert meta["query_free"] is True
-    assert calls["pinned"] == 1 and calls["recent"] == 1
+    assert calls["pinned"] == 1 and calls["recent"] == (0 if pins_only else 1)
+    assert ("Recent A" in out.sections["memories"]) is not pins_only
     assert calls["search"] == 0, "zero-query startup must not run a paid search"
     assert "Pinned" in out.sections["memories"]  # pin surfaced, recency-merged
+
+
+@pytest.mark.parametrize("args", [{"mode": "task"}, {"mode": "startup", "query": "where"}])
+def test_pins_only_requires_a_startup_listing(args: dict[str, Any]) -> None:
+    from server.memory.api.models_context import ContextPackInput
+
+    with pytest.raises(ValueError, match="startup_pins_only"):
+        ContextPackInput(org="o", namespace="n", agent="a", startup_pins_only=True, **args)
 
 
 def test_startup_pack_without_query_serves_a_pinned_row_to_a_new_session(
@@ -628,6 +639,47 @@ async def test_a_pack_with_no_query_reads_a_disputed_definition_as_a_search_does
     assert mark_tests.dispute_fields(listed.use_guidance) == mark_tests.dispute_fields(searched)
     items = [(i.namespace, i.key, i.version) for i in out._served_items]
     assert ("n", b, 3) in items, "the other claim the guidance carries is an item of the pack"
+
+
+async def test_a_pin_warns_of_a_dispute_without_serving_an_unpinned_claim(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory import store as memory_repo
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY))
+    mark_tests._put(namespace, (b, NINETY), version=3)
+
+    async def listing(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
+        assert pinned_only
+        return [namespace["heads"][a]]
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", listing)
+    _no_clickhouse(monkeypatch)
+    out = await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            mode="startup",
+            startup_pins_only=True,
+            only_sections=["namespace_guide", "memories", "other_namespaces"],
+        )
+    )
+    assert "30 days" in out.rendered and "disputed" in out.rendered
+    assert b not in out.model_dump_json() and "90 days" not in out.model_dump_json()
+    [listed] = [g for g in out.use_guidance if g.citation == f"memory:n/{a}"]
+    assert listed.use_guidance.dispute == "unresolved"
+    detail = listed.use_guidance.definition_dispute
+    assert detail is not None and detail.incomplete and not detail.others
+    assert ("n", a) in out._served_rows and ("n", b) not in out._served_rows
+    assert b not in {item.key for item in out._served_items}
+    # The ordinary read still carries the claim.
+    ordinary = await mark_tests.searched(namespace, a)
+    assert ordinary.definition_dispute is not None
+    assert [row.memory_key for row in ordinary.definition_dispute.others] == [b]
 
 
 # --- the listing's text of a disputed definition ----------------------------------------------

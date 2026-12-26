@@ -969,6 +969,28 @@ def test_set_without_apply_prints_before_and_after_and_sends_nothing(
     assert server.calls == [(GET, SUPPORT)]
 
 
+def test_set_prints_a_default_answer_set_change_and_sends_nothing_without_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.row["assistant_default_namespaces"] = []
+    code, out, err = _run(capsys, "set", "support", "assistant_default_namespaces=docs-public")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register for support:",
+        '  assistant_default_namespaces  [] -> ["docs-public"]',
+        APPLY_HINT,
+        "",
+    ]
+    assert server.calls == [(GET, SUPPORT)]
+    code, _, err = _run(
+        capsys, "set", "support", "assistant_default_namespaces=docs-public", "--apply"
+    )
+    assert (code, err) == (0, "")
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    sent = {**SUPPORT, **owner, "assistant_default_namespaces": ["docs-public"]}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
 def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2470,6 +2492,10 @@ LABEL_PREVIEW = {
     "admins_losing": ["ada@example.com", "bo@example.com"],
     "admins_losing_total": 3,
     "caller_keeps": True,
+    "working_for_rows": None,
+    "working_for_rows_not_by_named_bots": None,
+    "working_for_delegators_without_grant": None,
+    "working_for_delegators_capped": False,
     "preview_sha256": PREVIEW_SHA,
 }
 
@@ -2549,6 +2575,32 @@ def test_a_dry_run_that_judged_only_some_grant_holders_says_more_may_lose_reach(
     assert lines[:2] == [
         "Nobody checked loses reach",
         "Checked 200 of 3000 people one by one, admins first: more may lose reach.",
+    ]
+
+
+def test_a_working_for_dry_run_prints_what_the_bots_read(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A working_for change's counts follow the label lines, a capped delegator count
+    marked with a plus."""
+    counts = {
+        "working_for_rows": 1200,
+        "working_for_rows_not_by_named_bots": 800,
+        "working_for_delegators_without_grant": 5000,
+        "working_for_delegators_capped": True,
+    }
+    server.registered = {
+        "registered": False,
+        "updated_at": READ_AT,
+        "label_preview": {**LABEL_PREVIEW, **counts},
+    }
+    code, out, err = _run(capsys, "set", "support", "working_for=triage")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[4:8] == [
+        "Rows in this namespace: 1200",
+        "Rows not written by these bots: 800",
+        "Delegators of these bots with no grant here: 5000+",
+        "You keep reach.",
     ]
 
 

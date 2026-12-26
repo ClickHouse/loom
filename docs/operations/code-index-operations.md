@@ -247,10 +247,11 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
-that name where the remote is a path on the machine: one that starts, after any
-remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
-`:` and a `/` or a `\`
+host other than GitHub as `host/owner/name` in `repo`, with a host that is an IPv6
+address written in brackets, as the repository's remote spells it. Its repository id
+is the id of that name where the remote is a path on the machine: one that starts,
+after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter
+followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
 A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
 of these: its text is read as `host/owner/name`, so the entry has the id of
@@ -799,7 +800,14 @@ resolves the head to its end. Each waits for it up to the `code_ingest` deadline
 a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
 exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
 mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease stops; run it again to resume.
+loses the lease before its last write stops with exit 1; run it again to resume. A backfill
+that loses it while its `--workers` processes retire, as they drain their last writes, waits
+for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
+other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`
+sent while one of these runs holds the lease answers `already_running` and runs no pass; in
+Postgres mode it waits for the lease, and runs none when the run outlasts that wait. With
+the poller off, send the trigger again once the run ends: a push that landed during it stays
+unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -1263,7 +1271,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   part is gone fails naming it, and its producer uploads it again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
-  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
+  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README). A build host without a Loom
+  checkout sends an index or a delta file with the Python SDK's `loom scip-upload`
+  ([guide](../guides/feed-the-compiler-tier.md)).
 
 ### JVM tier
 

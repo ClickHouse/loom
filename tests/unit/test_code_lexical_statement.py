@@ -1,5 +1,5 @@
-"""The code lexical leg's statement: the idf-weighted count over the gated rows,
-held byte for byte, and the corpus statistics its idfs come from."""
+"""The code lexical leg's statement: the idf-weighted sum of whole-token lookups over the
+rows that hold a token, held byte for byte, and the corpus statistics its idfs come from."""
 
 from __future__ import annotations
 
@@ -15,12 +15,11 @@ _TODAY = (
     """
             SELECT chunk_id, path, scope, kind, start_line, end_line,
                    content, symbol_ids, context_description,
-                   arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(' ', lexemes, ' '), concat(' ', tok, ' ')), {tokens:Array(String)}, {idfs:Array(Float32)})) AS lex_score
+                   toFloat64({idf0:Float32}) * hasAnyTokens(lexemes, [{tok0:String}]) + toFloat64({idf1:Float32}) * hasAnyTokens(lexemes, [{tok1:String}]) AS lex_score
             FROM loom.code_chunks FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND tombstoned_at IS NULL
-              AND hasAnyTokens(lexemes, {gate_query:String})
-              AND arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(' ', lexemes, ' '), concat(' ', tok, ' ')), {tokens:Array(String)}, {idfs:Array(Float32)})) > 0
+              AND (hasAnyTokens(lexemes, [{tok0:String}]) OR hasAnyTokens(lexemes, [{tok1:String}]))
 """
     + " " * 14
     + "\n"
@@ -35,11 +34,18 @@ _TODAY = (
 class _CH:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.settings: list[dict[str, Any] | None] = []
         self.one_calls: list[tuple[str, dict[str, Any]]] = []
         self.one_row: dict[str, Any] | None = {"n": 100, "avgdl": 56.0}
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> list[dict]:
         self.calls.append((sql, dict(params or {})))
+        self.settings.append(settings)
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict | None:
@@ -52,6 +58,16 @@ def _statement(**kw: Any) -> tuple[str, dict[str, Any]]:
     repo = CodeRepo(ch)  # type: ignore[arg-type]
     asyncio.run(repo.lexical_search_chunks("o", "n", "m", ["merge", "tree"], [2.5, 0.7], **kw))
     assert len(ch.calls) == 1
+    # The direct read from the text index is the statement's gain, the skip indexes under
+    # FINAL carry it, and the exact read of every version keeps it right, so none rides the
+    # server's default.
+    assert ch.settings == [
+        {
+            "query_plan_direct_read_from_text_index": 1,
+            "use_skip_indexes_if_final": 1,
+            "use_skip_indexes_if_final_exact_mode": 1,
+        }
+    ]
     return ch.calls[0]
 
 
@@ -62,10 +78,11 @@ def test_lexical_statement_byte_for_byte() -> None:
         "org": "o",
         "ns": "n",
         "model": "m",
-        "tokens": ["merge", "tree"],
-        "gate_query": "merge tree",
-        "idfs": [2.5, 0.7],
         "pool": 200,
+        "tok0": "merge",
+        "tok1": "tree",
+        "idf0": 2.5,
+        "idf1": 0.7,
     }
 
 

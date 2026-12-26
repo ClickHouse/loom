@@ -51,6 +51,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads as labelled_reads
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,17 +69,18 @@ BOT = principal_of(Claims("sa:bot", is_service_account=True))
 
 
 @pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+async def served(
+    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
+) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP, on a server that
     requires a token, in this process, beside this process's ClickHouse client; every
     replica runs this build."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
-    from fastapi import FastAPI
-
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
@@ -91,15 +93,11 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     # Whether the gate ever opened is put back after, so a later case does not read it as
     # lost.
     monkeypatch.setattr(run_reads._gate_state, "opened", run_reads._gate_state.opened)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
     machines._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(

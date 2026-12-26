@@ -25,7 +25,7 @@ _ESCAPED_WIDTH = 12
 # One escape of JSON text as `json.dumps` writes it: a surrogate pair, one `\uXXXX` code
 # unit, or any other two-character escape. Each backslash starts an escape, so the `u` after
 # an escaped backslash (`\\u00e9`, the text `\u00e9`) is never read as one.
-_ESCAPE = re.compile(
+JSON_ESCAPE = re.compile(
     r"\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|\\u([0-9a-f]{4})|\\.",
     re.IGNORECASE | re.DOTALL,
 )
@@ -110,11 +110,11 @@ def readable_json(text: str) -> str:
     (`build_excerpt(read_escapes=False)`) does not call it."""
     if "\\u" not in text or not text.startswith(('"', "{", "[")):
         return text
-    return _ESCAPE.sub(_character, text)
+    return JSON_ESCAPE.sub(_character, text)
 
 
 def _character(escape: re.Match[str]) -> str:
-    """The character one `_ESCAPE` match stands for, or the match as written."""
+    """The character one `JSON_ESCAPE` match stands for, or the match as written."""
     high, low, unit = escape.groups()
     if high:
         return chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + int(low, 16) - 0xDC00)

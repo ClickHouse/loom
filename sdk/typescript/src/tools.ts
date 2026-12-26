@@ -482,6 +482,7 @@ export class AgentTools implements ToolSource {
         const source = optText(a, "source_resource_id");
         const r = await this.agent.remember(text(a, "memory_key"), text(a, "value"), {
           ...this.scope,
+          wait_for_verdict: true, // a model acts on the receipt and reads no row again
           ...(memoryType ? { memory_type: memoryType } : {}),
           ...(Array.isArray(a.files) ? { files: a.files } : {}),
           ...(Array.isArray(a.tags) ? { tags: a.tags } : {}),

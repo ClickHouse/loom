@@ -160,7 +160,8 @@ async def purge_code_index_by_namespace(
     """The repository index of a code namespace leaves with the namespace.
     Every `loom.code_*` table keyed by (org, namespace) — `code_tables` reads
     them from the live schema, so a newly added table is purged without a code
-    change — through the saga's count-then-mutate: a lightweight delete on the two
+    change, and also includes tables mapped via `LOOM_CODE_VECTOR_TABLES` —
+    through the saga's count-then-mutate: a lightweight delete on the two
     wide content tables, a plain mutation on the rest, each awaited by its tag. A
     memory namespace pays one keyed count() per table and issues nothing. When rows
     went, `refresh_views` rebuilds the tables a refreshable view derives from them.
@@ -1118,9 +1119,9 @@ async def delete_document_centroids(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every generation of the document centroids of `namespaces`, of every scope: the
-    clusters the copy back-fill trained that a user erasure reaches and no read serves
-    yet (`vector_copy_backfill.trained_namespaces`), means of a sample that may hold an
-    erased chunk's vector."""
+    clusters an earlier build's copy back-fill trained that a user erasure reaches and no
+    read serves (`vector_copy_state.trained_namespaces`), means of a sample that may hold
+    an erased chunk's vector."""
     return await delete_scoped(
         "loom.vector_centroids",
         org=org,

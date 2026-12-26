@@ -263,6 +263,18 @@ def request_read_narrowed(auth: Any) -> bool:
         return True
 
 
+def token_read_narrowed(auth: Any) -> bool:
+    """Whether the token alone reads below the whole namespace, whatever scope the request
+    bound: a narrowed audience binds one of its own (`gates.read_scope`). A scope that
+    does not resolve counts as narrowed (fail closed)."""
+    try:
+        return resolve_read_filters(
+            requested=None, user_id=None, session_id=None, auth=auth
+        ).narrowed
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return True
+
+
 def pin_read_filters[M: BaseModel](input: M, auth: Any) -> tuple[M, bool]:
     """`input` with `resolve_read_filters`' predicates pinned on its
     `user_id` / `session_id` / `read_scope`, and whether pinning changed
@@ -673,3 +685,29 @@ def honours_read_scope(op_name: str) -> bool:
     if op_name in SCOPED_OPS or op_name in NARROW_SAFE_OPS:
         return True
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
+
+
+# Ops a read for an audience may call though a token pinned to one user may not
+# (`honours_read_scope`: their rows carry no user to narrow by), with the reason.
+AUDIENCE_SCOPED_OPS: dict[str, str] = {
+    "live.query": "each call reads only what the audience reads (server.live.app.reach)",
+}
+
+
+def keeps_audience(op_name: str) -> bool:
+    """Whether `op_name` may be served under an audience that narrows the read."""
+    return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
+
+
+def nested_call_served(op_name: str, auth: Any, *, audience: bool) -> bool:
+    """Whether the transports' read-scope step (`gates.read_scope`) would serve a call of
+    `op_name` that a handler makes in this request on its caller's behalf, naming no user,
+    session or scope of its own (a composite read's part). Under an audience that narrows
+    the read (`audience`): an op that keeps its answer to the audience, for a token that
+    reads the whole namespace, since the step refuses every call under one to a token
+    pinned to a user or whose scope does not resolve. Without one: under a read scope
+    below the namespace (one that does not resolve counts), an op that keeps its answer
+    inside it."""
+    if audience:
+        return keeps_audience(op_name) and not token_read_narrowed(auth)
+    return not request_read_narrowed(auth) or honours_read_scope(op_name)

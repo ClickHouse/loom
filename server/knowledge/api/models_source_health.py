@@ -12,6 +12,12 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_source_progress import (
+    LAST_GOOD_DESCRIPTION,
+    PROGRESS_DESCRIPTION,
+    KnowledgeSourcePass,
+    KnowledgeSourceProgress,
+)
 from server.knowledge.api.models_sources import (
     DependencyHoldOut,
     FailedCountsOut,
@@ -119,6 +125,22 @@ class OrgSourceRow(BaseModel):
         description="Seconds since the source's last successful sync pass, or since it was "
         "registered when none has succeeded: a failing source's age runs from its last "
         "successful pass. Null when no time is known.",
+    )
+    first_full_at: str = Field(
+        default="",
+        description="When the source's first complete listing ended, ISO UTC, as "
+        "knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a "
+        "source whose `sync` the caller is not shown there.",
+    )
+    last_full_at: str = Field(
+        default="",
+        description="When a listing of every document last completed, ISO UTC, as "
+        "knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a "
+        "source whose `sync` the caller is not shown there.",
+    )
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
     )
 
 

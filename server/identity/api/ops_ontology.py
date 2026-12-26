@@ -1,13 +1,18 @@
 """Team vocabulary operations beside the registry's register and list
 (`ops_namespace.py`): the confirmation of a possibly stale entry, the try of what a prompt
 or a file read delivers to agents, the follow, hide, show and memory-facts use of a seed
-term, and the verbs facts store outside the vocabulary."""
+term, the verbs facts store outside the vocabulary, and the export of the vocabulary as a
+loom-ontology/1 document."""
 
 from __future__ import annotations
 
 from server.identity.api.models_ontology_confirm import (
     NamespaceConfirmOntologyInput,
     NamespaceConfirmOntologyOutput,
+)
+from server.identity.api.models_ontology_files import (
+    NamespaceExportOntologyInput,
+    NamespaceExportOntologyOutput,
 )
 from server.identity.api.models_ontology_inherited import (
     NamespaceOntologyVerbsInput,
@@ -24,12 +29,14 @@ from server.identity.app.namespace_ontology_confirm import (
     handle_namespace_confirm_ontology,
 )
 from server.identity.app.namespace_ontology_try import handle_namespace_try_ontology
+from server.identity.app.ontology_files import handle_namespace_export_ontology
 from server.identity.app.ontology_inherited import (
     handle_namespace_ontology_verbs,
     handle_namespace_set_inherited_ontology,
     set_inherited_audit_subject,
 )
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 namespace_confirm_ontology = Operation(
     name="namespace.confirm_ontology",
@@ -80,9 +87,24 @@ namespace_ontology_verbs = Operation(
     audit=False,
 )
 
+namespace_export_ontology = Operation(
+    name="namespace.export_ontology",
+    maturity="experimental",
+    input_model=NamespaceExportOntologyInput,
+    output_model=NamespaceExportOntologyOutput,
+    handler=handle_namespace_export_ontology,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+    # A reply past its budget cuts the document, and a replay reads it on from the cut:
+    # the pages joined are the file.
+    reply_shape=ReplyShape(kind="ranges", paths=("document",), resume=OFFSET),
+)
+
 OPERATIONS: list[Operation] = [
     namespace_confirm_ontology,
     namespace_try_ontology,
     namespace_set_inherited_ontology,
     namespace_ontology_verbs,
+    namespace_export_ontology,
 ]

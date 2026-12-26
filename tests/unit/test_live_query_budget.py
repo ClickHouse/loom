@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.code.domain import units
 from server.core import read_envelope
 from server.core.read_envelope import Applied, ReplyBudget
@@ -23,6 +24,7 @@ from server.live.domain import jsonrows, receipts
 from server.live.domain.model import Operation
 from server.observability import degradations
 from server.settings import settings
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
 
@@ -266,6 +268,32 @@ async def test_a_cut_stored_for_its_next_names_every_row_its_leg_read_for_receip
     out = await _ask(_call("large"))
     [c] = out.calls
     assert c.handle is None and [leg.rows for leg in out._live_legs] == [c.row_count]
+
+
+async def test_a_cut_for_an_audience_pages_only_for_that_audience(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """The handle is stored under the audience's principal set, so the `next` of a cut
+    names the audience: sent as it says, it pages the rows, and sent without the audience
+    it answers as an unknown handle."""
+    _serve(monkeypatch, engine, large=_rows(1000, 200))
+    real_reach(monkeypatch)
+    with auth_reach.bound(GROUP):
+        out = await _ask(_call("large"))
+    [c] = out.calls
+    _previewed(c, held)
+    assert c.cut is not None and c.cut.next is not None
+    args = c.cut.next.arguments
+    assert args["audience"] == "group:g"
+    page = LiveQueryInput(org="acme", **args)
+    with auth_reach.bound(GROUP), read_envelope.bind_budget(ReplyBudget(chars=40_000)):
+        paged = await query.handle_live_query(page)
+    assert paged.calls[0].status == "ok" and paged.calls[0].row_count > 0
+    assert isinstance(paged.calls[0].rows, list)
+    assert paged.calls[0].rows[0]["id"] == 1000 + c.row_count
+    with auth_reach.bound(ALONE), read_envelope.bind_budget(ReplyBudget(chars=40_000)):
+        alone = await query.handle_live_query(page)
+    assert (alone.calls[0].status, alone.calls[0].reason) == ("not_found", "handle_not_found")
 
 
 async def test_a_label_equal_to_an_automatic_id_takes_no_other_calls_receipts(

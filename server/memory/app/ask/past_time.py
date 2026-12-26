@@ -5,7 +5,9 @@ The ask answers from what a search at that time returns
 passage, whole-document or corpus route, record, precedent, cascade, reinforcement or
 response cache takes part, and none is written. With no hit, or no hit served with its
 text, it abstains without a model call. The model is given the hits served with their
-text and the instant asked as its now.
+text and the instant asked as its now, less those probation holds out: an `external`
+version no attestation of that version covers, while
+`memory_ask_exclude_unverified_external` is on. Every hit stays in `results`.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     from server.memory.app.ask.handler import _ask_clients, _ask_search_input
     from server.memory.app.ask.result import answer_class
     from server.memory.app.ask.synthesis import _synthesize
+    from server.memory.domain.probation import exclude_unverified_external
     from server.memory.domain.query_scaffold import split_answer_scaffold
     from server.settings import settings
 
@@ -66,6 +69,19 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
             abstain_reason="no hit at the time asked is served with its text",
             **served,
         )
+    if settings.memory_ask_exclude_unverified_external:
+        memories, _ = exclude_unverified_external(memories)
+        if not memories:
+            # Probation holds out every hit served with its text.
+            return MemoryAskOutput(
+                source="abstained",
+                abstain=True,
+                abstain_reason=(
+                    "every hit served with its text at the time asked is an external row"
+                    " nobody attested"
+                ),
+                **served,
+            )
     # The response cache holds answers written from today's memory: it is neither read
     # nor written.
     llm, _, _, _, capped, _ = await _ask_clients(

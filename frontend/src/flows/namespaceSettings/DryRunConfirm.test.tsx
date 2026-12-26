@@ -1,6 +1,6 @@
 /** A dry run's step: the counts show before anything is confirmed, Confirm sends the dry
- *  run's hash, a subject that changed since is told and offered the dry run again, and
- *  Cancel sends nothing. */
+ *  run's hash, a subject that changed since or a dry run the server no longer holds is told
+ *  and offered the dry run again, and Cancel sends nothing. */
 import { describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../../lib/errors";
@@ -18,12 +18,8 @@ const PREVIEW: Preview = {
   ],
   answer: {},
 };
-const stale = new ApiError({
-  status: 409,
-  code: "PRECONDITION_FAILED",
-  message: "changed",
-  detail: { reason: "preview_changed" },
-});
+const refusal = (reason: string) =>
+  new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: reason, detail: { reason } });
 
 function step(props: Partial<Parameters<typeof DryRunConfirm>[0]> = {}) {
   const calls = { confirm: vi.fn(async () => undefined), rerun: vi.fn(async () => undefined), cancel: vi.fn() };
@@ -54,14 +50,15 @@ describe("DryRunConfirm", () => {
   });
 
   // Fails when a stale preview is confirmed again, or the step closes instead of offering
-  // the dry run again.
-  it("after a 409 preview_changed says so and runs the dry run again", async () => {
+  // the dry run again: a Confirm that every later click would see refused the same way.
+  it.each([
+    ["preview_changed", "The namespace changed since the dry run. Run it again."],
+    ["preview_required", "The dry run expired. Run it again."],
+  ])("after a 409 %s says so and runs the dry run again", async (reason, said) => {
     const { confirm, rerun } = step();
-    confirm.mockRejectedValueOnce(stale);
+    confirm.mockRejectedValueOnce(refusal(reason));
     await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The namespace changed since the dry run. Run it again.",
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(said);
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Dry run" }));
     expect(rerun).toHaveBeenCalledTimes(1);

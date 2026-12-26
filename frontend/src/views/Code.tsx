@@ -122,7 +122,6 @@ import {
 } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
-import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
@@ -187,9 +186,12 @@ import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 
-// The register dialog loads on first open.
+// The register and settings dialogs load on first open.
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
+);
+const NamespaceSettingsDialog = lazy(() =>
+  import("../flows/NamespaceSettingsDialog").then((m) => ({ default: m.NamespaceSettingsDialog })),
 );
 // The Agent use tab and a session's timeline load with one chunk when either opens.
 const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
@@ -834,7 +836,7 @@ function RepositoriesHome({
         void handlers.current.setAccess(g, b, classification, join_policy, opening),
       onSetInheritance: (b, on) => void handlers.current.setInheritance(b, on),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
-      onDocumentsChanged: () => handlers.current.onChanged(),
+      onReread: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
@@ -4589,16 +4591,20 @@ export function AccessTab({
         </section>
       )}
 
-      <NamespaceSettingsDialog
-        open={settingsOpen}
-        onOpenChange={(o) => {
-          setSettingsOpen(o);
-          if (!o) load();
-        }}
-        org={id.org}
-        namespace={id.namespace}
-        label={repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : undefined}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <NamespaceSettingsDialog
+            open
+            onOpenChange={(o) => {
+              setSettingsOpen(o);
+              if (!o) load();
+            }}
+            org={id.org}
+            namespace={id.namespace}
+            label={repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : undefined}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -12,12 +12,15 @@ never run in CI:
 `factory()` returns the `ToolCaller`. The recorder lists the scope, which must fill
 exactly two pages, lists what changed since, which must fit one page, lists the empty
 scope and fetches the documents. It writes one file a call, each
-`{name, arguments, result}`, beside `tools.json` (the mapped tools as advertised,
-without their descriptions) and `expected.json` (what the reader makes of the
-recording). With `--epoch e0` (or `e1`, ...) it writes into `<out>/<epoch>/`, the layout
-of a spec's conformance fixtures. With `--epoch e0 --epoch e1` it records the epochs in
-turn, the upstream before and after the changes the fixtures' manifest names: after
-each one it waits for Enter while the person makes the next epoch's changes.
+`{name, arguments, result}`, beside `tools.json` (every tool the mapping names, as
+advertised without its description) and `expected.json` (what the reader makes of the
+recording). It records tool calls, so a mapping with an HTTP request is refused before
+any call, and so is one with listing levels or follow-ups: a recording holds no file
+for the calls they add, so it would not read back. With `--epoch e0` (or `e1`, ...) it
+writes into `<out>/<epoch>/`, the layout of a spec's conformance fixtures. With
+`--epoch e0 --epoch e1` it records the epochs in turn, the upstream before and after
+the changes the fixtures' manifest names: after each one it waits for Enter while the
+person makes the next epoch's changes.
 
 Every upstream id, every cursor and every given name is replaced by a neutral value,
 the same wherever it recurs, in every epoch of one run, so the second page is still
@@ -40,9 +43,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.mapping import PLACEHOLDER, Mapping, ToolCall, load
+from loom_source_worker.mapping_read import transport
+from loom_source_worker.readers.mapped import spacing_of
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
+from loom_source_worker.upstream_http import Spacing
 
 # The calls of a recording, each in its own file.
 CALLS = (
@@ -129,7 +135,7 @@ class Replay:
         }
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         return list(self.tools)
 
     async def call_tool(
@@ -151,8 +157,8 @@ class _Tape:
         self._caller = caller
         self.calls: list[dict[str, Any]] = []
 
-    async def list_tools(self) -> list[ToolDefinition]:
-        return await self._caller.list_tools()
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
+        return await self._caller.list_tools(deadline=deadline)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -205,8 +211,9 @@ class Neutral:
 
 async def expected(mapping: Mapping, out: Path, scope: str, document: str) -> dict[str, Any]:
     """What the reader makes of the written recording, as `expected.json` holds it:
-    every listed document, and the fetched one with the hash of its text."""
-    reader = MappedReader(mapping, Replay(out), items=[], scope=scope)
+    every listed document, and the fetched one with the hash of its text. The recording
+    answers each call at once, so no call waits for the mapping's pace."""
+    reader = mcp_reader(mapping, Replay(out), items=[], scope=scope, spacing=Spacing())
     deadline = asyncio.get_running_loop().time() + _SECONDS
     documents: dict[str, dict[str, str]] = {}
     async for page in reader.list_since(None, full=True, deadline=deadline):
@@ -248,15 +255,23 @@ async def record(
     """Record into `out`, replacing values through `neutral`: pass an earlier epoch's,
     so that one upstream value keeps one neutral value in both."""
     listing = mapping.listing
+    if transport(mapping) != "tool":
+        raise SystemExit("the recorder records tool calls, and this mapping makes HTTP requests")
     if listing is None:
         raise SystemExit("the recorder needs a mapping with a listing")
+    if listing.levels or mapping.fetch.follow_ups:
+        raise SystemExit("the recorder records no listing level or follow-up")
     tape, neutral = _Tape(caller), neutral or Neutral()
     files: dict[str, dict[str, Any]] = {}
     deadline = asyncio.get_running_loop().time() + _SECONDS
-    mapped = (mapping.fetch.tool, listing.tool)
-    tools = [tool for tool in await tape.list_tools() if tool.name in mapped]
+    # Every tool the mapping names, as the reader pins them all: one left out would
+    # read the recording as `mapping_changed`.
+    mapped = {call.tool for call in mapping.calls() if isinstance(call, ToolCall)}
+    tools = [tool for tool in await tape.list_tools(deadline=deadline) if tool.name in mapped]
 
-    reader = MappedReader(mapping, tape, items=[], scope=scope)
+    # One pace for both readers: they call one upstream.
+    pace = spacing_of(mapping)
+    reader = mcp_reader(mapping, tape, items=[], scope=scope, spacing=pace)
     pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
     if len(tape.calls) != 2 or json.loads(pages[-1].checkpoint)["cursor"] is not None:
         raise SystemExit("the scope must list in exactly two pages")
@@ -271,7 +286,7 @@ async def record(
             raise SystemExit("the changed listing must fit one page")
         files["list_changed"] = tape.calls[2]
     before = len(tape.calls)
-    nothing = MappedReader(mapping, tape, items=[], scope=empty_scope)
+    nothing = mcp_reader(mapping, tape, items=[], scope=empty_scope, spacing=pace)
     if any([page.items async for page in nothing.list_since(None, full=True, deadline=deadline)]):
         raise SystemExit("the empty scope lists a document")
     files["list_empty"] = tape.calls[before]

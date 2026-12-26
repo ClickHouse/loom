@@ -77,7 +77,10 @@ describe("MembersDialog invites a person", () => {
         truncated: false,
       });
     await add("pat@example.com");
-    expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "pat@example.com", "writer");
+    expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "pat@example.com", "writer", {
+      expiresAt: null,
+      reason: "",
+    });
     const notice = await screen.findByText(/Emailed an invitation to pat@example\.com\./);
     const status = notice.closest('[role="status"]') as HTMLElement;
     expect(within(status).getByText(invited.url)).toBeInTheDocument();
@@ -233,7 +236,10 @@ describe("MembersDialog invites a person", () => {
     await user.click((await screen.findAllByRole("button", { name: /Add reader/ }))[0]);
     await user.type(await screen.findByRole("textbox", { name: /reader to add/ }), "sa:triage{Enter}");
     await waitFor(() =>
-      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "sa:triage", "viewer"),
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-api" }, "sa:triage", "viewer", {
+        expiresAt: null,
+        reason: "",
+      }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added Triage bot as reader", "ok"));
   });
@@ -241,8 +247,29 @@ describe("MembersDialog invites a person", () => {
   it("grants a service account through grants.create, as typed", async () => {
     await add("sa:triage");
     await waitFor(() =>
-      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "sa:triage", "writer"),
+      expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "sa:triage", "writer", {
+        expiresAt: null,
+        reason: "",
+      }),
     );
     expect(invites.invite).not.toHaveBeenCalled();
+  });
+
+  it("sends a person's expiry and reason through grants.invite, never grants.create", async () => {
+    vi.mocked(invites.invite).mockResolvedValue({ ...granted, subject: "robin" });
+    const user = userEvent.setup();
+    render(<MembersDialog open onOpenChange={() => {}} org="dev" namespace="team" kind="memory" />);
+    await user.click((await screen.findAllByRole("button", { name: /Add member/ }))[0]);
+    await user.type(await screen.findByLabelText("Expires (optional)"), "2099-01-31");
+    await user.type(screen.getByRole("textbox", { name: "Reason (optional)" }), "incident review");
+    await user.type(screen.getByRole("textbox", { name: /member to add/ }), "robin{Enter}");
+    await waitFor(() =>
+      expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "robin", "writer", {
+        expiresAt: "2099-01-31T00:00:00Z",
+        reason: "incident review",
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
+    expect(api.createGrant).not.toHaveBeenCalled();
   });
 });

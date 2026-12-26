@@ -50,6 +50,7 @@ def _row(body: str, *, expires_at: datetime | None = None) -> dict[str, Any]:
         "row_namespace": "",
         "handler_checks": {},
         "served_namespaces": [],
+        "served_items": [],
     }
 
 

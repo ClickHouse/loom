@@ -1,5 +1,6 @@
 {
   "noted": {
+    "assistant.ask": "server/assistant/app/ask.py",
     "code.diagram": "server/code/app/groups.py",
     "code.draft_doc": "server/code/app/repo_scope.py",
     "code.draft_targets": "server/code/app/repo_scope.py",
@@ -19,6 +20,7 @@
   },
   "reads": [
     "assistant.ask",
+    "assistant.feedback.list",
     "curator.status",
     "entity.suggestions",
     "erasure.export",
@@ -39,5 +41,6 @@
     "namespace.snapshot",
     "ops.projection_failures.list",
     "org.model_calls"
-  ]
+  ],
+  "item_note": "server/memory/app/read_receipts.py"
 }

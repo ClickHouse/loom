@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Coverage, MemoryListEntry, MemoryListResponse } from "../api";
+import type { Coverage, MemoryListEntry, MemoryListResponse, ReadCoverage } from "../api";
 import { usePastTime } from "../components/PastTimeControl";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -33,6 +33,9 @@ const COVERAGE: Coverage = {
   gaps: [],
   summary: "Record time 2030-01-01T09:00:00Z in team: complete.",
 };
+
+// The block a server that did not read the time fields answers: today's, with no `clock`.
+const TODAYS: ReadCoverage = { complete: true, summary: "Searched memory." };
 
 const entry = (key: string, more: Partial<MemoryListEntry> = {}): MemoryListEntry => ({
   memory_key: key,
@@ -159,6 +162,19 @@ describe("Memories at another time", () => {
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
 
+  it("says a later page whose coverage is today's was not answered, and keeps the rows shown", async () => {
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce(page([entry("a/one")], { truncated: true, next_cursor: "c-2" }))
+      .mockResolvedValueOnce(page([entry("todays-row")], { coverage: TODAYS }));
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<Recent />);
+    await screen.findByText("a/one");
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(/its answer carries no coverage of that time/)).toBeInTheDocument();
+    expect(screen.getByText("a/one")).toBeInTheDocument();
+    expect(screen.queryByText("todays-row")).not.toBeInTheDocument();
+  });
+
   it("keeps an incomplete page's coverage when a later page is complete", async () => {
     const pending: Coverage = {
       ...COVERAGE,
@@ -275,8 +291,13 @@ describe("Memories at another time", () => {
     expect(screen.getByText(/read today's memories/)).toBeInTheDocument();
   });
 
-  it("shows an error, never today's rows, for an answer without coverage", async () => {
-    vi.mocked(listMemories).mockResolvedValue(page([entry("todays-row")], { coverage: null }));
+  // Fails when a block alone passes for an answer of then: every list answers one, and a
+  // read of today's has no `clock`.
+  it.each([
+    ["without coverage", null],
+    ["whose coverage is today's", TODAYS],
+  ])("shows an error, never today's rows, for an answer %s", async (_, coverage) => {
+    vi.mocked(listMemories).mockResolvedValue(page([entry("todays-row")], { coverage }));
     at("?known_as_of=2030-01-01T09:00:00Z");
     render(<Recent />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/carries no coverage/);

@@ -102,6 +102,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -188,7 +189,14 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { exportRunId } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
-import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import {
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  sweepStaleStateFiles,
+  tmpStatePath,
+  writeJsonFile,
+} from "../lib/tmp-state.mjs";
 import {
   instructionsOfferProvider,
   noteOfferPrinted,
@@ -211,12 +219,18 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  // A resume, fork or clear can change context while the session id survives.
+  if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
   // repository header), and for the next start in the same client process (a
   // `/clear`, a `/resume` typed in the session), which reads from it the
   // session that ran before, then rewrites it: every client's.
   const proc = clientProcess();
   const priorHost = hostContext(proc)?.session || "";
+  // Before the headers helper can read this session: a start in a client that
+  // ran another session keeps that session's MCP connection, and so the run it
+  // reads under (startConnectionRun).
+  startConnectionRun(payload.session_id, priorHost);
   const published = proc ? publishProject(payload, { client: proc }) : null;
   // An invalid endpoint has no plane.
   const project = projectContextOn() ? published : null;
@@ -724,7 +738,10 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says and another
-  // repository's memories, and files the pack under the session's run.
+  // repository's memories. The primer's reads go under the run the session's writes cite
+  // (recallHeaders), so a write that restates the primer carries its labels: after a
+  // /clear, the cleared session's begun run. At a session's first start no run has begun,
+  // and the server records none.
   const headers = {
     ...repoHeader(scope),
     ...recallHeaders(payload, {

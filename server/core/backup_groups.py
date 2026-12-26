@@ -82,6 +82,9 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
         "loom.legal_holds",
         "loom.revoked_tokens",
         "loom.scim_users",
+        # At the point of the provisioning users whose dropped addresses it keeps: a restore
+        # takes no user row newer than the history that outlives it.
+        "loom.person_address_history",
         "loom.principal_groups",
         "loom.org_admins",
         "loom.org_directory",

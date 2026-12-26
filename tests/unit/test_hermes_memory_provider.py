@@ -206,6 +206,7 @@ class HermesMemoryProviderTest(unittest.TestCase):
         self.assertEqual(payload["source_class"], "derived")
         self.assertEqual(payload["confidence"], 0.5)
         self.assertEqual(payload["if_match_sha256"], "a" * 64)
+        self.assertIs(payload["wait_for_verdict"], True)
         self.assertNotIn("source_trace", payload)
         self.assertEqual(request.get_header("Authorization"), "Bearer test-token-not-a-credential")
         self.assertNotIn("X-loom-session-protection", request.headers)

@@ -1,19 +1,22 @@
 """The read condition of a labelled table: the lapse rule, the condition's SQL forms for
-ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_row` and
-`present`."""
+ClickHouse and Postgres, `admits`, `admits_row`, `kept_rows`, `hides`, `every_row`,
+`present` and `judged_rows`."""
 
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import replace
+from itertools import pairwise
 from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from server.auth import sharing
 from server.core import label_scope, naming
+from server.core.collection_tree import MAX_DEPTH
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from server.core.set_ids import pg_int64
 from tests.unit import clickhouse_local
@@ -284,6 +287,45 @@ def test_present_names_the_target_of_a_shadow() -> None:
         assert label_scope.present(name) == name
 
 
+# One key's newest row under the target and under its shadow, in that order.
+_TARGET_LIVE = {"namespace": "c", "version": 3, "gone": None}
+_TARGET_GONE = {"namespace": "c", "version": 3, "gone": "2026-01-02 00:00:00"}
+_SHADOW_LIVE = {"namespace": "c~derived", "version": 2, "gone": None}
+_SHADOW_GONE = {"namespace": "c~derived", "version": 4, "gone": "2026-01-03 00:00:00"}
+_SHADOW_GONE_TIED = {**_SHADOW_GONE, "version": 3}
+
+
+@pytest.mark.parametrize(
+    ("rows", "judged"),
+    [
+        ([], []),
+        ([_TARGET_LIVE, _SHADOW_LIVE], [_TARGET_LIVE, _SHADOW_LIVE]),
+        ([_TARGET_GONE, _SHADOW_LIVE], [_SHADOW_LIVE]),
+        ([_TARGET_LIVE, _SHADOW_GONE], [_TARGET_LIVE]),
+        ([_TARGET_GONE, _SHADOW_GONE], [_SHADOW_GONE]),
+        ([_SHADOW_GONE, _TARGET_GONE], [_SHADOW_GONE]),
+        ([_TARGET_GONE, _SHADOW_GONE_TIED], [_SHADOW_GONE_TIED]),
+    ],
+    ids=[
+        "empty",
+        "both-live",
+        "live-shadow",
+        "live-target",
+        "all-deleted",
+        "all-deleted-reversed",
+        "tie",
+    ],
+)
+def test_a_key_is_judged_by_its_live_rows_else_its_newest_deleted_one(
+    rows: list[dict[str, Any]], judged: list[dict[str, Any]]
+) -> None:
+    """Fails when a live row under either name is not judged, when a deleted row is judged
+    beside a live one, or when, with every row deleted, any but the newest is judged: of
+    two at one version, the later in the rows read, the shadow's, as each caller reads the
+    target first (`naming.key_names`)."""
+    assert label_scope.judged_rows(rows, deleted_column="gone") == judged
+
+
 async def test_without_a_loader_a_scope_is_the_plain_filter() -> None:
     """Fails when a process with no loader (the CLI, a unit test) reads anything but the
     plain namespace filter, or the readiness check passes without one."""
@@ -399,7 +441,11 @@ def test_admits_keeps_the_rows_the_condition_keeps(
 
 # The property past the bound and on a capped shadow: the shadow's term reads its sets in a
 # subquery of `loom.label_sets`, and `admits` applies the same rule to a head row's entries.
-_SETS = {5: ("r1#0",), 9: ("r1#0", "r2#0"), 11: ("r3#0",)}
+# Each set carries no items, so it is stored under the id of its entries alone.
+_SETS = {
+    label_scope.label_identity(entries, 0): entries
+    for entries in (("r1#0",), ("r1#0", "r2#0"), ("r3#0",))
+}
 _HEAD_ROWS = st.lists(
     st.tuples(st.sampled_from(["c", "c~derived", "d~derived"]), st.sampled_from(sorted(_SETS))),
     min_size=1,
@@ -479,7 +525,76 @@ def test_a_dependent_row_of_a_set_the_loader_did_not_read_is_left_out() -> None:
         org="acme",
         admit=label_scope.AdmitContext(frozenset({"r1#0"})),
     )
-    head = {"namespace": "c~derived", "label_set_id": 5, "input_namespaces": ["r1#0"]}
+    label = label_scope.label_identity(["r1#0"], 0)
+    head = {"namespace": "c~derived", "label_set_id": label, "input_namespaces": ["r1#0"]}
     assert label_scope.admits(head, scope)
     assert not label_scope.admits({**head, "input_namespaces": ["r1#0", "r2#0"]}, scope)
-    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": 5}, scope)
+    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": label}, scope)
+    # A row whose label carries items is never let in by its entries alone.
+    items = label_scope.label_identity(["r1#0"], 7)
+    assert not label_scope.admits({**head, "label_set_id": items}, scope)
+
+
+# --- The facts of a target, from the org's primitives -----------------------------------
+
+_PRIMITIVES = label_scope.Primitives(
+    incarnations={"n": 2},
+    everyone_direct=frozenset({"p"}),
+    public_direct=frozenset({"c"}),
+    parent={"n": "p", "c2": "c"},
+    code=frozenset({"code-a"}),
+    org_readable=frozenset({"code-a"}),
+    default_label={"t": ("k",)},
+)
+
+
+def test_grant_facts_inherits_everyone_and_never_public() -> None:
+    """Fails when a collection under a parent granted to everyone is read as not granted,
+    when a child of a public collection is read as public (a public grant reaches only
+    the collection it names), or when org-readable code is not granted to everyone."""
+    facts = label_scope.grant_facts("t", ["n", "c", "c2", "code-a", "r"], _PRIMITIVES)
+    assert facts.granted_everyone == {"n", "code-a"}
+    assert facts.granted_public == {"c"}
+    assert facts.org_readable == {"code-a"}
+    assert facts.default_label == {"k"}
+    assert dict(facts.incarnations) == {"n": 2, "c": 0, "c2": 0, "code-a": 0, "r": 0}
+    assert not facts.public_reachable
+
+
+def test_grant_facts_walks_no_deeper_than_the_tree_bound() -> None:
+    """Fails when the lapse rule reads a grant further up than the gate inherits it: both
+    walk the tree with `collection_tree.lineage`."""
+    chain = [f"c{i}" for i in range(MAX_DEPTH + 1)]
+    parent = dict(pairwise(chain))
+    granted = replace(_PRIMITIVES, parent=parent, everyone_direct=frozenset({chain[-1]}))
+    assert label_scope.grant_facts("t", [chain[0]], granted).granted_everyone == {chain[0]}
+    deep = replace(granted, parent={**parent, chain[-1]: "p"}, everyone_direct=frozenset({"p"}))
+    assert label_scope.grant_facts("t", [chain[0]], deep).granted_everyone == frozenset()
+    assert sharing.Tree(parent=dict(deep.parent)).lineage(chain[0]) == [*chain]
+
+
+def test_the_public_reaches_a_working_namespace_through_its_whole_default_label() -> None:
+    working = replace(_PRIMITIVES, default_label={"w": ("c", "k")}, working_for=frozenset({"w"}))
+    assert not label_scope.grant_facts("w", [], working).public_reachable
+    both = replace(working, public_direct=frozenset({"c", "k"}))
+    assert label_scope.grant_facts("w", [], both).public_reachable
+    # A namespace that is not a working one is reached only by a grant of its own.
+    assert not label_scope.grant_facts(
+        "w", [], replace(both, working_for=frozenset())
+    ).public_reachable
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("n#2:everyone", ("n", 2, "everyone")),
+        ("code-a#0:org_readable", ("code-a", 0, "org_readable")),
+        ("n#2:shared", None),
+        ("n#x:everyone", None),
+        ("n:everyone", None),
+        ("#2:everyone", None),
+        ("n#2", None),
+    ],
+)
+def test_removal_key_reads_a_removal_and_nothing_else(text: str, key: Any) -> None:
+    assert label_scope.removal_key(text) == key

@@ -27,7 +27,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, Protocol
 
-from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_chain import (
@@ -47,6 +46,7 @@ from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
 from server.memory.app.serve_line import person_label
 from server.memory.domain import chain_text, memory_stage, record_kinds, served_label
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import KINDS, Assessment, KindHead, assesses
 from server.memory.domain.upstream import (
     Edge,
@@ -375,7 +375,7 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
             scope=person_label(org, h.tags, h.actor),
         ),
         excerpt=_excerpt(h),
-        source_class=copied_class(h.source_class),
+        source_class=copied_of(h.source_class),
         written_by=written.actor if written else "",
         written_at=written.at if written else None,
         state_by=since.actor if since else "",
@@ -394,11 +394,12 @@ def _excerpt(h: KindHead) -> str:
 
 def _node(key: str, rows: Mapping[str, list[KindHead]]) -> chain_text.NodeFacts:
     """What a sentence names of a node: its newest row's type, state and excerpt, with no
-    excerpt for a high row. A copied row serves its text and type on its row, fenced, so
-    its node names a neutral type (`chain_text.COPIED_TYPE`) and no excerpt."""
+    excerpt for a high row. A copied row, and one that stores no class or one Loom does
+    not know (`fenced_class`), serves its text and type on its row, fenced, so its node
+    names a neutral type (`chain_text.COPIED_TYPE`) and no excerpt."""
     h = rows[key][0]
     state = record_kinds.state_of(h.memory_type, h.tags)
-    if copied_class(h.source_class):
+    if copied_of(h.source_class):
         return chain_text.NodeFacts(key, chain_text.COPIED_TYPE, state, "")
     return chain_text.NodeFacts(key, h.memory_type, state, _excerpt(h))
 

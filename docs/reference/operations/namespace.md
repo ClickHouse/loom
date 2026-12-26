@@ -129,6 +129,33 @@ Tombstone a namespace and stop accepting writes against it; the document sources
 | `updated_at` | `datetime` | When the soft-delete was written, or the time of the call when nothing changed. |
 | `sources_retired` | `list[str]` | The document sources this delete retired, also when `deleted` is false. |
 
+## `namespace.export_ontology`
+
+Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs you cannot read are counted, never named.
+
+`POST /v1/namespace.export_ontology` · MCP `loom_namespace_export_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the seed's fields at export for a seed term it follows or copies, and the count of its code refs left out); json has none. |
+| `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `document` | `str` | The loom-ontology/1 document. |
+| `format` | `Literal['yaml', 'json']` | The document's format, as asked. |
+| `terms` | `int` | Terms the document holds. |
+| `partial` | `ExportPartial` | What the document leaves out. |
+
 ## `namespace.findings_history`
 
 Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the…
@@ -233,6 +260,8 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `archived_on` | `date \| None` | The date the namespace is archived from; None when none is set. |
 | `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
+| `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
+| `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads (`label_person_writes`); None when not found, or when the label settings could not be read. |
@@ -522,6 +551,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
+| `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -534,6 +564,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
 | `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, and how many it offers per input. |
 | `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
+| `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
 
 ## `namespace.mark_seen`
 
@@ -638,6 +669,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+| `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `None` | `deny` refuses facet counts and facets group_by over person-typed fields in this namespace, while a filter on one person still works; a new namespace allows them, and null keeps the stored value. |
@@ -651,7 +683,8 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `registered` | `bool` | False = no change; record already matched |
+| `registered` | `bool` | False when the call wrote nothing: a dry run, or a previewed change sent without `preview_sha256`. |
+| `created` | `bool` | Whether this call created the namespace: false when it wrote a registered namespace's settings and when it wrote nothing. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |

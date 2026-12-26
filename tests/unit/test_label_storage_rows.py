@@ -31,6 +31,7 @@ from server.memory.app import labels
 from server.memory.app import write as memory_write
 from server.memory.app.set_commit import _SetWrite
 from server.memory.app.write import _set_build_memory_row
+from server.memory.app.write_notes import Noted
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.store import search_document_row
@@ -320,6 +321,7 @@ async def test_a_labelled_write_that_merges_into_a_target_row_adds_nothing_to_it
         new_sha="h",
         memory_id="new",
         stored_apart=label is not None,
+        noted=Noted([], None),
     )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])  # type: ignore[arg-type]
@@ -333,8 +335,9 @@ async def test_a_labelled_set_the_review_rule_would_hold_is_refused(
 ) -> None:
     """No reviewer of `c` may read what a labelled write came from, and its row would be
     stored apart from them: one the rule would hold, or one that sends `proposed`, is
-    refused 403 `review_required`. An unlabelled write is held as a proposal, and a
-    labelled write the rule does not cover is stored."""
+    refused 403 `review_required`. A write whose label only removes is stored in `c` and
+    held as a proposal under the rule, and a labelled write without `proposed` to a
+    namespace with no review rule is neither held nor refused."""
     from server.core.errors import AuthInsufficientError
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
@@ -356,10 +359,12 @@ async def test_a_labelled_set_the_review_rule_would_hold_is_refused(
         assert e.value.extra["reason"] == "review_required"
         assert e.value.message == review_policy.HELD_APART
     held = w(REMOVALS_ONLY)
-    assert await memory_write._review_outcome(held, None) is True
+    assert await memory_write._review_outcome(held, None) == review_policy.INDEPENDENT
     assert held.input.proposed is True
     rules.clear()
-    assert await memory_write._review_outcome(w(LABELLED), None) is False
+    free = w(LABELLED)
+    assert await memory_write._review_outcome(free, None) == ""
+    assert free.input.proposed is False
 
 
 # --- the version a labelled write is served under the target ----------------------------

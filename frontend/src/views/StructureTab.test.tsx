@@ -59,7 +59,9 @@ import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { saveText } from "../lib/download";
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../lib/download", () => ({ saveText: vi.fn() }));
 vi.mock("../api/structure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/structure")>();
   return {
@@ -108,6 +110,7 @@ vi.mock("../api/structure", async (importOriginal) => {
     listOntologyNames: vi.fn(async () => []),
     setInherited: vi.fn(),
     ontologyVerbs: vi.fn(async () => ({ verbs: [], truncated: false, stored_forms: {} })),
+    exportOntology: vi.fn(),
     // The term dialog's line stays in flight: the page's tests read the dialog's fields.
     previewOntologyEntry: vi.fn(() => new Promise(() => {})),
     tryOntology: vi.fn(),
@@ -323,6 +326,32 @@ describe("StructureTab", () => {
     expect(button).toHaveAccessibleDescription("An answer is still coming in.");
     await userEvent.click(button);
     expect(tuneNamespace).toHaveBeenCalledTimes(1);
+  });
+
+  it("exports the vocabulary from More, says it in the status line and gives the focus back to More", async () => {
+    signIn("viewer");
+    vi.mocked(api.exportOntology).mockResolvedValueOnce({
+      document: "terms: []\n",
+      format: "yaml",
+      terms: 2,
+      partial: { code_refs_hidden: 1, unreadable: [] },
+    });
+    render(<StructureTab />);
+    const more = await screen.findByRole("button", { name: "More" });
+    await userEvent.click(more);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Export vocabulary" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export vocabulary" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(api.exportOntology).toHaveBeenCalledWith(expect.objectContaining(scope), {
+      format: "yaml",
+      withMeta: false,
+    });
+    expect(saveText).toHaveBeenCalledWith("terms: []\n", "ontology.yaml");
+    expect(screen.getByText(/^Exported 2 terms\./)).toHaveTextContent(
+      "Exported 2 terms. 1 code ref in a repository you cannot read was left out.",
+    );
+    await waitFor(() => expect(more).toHaveFocus());
   });
 
   it("lets a writer add a category", async () => {
@@ -761,7 +790,19 @@ describe("StructureTab", () => {
 
   // Fails if today's records, answered by a server that did not read the time, are shown
   // as the records of the time in the address.
-  it("shows no record when the answer for a time carries no coverage", async () => {
+  it.each([
+    ["no coverage", undefined],
+    ["today's coverage", { complete: true, summary: "Searched memory." }],
+  ])("shows no record when the answer for a time carries %s", async (_, coverage) => {
+    // Every records answer carries a block; a read of today's has no `clock`.
+    if (coverage) {
+      const row = { record_id: "r1", memory_key: "inv-1", record: { number: "A-1" }, status: "active" };
+      vi.mocked(api.queryRecords).mockResolvedValueOnce({
+        truncated: false,
+        rows: [{ ...row, valid_at: null, valid_to: null }],
+        coverage,
+      });
+    }
     signIn("viewer");
     window.history.replaceState(null, "", "/?known_as_of=" + THEN);
     render(<StructureTab />);
@@ -2600,5 +2641,23 @@ describe("StructureTab derived rules", () => {
     render(<StructureTab />);
     await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
     expect(await screen.findByRole("dialog", { name: "Add derived rule" })).toBeInTheDocument();
+  });
+
+  // Fails if a relation accepted in the vocabulary is missing from the Add rule dialog until
+  // the page reloads.
+  it("reads the relations a step may follow again after a vocabulary change", async () => {
+    vi.mocked(api.listDerivedRules)
+      .mockResolvedValueOnce({ rules: [], relations: ["fixes"], maxPath: 3 })
+      .mockResolvedValue({ rules: [], relations: ["fixes", "works_at"], maxPath: 3 });
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(term("relation_verb", "works_at", { status: "pending" })));
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() => expect(api.listDerivedRules).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "Add rule" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add derived rule" });
+    await userEvent.click(within(dialog).getByLabelText("Step 1 relation"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(await within(options).findByText("works_at")).toBeInTheDocument();
   });
 });

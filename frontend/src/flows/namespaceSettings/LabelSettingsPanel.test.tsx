@@ -149,6 +149,31 @@ describe("the label settings", () => {
     ]);
   });
 
+  // Fails when a working_for change's counts are missing before Confirm, or a capped
+  // delegator count reads as exact.
+  it("shows what the named bots read before Confirm, marking a capped count", () => {
+    const counts = {
+      ...PREVIEW,
+      working_for_rows: 1200,
+      working_for_rows_not_by_named_bots: 800,
+      working_for_delegators_without_grant: 5000,
+      working_for_delegators_capped: true,
+    };
+    expect(labelPreviewLines(counts, NAMESPACE).map((l) => l.text)).toEqual([
+      "12 people and 2 groups lose reach",
+      "340 rows are withheld",
+      "Admins who lose this namespace's administration: ada@example.com, bo@example.com (and 1 more)",
+      "Rows in this namespace: 1,200",
+      "Rows not written by these bots: 800",
+      "Delegators of these bots with no grant here: 5,000+",
+      "You keep reach.",
+    ]);
+    const exact = labelPreviewLines({ ...counts, working_for_delegators_capped: false }, NAMESPACE);
+    expect(exact.map((l) => l.text)).toContain("Delegators of these bots with no grant here: 5,000");
+    const none = labelPreviewLines({ ...PREVIEW, working_for_rows: null }, NAMESPACE);
+    expect(none.some((l) => l.text.startsWith("Rows in this"))).toBe(false);
+  });
+
   // Fails when a stale confirm is shown as a plain failure or offers Confirm again.
   it("says the namespace changed since the dry run and offers it again", async () => {
     answers = [

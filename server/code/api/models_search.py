@@ -19,18 +19,21 @@ from pydantic import (
 from server.code.api.models_common import (
     _CodeIdentity,
     _drop_empty_lessons,
+    _FocusPaths,
     _lead_namespaces,
     _LessonsOut,
     _NamedNamespace,
+    _relative_hint,
     _ResultLessons,
     _trim_namespaces,
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 # ============================================================
@@ -42,15 +45,47 @@ from server.operations.reply_shape import ReplyChars
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
+class CodeDeliveredRange(ClosedModel):
+    """One inline source range the caller still has in its current session."""
+
+    path: str = Field(min_length=1, max_length=1024)
+    start_line: int = Field(strict=True, ge=1, lt=2**32)
+    end_line: int = Field(strict=True, ge=1, lt=2**32)
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+    blob_sha: str = Field(pattern="^[0-9a-f]{40}$")
+
+    @model_validator(mode="after")
+    def _check_range(self) -> CodeDeliveredRange:
+        if not _relative_hint(self.path):
+            raise ValueError("expected a repository-relative path")
+        if not 0 <= self.end_line - self.start_line < 2000:
+            raise ValueError("expected a range of 1 to 2000 lines")
+        return self
+
+
+class CodeSearchInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyChars, PerItemInput, AudienceInput
+):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
-    # symbol table first (`route` says which path answered). A long one (a pasted issue
-    # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
-    # terms (code_search_query_max_tokens) whatever its length, read from its prose,
-    # without the code it pastes, where the deployment sets code_search_report_prose.
+    # symbol table first, then the file table when it reads as a path or a path:line
+    # (`route` says whether they answered). A long one (a pasted issue body) is clipped to
+    # QUERY_MAX_CHARS, never refused: the search keeps its rarest terms
+    # (code_search_query_max_tokens) whatever its length, read from its prose, without the
+    # code it pastes, where the deployment sets code_search_report_prose.
     query: str = Field(
         min_length=1,
         description="Issue, task, behavior question or identifier to locate in indexed code.",
+    )
+
+    delivered_ranges: Annotated[list[CodeDeliveredRange], LEDGER_HIDDEN] = Field(
+        default_factory=list,
+        max_length=16,
+        fail_fast=True,
+        description=(
+            "Break close ties away from up to 16 inclusive line ranges still visible at the "
+            "given Git head and blob, empty by default."
+        ),
+        json_schema_extra=MCP_HIDDEN,
     )
 
     # The whole text, with its line breaks, when `query` is only its opening (a bug
@@ -74,7 +109,8 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
     # At most this many results per page (1-25).
     top_k: int = Field(default=5, ge=1, le=25)
     # Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET
-    # (default 0). Whole unit bodies that exceed a finite budget are elided.
+    # (default 0). Whole unit bodies that exceed a finite budget are elided, and `lessons`
+    # take at most what the page leaves of it.
     token_budget: int | None = Field(default=None, ge=0)
     # Keep only units whose path starts with this prefix; "" = the whole namespace. A prefix
     # outside the indexed prefixes abstains with `abstain_code=not_covered`.
@@ -121,11 +157,12 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
     # the normal range, and top hits expand toward their WHOLE FILE when
     # the budget is generous. "none": cards always — the survey mode; fetch
     # a body via code.symbol when one card wins.
+    # "preview": up to three files with verified opening lines, no paging or fanout.
     # None = the deployment default (settings.code_search_bodies_default).
-    bodies: Literal["auto", "none"] | None = Field(
+    bodies: Literal["auto", "none", "preview", "paths"] | None = Field(
         default=None,
-        description="auto includes source, none returns pointers. "
-        "Omitted: the deployment default over HTTP, places over MCP.",
+        description="paths or preview lines. "
+        "auto gives source, none cards. MCP defaults to places.",
     )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
     # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"
@@ -174,6 +211,11 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
     # Keep only files of these languages by extension (cpp, c, python/py, js, ts, go, rust,
     # java, sql, md, ...); an unknown name is a 422 listing the known ones. At most 8.
     langs: list[str] = Field(default_factory=list, max_length=8)
+    # Rank by connections between independent query matches using support counts,
+    # uniform PageRank or tier-weighted PageRank, off by default.
+    connectivity: Literal["off", "support", "pagerank", "weighted"] = Field(
+        default="off", json_schema_extra=MCP_HIDDEN
+    )
     # Leg ablation for A/B: None/"hybrid" = both legs; "lexical" skips the vector leg
     # AND the embedding call; "vector" skips the lexical leg. A per-request field only —
     # there is no deployment setting, served defaults do not change. Routes read
@@ -232,6 +274,10 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
 
     @model_validator(mode="after")
     def _namespace_leads_the_list(self) -> CodeSearchInput:
+        if self.bodies in ("preview", "paths") and (
+            self.cursor or self.namespaces or self.repo_group.strip()
+        ):
+            raise ValueError(f"{self.bodies} needs one namespace and no cursor")
         self.namespaces = _lead_namespaces(self.namespace, self.namespaces)
         return self
 
@@ -305,7 +351,7 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     retrieval_risk: Literal["low", "medium", "high", "abstain"] = "low"
     # Confidence 0-1 that the index holds an answer, not that the first result is the
     # right one: the vector leg's best cosine on the embedder's calibrated scale, or a
-    # fixed 0.95 on an exact symbol match and 0.5 on the history route.
+    # fixed 0.95 on an exact symbol or file match and 0.5 on the history route.
     retrieval_confidence: float = 0.0
     # What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first:
     # high = it is confident the first one is a definition the fix changes, medium = one
@@ -329,7 +375,8 @@ class CodeSearchOutput(_LessonsOut, AudienceEcho):
     # is empty.
     pick_cause: Annotated[str, CONTENT] = ""
     # Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and
-    # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit.
+    # vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol or
+    # file hit.
     route_agreement: float = 0.0
     # The inputs of `retrieval_confidence` as text (best_cosine and the two calibrated
     # cosines it is read between), plus the legs the answer ranked without past the deadline.

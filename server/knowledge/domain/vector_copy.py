@@ -22,20 +22,24 @@ from typing import Any, Final, Literal
 from server.core import label_scope, naming
 from server.core.vectors.index.ivf import Assigned
 
-# The migration that adds the table (schemas/migrations/361_chunk_ivf.sql). A write
-# takes copy rows only once every live replica runs it: an older replica's erasure has
-# no step for the table. Tied to the file by tests/unit/test_vector_copy_rows.py.
-COPY_MIGRATION: Final = 361
-# The migration past the first build whose erasure waits out the copy back-fill's batches
-# and trainings and forgets the clusters it trains, and whose embedding rebuild empties
-# the copies only once no search reads them as complete
-# (schemas/migrations/370_copy_backfill_gate.sql): the back-fill begins
-# (`vector_copy_backfill.gate_open`), and a search reads a copy (`vector_index_read`),
-# only once every live replica of every deployment runs it.
-COPY_BACKFILL_MIGRATION: Final = 370
-# The states of a namespace's copy, as the status, the gauge and the doctor line count
-# them: 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
-# (a build slot is to come), 'backfilling' or 'ready'.
+# The migration from which the copy holds the one full-precision vector of a chunk whose
+# namespace drops it (`drops_vector`) (schemas/migrations/441_chunk_vectors_in_copy.sql):
+# its runner refuses the file while a namespace's copy is not complete, so from then on
+# every chunk of such a namespace that carries a vector has its copy row. A write stores
+# no vector in `loom.chunks` for it, and the clear pass empties the older rows, only once
+# every live replica of every deployment runs it: an older build reads the chunks'
+# vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
+VECTORS_IN_COPY_MIGRATION: Final = 441
+# The count of the migration ledger's rows of that file: 1 once the runner applied it,
+# so every copy is complete.
+VECTORS_IN_COPY_RECORDED: Final = (
+    "SELECT count() AS n FROM loom._migrations FINAL "
+    "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
+)
+# The states of a namespace's copy in its status: 'ready', the one this server answers,
+# since every chunk write stores its copy row first; 'waiting', 'queued' and
+# 'backfilling' are those of a copy still being filled, which an older server answers
+# during a rolling upgrade.
 CopyState = Literal["waiting", "queued", "backfilling", "ready"]
 
 # The columns a write sets; `ch.insert` adds the retention stamps (`STAMPED_TABLES`) and
@@ -79,11 +83,51 @@ class CopyRows:
     params: Mapping[str, Any]
 
 
+# The copy's table.
+TABLE: Final = "loom.chunk_ivf"
+
+
 def holds(namespace: str) -> bool:
     """Whether the copy holds a namespace's chunks: every namespace's but a derived
     shadow's. A shadow keeps no index state, and a search reads it by its scan alone,
     whatever reads its target, so a copy of it would be read by nothing."""
     return not naming.is_shadow(namespace)
+
+
+def drops_vector(namespace: str) -> bool:
+    """Whether a chunk of `namespace` stores no vector in `loom.chunks`, its copy row
+    holding it, once every live replica runs `VECTORS_IN_COPY_MIGRATION`: every
+    namespace's but a derived shadow's, which the copy does not hold, and an access
+    mirror's, whose per-item read ranks its chunks' own vectors."""
+    return holds(namespace) and not naming.is_mirror_name(namespace)
+
+
+def keeps_vector_sql(column: str = "namespace") -> str:
+    """The namespaces whose chunks keep their vectors (`drops_vector` false), as a
+    ClickHouse term over `column`."""
+    return f"({naming.mirror_name_sql(column)} OR {naming.shadow_name_sql(column)})"
+
+
+def keyed_copy_sql(columns: str, pick: str, *, namespace: str, addresses: str) -> str:
+    """A ClickHouse SELECT of `columns` over the copy rows of the chunk rows `pick`
+    selects, one row a key: what a statement that copies chunks' vectors into another
+    table reads them from, since a chunk of a namespace that drops its vector
+    (`drops_vector`) has it only there. `pick` is a SELECT on `loom.chunks` of the
+    chunks' `embedding_model`, `embedding_dim`, `source_uri`, `chunk_idx` and
+    `doc_version` and whatever else `columns` names of them as `k.<column>`; the copy
+    row's columns are `c.<column>`. The copy is read in the namespace `namespace` (a
+    ClickHouse expression), at the `addresses` term over `c.source_uri`, which its
+    `source_bloom` index prunes by, and only where it holds the chunk's own width. The
+    copy streams on the left and the pick, a few narrow columns a row, is the joined
+    table held in memory."""
+    return (
+        f"SELECT {columns} FROM {TABLE} AS c INNER JOIN ({pick}) AS k "
+        "ON c.embedding_model = k.embedding_model AND c.source_uri = k.source_uri "
+        "AND c.chunk_idx = k.chunk_idx AND c.doc_version = k.doc_version "
+        f"WHERE c.org = {{org:String}} AND c.namespace = {namespace} AND {addresses} "
+        "AND length(c.embedding) = k.embedding_dim "
+        "LIMIT 1 BY c.source_uri, c.chunk_idx, c.doc_version"
+    )
 
 
 def carries_vector(row: Mapping[str, Any]) -> bool:

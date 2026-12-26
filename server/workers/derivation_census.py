@@ -9,12 +9,12 @@ a labelled row's content into an unlabelled one. Each row of the worker registry
 - `no_content`: it writes no row of a labelled or dependent table (`label_scope`);
 - `carries`: it rewrites, copies, republishes or retires rows, each keeping the label
   columns of the row it replaces;
-- `skips_shadow`: it writes new rows from what it reads, and reads a namespace's own rows
-  and never its derived shadow, so nothing it writes holds content a label names. A row
-  of the namespace can carry removals (`reach_removed`, a label that only drops
-  namespaces), and what it writes from such a row does not carry them;
+- `skips_shadow`: it writes new rows from what it reads, reads a namespace's own rows
+  and never its derived shadow, and leaves out a row that carries removals
+  (`reach_removed`, a label that only drops namespaces; `labels.derive_from`), so nothing
+  it writes holds content a label names or a removal drops;
 - `union`: it writes new rows from rows it read, each labelled with the union of their
-  labels;
+  labels; a worker that reads no labelled row carries the union of their removals;
 - `ingest`: it stores content an upstream carries in, read by no run, so its label is the
   implicit `labels: []` the ingest ops declare when no run recorded a read;
 - `unlabelled`: it stores content a caller sent or another namespace holds with no label
@@ -74,7 +74,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_transcribe": (
             "unlabelled",
             "stores a recording's transcript as the document knowledge.ingest names, which "
-            "computes no label yet",
+            "computes no label yet; a source worker's recording carries the label its put "
+            "computed",
         ),
         "namespace_gc": ("no_content", _SWEEP),
         "projection_repair": (
@@ -99,10 +100,15 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
-            "unlabelled",
-            "copies a rule's source rows, read in the source namespace and never in its "
-            "derived shadow, into the rule's namespace with no label; a source with a default "
-            "label stands restricted and is not read",
+            "union",
+            "copies a rule's source rows, read in the source namespace, each labelled as its "
+            "owner's write citing the row (labels.label_for_copy): its label, the removals it "
+            "carries and its namespace's default label, with the namespace itself unless the "
+            "owner's reach stands in for it",
+        ),
+        "label_upkeep": (
+            "no_content",
+            "recounts the label removal summary, an estimate beside the rows",
         ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
@@ -130,9 +136,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "rewrites a memory's sensitivity in a new version that keeps its label columns",
         ),
         "conversation_titler": (
-            "skips_shadow",
-            "titles a thread from its turns, read in the thread's namespace and never in its "
-            "derived shadow",
+            "union",
+            "titles a thread from its plain turns, of a namespace that records conversations, "
+            "which no derived shadow does (no op names one); the title carries the removals "
+            "of the turns it read",
         ),
         "query_history": (
             "skips_shadow",
@@ -141,22 +148,23 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_gaps": ("no_content", "groups unanswered queries into gap rows"),
         "profile_consolidation": (
             "skips_shadow",
-            "folds a user's memories into a profile section, read in the namespace and "
-            "never in its derived shadow",
+            "folds a user's plain memories into a profile section, of a namespace that turns "
+            "consolidation on, which no derived shadow does (no op names one)",
         ),
         "structured_profile": (
             "skips_shadow",
-            "fills a user's structured profile from memories read in the namespace and never "
-            "in its derived shadow",
+            "fills a user's structured profile from plain memories of a namespace that "
+            "registered a profile schema, which no derived shadow does (no op names one)",
         ),
         "reflection_distill": (
             "skips_shadow",
-            "distils reflections from sessions' memories, read in the namespace and never "
-            "in its derived shadow",
+            "distils reflections from session digests whose every source is a plain row of "
+            "the namespace",
         ),
         "entity_extractor": (
             "carries",
-            "stores extracted entities on a memory's new version, keeping its label columns",
+            "stores extracted entities on a memory's new version, keeping its label columns; "
+            "a labelled row is never sent to the model",
         ),
         "memory_code_links": ("no_content", _GRAPH),
         "code_doc_anchors": ("no_content", _MARKS),
@@ -225,7 +233,14 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "memory_vector_index": ("no_content", _INDEX),
         "knowledge_source_push": ("no_content", "renews upstream change channels"),
         "code_embed_recovery": ("no_content", _CODE),
-        "entity_communities": ("no_content", _GRAPH),
+        "entity_communities": (
+            "no_content",
+            "writes communities of the entity graph with no label or removal, for the "
+            "registered namespaces (the consolidation opt-ins and those whose graph was read "
+            "lately), which no derived shadow is (no op names one): no row with a label or "
+            "removals feeds the graph at this build, and a reader for whom a removal of the "
+            "namespace lapsed is served no community (`graph_support.withheld`)",
+        ),
         "code_graph_stats": ("no_content", _CODE),
         "tracker_test_daily": ("no_content", "writes tracker rollups"),
         "code_summary": ("no_content", _CODE),

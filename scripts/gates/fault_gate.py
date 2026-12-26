@@ -1,15 +1,16 @@
 """The fault gate: a deployment from this checkout under one fixed timeline of faults
 (schedule.py), judged by the oracle (oracle.py) on zero violations.
 
-    python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite --out <dir>
-        [--seed N] [--self-check]
+    python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite|content
+        --out <dir> [--seed N] [--self-check]
     python -m scripts.gates.fault_gate --target hosted --rung <name> --out <dir> [--seed N]
 
 The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
-authority beside two ClickHouse replicas, ClickHouse-only on the same two replicas, or Loom
-Lite on embedded chDB. --self-check runs setup, a short workload and quiet erasures, then
-plants violations of the three invariants and of the store comparison the profile checks
-(child.py `plant`, and a read handed another org's text) and passes only when the oracle
+authority beside two ClickHouse replicas, ClickHouse-only on the same two replicas, Loom
+Lite on embedded chDB, or the Postgres authority's deployment beside content shards.
+--self-check runs setup, a short workload and quiet erasures, then plants violations of the
+invariants and of the store comparison the profile checks (child.py `plant`, a read handed
+another org's text and, on content shards, a cold search) and passes only when the oracle
 names each of them and nothing else: it shows the gate can fail, for a pull request that
 changes the gate. A full run takes about one hour on Lite and up to three on the others,
 within its job's timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the
@@ -213,6 +214,8 @@ async def _self_check(runner: Runner) -> list[str]:
         return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
     leak = wl.ledger.reads[-1]
+    # On content shards, a search statement that reads a scanned table cold.
+    cold = await asyncio.to_thread(runner.d.plant_cold_read)
     runner.phase = "self-check"
     await runner.oracle()
     found = runner.report["oracles"][-1]["violations"]
@@ -232,6 +235,11 @@ async def _self_check(runner: Runner) -> list[str]:
         ]
     elif len(runner.d.ch_ports) > 1:
         expected.append(("R", f" {'/'.join(lost.ident())}: "))
+    if cold:
+        # Named for its object-store read: its mark cache miss alone would not show that the
+        # gate reads the cache log.
+        scanned = "read a scanned table: vector_codes/"
+        expected.append(("I4", f"statement {cold} on pooled-1 (knowledge.search): {scanned}"))
     missing = [
         f"{inv}: {ref}"
         for inv, ref in expected
@@ -247,6 +255,7 @@ async def _self_check(runner: Runner) -> list[str]:
         f"/{SEALED_PLANT}: ",
         "/planted: ",
         f"I2 {erased.id}: ",
+        *([f"statement {cold} on pooled-1"] if cold else []),
     )
     stray = [v for v in found if not any(x in v for x in explained)]
     return [f"not named: {m}" for m in missing] + [f"unexplained: {v}" for v in stray]

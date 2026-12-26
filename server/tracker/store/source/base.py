@@ -140,6 +140,13 @@ class SourceGate(Protocol):
 _gate: SourceGate | None = None
 
 
+def require_live_serve() -> None:
+    """Refuse a tracker read while the kill switch `tracker_live_serve` is off: every read
+    of a namespace (`SourceBase._bind`) and of a whole binding over Loom's store."""
+    if not bool(settings.tracker_live_serve):
+        raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+
+
 def install_gate(gate: SourceGate) -> None:
     global _gate
     _gate = gate
@@ -280,8 +287,8 @@ class SourceBase:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
         label condition; over an external source the namespace's scope digest. A grant,
-        classification, label or relation registry state that cannot be read makes the read
-        unavailable.
+        classification, label, field class or relation registry state that cannot be read
+        makes the read unavailable.
 
         Every read of a tracker namespace over Loom's store passes here; a binding's health
         builds its own scope over all its namespaces, behind the same kill switch
@@ -354,8 +361,7 @@ class SourceBase:
         store this process's snapshot names. Nothing here reads the store itself. Raises
         `TrackerUnavailable` when the binding is not configured or cannot be read, to every
         reader of the request: the next request reads it again."""
-        if not bool(settings.tracker_live_serve):
-            raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
+        require_live_serve()
         await self._look_up()
         if self.cfg is None:
             raise self._unconfigured_refusal()

@@ -3,7 +3,8 @@
 keeps the label sets and removal entries its labelled writes stored there. Each step walks
 its table, which is not partitioned, copies every row as it is into Postgres, a removed set
 and a cleared entry too, leaves out the rows an unfinished erasure reaches and a key
-Postgres cannot store, and keeps the ClickHouse rows."""
+Postgres cannot store, and keeps the ClickHouse rows. A page of label sets copies the item
+sets they carry before them."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import pytest
 
 from server import boot
 from server.core import boot_copies, mode_steps
-from server.core.set_ids import u64
+from server.core.set_ids import pg_int64, u64
 from server.erasure.domain.scopes import unfinished
 from server.memory.app import label_state_boot
 from server.memory.store import label_sets_pg
@@ -35,6 +36,8 @@ def _set(namespace: str = "c~derived", *entries: str, **fields: Any) -> dict[str
         "first_at": AT,
         "actor": "bot",
         "removed": 0,
+        "item_set_id": 0,
+        "item_count": 0,
         **fields,
     }
 
@@ -54,6 +57,29 @@ def _removal(namespace: str = "c", **fields: Any) -> dict[str, Any]:
     }
 
 
+def _item(item_set_id: int, mirror: str, source_uri: str) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "item_set_id": item_set_id,
+        "mirror": mirror,
+        "source_uri": source_uri,
+        "first_at": AT,
+    }
+
+
+class ItemsCH:
+    """A ClickHouse client that answers the read of item set rows from `rows`."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.asked: list[list[tuple[str, int]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        assert "FROM loom.label_item_sets FINAL" in sql
+        self.asked.append(params["sets"])
+        return [r for r in self.rows if (r["org"], r["item_set_id"]) in params["sets"]]
+
+
 class Conn:
     """A connection that records each copy statement's arguments."""
 
@@ -61,7 +87,7 @@ class Conn:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def execute(self, sql: str, *args: Any) -> str:
-        assert sql.endswith("ON CONFLICT DO NOTHING")
+        assert sql.rstrip().endswith("ON CONFLICT DO NOTHING")
         self.sent.append((sql, args))
         return f"INSERT 0 {len(args[0])}"
 
@@ -71,9 +97,13 @@ def _page(
     name: str,
     rows: list[dict[str, Any]],
     ledger: list[dict[str, Any]],
+    *,
+    ch: Any = None,
+    conn: Conn | None = None,
 ) -> tuple[tuple[Any, ...] | None, dict[str, Any]]:
-    """One page of the step `name` over `rows`: the arguments of the insert it ran (None
-    when it inserted nothing), and the walk's call."""
+    """One page of the step `name` over `rows`, reading item sets from `ch`: the arguments
+    of the last insert it ran on `conn` (None when it inserted nothing), and the walk's
+    call."""
     calls: list[dict[str, Any]] = []
 
     async def walk(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str | None]:
@@ -81,8 +111,8 @@ def _page(
         return rows, json.dumps(["last"])
 
     monkeypatch.setattr(boot_copies, "walk", walk)
-    step = boot.MODE_STEPS[name](object(), unfinished(ledger))
-    conn = Conn()
+    step = boot.MODE_STEPS[name](object() if ch is None else ch, unfinished(ledger))
+    conn = Conn() if conn is None else conn
 
     async def run() -> int:
         page = await step.page('["after"]')
@@ -94,7 +124,7 @@ def _page(
     if not conn.sent:
         assert inserted == 0
         return None, call
-    ((_, args),) = conn.sent
+    *_, (_, args) = conn.sent
     assert inserted == len(args[0])
     return args, call
 
@@ -102,20 +132,67 @@ def _page(
 def test_the_sets_copy_walks_every_set_and_keeps_the_unsigned_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rows = [_set(), _set("d~derived", "r1#0", "r2#0", label_set_id=3, removed=1)]
-    args, call = _page(monkeypatch, label_state_boot.SETS, rows, [])
+    items = {"item_set_id": BIG, "item_count": 2}
+    rows = [_set(), _set("d~derived", "r1#0", "r2#0", label_set_id=3, removed=1, **items)]
+    conn = Conn()
+    args, call = _page(monkeypatch, label_state_boot.SETS, rows, [], ch=ItemsCH([]), conn=conn)
+    assert len(conn.sent) == 1
     _, table, key, columns, after = call["args"]
     assert (table, after) == ("loom.label_sets", '["after"]')
     assert key == label_sets_pg.SET_KEY and columns == label_sets_pg.SET_COLUMNS
     # Not partitioned, and a removed set is copied too: the walk reads every row.
     assert "partition" not in call and "live" not in call
     assert args is not None
-    orgs, namespaces, ids, entries, first, actors, removed = args
+    orgs, namespaces, ids, entries, first, actors, removed, item_sets, item_counts = args
     assert namespaces == ["c~derived", "d~derived"]
     assert [u64(i) for i in ids] == [BIG, 3] and ids[0] < 0
     # Each set's entries as the text of one JSON array (`label_sets_pg._COPY_SETS`).
     assert [json.loads(e) for e in entries] == [["r1#0"], ["r1#0", "r2#0"]]
     assert first == [AT.replace(tzinfo=UTC)] * 2 and removed == [False, True]
+    # A set keeps the item set it carries: copied without it, its rows would read by
+    # namespace alone.
+    assert [u64(i) for i in item_sets] == [0, BIG] and item_counts == [0, 2]
+
+
+def test_a_page_of_sets_copies_the_item_sets_they_carry_before_them(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One read of the page's item sets, and their rows, the retired marker too, inserted
+    in the page's transaction before the sets: a set copied without them would load short
+    and be read by no one. A set an unfinished erasure reaches is not asked for, and an
+    item of a mirror one reaches and one Postgres cannot store are left out, so their sets
+    load short."""
+    kept, gone = "acl-" + "a" * 24, "acl-" + "b" * 24
+    ledger = [
+        {"org": "acme", "scope_type": "namespace", "scope_value": gone},
+        {"org": "acme", "scope_type": "namespace", "scope_value": "x"},
+    ]
+    ch = ItemsCH(
+        [
+            _item(BIG, kept, "https://docs.example.com/a"),
+            _item(BIG, kept, "https://docs.example.com/b\x00"),
+            _item(7, gone, "https://docs.example.com/c"),
+            _item(7, "", ""),
+            _item(9, kept, "https://docs.example.com/d"),
+        ]
+    )
+    sets = [
+        _set(item_set_id=BIG, item_count=2),
+        _set("d~derived", label_set_id=3, item_set_id=7, item_count=2),
+        _set("e~derived", label_set_id=4),
+        _set("x~derived", label_set_id=5, item_set_id=9, item_count=1),
+    ]
+    conn = Conn()
+    args, _ = _page(monkeypatch, label_state_boot.SETS, sets, ledger, ch=ch, conn=conn)
+    assert ch.asked == [[("acme", 7), ("acme", BIG)]]
+    (items_sql, items), (sets_sql, _) = conn.sent
+    assert "loom.label_item_sets" in items_sql and "loom.label_sets" in sets_sql
+    orgs, ids, mirrors, uris, first = items
+    assert [u64(i) for i in ids] == [BIG, 7] and ids[0] < 0
+    assert list(zip(mirrors, uris, strict=True)) == [(kept, "https://docs.example.com/a"), ("", "")]
+    assert orgs == ["acme"] * 2 and first == [AT.replace(tzinfo=UTC)] * 2
+    assert args is not None and args[2] == [pg_int64(BIG), 3, 4]
+    assert "1 item(s) Postgres cannot store left out" in caplog.text
 
 
 def test_the_removals_copy_keeps_a_cleared_entry_and_its_estimate(

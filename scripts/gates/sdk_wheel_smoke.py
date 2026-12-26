@@ -11,7 +11,7 @@ through a mocked transport, runs `loom parity run` over the parity fixture of
 `tests/unit/fixtures/parity/` against the parity tests' fake server and compares its report
 with the fixture's, hashes the section corpus of `tests/fixtures/doc_sections/` with the SDK's
 copy of the section split as its `expected.json` pins, and, given the wheel file, checks
-it ships `py.typed` and the license.
+it ships `py.typed`, the license and the SCIP converter.
 
     python scripts/gates/sdk_wheel_smoke.py [dist/clickhouse_loom-*.whl]
 
@@ -76,6 +76,8 @@ def check_wheel(path: str) -> None:
     with zipfile.ZipFile(path) as wheel:
         names = wheel.namelist()
     check("loom/py.typed" in names, f"{path} lacks loom/py.typed")
+    converter = "loom/_scip_harness/scip_to_delta.py"  # sdk/python/hatch_build.py
+    check(converter in names, f"{path} lacks {converter}")
     check(any(n.endswith(".dist-info/licenses/LICENSE") for n in names), f"{path} lacks LICENSE")
 
 

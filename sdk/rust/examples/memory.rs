@@ -16,7 +16,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let value = format!("Rust SDK memory demo: {key}");
     let outcome: Result<(), Box<dyn Error>> = async {
         let saved = client
-            .set(SetRequest::new(&key, value.clone()).memory_type("semantic"))
+            .set(
+                SetRequest::new(&key, value.clone())
+                    .memory_type("semantic")
+                    .wait_for_verdict(true), // answers once a search finds the memory
+            )
             .await?;
         if saved.noop {
             return Err("set merged with an existing memory; use a fresh namespace".into());

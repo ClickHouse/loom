@@ -5,7 +5,7 @@ one person, as the gate counts them. Read back on clickhouse-local."""
 from __future__ import annotations
 
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +90,8 @@ def _row(role: str, by: str, **kw: Any) -> dict[str, Any]:
         "pending_role": None,
         "pending_since": None,
         "field_classes": [],
+        "expires_at": None,
+        "reason": "",
         "written": False,
         **kw,
     }
@@ -97,6 +99,36 @@ def _row(role: str, by: str, **kw: Any) -> dict[str, Any]:
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+@pytest.mark.asyncio
+async def test_a_request_for_more_keeps_the_grants_expiry_and_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """alice holds viewer until a set time; her request for writer rewrites her row, which
+    keeps that time and its reason, so asking for more never makes the grant last."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.api.models import NamespaceJoinInput
+
+    ends = _now().replace(year=_now().year + 1)
+    ch, _ = _wired(monkeypatch, tmp_path, "approval", _ANN, "alice")
+    seeded = {"org": ORG, "namespace": NS, "subject": "alice", "role": "viewer"}
+    seeded |= {"granted_at": _ASKED, "granted_by": "ann", "status": "active", "version": 1}
+    await ch.insert("loom.namespace_grants", [{**seeded, "expires_at": ends, "reason": "audit"}])
+    since = _now()
+    joined = await ns.handle_namespace_join(
+        NamespaceJoinInput(org=ORG, namespace=NS, role="writer")
+    )
+    assert (joined.status, joined.requested_role) == ("pending", "writer")
+    assert (await _rows(ch, since))["alice"] == _row(
+        "viewer",
+        "alice",
+        pending_role="writer",
+        pending_since="now",
+        expires_at=ends,
+        reason="audit",
+        written=True,
+    )
 
 
 @pytest.mark.asyncio
@@ -598,7 +630,7 @@ async def test_a_leave_that_would_take_every_admin_row_is_refused_before_any(
         "alice",
     )
     since = _now()
-    with pytest.raises(PreconditionFailedError, match="only admin"):
+    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
         await ns.handle_namespace_leave(NamespaceLeaveInput(org=ORG, namespace=NS))
     assert await _rows(ch, since) == {
         "alice": _row("admin", "ops"),
@@ -608,22 +640,25 @@ async def test_a_leave_that_would_take_every_admin_row_is_refused_before_any(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("ends", "refusal"), [(False, "last admin"), (True, "only admin")])
 async def test_a_leave_refused_under_the_admins_claim_names_the_caller(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ends: bool, refusal: str
 ) -> None:
     """Signed in as `alice`, she holds admin under `alice@x.com` beside `ann`, who leaves
     while her leave waits on the admins' claim. Counted again under it, her grant is the
-    last admin one, and the refusal names her as she signed in, as the one before the
-    claims does."""
+    last admin one, whether or not it has an expiry, and the refusal names her as she
+    signed in, as the one before the claims does."""
     from contextlib import asynccontextmanager
 
     import server.identity.app.namespace_membership as ns
     from server.core.errors import PreconditionFailedError
     from server.identity.api.models import NamespaceLeaveInput
 
-    ch, claims = _wired(
-        monkeypatch, tmp_path, "approval", f"{_ANN}, {_seed('alice@x.com', 'admin')}", "alice"
-    )
+    ch, claims = _wired(monkeypatch, tmp_path, "approval", _ANN, "alice")
+    seeded = {"org": ORG, "namespace": NS, "subject": "alice@x.com", "role": "admin"}
+    seeded |= {"granted_at": _ASKED, "granted_by": "ops", "status": "active", "version": 1}
+    expires_at = _now() + timedelta(days=365) if ends else None
+    await ch.insert("loom.namespace_grants", [{**seeded, "expires_at": expires_at}])
 
     @asynccontextmanager
     async def _ann_leaves(*_a: Any) -> Any:
@@ -635,8 +670,13 @@ async def test_a_leave_refused_under_the_admins_claim_names_the_caller(
         yield
 
     monkeypatch.setattr(ns, "admins_change", _ann_leaves)
-    with pytest.raises(PreconditionFailedError, match="^'alice' is the only admin"):
+    since = _now()
+    with pytest.raises(PreconditionFailedError, match=f"^'alice' is the {refusal}"):
         await ns.handle_namespace_leave(NamespaceLeaveInput(org=ORG, namespace=NS))
+    assert await _rows(ch, since) == {
+        "alice@x.com": _row("admin", "ops", expires_at=expires_at),
+        "ann": _row("admin", "ann", revoked_at="now", written=True),
+    }
     assert claims == ["alice@x.com"]
 
 

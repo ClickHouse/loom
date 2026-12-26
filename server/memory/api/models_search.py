@@ -183,10 +183,13 @@ class MemorySearchFields(BaseModel):
     include_duplicates: bool = False
     # A `status='superseded'` row (a later write replaced it)
     # is not served unless asked. With `include_superseded: true` the retired
-    # rows return in their own slots, each with `superseded_by` (the
-    # successor's key) and `superseded_at`, so "what did we use before" and
-    # "why did it change" can be answered from the chain. `retrieval_work`
-    # counts `superseded_served` when any were.
+    # rows return too, each with `superseded_by` (the successor's key) and
+    # `superseded_at`, so "what did we use before" and "why did it change" can
+    # be answered from the chain. `retrieval_work` counts `superseded_served`
+    # when any were. memory.search and search.query also read the rows the
+    # found facts replaced, by the stored link (`replaced_followed` counts
+    # them), and serve each directly behind the fact that replaced it; at most
+    # half of `top_k` move up. Any other search serves them in their own slots.
     include_superseded: bool = False
     # `status='proposed'` rows (facts on trial; a human
     # administrator accepts one, no policy does) are served only here, when
@@ -461,7 +464,10 @@ class MemorySearchFields(BaseModel):
     #                the caller's k is filled (the default).
     #   "ids_only" — appended with an empty body: the key says a weak match
     #                exists without putting its text in the agent's context.
-    #   "drop"     — removed; the response may carry fewer than top_k rows.
+    #   "drop"     — removed; the response may carry fewer than top_k rows. Under a floor
+    #                neither the request nor its namespace set, a replaced fact asked for
+    #                (include_superseded) stays, tagged below_floor, when the row that
+    #                replaced it clears the floor.
     # An off-topic prompt still retrieves k rows under "readmit" — the floor
     # only shapes confidence — which is why an extraction prompt gets bodies
     # back; ids_only/drop make the floor a bound, not a label.
@@ -528,9 +534,15 @@ class MemorySearchFields(BaseModel):
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
     # Internal: the class of a query Loom composed from records (`memory.ask`'s entity
-    # follow, a mined decision's restatement check), which the search's trace row stores;
-    # '' for the query the caller sent, stored as `asserted`.
+    # follow, a mined decision's restatement check, a quality search's iterative retry),
+    # which the search's trace row stores; '' for the query the caller sent, stored as
+    # `asserted`.
     _query_class: str = ""
+    # Internal: a composed query (`_query_class` set) whose text the trace row and the
+    # query node may store, its composer having read its records as no copy that may be
+    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
+    # captured.
+    _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
@@ -591,6 +603,13 @@ class MemorySearchFields(BaseModel):
     # (`guidance.flag_replaced`). An op that serves the mark sets it; memory.ask and any
     # other in-process search read none.
     _names_replaced: bool = False
+    # Internal: True makes `include_superseded` also read what the facts found replaced, by
+    # the stored link (`search.replaced`). An op that serves them sets it; memory.ask and
+    # any other in-process search serve the replaced facts their own legs find.
+    _follow_replaced: bool = False
+    # Internal: how many hits the caller keeps of a search it sends a larger `top_k`, so that
+    # the replaced facts that move up fill at most half of those. 0 = all of them.
+    _kept_hits: int = 0
     # Internal: why this search ranks a memory below the others (`settled_first`). Set by
     # memory.search and search.query, less the reasons whose memories the call asks for;
     # empty for any other in-process search, whose order these reasons do not change.
@@ -891,6 +910,8 @@ class _MemorySearchHit(
     # scores between its new neighbours; a decision loom_search merges in keeps its own.
     # A key's newest row in a better-ranked row's place (score_components.newest_of_key)
     # scores as that place, above its own by score_components.newest_of_key_lift.
+    # A replaced fact behind its successor scores just below that one, above its own by
+    # score_components.replaced_lift.
     # For the per-component decomposition read score_components (explain=true).
     rank_score: float = 0.0
     # ISO datetime the fact is ABOUT (distinct from valid_at = when it became

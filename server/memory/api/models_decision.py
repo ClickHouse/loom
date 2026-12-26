@@ -186,8 +186,8 @@ class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
-    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
-    # fences as data; '' otherwise.
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
     source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
     # read. '' and 0 when the row was not read.
@@ -441,8 +441,8 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
-    # `imported` or `external` for a decision copied from outside Loom, whose text MCP
-    # fences as data; '' otherwise.
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
     source_class: str = ""
     # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
     # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when

@@ -261,8 +261,10 @@ _AUTHORITY_COPY = frozenset(
 
 # What a purge below a floor deletes: every row and original of a document's versions
 # below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts, with the target checks of those links.
+# longer asserts, with the target checks of those links. A version's rows in an index
+# build's staging table leave with the build's drop, as its index rows do.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.chunk_vectors_staging",
     "loom.document_blobs",
     "loom.blob_uploads",
     "loom.discussion_turns",
@@ -561,7 +563,15 @@ _PATHS: dict[str, PathRule] = {
     ),
     "provider.index_reset": PathRule(
         "replace",
-        frozenset({"loom.chunk_vectors", "loom.memory_vectors", "loom.knowledge_catalog_index"}),
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.memory_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
+                "loom.knowledge_catalog_index",
+            }
+        ),
         "worker",
         reason=(
             "clears the old model's indexes at publication. The new indexes are built from "
@@ -689,6 +699,15 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    "authority.abort": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY | {"pg:loom.idempotency"},
+        "cli",
+        reason=(
+            "empties an authority migration's pre-copy, which serves no reader, when an "
+            "operator undoes it with `loom authority migrate --abort`"
+        ),
+    ),
     # Every leg of the `knowledge_retired_purge` pass. Its old tombstones and drafts are
     # not the document purge's: a closed mark, an ended link and an expired draft are no
     # recorded removal.
@@ -734,8 +753,8 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
-        # ingestions, drafts, marks, links and derivation records, and the decision
-        # proposals that quote it.
+        # ingestions, drafts, marks, links, derivation records, per-item labels' references
+        # and item reads, and the decision proposals that quote it.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -746,6 +765,10 @@ _PATHS: dict[str, PathRule] = {
             "loom.document_links",
             "loom.document_link_targets",
             "loom.item_derivations",
+            "loom.label_item_sets",
+            "pg:loom.label_item_sets",
+            "loom.run_reads",
+            "pg:loom.run_read_items",
             "loom.decision_proposals",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
@@ -783,33 +806,34 @@ _PATHS: dict[str, PathRule] = {
             "and a namespace's own before the worker writes them again after a reset"
         ),
     ),
-    # Every partition drop of a vector index build and its sweep's delete of a build row,
-    # the document index's and the memory index's alike
-    # (`server/core/vectors/index/build.py`).
+    # Every partition drop of a vector index build, of an index table or its staging
+    # table, and its sweep's delete of a build row, the document index's and the memory
+    # index's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
         frozenset(
             {
                 "loom.chunk_vectors",
                 "loom.memory_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
                 "loom.chunk_vector_state",
                 "loom.memory_vector_state",
             }
         ),
         "worker",
         reason=(
-            "drops index partitions no search reads, before the build copies them again, "
-            "once the index is turned off and for a namespace with no method row: their "
-            "rows are copies of vectors their source tables hold, or of rows already "
-            "deleted from those tables on a path of their own; and deletes the build row "
+            "drops index and staging partitions no search reads, before the build copies "
+            "them again, once its staging rows are moved in or no longer needed, once the "
+            "index is turned off and for a namespace with no method row: their rows are "
+            "copies of vectors their source tables hold, or of rows already deleted from "
+            "those tables on a path of their own; and deletes the build row "
             "of a namespace with no method row, which a build wrote behind an erasure "
             "that deleted the namespace's index state"
         ),
     ),
     # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
-    # copy back-fill's of the generations it trains
-    # (`server/knowledge/app/vector_copy_backfill.py`).
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
         frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
@@ -817,10 +841,9 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; and a generation the copy "
-            "back-fill trained that failed its recall check or was named past an erasure's "
-            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
-            "holds, and a removal of chunk rows deletes their copy rows on its own path"
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
+            "path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -886,6 +909,8 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         _MEMORY
         | {
+            # A memory index build's staging copies leave with its index's at the rebuild.
+            "loom.memory_vectors_staging",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",
@@ -986,15 +1011,29 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.jobs",
                 "pg:loom.tasks",
                 "pg:loom.run_reads",
+                "pg:loom.run_read_items",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
             "deliveries, published texts past the restore horizon, finished jobs, expired "
-            "replay keys, uploads and offload heads, run-read records past their expiry, "
-            "which a reply writing their run key drops too, and conversation heads and "
-            "ended tasks past their retention, which a restore brings back past it again"
+            "replay keys, uploads and offload heads, run-read records and their item entries "
+            "past their expiry (a reply writing a record's run key drops its expired records "
+            "too), and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
+        ),
+    ),
+    "entity.record_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_records"}),
+        "worker",
+        reason=(
+            "deletes each entity catalogue record retired before the history window, every "
+            "version up to the retired one, which no read serves; a version written after the "
+            "retirement stays. A restored retired version keeps its past retirement time, so "
+            "reads skip it, and a live one restored from before the retirement serves until "
+            "the catalogue's next run or removal retires it again"
         ),
     ),
     "entity.suggestion_expiry": PathRule(

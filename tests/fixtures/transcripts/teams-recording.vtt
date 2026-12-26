@@ -1,0 +1,37 @@
+WEBVTT
+
+68223e95-a8be-41ed-8723-888e108c13ee-0
+00:13:46.720 --> 00:13:47.480
+So what are these?
+
+43d1e196-f99c-4884-9085-3d667d4ce3c8-0
+00:13:47.480 --> 00:13:50.760
+So let's go back to the actual form.
+
+8565aac3-2f25-4fd4-8629-6da94916cbd7-0
+00:13:51.360 --> 00:13:53.560
+Here we have these three fields.
+
+4ffbb51e-2ae8-46e6-992d-a59cc8d27aa3-0
+00:13:53.840 --> 00:13:58.809
+So what we can do is that if we think
+that there are in majority of the cases
+
+4ffbb51e-2ae8-46e6-992d-a59cc8d27aa3-1
+00:13:58.809 --> 00:14:03.141
+three children is the norm,
+then the minimum repetitions we can set
+
+4ffbb51e-2ae8-46e6-992d-a59cc8d27aa3-2
+00:14:03.141 --> 00:14:06.199
+as one and maximum repetitions we can set
+as 3.
+
+09d5b2e7-742b-483e-9e0f-6df264f697ad-0
+00:14:06.600 --> 00:14:08.240
+So what does this do?
+
+983847f9-3239-46fa-8d46-c198e02d6e66-0
+00:14:08.240 --> 00:14:10.840
+It adds an add button and then delete
+button.

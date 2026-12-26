@@ -27,11 +27,12 @@ import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
+import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
-import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
+import { takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
+import { existedLine, isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
@@ -665,6 +666,21 @@ function TokenForm({
   const [pickNote, setPickNote] = useState("");
   const [newNs, setNewNs] = useState("");
   const [addingNs, setAddingNs] = useState(false);
+  // Why the typed name is not created: a namespace is stored under it. "" once the name changes.
+  const {
+    taken: newNsTaken,
+    setTaken: setNewNsTaken,
+    field: newNsField,
+    read: readNewNs,
+    forget: forgetNewNs,
+  } = useNameTaken();
+  // The button that held the focus is disabled over the emptied field. A control the person
+  // moved to meanwhile keeps the focus.
+  const focusNewNs = () => {
+    const held = document.activeElement;
+    if (!held || held === document.body || held.matches(":disabled")) newNsField.current?.focus();
+  };
+  const newNsError = useId();
   const touch = useMedia(COARSE_POINTER);
   const [loadFailed, setLoadFailed] = useState(false);
   // The last move of the search order, said to a screen reader (`moveTo`).
@@ -804,18 +820,45 @@ function TokenForm({
     setMoved(`${rowName(ns)} moved to ${to + 1} of ${next.length}`);
   };
 
+  // The create step on a name a namespace is stored under, which writes nothing: a live one
+  // the lists offer is ticked as its checkbox ticks it, where it stands if it is ticked
+  // already; any other is the field's error.
+  const onStoredName = (ns: string, stored: StoredName) => {
+    const offered = [...eligibleNs, ...eligibleCollections, ...eligibleRepos].some((n) => n.namespace === ns);
+    if (stored === "deleted" || !offered) {
+      setNewNsTaken(takenLine(ns, stored));
+      return;
+    }
+    setSelectedNs((prev) => (prev.includes(ns) ? prev : [...prev, ns]));
+    setNsRole((m) => (m[ns] ? m : { ...m, [ns]: grantRoleOf(mine, ns) }));
+    setMoved("");
+    setPickNote("");
+    setNewNs("");
+    focusNewNs();
+    toast(selectedNs.includes(ns) ? `${ns} already exists and is ticked` : `${ns} already exists: ticked it`, "info");
+  };
+
   // A namespace of its own for a bot: register it (the server makes you its admin), then
-  // it is listed and ticked at once.
+  // it is listed and ticked at once. The name is read first (`onStoredName`).
   const onCreateNamespace = async () => {
     const ns = newNs.trim();
     const owner = whoami?.subject;
     if (!ns || !owner) return;
     setAddingNs(true);
+    setNewNsTaken("");
+    // Whether only the read of the name was sent: its failure cannot have saved anything.
+    let read = true;
     try {
-      await registerNamespace(
-        { org: identity.org, namespace: ns },
-        { owner_email: owner, description: "Namespace for a token" },
-      );
+      const place = { org: identity.org, namespace: ns };
+      const stored = await readNewNs(place);
+      // The name was edited during the read: nobody waits for this create.
+      if (stored === "dropped") return;
+      if (stored) {
+        onStoredName(ns, stored);
+        return;
+      }
+      read = false;
+      const answer = await registerNamespace(place, { owner_email: owner, description: "Namespace for a token" });
       // The new admin grant must reach every reader of list_mine at once: the store's
       // copy and the shared cache.
       invalidateShared("mine:");
@@ -826,14 +869,19 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
-      toast(
-        fresh.some((r) => r.namespace === ns && r.role === "admin")
-          ? `Created ${ns}; you are its admin`
-          : `Created ${ns}`,
-        "ok",
-      );
+      focusNewNs();
+      // A name registered since the read, or one the server refused to read and lets the caller
+      // update: its settings were written, which stays until read.
+      if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
+      else
+        toast(
+          fresh.some((r) => r.namespace === ns && r.role === "admin")
+            ? `Created ${ns}; you are its admin`
+            : `Created ${ns}`,
+          "ok",
+        );
     } catch (e) {
-      toastError("Failed to create namespace", e);
+      toastError("Failed to create namespace", e, { read });
     } finally {
       setAddingNs(false);
     }
@@ -1129,13 +1177,21 @@ function TokenForm({
               A capture token writes to a namespace that exists: create it in Namespace settings first.
             </p>
           ) : (
-            <div className="flex gap-2">
+            // Top-aligned: the button keeps its height when the field's error shows under it.
+            <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <TextField
+                  ref={newNsField}
                   aria-label="New namespace name"
                   value={newNs}
-                  onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
+                  onChange={(value) => {
+                    const name = value.replace(/[^a-zA-Z0-9_-]/g, "");
+                    if (name === newNs) return;
+                    setNewNs(name);
+                    forgetNewNs();
+                  }}
                   placeholder="A namespace of its own, e.g. nightly-bot"
+                  {...fieldError(newNsError, newNsTaken)}
                 />
               </div>
               <Button

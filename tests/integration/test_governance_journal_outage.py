@@ -43,6 +43,7 @@ from server.workers import pass_context
 from tests.fixtures.governance import journal_env, outbox_row
 from tests.integration._pg_database import own_database
 from tests.integration._ports import free_port
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -167,7 +168,7 @@ async def _remove_a_memory(key: str) -> str:
     )
     (stored,) = (
         await pg_memory.commit_versions(
-            [first], [{}], writer="human:test", rules={}, protection=frozenset()
+            [first], [{}], writer="human:test", rules=rules_off([first]), protection=frozenset()
         )
     ).rows
     head = rows._hydrate(stored)
@@ -187,7 +188,11 @@ async def _remove_a_memory(key: str) -> str:
             in_pg_commit=True,
         ) as (record_id,):
             await pg_memory.commit_versions(
-                [tombstone], [{}], writer="human:test", rules={}, protection=frozenset()
+                [tombstone],
+                [{}],
+                writer="human:test",
+                rules=rules_off([tombstone]),
+                protection=frozenset(),
             )
     return str(record_id)
 

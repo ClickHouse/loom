@@ -233,6 +233,9 @@ sessions also used the plugin's hooks and code search. The benchmark measures th
 | Locate the file that implements a feature                    | 36 questions, 10 paired runs each | Correct file among the top three 91.4% → 96.4% | $0.096 → $0.076                 |
 | Trace bugs to fixes, find tests, or follow call chains       | 24 questions, 3 paired runs each  | Judged answer score 0.72 → 0.76                | $0.423 → $0.396                 |
 
+On file lookup, only the sessions without Loom requested other agents. The logs do not
+establish which requests ran or how the client billed them.
+
 The score measures how well answers cover reference points verified in the code and penalizes
 contradictions. The measured cost covers the coding agent's model bill. Include Loom's server-side
 model calls, hosting and indexing when comparing total cost. Mean elapsed time rose from 61 to 62

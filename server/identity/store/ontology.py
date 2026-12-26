@@ -47,7 +47,7 @@ _RELATION = "inverse, direction, authority_class, from_types, to_types, attribut
 _ENTRY = (
     "kind, name, status, description, cardinality, created_by, created_at, updated_at, "
     f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, derived_json, "
-    "parent_type"
+    "parent_type, source"
 )
 
 
@@ -74,8 +74,9 @@ async def read_entries(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows a list of `kind` at `status` (None: every one) derives its answer from, by
-    kind and then name. The list filters the merged view itself, so a relation verb of the
-    kind is read at every status (a seed relation's row serves a status it does not store,
+    kind and then name; with neither, every row of the namespace, which an export reads.
+    The list filters the merged view itself, so a relation verb of the kind is read at
+    every status (a seed relation's row serves a status it does not store,
     `ontology_layers.served_status`), and the accepted entity types under any filter,
     which the answer's extraction offer and warnings count."""
     ch = ch or _default_client()

@@ -18,5 +18,7 @@ Its report holds no query text and no check's links, facet values or named-read 
 unless asked to (`--show-queries`), which writes them as the answers hold them, people's
 names or quoted text among them; the persons signal writes counts alone. Every caller,
 the bench harness `bench/baseline_replay.py` among them, runs this package, so all gate on
-the same numbers. Nothing is re-exported: `import loom` does not load it.
+the same numbers. A caller may run a phase of its own once a replay is complete
+(`replay.run`'s `after`), and the report carries its block as `judged`: the bench harness
+runs its judged phase so. Nothing is re-exported: `import loom` does not load it.
 """

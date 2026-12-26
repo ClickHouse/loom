@@ -6,19 +6,23 @@ answers `found: false`, is listed no item and no count of it, `stewardship.get` 
 `found: false`, an admin of `c` alone is answered as for a key nobody holds, writing
 nothing, and a person writing in `c` alone is answered as for an item not under
 stewardship (docs/architecture/stewardship.md#how-a-state-is-derived). All of it holds
-once x deletes the memory, whose tombstone carries the label. Skips on a server that
-does not enforce auth (an auth-off server labels no write) and under the Postgres
-authority, whose `live_revisions` serves no row of a shadow, so no admin can put the row
-under stewardship there."""
+once x deletes the memory, whose tombstone carries the label. The audit rows of the
+assign and of a review, which name the key, are listed by `audit.list` to the viewer of
+both and not to the viewer of `c` alone (docs/architecture/labels.md#audit-rows-of-labelled-rows).
+Skips on a server that does not enforce auth (an auth-off server labels no write) and
+under the Postgres authority, whose `live_revisions` serves no row of a shadow, so no
+admin can put the row under stewardship there."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
 import httpx
 import pytest
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
 VALUE = "The r1 incident review names three follow-ups for the platform team."
@@ -63,6 +67,37 @@ class _World:
         out = self.ok(token, "stewardship.list", {"namespace": self.c})
         return sorted(i["target_key"] for i in out["items"]), int(out["counts"]["total"])
 
+    def stewardship_rows(self, token: str) -> set[tuple[str, str]]:
+        """The (event, target key) of each stewardship audit row of `c` the caller lists."""
+        out = self.ok(token, "audit.list", {"namespace": self.c, "limit": 200})
+        subjects = [(r["event_type"], json.loads(r["subject"])) for r in out["rows"]]
+        return {
+            (event, str(s.get("target_key")))
+            for event, s in subjects
+            if event.startswith("stewardship.")
+        }
+
+    def labelled_summary(self) -> str:
+        """Bot x's `summary` in `c`, written in a run that read `r1`, so it is stored in
+        `c`'s derived shadow with the label `[r1]`; and `plain`, which every reader of `c`
+        reads. Answers x's token."""
+        x = self.token(self.r1, self.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
+        incident = {"namespace": self.r1, "agent": "x", "memory_key": "incident"}
+        self.ok(x, "memory.set", {**incident, "value": VALUE})
+        run = f"run-{uuid.uuid4().hex[:10]}"
+        self.ok(x, "run.begin", {"namespace": self.c, "agent": "x", "run_id": run, "goal": "sum"})
+        assert self.ok(x, "memory.get", incident, run)["found"] is True
+        summary = {"namespace": self.c, "agent": "x", "memory_key": "summary", "value": VALUE}
+        assert self.ok(x, "memory.set", summary, run)["input_namespaces"] == [self.r1]
+        plain = {
+            "namespace": self.c,
+            "agent": "x",
+            "memory_key": "plain",
+            "value": f"Plain {uuid.uuid4()}.",
+        }
+        assert self.ok(self.token(self.c), "memory.set", plain)["input_namespaces"] == []
+        return x
+
     def hidden_from_c(self) -> None:
         """What a caller of `c` alone is answered about `summary`, each the same as for
         `absent`, a key nobody holds and nobody assigned."""
@@ -97,24 +132,7 @@ def test_a_labelled_memorys_item_is_listed_only_to_readers_of_its_label(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     w = _World(control_plane_url, mint_test_token)
-    x = w.token(w.r1, w.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
-    w.ok(
-        x, "memory.set", {"namespace": w.r1, "agent": "x", "memory_key": "incident", "value": VALUE}
-    )
-    run = f"run-{uuid.uuid4().hex[:10]}"
-    begin = {"namespace": w.c, "agent": "x", "run_id": run, "goal": "summarise"}
-    w.ok(x, "run.begin", begin)
-    incident = {"namespace": w.r1, "agent": "x", "memory_key": "incident"}
-    assert w.ok(x, "memory.get", incident, run)["found"] is True
-    summary = {"namespace": w.c, "agent": "x", "memory_key": "summary", "value": VALUE}
-    assert w.ok(x, "memory.set", summary, run)["input_namespaces"] == [w.r1]
-    plain = {
-        "namespace": w.c,
-        "agent": "x",
-        "memory_key": "plain",
-        "value": f"Plain {uuid.uuid4()}.",
-    }
-    assert w.ok(w.token(w.c), "memory.set", plain)["input_namespaces"] == []
+    x = w.labelled_summary()
 
     admin = w.token(w.c, w.r1, role="admin", subject=f"lead-{uuid.uuid4().hex[:6]}")
     for key in ("summary", "plain"):
@@ -131,3 +149,41 @@ def test_a_labelled_memorys_item_is_listed_only_to_readers_of_its_label(
     item = w.ok(admin, "stewardship.get", w.target("summary"))["item"]
     assert (item["review_every_days"], item["state"]) == (90, "missing")
     assert w.listed(w.token(w.c, w.r1, role="viewer")) == (["plain", "summary"], 2)
+
+
+@pytest.mark.slow
+def test_the_audit_rows_of_an_assign_and_a_review_of_a_labelled_memory_go_only_to_its_readers(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An admin of both puts `summary` and `plain` under stewardship, and a person who
+    writes both reviews each. Every audit row names its key: a viewer of both lists the
+    four, and a viewer of `c` alone lists those of `plain` and none of `summary`."""
+    w = _World(control_plane_url, mint_test_token)
+    w.labelled_summary()
+    admin = w.token(w.c, w.r1, role="admin", subject=f"lead-{uuid.uuid4().hex[:6]}")
+    person: str = w.mint(
+        org=w.org,
+        namespaces=[w.c, w.r1],
+        roles=["writer"],
+        subject=f"ana-{uuid.uuid4().hex[:6]}@loom.test",
+        is_service_account=False,
+    )
+    for key in ("summary", "plain"):
+        w.ok(admin, "stewardship.assign", {**w.target(key), "review_every_days": 90})
+        read = {"namespace": w.c, "agent": "x", "memory_key": key}
+        sha = w.ok(person, "memory.get", read)["content_sha256"]
+        review = {**w.target(key), "result": "needs_evidence", "if_match_sha256": sha}
+        w.ok(person, "stewardship.review", review)
+    rows = {
+        (event, key)
+        for event in ("stewardship.assign", "stewardship.review")
+        for key in ("summary", "plain")
+    }
+    both = w.token(w.c, w.r1, role="viewer")
+    wait_until(
+        lambda: rows <= w.stewardship_rows(both),
+        max_wait=60.0,
+        description="the stewardship audit rows listed",
+    )
+    alone = w.stewardship_rows(w.token(w.c, role="viewer"))
+    assert alone == {r for r in rows if r[1] == "plain"}, alone

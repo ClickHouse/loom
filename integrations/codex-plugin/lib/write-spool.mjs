@@ -27,6 +27,7 @@ import { writeDurable } from "./durable-state.mjs";
 import { outcomeOf, spawnDetached } from "./flush-job.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { requestJson, requestTimeoutMs, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
+import { sendCited } from "./run-citation.mjs";
 import { sessionView } from "./session-lineage.mjs";
 import {
   claimFile,
@@ -519,6 +520,8 @@ function postOp(srv) {
  * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
  * configuration refusal keeps it and stops the pass (`verdict`); any other
  * refusal, a 403 or 404 too, drops it (`refused`) and the pass goes on.
+ * A line goes through sendCited, so one whose cited run the server does not
+ * know is posted once more without the citation, under the same key.
  * Whatever is not done goes back to its spool in order, at the end of the pass
  * or when the process exits first. `post(op, body, {headers, token,
  * timeoutMs})` is requestJson's answer, replaceable for a test. Resolves to the
@@ -615,15 +618,16 @@ export async function replayWrites({
         tally(e, "off_record");
         continue;
       }
-      const left = deadlineMs - (Date.now() - started);
-      if (left <= 0) break;
+      // sendCited may post a line again: no post starts past the deadline or off the record.
+      const bounded = async (op, body) => {
+        const left = deadlineMs - (Date.now() - started);
+        if (left <= 0 || isOff(line.session_id) !== false) return { status: 0, body: null, code: "TIMEOUT" };
+        const headers = { ...line.headers, "Idempotency-Key": line.key };
+        return send(op, body, { headers, token, timeoutMs: Math.min(requestTimeoutMs(), left) });
+      };
       let res;
       try {
-        res = await send(line.op, line.body, {
-          headers: { ...line.headers, "Idempotency-Key": line.key },
-          token,
-          timeoutMs: Math.min(requestTimeoutMs(), left),
-        });
+        ({ res } = await sendCited(bounded, line.op, line.body, line.session_id, {}, { tmp }));
       } catch {
         break; // a post that throws did not deliver
       }

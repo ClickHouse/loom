@@ -35,6 +35,7 @@ from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.protection import MemoryProtectedError, protected_sql
 from server.memory.domain.record_kinds import KINDS, planned_experiment
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish, protection_gate
@@ -495,15 +496,13 @@ async def _insert_clickhouse_copies(
 
     try:
         if rows:
-            expected = (
-                {identity_key(r): h for r, h in zip(rows, read, strict=True)}
-                if exact or guard_heads
-                else None
-            )
+            heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+            check_all = exact or bool(guard_heads)
             await insert_memory_versions(
                 rows,
                 ch=ch,
-                expected_heads=expected,
+                expected_heads=heads if check_all else None,
+                timer_sources=None if check_all else heads,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -548,7 +547,8 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer. Other copies
+    fence the insert but the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a
@@ -1226,8 +1226,17 @@ async def _write_dependents(
                 documented=documented,
                 on_commit=on_commit,
             )
-    except (pg_memory.AdmissionContendedError, MemoryProtectedError):
+    except pg_memory.AdmissionContendedError:
         return set(), True
+    except MemoryProtectedError:
+        # A flagged summary is still served, and refused each time while its key holds a
+        # protected memory under the other name: it is left, and the rest are written.
+        served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
+        apart = await protection_gate.keys_held_apart(served, ch=ch)
+        if not apart:
+            return set(), True
+        rest = [k for k in keys if k not in apart]
+        return await _write_dependents(rest, change, skip=skip, ch=ch)
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))

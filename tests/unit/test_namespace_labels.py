@@ -19,6 +19,7 @@ from server.auth.jwt import AuthInfo, AuthorizationClaims
 from server.core import ch as ch_module
 from server.core import grant_cache, label_scope
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import Primitives
 from server.core.naming import shadow_of
 from server.operations.base import Role
 from server.settings import settings
@@ -287,6 +288,29 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     assert await namespace_labels.labelled_names(ORG) == {HIDDEN}
 
 
+@pytest.mark.label_state
+async def test_stored_settings_read_past_the_copy_once_per_stored_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `stored_settings` answers this process's copy, keeps what it read, or
+    reads the state again inside a `stored_reads` block that has read it."""
+    stored: list[dict[str, Any]] = []
+    ch = _reads(RecordingCH(), lambda sql, params: list(stored), []).install(monkeypatch)
+
+    def reads() -> int:
+        return len(ch.statements("FROM loom.namespace_label_settings", kind="query_all"))
+
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ()
+    stored.append({"namespace": HIDDEN, "default_label": ["hr"]})  # another process's write
+    assert (await namespace_labels.stored_settings(ORG, HIDDEN)).default_label == ("hr",)
+    assert reads() == 2
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ()
+    with grant_cache.stored_reads():
+        assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ("hr",)
+        assert (await namespace_labels.stored_settings(ORG, HIDDEN)).default_label == ("hr",)
+    assert reads() == 3
+
+
 @pytest.mark.parametrize("field", ["incarnation", "colour"])
 def test_a_change_takes_only_the_settings(field: str) -> None:
     with pytest.raises(ValueError, match=field):
@@ -446,7 +470,7 @@ async def test_the_label_step_is_the_gates_last(monkeypatch: pytest.MonkeyPatch)
     assert order == ["caller", "audience", "labels"]
 
 
-async def test_a_kept_authority_takes_no_label_step(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_claims_reach_takes_no_label_step(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refuse(*args: Any, **kw: Any) -> None:
         raise AssertionError("claims_reach took the label step")
 
@@ -742,34 +766,33 @@ async def test_a_targets_default_label_comes_from_the_cached_settings_alone(
     assert await namespace_labels.default_label(ORG, OPEN) == frozenset()
 
 
-async def test_the_grants_to_everyone_tell_org_readable_code_from_collections(
+async def test_the_grant_facts_tell_org_readable_code_from_collections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.auth import sharing
+    """Fails when org-readable code is not among the names granted to everyone, or is not
+    told apart from a collection granted to everyone: an `org_readable` removal and an
+    `everyone` one are recorded under different rules."""
 
-    async def audience_collections(org: str, principals: Any) -> set[str]:
-        assert list(principals) == ["everyone"]
-        return {"col-all", "col-other"}
+    async def grant_primitives(org: str, names: Any) -> Primitives:
+        return Primitives(
+            everyone_direct=frozenset({"col-all"}),
+            parent={"col-all": "", "col-other": ""},
+            code=frozenset({"code-a"}),
+            org_readable=frozenset({"code-a"}),
+        )
 
-    async def org_readable(org: str, namespace: str) -> bool:
-        return namespace == "code-a"
-
-    monkeypatch.setattr(namespace_labels, "_incarnations", _no_incarnation_read)
-    monkeypatch.setattr(sharing, "audience_collections", audience_collections)
-    monkeypatch.setattr(authz, "is_org_readable_code_namespace", org_readable)
-    everyone, code = await namespace_labels.everyone_granted(ORG, ["col-all", "code-a", "r1"])
-    assert (everyone, code) == ({"col-all", "code-a"}, {"code-a"})
+    monkeypatch.setattr(namespace_labels, "_grant_primitives", grant_primitives)
+    got = await namespace_labels.target_grants(ORG, "t", ["col-all", "code-a", "r1"])
+    assert (got.granted_everyone, got.org_readable) == ({"col-all", "code-a"}, {"code-a"})
 
 
-async def test_grants_to_everyone_that_cannot_be_read_say_the_label_state_is_unread(
+async def test_grant_facts_that_cannot_be_read_say_the_label_state_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.auth import sharing
-
-    async def audience_collections(org: str, principals: Any) -> set[str]:
+    async def grant_primitives(org: str, names: Any) -> Primitives:
         raise TimeoutError("grants down")
 
-    monkeypatch.setattr(sharing, "audience_collections", audience_collections)
+    monkeypatch.setattr(namespace_labels, "_grant_primitives", grant_primitives)
     with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
-        await namespace_labels.everyone_granted(ORG, ["col-all", "r1"])
+        await namespace_labels.target_grants(ORG, "t", ["col-all", "r1"])
     assert isinstance(e.value.__cause__, TimeoutError)

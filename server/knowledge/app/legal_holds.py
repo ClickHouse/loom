@@ -191,8 +191,8 @@ def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
 
 
 async def held_set(org: str, namespace: str) -> HeldSet:
-    """What the namespace's active holds cover, or in a mirror what its namespace's
-    holds cover there. HoldsUnreadable as `_active_holds`."""
+    """What the namespace's active holds cover, or in a mirror or a derived shadow what
+    its namespace's holds cover there. HoldsUnreadable as `_active_holds`."""
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 

@@ -66,10 +66,19 @@ EVERY_FIELD = {
     "namespace": HOME,
     "source": "team-wiki",
     "source_kind": "wiki",
+    # A discussion's fields, empty on a document that is none.
+    "discussion": "",
+    "topic": "",
     "tags": ["deploys", "policy"],
     "snippet": "Deploys freeze from Friday noon until Monday morning.",
     "sql_digest": "",
     "doc_sets": [],
+    # A live call's fields, empty on every other kind.
+    "operation": "",
+    "operation_title": "",
+    "parameter_digest": "",
+    "fetched_at": None,
+    "row_count": None,
 }
 # Every field a verified citation may carry beyond the check itself, as an unread one has it.
 EMPTY = {
@@ -130,13 +139,15 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> Reads:
     return reads
 
 
-def _checked(text: str, receipts: list[Receipt]) -> tuple[list[AssistantCitation], list[str]]:
-    """The citations of `text` as an answer ends them: verified against `receipts`, then
-    completed; and the degradations the completion noted."""
+def _checked(
+    text: str, receipts: list[Receipt], members: tuple[str, ...] = (HOME,)
+) -> tuple[list[AssistantCitation], list[str]]:
+    """The citations of `text` as an answer over `members` ends them: verified against
+    `receipts`, then completed; and the degradations the completion noted."""
 
     async def run() -> tuple[list[AssistantCitation], list[str]]:
         cited = evidence.verify(text, receipts)
-        await citation_rows.fill("acme", HOME, cited)
+        await citation_rows.fill("acme", members, cited)
         return cited, degradations.current()
 
     return asyncio.run(run())
@@ -158,21 +169,21 @@ def test_the_stream_the_whole_answer_and_the_op_carry_the_same_citation(
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         return {"results": [HIT] if name == "loom_knowledge_search" else []}
 
-    def answered(*, live: bool) -> tuple[Any, list[Any]]:
+    def answered(*, progress: bool) -> tuple[Any, list[Any]]:
         text = f"Deploys freeze on Fridays {CITED}."
         return run_answer(
             monkeypatch,
             "When do deploys freeze?",
             turns=[Turn(text)],
             tools_answer=tools_answer,
-            live=live,
+            progress=progress,
         )
 
-    _, events = answered(live=True)
+    _, events = answered(progress=True)
     (streamed,) = next(
         e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
     )["citations"]
-    whole, _ = answered(live=False)
+    whole, _ = answered(progress=False)
     output = AssistantAskOutput(citations=whole.citations).model_dump(mode="json")
     assert output["citations"] == [streamed] == [c.model_dump() for c in whole.citations]
     assert streamed["verified"] and {k: streamed[k] for k in EVERY_FIELD} == EVERY_FIELD
@@ -239,6 +250,46 @@ def test_a_live_row_with_only_a_created_date_shows_it(reads: Reads) -> None:
     reads.rows = [_row("handbook/oncall.md", source_modified_at=None)]
     (cited,), _ = _checked("[doc:handbook/oncall.md]", [_grep((HOME, "handbook/oncall.md"))])
     assert (cited.modified_at, cited.date, cited.date_kind) == ("", CREATED, "created")
+
+
+CHAT_HIT = {
+    **HIT,
+    "source_uri": "chat/design/2026-03-03",
+    "section": "",
+    "discussion": {"kind": "chat", "topic": "#design", "time_precision": "turn"},
+}
+
+
+def test_a_search_query_chat_hit_cites_a_discussion_and_its_topic(reads: Reads) -> None:
+    result = {"knowledge": {"results": [CHAT_HIT]}, "memory": {"results": []}}
+    receipt = _receipt("search.query", result, query="design review")
+    (cited,), _ = _checked("[doc:chat/design/2026-03-03]", [receipt])
+    assert cited.verified and (cited.discussion, cited.topic) == ("chat", "#design")
+
+
+def test_a_discussion_kind_the_wire_does_not_know_cites_none(reads: Reads) -> None:
+    odd = {**CHAT_HIT, "discussion": {"kind": "podcast", "topic": "#design"}}
+    (cited,), _ = _checked("[doc:chat/design/2026-03-03]", [_search(odd)])
+    assert (cited.discussion, cited.topic) == ("", "#design")
+
+
+def test_a_live_row_names_its_discussion_from_its_metadata_and_no_topic(reads: Reads) -> None:
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row("chat/ops/2026-03-03", metadata=json.dumps(metadata))]
+    (cited,), _ = _checked("[doc:chat/ops/2026-03-03]", [_grep((HOME, "chat/ops/2026-03-03"))])
+    assert (cited.discussion, cited.topic) == ("chat", "")
+
+
+def test_a_mirrored_chat_line_in_an_answer_that_is_not_mirrored_cites_no_discussion(
+    reads: Reads,
+) -> None:
+    # A mirror's namespace is never in the set of an answer that is not mirrored, so the
+    # row that would name the discussion is never read.
+    mirror, uri = "acme-mirror", "chat/ops/2026-03-03"
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row(uri, namespace=mirror, metadata=json.dumps(metadata))]
+    (cited,), _ = _checked(f"[doc:{uri}]", [_grep((mirror, uri))])
+    assert (cited.discussion, cited.topic) == ("", "") and reads.row_reads == []
 
 
 def test_tags_and_the_snippet_are_cut_to_their_bounds(reads: Reads) -> None:
@@ -352,6 +403,20 @@ def test_a_row_outside_the_answer_namespace_is_never_read(reads: Reads) -> None:
     (cited,), _ = _checked("[doc:handbook/oncall.md]", [_grep(("other", "handbook/oncall.md"))])
     assert cited.verified and cited.namespace == "other" and cited.title == ""
     assert reads.row_reads == []
+
+
+def test_a_row_of_another_namespace_of_the_answers_set_is_read_where_it_was_found(
+    reads: Reads,
+) -> None:
+    """Each citation is completed from the namespace it was read in, in one read; a
+    namespace outside the set is never read."""
+    reads.rows = [_row("handbook/oncall.md", namespace="docs-public")]
+    text = "[doc:handbook/oncall.md] [doc:handbook/deploys.md]"
+    receipts = [_grep(("docs-public", "handbook/oncall.md"), ("other", "handbook/deploys.md"))]
+    public, other = _checked(text, receipts, (HOME, "docs-public"))[0]
+    assert (public.namespace, public.title) == ("docs-public", "Title of handbook/oncall.md")
+    assert (other.namespace, other.title) == ("other", "")
+    assert reads.row_reads == [[("docs-public", "handbook/oncall.md")]]
 
 
 def test_an_unverified_citation_carries_no_field_even_beside_a_verified_one_of_its_document(

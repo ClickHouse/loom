@@ -36,7 +36,8 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace | quote }}
 spec:
-  # One turn at a time a process: a second replica only claims what the first left.
+  # A process runs `turn_concurrency` turns at once: a second replica only claims what
+  # the first left.
   replicas: 1
   strategy:
     type: Recreate
@@ -56,7 +57,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       # Above the worker's wait for one op's answer: a stop ends after the op in flight.
-      terminationGracePeriodSeconds: 150
+      terminationGracePeriodSeconds: 210
       dnsPolicy: None
       dnsConfig:
         nameservers:
@@ -81,7 +82,9 @@ spec:
             {{- include "loom-source-worker.containerSecurity" . | nindent 12 }}
           resources:
             requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 8Mi}
-            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 16Mi}
+            {{- /* Each of the worker's `turn_concurrency` turns holds its own batch of
+            uploads and its reader's answers: `sync.memoryLimit` rises with them. */}}
+            limits: {cpu: "1", memory: {{ $sync.memoryLimit | default "512Mi" | quote }}, ephemeral-storage: 16Mi}
           volumeMounts:
             - name: settings
               mountPath: /etc/loom-source-sync/settings

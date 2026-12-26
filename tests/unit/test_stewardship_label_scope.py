@@ -1,13 +1,14 @@
 """Stewardship under the caller's label scope, over the in-memory table of
 test_stewardship_assign: an item whose target the scope hides (a memory stored in the
 namespace's derived shadow under a label set the caller does not read, a memory whose row
-carries a removal the caller does not hold, or a document whose newest row the label
-condition leaves out) is no item to that caller, while the target lives and after it is
-deleted. The list leaves it out of its items and its counts, `get` answers `found:
-false`, and `assign` and `review` answer as for a key nobody holds and nobody assigned,
-so no answer confirms the key. Under the Postgres authority such a head is no head
-ClickHouse trails, so the list answers at once rather than 503 for as long as the item
-exists."""
+carries a removal the caller does not hold, or a document whose rows
+`documents.label_split` judges it by under the namespace and its shadow, its live ones or
+else its newest deleted one, the label condition leaves out) is no item to that caller,
+while the target lives and after it is deleted. The list leaves it out of its items and
+its counts, `get` answers `found: false`, and `assign` and `review` answer as for a key
+nobody holds and nobody assigned, so no answer confirms the key. Under the Postgres
+authority such a head is no head ClickHouse trails, so the list answers at once rather
+than 503 for as long as the item exists."""
 
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from server.core import label_scope, naming
 from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
 from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness, document_reads
+from server.knowledge.store import documents as documents_repo
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
     StewardshipAssignOutput,
@@ -29,6 +32,7 @@ from server.memory.api.models_stewardship import (
     StewardshipReviewOutput,
 )
 from server.memory.app import stewardship as app
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_stewardship_assign import ANA, NS, ORG, SHA, Postgres, _list, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
@@ -46,6 +50,10 @@ PERSON = principal("writer", org=ORG, namespaces=(NS,), subject=ANA, service_acc
 Target = tuple[str, str, str]
 SUMMARY: Target = ("memory", KEY, AGENT)
 DOCUMENT: Target = ("document", URI, "-")
+# The stewardship head read and label note of documents as the knowledge plane makes
+# them, kept before the `library` fixture puts its own in their place.
+HEADS_SPLIT = document_reads.document_heads_split
+NOTE_DOCUMENTS = document_reads.note_documents
 
 
 def _reads(*, label: bool) -> None:
@@ -70,6 +78,71 @@ def _labelled(world: _World, form: str, key: str = KEY) -> None:
         world.holds(key, agent=AGENT, namespace=SHADOW, label_set_id=SET_ID)
     else:
         world.holds(key, agent=AGENT, reach_removed=[ENTRY])
+
+
+def documents_from_the_store(
+    monkeypatch: pytest.MonkeyPatch,
+    library: _Library,
+    shadow: dict[str, dict[str, Any]] | None = None,
+) -> RecordingCH:
+    """The stewardship head read of documents, and the label note of an assign that reads
+    no head, as the knowledge plane makes them: the live heads under the namespace from
+    the library's rows, no source withheld, and each address's newest row under the
+    namespace (the library's) and under its derived shadow (`shadow`, by address), a
+    deleted one included, with the columns the statement selects of its version, deletion
+    and label columns, from ClickHouse. Each served-copy check and head read records the
+    sources it asked about (`library.served_asked`, `library.read`)."""
+
+    async def served(org: str, ns: str, uris: Any, **_: Any) -> list[str]:
+        library.served_asked.append(list(uris))
+        return list(uris)
+
+    async def heads(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
+        library.read.append(list(uris))
+        return {
+            uri: documents_repo.DocumentHead(
+                row["version"], row["content_sha256"], row["user_id"], row["revision"]
+            )
+            for uri, row in library.rows.items()
+            if uri in uris and row["superseded_at"] is None
+        }
+
+    def newest(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The rows of the name the statement binds, with the columns it selects alone."""
+        rows: Any = library.rows if params["ns"] == NS else (shadow or {})
+        found = [
+            {
+                "source_uri": uri,
+                "version": row["version"],
+                "superseded_at": row["superseded_at"],
+                "label_set_id": row["label_set_id"],
+                "input_namespaces": row.get("input_namespaces", []),
+                "reach_removed": row["reach_removed"],
+            }
+            for uri, row in rows.items()
+            if uri in params["uris"]
+        ]
+        return [{k: v for k, v in row.items() if k in sql} for row in found]
+
+    monkeypatch.setattr(document_reads, "document_heads_split", HEADS_SPLIT)
+    monkeypatch.setattr(document_reads, "note_documents", NOTE_DOCUMENTS)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(documents_repo, "document_heads", heads)
+    return RecordingCH(strict=False).on("reach_removed", newest).install(monkeypatch)
+
+
+def moved_to_the_shadow(
+    library: _Library, shadow: dict[str, dict[str, Any]], *, deleted: bool = False
+) -> None:
+    """The document written again by a labelled write, stored in the shadow at version 2,
+    and its row under the namespace then deleted at version 3 by a tombstone that carries
+    that row's own label, which every reader reads; with `deleted`, the shadow's document
+    deleted at version 4 by a tombstone that carries the shadow's label."""
+    shadow[URI] = {"version": 2, "superseded_at": None, "label_set_id": SET_ID, "reach_removed": []}
+    library.delete()
+    library.rows[URI]["version"] = 3
+    if deleted:
+        shadow[URI].update(version=4, superseded_at="2026-01-03 00:00:00")
 
 
 def _of(target: Target) -> dict[str, Any]:
@@ -188,6 +261,33 @@ async def test_an_item_whose_document_the_callers_label_scope_hides_is_no_item(
     assert item is not None and item.state == ("missing" if deleted else "never_reviewed")
 
 
+@pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])
+async def test_a_document_stored_in_the_shadow_is_no_item_to_a_caller_who_does_not_read_it(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    """Put under stewardship while every reader read it, the document is written again by
+    a labelled write, which stores it in the shadow and deletes its row under the
+    namespace. Fails when a document is judged by its row under the namespace alone, whose
+    tombstone every reader reads: the list would name its address `missing` to a caller
+    whom `knowledge.get` answers as not found. Judged by its rows under both names, live
+    ones first, else the newest deleted one, it is no item to that caller while it lives
+    in the shadow and after it is deleted there. A reader of its label reads it `missing`:
+    stewardship reads a document's head under the namespace alone."""
+    _reads(label=True)
+    shadow: dict[str, dict[str, Any]] = {}
+    documents_from_the_store(monkeypatch, library, shadow)
+    await _assign(DOCUMENT, steward=ANA, review_every_days=90)
+    moved_to_the_shadow(library, shadow, deleted=deleted)
+    assert [(i.target_key, i.state) for i in (await _list()).items] == [(URI, "missing")]
+    rows = list(world.rows)
+
+    _reads(label=False)
+    listed = await _list()
+    assert (listed.items, listed.counts.total) == ([], 0)
+    await _as_absent(DOCUMENT, ("document", "handbook/absent.md", "-"))
+    assert world.rows == rows, "a caller the target is hidden from wrote over its item"
+
+
 async def test_a_hidden_document_reads_no_marks(
     world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -222,6 +322,23 @@ async def test_a_pass_with_no_caller_counts_no_item_stored_in_the_shadow(
     derived = await app.attention(ORG, NS, naive_utc_now())
     assert [(i.target_key, i.state) for i in derived.items] == [("removed", "never_reviewed")]
     assert derived.by_state == {"never_reviewed": 1}
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])
+async def test_a_pass_with_no_caller_counts_no_document_stored_in_the_shadow(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    """The reminder pass judges a document as the list does, under the plain filter: a
+    document a labelled write moved into the shadow, live or deleted there, is left out of
+    what it counts, as a memory stored there is, never counted `missing`."""
+    _reads(label=True)
+    shadow: dict[str, dict[str, Any]] = {}
+    documents_from_the_store(monkeypatch, library, shadow)
+    await _assign(DOCUMENT, steward=ANA, review_every_days=90)
+    moved_to_the_shadow(library, shadow, deleted=deleted)
+    monkeypatch.setattr(label_scope, "_loader", None)
+    derived = await app.attention(ORG, NS, naive_utc_now())
+    assert (list(derived.items), derived.by_state) == ([], {})
 
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])

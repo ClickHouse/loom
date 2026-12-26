@@ -153,8 +153,10 @@ async def _single_search(
         thresholds=(abstain_threshold, noise_floor, confident_similarity),
         shipment=across.applied or "",
     )
-    # a seen-set shapes the result but is not in the memo key: skip the memo
-    memo_on = memo.enabled(input) and not input.exclude_unit_ids
+    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
+    memo_on = (
+        bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids
+    )
     if memo_on:
         with code_span("search.memo_probe"):
             hit = await memo.get(org, ns, memo_key)
@@ -169,12 +171,15 @@ async def _single_search(
         ns,
         query=input.query,
         report=input.report,
+        connectivity=input.connectivity,
         extra_terms=extra_terms,
         top_k=input.top_k,
         token_budget=remaining_token_budget(token_budget, reserve),
         path_prefix=input.path_prefix,
         exclude_unit_ids=input.exclude_unit_ids or None,
         user_recent_dirs=recent_dirs or None,
+        focus_paths=input.focus_paths or None,
+        delivered_ranges=input.delivered_ranges if not input.fresh else None,
         rerank_endpoint=rerank,
         embedder=embedder,
         abstain_threshold=abstain_threshold,
@@ -588,7 +593,10 @@ _POOL_CALIBRATION = (
 
 def _pool_calibration(answer: Any) -> dict[str, Any]:
     """The calibration of `answer` (a search's result or a served answer) its pool keeps."""
-    return {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+    calibration = {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+    if isinstance(answer, CodeSearchResult) and answer.connectivity_gap:
+        calibration["connectivity_gap"] = answer.connectivity_gap
+    return calibration
 
 
 def _memo_pool(
@@ -602,16 +610,15 @@ def _memo_pool(
     """The pool a memoized answer's units were served from, the head of it in its order:
     the one its cursor names, or, for an answer whose pool held no more than its page,
     which no cursor named, one of its own units, stored only when a cut needs it. None for
-    an answer served from no pool (an abstention, a symbol route's definitions) or with
-    the tier off."""
+    an answer served from no pool (an abstention, the symbol route) or with the tier off."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or out.abstain or not out.results:
         return None
-    if any(u.kind == "symbol" for u in out.results):
+    route = out.route.removesuffix("+memo")
+    if route == "symbol_exact":
         return None
     ph = _search_params_hash(input, embedding_model)
-    route = out.route.removesuffix("+memo")
     at = list(range(len(out.results)))
     if out.next_cursor:
         try:
@@ -726,6 +733,8 @@ def _issue_search_cursor(
         degraded=list(degraded),
         shipment=shipment,
     )
+    if res.retrieval_work.get("overlap_swaps"):
+        payload["delivery_head"] = res.delivery_head
     held = paging.ServedPool(
         org=org,
         ns=ns,
@@ -740,6 +749,22 @@ def _issue_search_cursor(
     if len(pool) <= served:
         return "", held
     return held.cursor_from(served), held
+
+
+async def _check_delivery_page(across: AsOfAcross, payload: dict[str, Any]) -> None:
+    """An order based on visible source expires with the revision it was checked at."""
+    from server.core.errors import ValidationError
+
+    if across.watch is None:
+        current = await across.repo.get_state(across.org, across.ns, "git_head")
+    elif (
+        across.watch.unread or across.watch.unfinished or payload.get("shipment") != across.applied
+    ):
+        current = ""
+    else:
+        current = across.watch.head
+    if current != payload["delivery_head"]:
+        raise ValidationError("invalid cursor: visible code changed, start a new search")
 
 
 async def _serve_search_page(
@@ -780,6 +805,8 @@ async def _serve_search_page(
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
+    if payload.get("delivery_head"):
+        await _check_delivery_page(across, payload)
     # The pool holds what the first page's fallbacks left: each page says so again.
     degradations.restore(payload.get("degraded"))
     pool = list(payload.get("pool") or [])
@@ -798,6 +825,7 @@ async def _serve_search_page(
         tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
     calib = dict(payload.get("calib") or {})
+    connectivity_gap = str(calib.get("connectivity_gap") or "")
     route = f"{payload.get('route') or 'hybrid'}+page"
     next_cursor = ""
     if has_more:
@@ -858,6 +886,9 @@ async def _serve_search_page(
             # a pool an earlier build ranked carries no shipment and is not judged by it
             applied_since=payload.get("shipment", last) != last,
         ),
+        partial=bool(connectivity_gap),
+        partial_reason=connectivity_gap,
+        epistemic="partial" if connectivity_gap else "",
         retrieval_risk=calib.get("retrieval_risk") or "low",
         retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
         route_agreement=float(calib.get("route_agreement") or 0.0),
@@ -1108,6 +1139,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "token_budget",
         "vector_model",
         "deadline_ms",
+        connectivity=input.connectivity if input.connectivity != "off" else None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

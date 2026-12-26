@@ -1333,11 +1333,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # admitted by the call's own namespace check first: a card whose grant cannot be read
         # is left out, `identity: composite_reach_unverified`)
         ("server/knowledge/app/composites.py", "cards", never),
-        # (the namespaces a coding session's rows lie in, or that a listing names or else
-        # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
-        # unverified check leaves empty is marked by its handler, which reads which check
-        # of `SessionReach` could not be verified. The namespaces a repository's runs ran
-        # in, for `code.agent_sessions`, and those a listed session read memories in, for
+        # (the namespaces a coding session's rows lie in, that a listing names or else the
+        # caller's runs', or the one a lookup of a request's receipts names:
+        # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified
+        # check leaves empty is marked by its handler, which reads which check of
+        # `SessionReach` could not be verified. The namespaces a repository's runs ran in,
+        # for `code.agent_sessions`, and those a listed session read memories in, for
         # `memories_served`, are ones Loom finds itself: an unverified check there is named
         # in `degraded` and leaves the answer whole without them, unmarked)
         ("server/code/app/coding_session_reach.py", "session_reach", never),
@@ -1361,6 +1362,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A label set that names a namespace whose grant cannot be read hides the derived
         # shadow rows that carry the set, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_admission", cond),
+        # (the targets a lapse dry run lists and its confirm hashes, which Loom finds itself:
+        # one whose grant cannot be read leaves no trace in the reply and marks the request
+        # the server's)
+        ("server/auth/namespace_labels.py", "_readable_lapsing", cond),
+        # (a label set's per-item check: a namespace whose reach cannot be read answers None,
+        # which admits no item, and its one caller `items_admitted` marks the request the
+        # server's)
+        ("server/knowledge/app/item_check.py", "check", never),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1468,6 +1477,26 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A write's `derived_from` item or declared namespace whose reach cannot be read
         # refuses the write 503 `derivation_pending`, which is the server's on its own.
         ("server/memory/app/labels.py", "_reaches", never),
+        # A namespace erasure whose reach plan meets an admin check of a reached target, or a
+        # reached shadow's label scope (`shadows_unread`), that cannot be read refuses 503
+        # `grants_unread` before any saga starts, the server's on its own: the saga keeps the
+        # plan, so no target or label set is left out on an unread grant.
+        ("server/memory/app/labels.py", "reach_plan", never),
+        # A read's label view lists the lapsed removals Loom finds itself: one whose
+        # namespace's reach cannot be read is left out, and the row is served whole.
+        ("server/memory/app/labels.py", "view_of", never),
+        # A declassify's role checks, a dropped namespace, the readers of a target's
+        # Declared complete writes and the namespaces a list names: a refusal or a hidden
+        # name an unread grant decided marks the request the server's.
+        ("server/memory/app/declassify.py", "_reach", cond),
+        ("server/memory/app/declassify.py", "reach", cond),
+        ("server/memory/app/declassify.py", "authorize_drop", cond),
+        ("server/memory/app/declassify.py", "answers_for_target", cond),
+        ("server/memory/app/declassify.py", "viewer", cond),
+        ("server/memory/app/labelled_list.py", "handle_governance_labelled_list", cond),
+        # (the targets of the `namespaces` view, which Loom finds itself: one whose admin
+        # check cannot be read is judged by its declassify role, whose check marks)
+        ("server/memory/app/labelled_list.py", "_namespaces", never),
         # A default label naming a namespace whose reach cannot be read refuses the change
         # 503 `label_reach_unread`, the server's on its own.
         ("server/identity/app/label_settings.py", "_validated", never),
@@ -1481,7 +1510,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_rows", never),
+        ("server/knowledge/app/source_health.py", "_judged", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
@@ -1601,6 +1630,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's change requests are listed either way; this picks whether each card
         # says the caller may decide it, which only a person who writes the namespace may.
         ("server/memory/app/change_requests.py", "list_cards", never),
+        # A labelled answer is listed either way; this picks whether its notes and cited
+        # items are shown. An unread grant withholds them and is named in `degraded`
+        # (`identity: answer_reach_unverified`).
+        ("server/assistant/app/feedback.py", "_reach_of", never),
     }
 
 

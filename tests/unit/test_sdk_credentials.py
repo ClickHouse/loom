@@ -19,7 +19,13 @@ import httpx
 import pytest
 from loom import cli, cli_output, credentials
 from loom._address import server_shown
-from loom.errors import AuthInvalid, BackendUnavailable, LoomError
+from loom.errors import (
+    AuthInvalid,
+    BackendUnavailable,
+    DelegationRequired,
+    LoomError,
+    from_response,
+)
 
 from tests.unit.cli_commands import parsed
 from tests.unit.clock_fake import ManualClock
@@ -2084,6 +2090,40 @@ async def test_a_stored_login_s_token_is_sent_with_its_ends_stripped_and_still_r
     assert op.bearers == ["Bearer sk-madeup-key", "Bearer a1"]
     refreshes = [form for path, form in server.sent if path == "/oauth/token"]
     assert [form.get("refresh_token") for form in refreshes] == ["r0"]
+
+
+@pytest.mark.parametrize("how", ["post", "blocking"])
+async def test_a_stored_login_renews_nothing_for_a_consent_only_the_person_gives(
+    server, how: str
+) -> None:
+    """Fails when a 401 whose reason is `delegation_required` leads a stored login, in its
+    async or its blocking flow, to refresh the session or resend the request: no fresh
+    token passes a consent only the person gives. The answer reaches the caller as
+    `DelegationRequired`."""
+    link = "https://loom.example/consent/abc"
+    detail = {"code": "AUTH_INVALID", "message": "m", "reason": "delegation_required"}
+    bearers: list[str] = []
+
+    def op(request: httpx.Request) -> httpx.Response:
+        bearers.append(request.headers.get("authorization", ""))
+        return httpx.Response(401, json={"detail": {**detail, "consent_link": link}})
+
+    auth = _signed_in("a0")
+    if how == "blocking":
+
+        def get() -> httpx.Response:
+            with httpx.Client(base_url=_SERVER, transport=httpx.MockTransport(op)) as client:
+                return client.get("/v1/ping", auth=auth)
+
+        answer = await asyncio.to_thread(get)
+        refused = from_response(answer.json(), answer.status_code)
+    else:
+        with pytest.raises(DelegationRequired) as raised:
+            await _send(how, auth, op)
+        refused = raised.value
+    assert isinstance(refused, DelegationRequired) and refused.consent_link == link
+    assert bearers == ["Bearer a0"]
+    assert server.sent == []  # no refresh
 
 
 @pytest.mark.parametrize("how", ["post", "blocking"])

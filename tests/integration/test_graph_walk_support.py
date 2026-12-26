@@ -444,9 +444,9 @@ async def _remembered(org: str, monkeypatch: pytest.MonkeyPatch) -> list[int]:
     read = [0]
     uncached = facts._handle_facts_traverse_uncached
 
-    async def counted(input: Any, *, follow: Any, rmap: Any) -> Any:
+    async def counted(input: Any, *, follow: Any, rmap: Any, types: Any) -> Any:
         read[0] += 1
-        return await uncached(input, follow=follow, rmap=rmap)
+        return await uncached(input, follow=follow, rmap=rmap, types=types)
 
     monkeypatch.setattr(facts, "_handle_facts_traverse_uncached", counted)
 

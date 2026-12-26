@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
 from typing import Any, Final, cast
@@ -66,6 +66,7 @@ from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
+from server.core.datetimes import as_utc_instant
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
@@ -682,6 +683,22 @@ def _check_attempt() -> None:
         check()
 
 
+_read_attempt_checks: ContextVar[tuple[Callable[[], None], ...]] = ContextVar(
+    "ch_read_attempt_checks", default=()
+)
+
+
+@contextmanager
+def checked_read_attempts(check: Callable[[], None]) -> Iterator[None]:
+    """Check each read attempt, including retries, before sending it to the driver.
+    Outer checks run first. Shared work runs outside the caller's read budget."""
+    token = _read_attempt_checks.set((*_read_attempt_checks.get(), check))
+    try:
+        yield
+    finally:
+        _read_attempt_checks.reset(token)
+
+
 @dataclass
 class WriteAttempts:
     """The attempts of the inserts and statements of a `write_attempts` block, reads
@@ -1084,7 +1101,7 @@ def bulk_share() -> Iterator[None]:
 
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block, its search's scan slot account (`scan_slots.counting`) or its
+    `stops_when_cut()` block, its read checks, its scan slot account (`scan_slots.counting`) or its
     search leg run (`leg_work.search_leg`), for a task whose work outlives the block or is
     shared beyond it: a load other requests join, a deferred write. Its statements hold
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
@@ -1095,6 +1112,7 @@ def shared_context() -> Context:
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
+    ctx.run(_read_attempt_checks.set, ())
     ctx.run(scan_slots.ACCOUNT.set, None)
     ctx.run(leg_work.RUN.set, None)
     return ctx
@@ -1104,12 +1122,13 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, the search's scan slot
-    account and its leg run, so a refusal is never kept as everyone's answer, the fill never
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, read checks, scan slot
+    account and search leg, so a refusal is never kept as everyone's answer, the fill never
     queues behind one request's share or slot, and its cost is charged to no search's leg."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
+    checks_token = _read_attempt_checks.set(())
     account_token = scan_slots.ACCOUNT.set(None)
     leg_token = leg_work.RUN.set(None)
     try:
@@ -1117,6 +1136,7 @@ def shared_work() -> Iterator[None]:
     finally:
         leg_work.RUN.reset(leg_token)
         scan_slots.ACCOUNT.reset(account_token)
+        _read_attempt_checks.reset(checks_token)
         _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
@@ -1495,24 +1515,8 @@ def _insert_data(
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
     for i in timed:
         for values in data:
-            values[i] = _as_utc_instant(values[i])
+            values[i] = as_utc_instant(values[i])
     return data
-
-
-# What a list or tuple must hold before it is rebuilt: a datetime, or a container
-# that may hold one. A vector (a long list of floats) is passed through as it is.
-_NESTED = (datetime, list, tuple, dict)
-
-
-def _as_utc_instant(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    if isinstance(value, list | tuple) and any(isinstance(v, _NESTED) for v in value):
-        marked = [_as_utc_instant(v) for v in value]
-        return marked if isinstance(value, list) else tuple(marked)
-    if isinstance(value, dict):
-        return {_as_utc_instant(k): _as_utc_instant(v) for k, v in value.items()}
-    return value
 
 
 class QueryVector(list[float]):
@@ -1948,6 +1952,9 @@ class CHClient:
         generation it started on and, unless the statement is a read, in each
         `write_attempts` block around it."""
         global _POOL_TIMEOUTS_TOTAL
+        if cls == "read":
+            for check in _read_attempt_checks.get():
+                check()
         _count_attempt(cls)
         gen = int(self._generation)
         self._inflight[gen] = self._inflight.get(gen, 0) + 1
@@ -2521,10 +2528,14 @@ class CHClient:
         sized = {c: len(rows[i][c]) for i, c in padded}
         placeholders.unpad(rows, padded)
         await codes_state.refuse_on_fresh_widths(table, rows, since=refused_at)
-        placeholders.pad_rows(table, rows)
+        again = placeholders.pad_rows(table, rows)
         # Compare with the lengths the refused attempt sent, not the reading
-        # before it: a background probe may have published the new width mid-insert.
-        if all(codes_state.stored_width(table, c) == n for c, n in sized.items()):
+        # before it: a background probe may have published the new width mid-insert. A
+        # table padded only once its coded width is read (`placeholders.PAD_WHEN_CODED`)
+        # sent its empty vectors unpadded before that reading.
+        if len(again) <= len(padded) and all(
+            codes_state.stored_width(table, c) == n for c, n in sized.items()
+        ):
             raise refused  # the fresh reading does not explain it
         await self._insert_rows(table, rows, settings, required_columns)
 

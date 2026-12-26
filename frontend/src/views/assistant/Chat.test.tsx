@@ -893,6 +893,22 @@ describe("AssistantChat", () => {
     expect(sentText).toHaveLength(MAX_MESSAGE_CHARS);
   });
 
+  it("leads the composer's chip row with the Reads chip, alone or before the page chip", async () => {
+    useDock.setState({ pageOff: true });
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    const row = screen.getByTestId("assistant-chip-row");
+    expect(within(row).getByRole("button", { name: /^Reads:/ })).toHaveTextContent("Reads: default set");
+    expect(screen.queryByTestId("assistant-page-chip")).not.toBeInTheDocument();
+    view.unmount();
+
+    useDock.setState({ pageOff: false });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    const [reads, page] = Array.from(screen.getByTestId("assistant-chip-row").children);
+    expect(reads).toHaveTextContent(/^Reads:/);
+    expect(page).toBe(screen.getByTestId("assistant-page-chip"));
+    expect(page).toHaveTextContent(/^Includes: Memories$/);
+  });
+
   it("Enter asks and Shift+Enter adds a line", async () => {
     const s = sse();
     answers.push(() => s);
@@ -1590,5 +1606,85 @@ describe("asking again", () => {
     expect(useChat.getState().turns[0].state).toBe("done");
     expect(screen.getByTestId("assistant-support")).toHaveTextContent("Check didn't finish");
     expect(screen.getByRole("button", { name: "Copy answer 1" })).toBeInTheDocument();
+  });
+});
+
+describe("an answer's charts", () => {
+  const SPEC = {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    title: "Escalations by month",
+    data: {
+      values: [
+        { x: "2026-01", y: 12 },
+        { x: "2026-02", y: 7 },
+      ],
+    },
+    mark: { type: "bar" },
+    encoding: {
+      x: { field: "x", type: "ordinal", sort: null, title: "month" },
+      y: { field: "y", type: "quantitative", title: "escalations" },
+    },
+  };
+  const event = (body: object) => `data: ${JSON.stringify({ id: "msg-1", choices: [], ...body })}\n\n`;
+  const chart = {
+    title: "Escalations by month",
+    mark: "bar",
+    x: "month",
+    y: "escalations",
+    color: null,
+    receipt: "sha256:ab12/40",
+    points: 2,
+    lower_bound: false,
+    spec: SPEC,
+  };
+  const cited = [{ kind: "memory", text: "[memory:escalations]", verified: true, reason: "", ref: "escalations" }];
+
+  it("draws a done answer's chart after its text and before its sources, then says why one was left out", async () => {
+    const s = sse();
+    answers.push(() => s);
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("How many escalations a month?");
+    await act(async () => {
+      s.text("Twelve in January [memory:escalations].");
+      s.raw(event({ object: "loom.text_done" }));
+      s.raw(event({ object: "loom.chart", chart }));
+      s.raw(
+        event({
+          object: "loom.citations",
+          citations: cited,
+          support: "supported",
+          charts_dropped: [{ title: "By region", reason: "too_many_series" }],
+        }),
+      );
+      s.done();
+    });
+    const figure = await within(lastAnswer()).findByRole("figure");
+    expect(figure.querySelector("figcaption")).toHaveTextContent("Escalations by month");
+    expect(
+      within(figure).getByRole("img", { name: "Bar chart of escalations by month, 2 points." }),
+    ).toBeInTheDocument();
+    const text = within(lastAnswer()).getByText(/Twelve in January/);
+    const sources = within(lastAnswer()).getByTestId("assistant-sources");
+    expect(text.compareDocumentPosition(figure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(figure.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      await within(lastAnswer()).findByText("A chart was left out: it had more series than one chart may draw."),
+    ).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says how many of a stored answer's charts this browser did not keep", () => {
+    const stored = (id: string, chartsNotKept: number) => ({
+      id,
+      question: "How many?",
+      answer: "Twelve.",
+      state: "done" as const,
+      chartsNotKept,
+      at: 0,
+    });
+    useChat.setState({ turns: [stored("t1", 1), stored("t2", 3)] });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    expect(screen.getByText("1 chart was not kept in this browser.")).toBeInTheDocument();
+    expect(screen.getByText("3 charts were not kept in this browser.")).toBeInTheDocument();
   });
 });

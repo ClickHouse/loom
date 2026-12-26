@@ -241,7 +241,8 @@ export interface SearchTraceLogRow {
   agent: string;
   /** The search wording. Empty when the namespace has not opted into text
    *  capture — the row is still written, so recall and latency stay visible
-   *  without keeping what anyone typed. */
+   *  without keeping what anyone typed — and for a query Loom composed from
+   *  stored records that may hold a rolling source's copy, which is never logged. */
   query: string;
   returned_keys: string[];
   returned_scores: number[];

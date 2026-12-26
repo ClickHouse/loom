@@ -76,6 +76,15 @@ NUL_SUBJECT = "a token subject may not contain a NUL character"
 SENTINEL_SUBJECT = f"a token subject may not be {SENTINEL!r}, which stands for no caller"
 
 
+def bot_of(subject: str) -> str:
+    """The registered name of the bot whose subject `subject` is, or one of whose agents
+    (`x` for `sa:x` and `sa:x:<agent>`), the inverse of `machines.subject`; '' for a
+    subject that is no bot's."""
+    if not subject.startswith(SERVICE_ACCOUNT):
+        return ""
+    return subject.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
+
+
 def has_aliases(subject: str) -> bool:
     """Whether `subject` may be a person's spelling the directory ties to others:
     not empty, `*`, a one-spelling principal (`ONE_SPELLING`) or `everyone`."""

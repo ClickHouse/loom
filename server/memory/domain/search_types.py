@@ -566,6 +566,13 @@ def is_shared_row(hit: Any) -> bool:
     return identity is not None and identity[0] == SHARED_AGENT
 
 
+def is_replaced(hit: Any) -> bool:
+    """Whether a later write replaced the row a hit came from, which is served only to a
+    search that asks (`include_superseded`). Such a row takes no place from a row that
+    holds."""
+    return str(getattr(hit, "status", "") or "") == "superseded"
+
+
 def names_row(hit: Any) -> bool:
     """Whether a hit's leg read the identity of its stored row."""
     return _identity(hit) is not None
@@ -619,6 +626,10 @@ class SearchTraceHit(SearchHit):
 # The score_components entry holding a reranked row's own fused score: its rank_score is
 # then the score of the rank the reranker gave it (`search/ranking.py`).
 RANK_SCORE_PRE_RERANK = "rank_score_pre_rerank"
+
+# On a replaced fact served behind the fact that replaced it (`search/replaced.py`): how far
+# that place's score is above its own.
+REPLACED_LIFT = "replaced_lift"
 
 
 def hit_sort_key(h: Any) -> tuple[float, float, str, str, str, str, str]:

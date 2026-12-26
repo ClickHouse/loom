@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.identity.app import namespace_validate
@@ -29,7 +29,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.skill_state import NEVER_DECIDE, VOIDING
 from server.identity.store import skills
 from server.knowledge.app import report_refs
-from server.knowledge.store import conversations
+from server.knowledge.store import conversations, documents
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
 from server.memory.api.models_working_memory import WorkingMemoryGetInput
@@ -45,6 +45,7 @@ from server.memory.store import (
     session_briefs,
     upstream_reads,
 )
+from server.memory.store import reads as memory_reads
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
@@ -103,6 +104,32 @@ async def test_a_record_query_tests_the_removals_on_the_record_it_serves() -> No
     applied, _ = record_query._build_record_query_at(params_input, 1, world, HIDING)
     chosen, judged = applied.split("LIMIT 1 BY", 1)
     assert NAMES in chosen and "hasAny" not in chosen and TESTS in judged
+
+
+async def test_the_namespace_counts_take_its_readable_shadow_and_test_the_removals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The records, memory rows and documents a `working_for` dry run counts: a labelled
+    one in the namespace's shadow whose label set the scope admits is counted with the
+    namespace's own, and one of the namespace whose removal lapsed for the reader is not.
+    Fails when a count names the namespace alone."""
+    shadow = naming.shadow_of(NS)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH(strict=False)
+    await record_query.active_record_tally(ORG, NS, ch=ch)
+    await memory_reads.live_row_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
+    await documents.current_document_counts_by_writer(ORG, NS, not_by=["process:sa:x"], ch=ch)
+    assert len(ch.calls) == 3
+    for statement in ch.calls:
+        assert "(namespace = {ls_s0:String} AND label_set_id IN {ls_l0:Array(UInt64)})" in (
+            statement.sql
+        )
+        assert statement.params["ls_s0"] == shadow and statement.params["ls_l0"] == [7]
+        assert TESTS in statement.sql and "{ns:String}" not in statement.sql
 
 
 _R1, _R2 = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
@@ -448,8 +475,8 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     """Fails when the Postgres snapshot reads the target's heads alone, or when the
     ClickHouse condition leaves out the shadow the request reads. Both read each shadow of
     the target that holds a label set the request reads, so a reader of a labelled row gets
-    the snapshot's refusal under either authority, and a reader of none of the shadow's
-    sets reads the target alone."""
+    the snapshot's refusal until every build carries its label and the row after, under
+    either authority, and a reader of none of the shadow's sets reads the target alone."""
     shadow = f"{NS}~derived"
     heads = {
         NS: [{"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []}],
@@ -477,11 +504,19 @@ async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
     monkeypatch.setattr(pg_memory, "live_heads_in", page)
     monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
     monkeypatch.setattr(label_scope, "_loader", reads_set_7)
+    gate = {"at": False}
+
+    async def derivation_gated() -> bool:
+        return gate["at"]
+
+    monkeypatch.setattr(snapshot_rows.labels, "derivation_gated", derivation_gated)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, refused.value.extra["reason"]) == ([NS, shadow], "labels_not_in_release")
+    read.clear()
+    gate["at"] = True
     rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
     assert (read, [r["k"] for r in rows]) == ([NS, shadow], [1, 2])
-    with pytest.raises(PreconditionFailedError) as refused:
-        snapshot_rows.snapshot_fields(rows[1], set())
-    assert refused.value.extra["reason"] == "labels_not_in_release"
     read.clear()
     monkeypatch.setattr(label_scope, "_loader", reads_none)
     rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
@@ -511,7 +546,8 @@ async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
     ]
 
     async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
-        return pages[0 if after is None else 1]
+        # The namespace's heads; its derived shadow holds none.
+        return pages[0 if after is None and namespace == NS else 1]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", page)

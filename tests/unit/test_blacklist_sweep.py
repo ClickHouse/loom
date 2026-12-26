@@ -468,10 +468,15 @@ async def test_a_parked_head_in_a_capped_shadow_is_judged_by_its_entries(monkeyp
 
     held = "a#1"
 
+    def label(entries: list[str]) -> int:
+        return label_scope.label_identity(entries, 0)
+
     async def parked(org, names, *, after, limit):
         return [
-            pg_memory.ParkedHead("a~derived", 1, "m-read", "a secret", 7, (), (held,)),
-            pg_memory.ParkedHead("a~derived", 2, "m-unread", "a secret", 8, (), (held, "x#1")),
+            pg_memory.ParkedHead("a~derived", 1, "m-read", "a secret", label([held]), (), (held,)),
+            pg_memory.ParkedHead(
+                "a~derived", 2, "m-unread", "a secret", label([held, "x#1"]), (), (held, "x#1")
+            ),
         ]
 
     monkeypatch.setattr(pg_memory, "parked_heads", parked)

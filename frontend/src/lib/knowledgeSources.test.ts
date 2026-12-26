@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  takesUnfurl,
+  unfurlCountsLine,
+  unfurlLine,
   BLANK_SYNC,
+  BLOCKED_ACTION,
+  BLOCKED_LINE,
   statusBadge,
   TIP_LINE_STATUSES,
   absentHeldLine,
@@ -81,6 +86,9 @@ import {
   sourceNameProblem,
   sourceOfTags,
   notImported,
+  objectCounts,
+  OBJECT_REASONS,
+  failedObjects,
   sourceActions,
   syncBadge,
   syncCounts,
@@ -102,19 +110,25 @@ import {
   retentionSentence,
   retentionSummary,
   retireRetentionLines,
+  takesRetention,
   waitingLine,
   DEPENDENCY_WORDS,
   cadenceRefusal,
   cadenceRefusalLine,
   hoursMinutes,
+  transcriptionLines,
   unshareBoundOf,
   unshareFields,
   unshareLine,
   unshareSeconds,
-  transcriptionLines,
   type KnowledgeSourceTranscription,
+  windowDaysProblem,
+  windowLine,
+  windowSavedToast,
+  windowWords,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
+import { tierLine } from "./environmentTiers";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
   return {
@@ -162,14 +176,14 @@ describe("syncBadge", () => {
       revoked_purge_at: "2026-12-23T10:00:00+00:00",
     });
     const before = Date.parse("2026-12-20T00:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+    expect(syncBadge(revoked, undefined, 0, "", { now: before })).toEqual({
       text: "Credential revoked",
       tone: "danger",
       tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
     });
     // Past the deletion time a rotation no longer saves the copies.
     const after = Date.parse("2026-12-23T10:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+    expect(syncBadge(revoked, undefined, 0, "", { now: after }).tip).toBe(
       "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
     );
     // An older server answers the status without the times.
@@ -335,16 +349,16 @@ describe("syncBadge", () => {
     });
     // Any kind's budget pause is the time the next request goes out while it is ahead.
     const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T12:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
     );
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     // An older server's answer for a chat source names its back-off in next_due_at alone: a
     // past one is never shown as the time the source goes on.
     const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(older, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     const limited = sync({
@@ -376,12 +390,37 @@ describe("syncBadge", () => {
       "warn",
       "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
     ],
+    [
+      "blocked",
+      "api_version_changed",
+      "Blocked",
+      "warn",
+      "The upstream reports another API version than the mapping was reviewed for: mount the profile reviewed for the new version beside this one, qualify it, then assign the source its digest.",
+    ],
     ["blocked", "tool_not_allowed", "Blocked", "warn", "This connection is not allowed for this agent."],
     ["blocked", "quota_gone", "Blocked", "warn", "Not synced. Reason: quota_gone."],
     ["revoked", "", "Access withdrawn", "danger", "Access was withdrawn at the provider."],
   ] as const)("shows an assigned source that is %s (%s) as %s", (status, reason, text, tone, tip) => {
     expect(syncBadge(sync({ status, reason }), "worker")).toEqual({ text, tone, tip });
     expect(tip).not.toMatch(/server/i);
+  });
+
+  // Fails when a source blocked for its tier reads as a bare reason code, or its tip names
+  // neither tier while the entry carries its tier check.
+  it("tips a source blocked for its tier with the line that names both tiers", () => {
+    const held = sync({ status: "blocked", reason: "tier_mismatch" });
+    const check = { state: "mismatch", tier: "staging", deployment_tier: "production" };
+    expect(syncBadge(held, "shared", 0, "", { tierCheck: check })).toEqual({
+      text: "Blocked",
+      tone: "warn",
+      tip: tierLine(check),
+    });
+    expect(tierLine(check)).toMatch(/^Sync stopped: tier staging does not match this production deployment\./);
+    expect(syncBadge(held).tip).toBe(BLOCKED_LINE.tier_mismatch);
+    expect(
+      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", { tierCheck: check }).tip,
+    ).toBe(BLOCKED_LINE.holds_unreadable);
+    expect(BLOCKED_ACTION.get("tier_mismatch")).toBe("tier");
   });
 
   it("says an assigned source's failure is retried, and when", () => {
@@ -709,6 +748,27 @@ describe("syncCounts", () => {
       "refused by the field profile: 2; over the size limit: 1",
     );
   });
+
+  // Fails when a reason a turn over bucket objects records is shown as its code, or when
+  // the failed objects or the object counts are not the ones the turn reported.
+  it("words a manifest's object reasons and counts its objects", () => {
+    for (const reason of [...OBJECT_REASONS, "extraction_failed"])
+      expect(unconvertedDetail({ [reason]: 1 })).not.toContain(reason);
+    expect(unconvertedDetail({ object_outside: 1, object_refused: 2 })).toBe(
+      "object refused by its bucket: 2; object outside the profile's buckets: 1",
+    );
+    expect(
+      failedObjects({ object_missing: 1, object_mismatch: 2, object_refused: 1, object_outside: 1, too_large: 4 }),
+    ).toBe(5);
+    expect(failedObjects({ too_large: 1 })).toBe(0);
+    expect(failedObjects(undefined)).toBe(0);
+    expect(objectCounts({ objects_audio: 3, objects_video: 1, objects_document: 12 })).toBe(
+      "Objects: 3 audio, 1 video, 12 documents",
+    );
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 1 })).toBe("Objects: 1 document");
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 0 })).toBe("");
+    expect(objectCounts({})).toBe("");
+  });
 });
 
 describe("the add form", () => {
@@ -937,6 +997,23 @@ describe("the add form's other kinds", () => {
     expect(sourceAddBody("o", "code-x", { ...named, folders: FOLDER }, false)).not.toHaveProperty("recording_links");
     // The switch is not what the check read: changing it keeps the check.
     expect(sourceFormFingerprint(zoom)).toBe(sourceFormFingerprint({ ...zoom, recordingLinks: false }));
+  });
+
+  // Fails when an add sends the deployment's tier as a tier of its own, sends a reason with
+  // no tier, or a changed tier keeps the check that read the old one.
+  it("sends a tier of the source's own, with its override reason, and no tier otherwise", () => {
+    const drive = { ...named, folders: FOLDER, tierReason: "  kept for a drill " };
+    expect(sourceAddBody("o", "code-x", drive, true)).not.toHaveProperty("tier");
+    expect(sourceAddBody("o", "code-x", drive, true)).not.toHaveProperty("tier_override_reason");
+    expect(sourceAddBody("o", "code-x", { ...drive, tier: "staging" }, true)).toMatchObject({
+      tier: "staging",
+      tier_override_reason: "kept for a drill",
+    });
+    const slack = { ...named, kind: "slack" as const, channels: "C0123ABCD", tier: "development", tierReason: " " };
+    const sent = sourceAddBody("o", "code-x", slack, true);
+    expect(sent).toMatchObject({ tier: "development" });
+    expect(sent).not.toHaveProperty("tier_override_reason");
+    expect(sourceFormFingerprint(drive)).not.toBe(sourceFormFingerprint({ ...drive, tier: "staging" }));
   });
 
   it("words a Zoom credential without the participants scope", () => {
@@ -2361,6 +2438,8 @@ describe("an assignment typed in Add a source", () => {
       access: "namespace",
       trust: "",
       trustUnit: "hours",
+      ownerWebhook: "",
+      derived: false,
     });
   });
 });
@@ -2496,6 +2575,47 @@ describe("a source's retention in words", () => {
     expect(retentionSummary({ ...served, retention_days: 7, pending_changes: [pending] })).toBe(
       "Retention: 7 days after each document's last change",
     );
+  });
+
+  // Fails when a source assigned to a worker whose copies live in the namespace takes no
+  // retention, a mirrored one or a registration takes some, or its window is worded
+  // otherwise than the SDK's `loom sources show`.
+  it("gives an assigned source retention and words its first-run window", () => {
+    const assigned = {
+      kind: "mcp",
+      credential_mode: "worker",
+      access: "namespace",
+      worker_subject: "sa:fleet:scout",
+      managed_by: "alice",
+      retention_scope: "all",
+    };
+    expect(takesRetention(assigned)).toBe(true);
+    expect(takesRetention({ ...assigned, access: "mirrored" })).toBe(false);
+    expect(takesRetention({ ...assigned, worker_subject: undefined })).toBe(false);
+    expect(takesRetention({ kind: "gdrive", credential_mode: "shared", access: "namespace" })).toBe(true);
+    expect(retentionSummary({ ...assigned, retention_days: 0 })).toBe(
+      "No retention: kept until its worker reports them gone",
+    );
+    expect(retentionSummary({ ...assigned, retention_days: 90 })).toBe(
+      "Retention: 90 days after each document's last change",
+    );
+    expect(windowWords(730)).toBe("back 730 days");
+    expect(windowWords(1)).toBe("back 1 day");
+    expect(windowWords(0)).toBe("only items from after the source was added");
+    expect(windowWords(null)).toBe("every item");
+    expect(windowLine({ ...assigned, retention_days: 0, backfill_days: 730 })).toBe("First run reads back 730 days.");
+    expect(windowLine({ ...assigned, retention_days: 0, backfill_days: null })).toBe("First run reads every item.");
+    expect(windowLine({ ...assigned, retention_days: 0, retention_unreadable: true, backfill_days: 7 })).toBe("");
+    expect(windowLine({ ...assigned, access: "mirrored", retention_days: 0, backfill_days: 7 })).toBe("");
+    expect(windowLine({ kind: "slack", access: "namespace", retention_days: 0, backfill_days: 30 })).toBe("");
+    expect(windowSavedToast("tickets", 0)).toBe(
+      "The first run of tickets reads only items from after the source was added.",
+    );
+    expect(windowDaysProblem("")).toBe("");
+    expect(windowDaysProblem("0")).toBe("");
+    expect(windowDaysProblem("36500")).toBe("");
+    expect(windowDaysProblem("36501")).toMatch(/^First run: empty, or a whole number/);
+    expect(windowDaysProblem("1.5")).toMatch(/^First run:/);
   });
 
   it("names the retention that deletes first when it is not the source's", () => {
@@ -2676,5 +2796,45 @@ describe("groupEvidenceLine", () => {
     expect(noIdentitySource(org, false)).toBe(false);
     expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
     expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
+  });
+});
+
+describe("unfurl", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+  // Fails when the dashboard offers the option where the server refuses it, or hides it
+  // where the server takes it.
+  it("is taken by a namespace source and an assigned one alone", () => {
+    expect(takesUnfurl(shared)).toBe(true);
+    for (const access of ["namespace", "mirrored"]) {
+      expect(
+        takesUnfurl({ kind: "mcp", credential_mode: "worker", access, worker_subject: "svc:r", managed_by: "user:a" }),
+      ).toBe(true);
+    }
+    expect(takesUnfurl({ kind: "mcp", credential_mode: "worker", access: "namespace" })).toBe(false);
+    expect(takesUnfurl({ ...shared, credential_mode: "connected" })).toBe(false);
+    expect(takesUnfurl({ ...shared, access: "mirrored" })).toBe(false);
+  });
+
+  // Fails when a count of 0, an outcome nobody names, or a turn with none reads as a count.
+  it("words the last sync's counts in outcome order", () => {
+    expect(unfurlCountsLine({ failed: 1, fetched: 2, over_limit: 0, other: 5 })).toBe("Last sync: 2 fetched, 1 failed");
+    expect(unfurlCountsLine(undefined)).toBe("");
+    expect(unfurlCountsLine({ fetched: 0 })).toBe("");
+  });
+
+  it("says Off with no option and one link in the singular", () => {
+    expect(unfurlLine(null)).toBe("Off");
+    const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+    const view = {
+      hosts: ["a.example.com"],
+      per_item: 1,
+      timeout_s: 5,
+      max_chars: 2000,
+      key_pattern_count: 0,
+      limits,
+      readable: true,
+      active: true,
+    };
+    expect(unfurlLine(view)).toBe("a.example.com · 1 link per item, 5 s, 2,000 characters per page");
   });
 });

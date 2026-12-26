@@ -127,6 +127,7 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         "opted_out": "Opted out with the source's opt-out reaction",
         "retention": "Older than the source's retention keeps",
         "answer_app_post": "Posted by the assistant app, never stored",
+        "bot_thread": "A thread no person wrote in, left out by the source's bot thread rule",
         "secret_refused": "Refused by secret screening",
         "member_too_large": "A day file over the size limit, not read",
         "too_large": "A thread or day with more messages than one document holds, not written",

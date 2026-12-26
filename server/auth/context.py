@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from server.auth import namespace_labels, reach
+from server.auth import namespace_labels, reach, working
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
@@ -96,11 +96,11 @@ def principal_of(auth: AuthInfo | None) -> str:
     which rows it reads: the roles it wields, whether its principal uses it itself, the
     person it reads mirrored documents as, whether it reads that person's live accounts
     (`live_accounts_subject`), an answer token's mirror admission and whether it reads
-    them as its bot (`reads_as_bot`), `read_scope` and `read_user_id`. A part the
-    token leaves unset adds nothing. It reads the token, the request's host and the auth
-    setting, with no grant and no query, so a stored continuation binds who asked and the
-    content it serves is checked against the caller's grants when served. Every value is
-    empty with no caller.
+    them as its bot (`reads_as_bot`), `read_scope`, `read_user_id` and a delegation
+    token's working namespaces (`working_roles`). A part the token leaves unset adds
+    nothing. It reads the token, the request's host and the auth setting, with no grant
+    and no query, so a stored continuation binds who asked and the content it serves is
+    checked against the caller's grants when served. Every value is empty with no caller.
 
     The org is the token's: a `*` token, which may act in more than one org, hashes alike
     in each. A store that keeps content under the digest also keys it by the org the
@@ -112,11 +112,7 @@ def principal_of(auth: AuthInfo | None) -> str:
         org=auth.org,
         subject=auth.subject,
         acting_party=_tagged(
-            creator=auth.creator,
-            impersonated_by=auth.impersonated_by,
-            agent_principal=auth.agent_principal,
-            act=auth.act,
-            delegation_id=auth.delegation_id,
+            creator=auth.creator, delegation_id=auth.delegation_id, **acting_parties(auth)
         ),
         audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
@@ -132,6 +128,8 @@ def principal_of(auth: AuthInfo | None) -> str:
             answer_mirrors=_answer_mirrors(auth),
             read_scope=auth.read_scope,
             read_user_id=auth.read_user_id,
+            # a delegation token's roles on its bot's working namespaces (`ns_working`)
+            working=",".join(f"{ns}={role}" for ns, role in sorted(auth.working_roles)),
         ),
     )
 
@@ -152,6 +150,26 @@ def _tagged(**claims: str | bool) -> str:
     return json.dumps(held, sort_keys=True, separators=(",", ":")) if held else ""
 
 
+def acting_parties(auth: AuthInfo | None) -> dict[str, str]:
+    """The parties a call runs through, by claim, each only when set: the caller acting for
+    the subject (`impersonated_by`: a trusted caller, or an end user's issuer), the bot a
+    delegation token acts as (`act`) and the agent an end user's token names
+    (`agent_principal`). Empty for a principal acting as itself, and with no token.
+
+    A stored answer's key holds each party under its claim (`idempotency.scoped_key`),
+    where a ledger row names one party for the call (`ledger.acting_party`). `creator` and
+    `delegation_id` are no party of a call: who made the token, and the consent it reads
+    under."""
+    if auth is None:
+        return {}
+    claims = {
+        "impersonated_by": auth.impersonated_by,
+        "act": auth.act,
+        "agent_principal": auth.agent_principal,
+    }
+    return {claim: party for claim, party in claims.items() if party}
+
+
 def org_quota_key(org: str) -> str:
     """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
     subject, so the read is charged to the org rather than to the caller who started it."""
@@ -162,11 +180,13 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
+    working.repository_memo.set({} if getattr(auth, "creator", "") else None)
     # Bound here, not on first use, so every task the request spawns shares one memo.
     namespace_labels.scope_memo.set(None if auth is None else (auth, {}))
     namespace_labels.reach_memo.set(None if auth is None else {})
     namespace_labels.reads_memo.set(None if auth is None else (auth, {}))
     namespace_labels.reader_memo.set({})
+    namespace_labels.items_memo.set(None if auth is None else (auth, namespace_labels.ItemMemo()))
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 
@@ -208,7 +228,8 @@ async def resolve_my_namespaces(
       reads them on each request.
 
     A delegated token (a `creator` claim) is neither: its claim narrowed to
-    the creator's live grants (`_delegated_namespaces`).
+    the creator's live grants (`_delegated_namespaces`), then the bot's working
+    namespaces, in a delegated or strict run (`working.working_namespaces`).
 
     Every candidate then stays only where the gate lets the token read it
     (`authz.CachedGate`), so the list never names what a read would refuse:
@@ -239,9 +260,11 @@ async def resolve_my_namespaces(
     if auth is not None:
         # One gate for the request: its checks reuse the maps the resolver reads through it.
         gate = CachedGate(auth, org)
-        # Delegated token: its claim, cut down to the creator's live grants.
+        # Delegated token: its claim, cut down to the creator's live grants, and the
+        # working namespaces of the bot whose run it is, which the gate admits at the
+        # bot's own role without the audience step; the label step still applies.
         if auth.creator:
-            delegated = await _delegated_namespaces(auth, org, gate)
+            delegated = await _with_working(auth, org, await _delegated_namespaces(auth, org, gate))
             readable = await _gate_readable(auth, org, delegated, gate)
             return await _with_branches(auth, org, readable, gate)
         # Scoped token: the ordered namespace claim is authoritative. Preserve
@@ -425,14 +448,21 @@ async def readable_named_claims(auth: AuthInfo | None, org: str) -> list[str]:
 
 async def delegated_candidates(auth: AuthInfo, org: str, gate: CachedGate) -> list[str]:
     """The namespaces a delegated token may reach at most, before the gate is asked
-    about any: its named claims, in order, and under a `*` claim every namespace its
-    creator holds a live grant on (`gate`'s map of the creator), sorted. The subject's
-    own grants never widen it."""
+    about any: its named claims, in order, under a `*` claim every namespace its
+    creator holds a live grant on (`gate`'s map of the creator), sorted, and then the
+    working namespaces of the bot whose delegated or strict run is bound
+    (`working.working_namespaces`). The subject's own grants never widen it."""
     candidates = named_claims(auth, org)
     if "*" in auth.namespaces:
         ranks = (await gate.grants(auth.creator)).ranks
         candidates += sorted(ns for ns, rank in ranks.items() if rank and ns not in candidates)
-    return candidates
+    return await _with_working(auth, org, candidates)
+
+
+async def _with_working(auth: AuthInfo, org: str, names: list[str]) -> list[str]:
+    """`names`, then those working namespaces of the bot whose delegated or strict run is
+    bound (`working.working_namespaces`) that `names` does not list."""
+    return names + [ns for ns in await working.working_namespaces(auth, org) if ns not in names]
 
 
 async def restricted_namespaces_hidden_from(org: str) -> list[str]:
@@ -719,21 +749,30 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     restricted gate admits a viewer, a namespace with a default label only where the
     request holds every namespace the label names, a repository only where the token
     without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
-    a label namespace's reach included, or the restricted set could not be read. Raises
+    a label namespace's reach included, or the restricted set could not be read. Inside
+    any handler that calls it, a status read too, a labelled name it shows keeps its
+    viewer checks for the call's stored answer (`namespace_labels.admits`). Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
+    from server.auth import sharing
     from server.auth.authz import restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
     try:
-        if await directory().is_restricted(org, ns):
+        restricted = await directory().is_restricted(org, ns)
+        if restricted:
             verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:
         return None
-    held = await namespace_labels.admits(gate.auth, org, ns)
+    # A collection is erased though not read: a viewer check of its own name refuses. A
+    # restricted name is kept itself, so a repeat asks its grant and claim as this read did.
+    keep: namespace_labels.LabelKeep = "labels"
+    if not sharing.is_collection(ns):
+        keep = "namespace" if restricted else "labels_or_namespace"
+    held = await namespace_labels.admits(gate.auth, org, ns, keep=keep)
     if not held:
         return held
     if _reads_repository_unasked(gate.auth, org, ns):

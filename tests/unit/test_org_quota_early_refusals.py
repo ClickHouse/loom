@@ -50,6 +50,8 @@ def _memory(key: str, version: int, *, deleted: bool = False) -> dict[str, Any]:
         "memory_key": key,
         "version": version,
         "tombstoned_at": NOW if deleted else None,
+        "input_namespaces": [],
+        "reach_removed": [],
     }
 
 

@@ -346,6 +346,12 @@ async def _user_pages(
     return rows, True
 
 
+def recordings_pages(meetings: int) -> int:
+    """The pages of a dated recordings listing (`user_recordings`) that hold `meetings`,
+    and one more, which tells whether the listing goes on past them."""
+    return -(-meetings // RECORDINGS_PAGE) + 1
+
+
 async def user_recordings(
     token: str, user: str, *, start: date, end: date, max_pages: int, trash: bool = False
 ) -> Listing:
@@ -670,6 +676,7 @@ __all__ = [
     "meeting_transcript",
     "meeting_transcript_state",
     "recording_state",
+    "recordings_pages",
     "stream_file",
     "summary",
     "user_recordings",

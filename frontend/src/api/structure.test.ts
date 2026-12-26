@@ -16,6 +16,7 @@ import {
   recordConflicts,
   refFiles,
   refSymbols,
+  registerDerivedRule,
   registerOntologyTerm,
   setInherited,
   termMoved,
@@ -304,6 +305,37 @@ describe("structure client", () => {
     );
     await expect(registerOntologyTerm(id, listed)).rejects.toMatchObject({ status: 503 });
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if an edit of a derived rule lands over a rule changed since it was listed, or
+  // if a save a busy vocabulary refused is shown at once rather than sent once more.
+  it("saves a derived rule over its listed digest, once more when the vocabulary is busy", async () => {
+    vi.useFakeTimers();
+    const sha256 = "a".repeat(64);
+    const rule = { path: [{ relation: "fixes", direction: "out" as const, optional: false }], project: "" };
+    post
+      .mockRejectedValueOnce(
+        new ApiError({ status: 503, code: "OVERLOADED", message: "busy", detail: { retry_after_s: 1 } }),
+      )
+      .mockResolvedValue({ registered: true });
+    const saved = registerDerivedRule(id, "fix_scope", rule, { description: "", status: "accepted", sha256 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(saved).resolves.toMatchObject({ registered: true });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(post.mock.calls[0][1]).toEqual({
+      ...id,
+      kind: "relation_verb",
+      name: "fix_scope",
+      cardinality: "",
+      description: "",
+      status: "accepted",
+      derived: rule,
+      if_match_sha256: sha256,
+    });
+    // A new rule has no digest to send.
+    await registerDerivedRule(id, "fix_scope", rule);
+    expect(post.mock.calls[2][1]).not.toHaveProperty("if_match_sha256");
   });
 
   it("reads who changed a term from a save's 409, and nothing from another failure", () => {

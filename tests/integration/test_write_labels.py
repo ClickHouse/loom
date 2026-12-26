@@ -2,9 +2,9 @@
 (`server.memory.app.labels.label_for_write`): a run the writer may not cite is refused in
 one body whatever the reason, a companion writer cites its bot's run and its write carries
 the run's reads, a mirror or too many namespaces refuse the write, what everyone in the
-org reads leaves the label and its width, a run that read nothing declares content from
-outside Loom, a cited item adds its namespace and a missing one nothing, and a person's
-write is stored unlabelled and reads back whole."""
+org reads leaves the label and its width, the writer's own cited run that read nothing
+declares content from outside Loom, a cited item adds its namespace and a missing one
+nothing, and a person's write is stored unlabelled and reads back whole."""
 
 from __future__ import annotations
 

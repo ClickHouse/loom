@@ -256,7 +256,10 @@ class _Postgres:
     async def none(self, *_: Any, **__: Any) -> set[str]:
         return set()
 
-    async def owners_of(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    async def owners_of(
+        self, keys: list[tuple[str, str]], *, live_only: bool = False
+    ) -> dict[tuple[str, str], str]:
+        # the mirror is not written `deleted`, so `live_only` answers the same
         self.registry.append(list(keys))
         return {k: "team" for k in keys if k == (ORG, MIRROR)}
 

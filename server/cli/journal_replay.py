@@ -1265,9 +1265,6 @@ class _Run:
             return "skipped", "run from the redaction records"
         if self.memory_store != self.restored:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
-        # With no Postgres authority the restored store holds the key's only head, and no
-        # other store scrubs a version that is the head again (the write that replaced it
-        # was lost): a redaction refuses it.
         if self.memory_store == "clickhouse" and await _live_head(record.org, memory_id, version):
             return "re-issue", REDACTED_HEAD
         self.tallied["redactions"] += 1
@@ -1336,24 +1333,15 @@ _REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[RecordOutcome]]]
 
 
 async def _live_head(org: str, memory_id: str, version: int) -> bool:
-    """Whether `version` of `memory_id` is its key's live head, read as `memory.redact`
-    reads the head it refuses."""
+    """Whether `version` of `memory_id` is its key's live head, which `memory.redact`
+    refuses (`curation.refuses_head`)."""
     import server.memory.store as memory_repo
+    from server.memory.app import curation
 
     target = await memory_repo.find_history_target(org, memory_id, version)
     if target is None:
         return False
-    identity = memory_repo.Identity(
-        org=org,
-        namespace=target.namespace,
-        agent=target.agent,
-        user_id=target.user_id,
-        session_id=target.session_id,
-    )
-    head = await memory_repo.get_by_key_for_write(
-        identity, target.memory_key, fresh=True, strong=True
-    )
-    return head is not None and head.version == version
+    return curation.refuses_head(await curation.live_head(org, target), version)
 
 
 def republished(tables: Iterable[str]) -> bool:

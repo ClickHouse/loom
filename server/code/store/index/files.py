@@ -173,19 +173,29 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r.pop("path")), []).append(r)
         return out
 
-    async def live_paths_named(self, org: str, ns: str, name: str, limit: int = 4000) -> list[str]:
-        """Every live file path whose basename is `name` (the `go.mod` files
-        of a multi-module repository, read once per namespace
-        for the module index), sorted, capped."""
+    async def live_paths_named(
+        self, org: str, ns: str, name: str, limit: int = 4000, *, prefix: str = ""
+    ) -> list[str]:
+        """Every live file path under `prefix` that is `name` or ends in `/name`, capped:
+        `name` itself first, then sorted. The `go.mod` files of a multi-module repository,
+        or the files a search names."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND (path = {name:String} OR endsWith(path, {suffix:String}))
+              AND startsWith(path, {prefix:String})
               AND tombstoned_at IS NULL
-            ORDER BY path LIMIT {limit:UInt32}
+            ORDER BY path != {name:String}, path LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "name": name, "suffix": "/" + name, "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "name": name,
+                "suffix": "/" + name,
+                "prefix": prefix,
+                "limit": int(limit),
+            },
         )
         return [str(r["path"]) for r in rows]
 
@@ -1072,16 +1082,14 @@ class FilesMixin(CodeRepoBase):
         *,
         limit: int = 64,
     ) -> list[dict[str, Any]]:
-        """track_path diagnostic: every live chunk of a few named paths
-        scored with the SAME lexical expression the lexical leg
-        uses (tokens + positional idfs) and the same cosine the vector leg
-        uses. The predicate walks the ORDER BY prefix (org, namespace,
-        embedding_model, path), so only those files' granules are read;
-        plain WHERE like every read in this plane. `distance` is -1 for a
-        chunk with no vector or when no query vector was given (arrayResize
-        pads the empty vector so cosineDistance never throws on it; the `if`
-        masks the NaN). On 26.8 with 3072-dim bf16 vectors: one indexed file
-        8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
+        """track_path diagnostic: every live chunk of a few named paths scored as the
+        lexical leg scores it (tokens + positional idfs; the writer stores each token once)
+        and with the same cosine the vector leg uses. The predicate walks the ORDER BY
+        prefix (org, namespace, embedding_model, path), so only those files' granules are
+        read; plain WHERE like every read in this plane. `distance` is -1 for a chunk with
+        no vector or when no query vector was given (arrayResize pads the empty vector so
+        cosineDistance never throws on it; the `if` masks the NaN). On 26.8 with 3072-dim
+        bf16 vectors: one indexed file 8.4 MB / ~20 ms with the vector, 1.1 MB / 12 ms
         without — the vector column's granule is the bytes."""
         if not paths:
             return []

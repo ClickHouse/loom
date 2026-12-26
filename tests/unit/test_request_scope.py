@@ -6,16 +6,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, reach, sharing
+from server.auth import authz, namespace_labels, reach
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
-from server.core.label_scope import LabelScope, Removal
+from server.core.label_scope import LabelScope, Primitives, Removal, SummaryEntry
 from server.memory.app import run_reads
 from server.operations.base import Role
 from server.settings import settings
@@ -37,24 +36,23 @@ def _caller() -> AuthInfo:
     )
 
 
+async def _no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+    """No shadow holds a label set: the scope reads the removals alone."""
+    return {}
+
+
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Every target's default label holds `q`, `r` was erased into incarnation 5, and no
-    removed namespace is granted to everyone."""
+    """Every target's default label holds `q`, `r` was erased into incarnation 5, no
+    removed namespace is granted to everyone, and no shadow holds a label set."""
     set_current_auth(_caller())
     grant_cache.clear()
 
-    async def label_facts(org: str, names: Any) -> dict[str, Any]:
-        return {
-            n: SimpleNamespace(default_label=("q",), incarnation=5 if n == "r" else 0)
-            for n in names
-        }
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(incarnations={"r": 5}, default_label={"t": ("q",)})
 
-    async def not_code(org: str, namespace: str) -> bool:
-        return False
-
-    monkeypatch.setattr(namespace_labels, "facts", label_facts)
-    monkeypatch.setattr(authz, "is_org_readable_code_namespace", not_code)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     yield
     set_current_auth(None)
     grant_cache.clear()
@@ -88,6 +86,20 @@ async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds
     _reach(monkeypatch, {"r": True})
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), unheld={"t": (ERASED.entry,)})
+
+
+async def test_a_cleared_entry_is_unheld_and_a_held_or_standing_one_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scope leaves out the rows of an entry the caller holds or whose rule
+    still holds, or treats as held a cleared entry (one a count found on no row) the
+    caller does not hold: a row carrying it must still be left out."""
+    held = Removal("t", "h", 0, "default_label")
+    cleared = Removal("t", "c", 0, "default_label", cleared=True)
+    _removals(monkeypatch, LAPSED, held, cleared, STANDING)
+    _reach(monkeypatch, {"h": True})
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert scope.unheld == {"t": (cleared.entry, LAPSED.entry)}
 
 
 async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(
@@ -145,11 +157,6 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})
 
 
-async def _no_shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
-    """No shadow holds a label set: the scope reads the removals alone."""
-    return {}
-
-
 async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -173,7 +180,6 @@ async def test_a_failing_summary_read_warns_once_and_is_tried_again_a_poll_later
         namespace_labels._unread_at[ORG] -= settings.acl_watermark_poll_seconds
 
     monkeypatch.setattr(namespace_labels, "_load_removals", load)
-    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     caplog.set_level(logging.INFO, logger=namespace_labels.__name__)
     for _ in range(3):
         assert (await ask()).summary_unread
@@ -241,7 +247,7 @@ async def test_the_postgres_authority_reads_the_removals_from_postgres(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     RecordingCH().install(monkeypatch)  # strict: a ClickHouse read fails the test
-    removal = Removal("t", "r", 2, "everyone", est_rows=7, cleared=True)
+    removal = SummaryEntry("t", "r", 2, "everyone", est_rows=7, cleared=True)
     assert await namespace_labels._load_removals(ORG) == (removal,)
     assert await namespace_labels._load_removals(ORG) is None
     assert sent == [(namespace_labels._REMOVALS_PG, (ORG, 101))] * 2
@@ -275,63 +281,31 @@ async def test_one_request_reads_one_scope_per_set_of_targets(
     assert await namespace_labels.request_scope(ORG, ("t",)) is not again
 
 
-async def test_grant_facts_name_org_readable_code_apart_from_a_grant_to_everyone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when org-readable code is not among the names granted to everyone, or is not
-    told apart from a collection the tree grants to everyone: an `org_readable` removal
-    and an `everyone` one are recorded under different rules."""
-
-    async def label_facts(org: str, names: Any) -> dict[str, Any]:
-        return {n: SimpleNamespace(default_label=(), incarnation=0) for n in names}
-
-    async def everyone(org: str, principals: Any) -> set[str]:
-        return {"col-handbook"}
-
-    async def code(org: str, namespace: str) -> bool:
-        return namespace == "code-open"
-
-    monkeypatch.setattr(namespace_labels, "facts", label_facts)
-    monkeypatch.setattr(sharing, "audience_collections", everyone)
-    monkeypatch.setattr(authz, "is_org_readable_code_namespace", code)
-    names = {"col-handbook", "code-open", "col-team", "notes"}
-    got = (await namespace_labels._grant_facts(ORG, {"t": names}))["t"]
-    assert got.granted_everyone == {"col-handbook", "code-open"}
-    assert got.org_readable == {"code-open"}
-
-
 async def test_a_scope_over_several_targets_reads_their_grant_facts_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the label state or the grants to everyone are read once per target: an
+    """Fails when the org facts the lapse rule reads are read once per target: an
     org-wide scope would send one keyed incarnation read after another, one per target
     with a removal."""
     erased_from_u = Removal("u", "r", 3, "default_label")
     lapsed_from_v = Removal("v", "s", 0, "default_label")
     _removals(monkeypatch, LAPSED, erased_from_u, lapsed_from_v)
     _reach(monkeypatch, {})
-    label_facts = namespace_labels.facts
+    read = namespace_labels.primitives
     asked: list[list[str]] = []
-    granted: list[list[str]] = []
 
-    async def facts(org: str, names: Any) -> Any:
-        asked.append(list(names))
-        return await label_facts(org, names)
+    async def primitives(org: str, names: Any) -> Primitives:
+        asked.append(sorted(names))
+        return await read(org, names)
 
-    async def everyone(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
-        granted.append(list(names))
-        return frozenset(), frozenset()
-
-    monkeypatch.setattr(namespace_labels, "facts", facts)
-    monkeypatch.setattr(namespace_labels, "_everyone_granted", everyone)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
     scope = await namespace_labels.request_scope(ORG, ("t", "u", "v"))
     assert scope.unheld == {
         "t": (LAPSED.entry,),
         "u": (erased_from_u.entry,),
         "v": (lapsed_from_v.entry,),
     }
-    assert asked == [["t", "u", "v", "r", "s"]]
-    assert granted == [["r", "s"]]
+    assert asked == [["r", "s", "t", "u", "v"]]
 
 
 async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(

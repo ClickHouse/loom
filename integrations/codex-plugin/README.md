@@ -138,8 +138,9 @@ the `url` of a `[mcp_servers.loom]` override in `~/.codex/config.toml`, or run
 `LOOM_TOOLSET` is a label only: the entry's URL decides what Codex lists.
 
 Where the Loom the session talks to holds the checkout's own repository (the
-one at its `origin` remote) in its code index, each prompt is searched there
-and up to three pointers are added to it. Such a checkout needs no instruction
+one at its `origin` remote) in its code index, each qualifying prompt gets
+up to three pointers. A bare “Please continue” skips the code lookup.
+An explicit recheck still qualifies. Such a checkout needs no instruction
 block once its index is ready: the pointer block of a search answer says what
 to do with it. Anywhere else no prompt text is sent to the code index, and
 `LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the
@@ -162,6 +163,18 @@ prompt already carries Loom's answer; it does not change the block.
 `LOOM_VOCABULARY=off`, or `"vocabulary": false` in `~/.loom/config.json`,
 stops the team vocabulary alone.
 
+With `LOOM_PROMPT_PLAN=compact`, `LOOM_PROMPT_FOCUS=on` lets up to eight
+recently read or edited paths break search ties in the checkout's own index.
+Set `LOOM_PROMPT_OVERLAP=on` to break close ties locally using verified
+inline output from single-file `cat` or `sed` reads. Set `LOOM_PROMPT_REUSE=on`
+to skip the automatic lookup for a bare edit at a line verified in a completed
+turn. Explicit reads and requests to check again still run. For a disposable
+session, `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer size
+locally without prompt or source text. `LOOM_PROMPT_CONNECTIVITY=support`
+requests graph ranking for structural searches.
+[What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
+covers these independent options and the local state they use.
+
 ## What differs from the Claude Code build
 
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -181,6 +194,7 @@ stops the team vocabulary alone.
 | Hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows                                               | Each hook starts through `bin/loom-node`, which finds Node 18+ when PATH has none; on Windows `commandWindows` runs `node` from the system PATH; it needs Codex 0.131 or later, as an earlier build runs the `sh` command through `cmd.exe` and fails.                                                                                                                                                                                                                                                                            |
 | No install-time option                                                                                         | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks (the Claude Code README, Modes); the bundled MCP entry lists the same tools in every mode.                                                                                                                                                                                                                                                                                                                                                                          |
 | No file for the session's shell environment                                                                    | No `LOOM_RUN_ID` in the session's shell, so a commit carries no [`Loom-Run:` trailer](../../docs/features/runs.md#the-loom-run-trailer) unless the shell sets it; the commits the plugin reports still resolve to the run by the pull request it named, the branch, the pull request's head or a push to the trunk.                                                                                                                                                                                                               |
+| Hooks send no run                                                                                              | A hook write follows the token's rule by declaration; a namespace with `label_person_writes` on refuses a personal agent's hook write, and the next prompt's context carries `Tell the user once: …` naming the setting and Namespace settings → Governance, for the agent to pass on; the plugin sends that namespace no more writes of that kind for the session                                                                                                                                                                |
 | Run ids                                                                                                        | `cx-<session_id>` (Claude Code: `cc-<session_id>`); session memories carry `source:codex`; hook-written rows default to agent `codex`.                                                                                                                                                                                                                                                                                                                                                                                            |
 
 Everything else — the environment knobs, the safety model (fire-and-forget,

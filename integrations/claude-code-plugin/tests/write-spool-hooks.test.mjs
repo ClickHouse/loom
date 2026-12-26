@@ -337,6 +337,27 @@ test("the transport: only the two ops spool; a send the off-record gate holds is
   }
 });
 
+test("a spooled send resolves to the request's answer, after the line is settled", async () => {
+  const box = sandbox();
+  const loom = await standIn({ status: { "observe.record": 422 } });
+  const down = await closedUrl();
+  const send = () => postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: SESSION });
+  try {
+    const vars = hostEnv({ HOME: box.home, TMPDIR: box.tmp, LOOM_API_KEY: TOKEN, LOOM_AUTO_SIGNUP: "off" });
+    await withEnv({ ...vars, LOOM_BASE_URL: loom.url }, async () => {
+      assert.equal((await send()).status, 422);
+      assert.deepEqual(spoolFiles(box), []);
+    });
+    await withEnv({ ...vars, LOOM_BASE_URL: down }, async () => {
+      assert.equal((await send()).status, 0);
+      assert.deepEqual(spooledOps(box), ["observe.record"]);
+    });
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
 test("a request still in flight when the process exits is spooled by its exit", async () => {
   const box = sandbox();
   const loom = await standIn({ hold: ["observe.record"] });

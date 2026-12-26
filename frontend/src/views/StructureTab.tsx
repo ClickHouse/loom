@@ -62,7 +62,7 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
-import { NO_STATED_DATE, NOT_ANSWERED, RECORDED, SINCE } from "../lib/pastTimeWords";
+import { NO_STATED_DATE, NOT_ANSWERED, pastCoverage, RECORDED, SINCE } from "../lib/pastTimeWords";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { EmptyState } from "../components/EmptyState";
@@ -83,6 +83,7 @@ import { type RowAction, type Settled, TermRow, isStale } from "./structure/Term
 import { TryPrompt } from "./structure/TryPrompt";
 import { type Placed, treeOrder } from "./structure/treeOrder";
 import { VerbsOutsidePanel } from "./structure/VerbsOutsidePanel";
+import { ExportDialog } from "./structure/ExportDialog";
 import {
   AddTermButton,
   DraftFromCode,
@@ -108,6 +109,9 @@ export function StructureTab() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
+  // Each re-read of the vocabulary, which follows a change there, re-reads the derived rules:
+  // a relation registered or retired changes the steps a rule may follow.
+  const [vocabularyReads, setVocabularyReads] = useState(0);
   return (
     <div className="max-w-4xl space-y-6">
       <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
@@ -116,8 +120,9 @@ export function StructureTab() {
         registerReason={why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
         inheritedReason={why("namespace.set_inherited_ontology")}
+        onReread={() => setVocabularyReads((n) => n + 1)}
       />
-      <DerivedRules registerReason={why("namespace.register_ontology")} />
+      <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
@@ -404,7 +409,7 @@ const CARD_WIDE = "[@media(max-width:768px)]:min-w-0 [@media(max-width:768px)]:b
  *  each with when its version was recorded, a mark where it states no date and what
  *  happened to it since; and the fields where a newer record disagreed with the one it
  *  superseded, where a disagreement opens the superseded record's versions. The two times
- *  are kept in the address. An answer for a time that carries no coverage is not shown:
+ *  are kept in the address. An answer for a time that carries no coverage of it is not shown:
  *  it is today's. */
 function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () => void }) {
   const identity = useIdentity();
@@ -417,7 +422,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
         known_as_of: time.knownAsOf,
         as_of: time.asOf,
       });
-      if (then && !answer.coverage) throw new Error(NOT_ANSWERED);
+      if (then && !pastCoverage(answer.coverage)) throw new Error(NOT_ANSWERED);
       return answer;
     },
     `${time.knownAsOf ?? ""}|${time.asOf ?? ""}`,
@@ -454,7 +459,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
       className="w-full max-w-[880px]"
     >
       <div className="mb-3">
-        <PastTimeControl time={time} onChange={setTime} coverage={then ? rows?.coverage : null} />
+        <PastTimeControl time={time} onChange={setTime} coverage={then ? pastCoverage(rows?.coverage) : null} />
       </div>
       <SectionState error={records.error} loading={rows === null} things="records" onRetry={records.refresh} />
       {rows?.rows.length === 0 && (
@@ -795,13 +800,21 @@ function Vocabulary({
   registerReason,
   confirmReason,
   inheritedReason,
+  onReread,
 }: {
   registerReason: Reason;
   confirmReason: Reason;
   inheritedReason: Reason;
+  /** Called at each re-read of the list. */
+  onReread: () => void;
 }) {
   const identity = useIdentity();
-  const { data, setData, error, refresh } = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const section = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const { data, setData, error } = section;
+  const refresh = () => {
+    section.refresh();
+    onReread();
+  };
   const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter")));
   const [origin, setOrigin] = useState<Origin>(() => originOf(urlParam("origin")));
   const [find, setFind] = useState("");
@@ -823,6 +836,7 @@ function Vocabulary({
   // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
   const [settled, setSettled] = useState<Settled | null>(null);
+  const [exporting, setExporting] = useState(false);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const vocab = data ?? NO_LIST;
@@ -1265,7 +1279,9 @@ function Vocabulary({
         filterBox={filterBox}
         registerReason={registerReason}
         onAdd={add}
+        onExport={() => setExporting(true)}
       />
+      {exporting && <ExportDialog scope={identity} onExported={setNotice} onClose={() => setExporting(false)} />}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       {firstRun && (
         <EmptyState
@@ -1394,11 +1410,16 @@ export function pathWords(path: readonly { relation: string; direction: string; 
  * The namespace's derived rules: relations computed at read from a path of stored
  * relations. Each row shows the rule's path, the facet it returns and its status, and,
  * when its path is longer than this deployment's limit, that reads skip it. Add and Edit
- * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role.
+ * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role. The
+ * rules and their relations are read again each time the vocabulary is (`vocabularyReads`).
  */
-function DerivedRules({ registerReason }: { registerReason: Reason }) {
+function DerivedRules({ registerReason, vocabularyReads }: { registerReason: Reason; vocabularyReads: number }) {
   const identity = useIdentity();
   const { data, error, refresh } = useSection<DerivedRulesRead>((signal) => listDerivedRules(identity, { signal }));
+  // Read again with the vocabulary, so the Add rule dialog offers the relations it holds.
+  useEffect(() => {
+    if (vocabularyReads) refresh();
+  }, [vocabularyReads]);
   // The rule the dialog edits: null for a new one, undefined while it is closed.
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);

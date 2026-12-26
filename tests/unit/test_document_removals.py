@@ -30,9 +30,11 @@ ACTOR = "worker:knowledge-retention"
 RETENTION, RULE, LOOKUP = Decided("retention"), Decided("rule"), Decided("lookup")
 
 
-def _head(doc_id: str = DOC_A, *, deleted: bool = False, tags: Sequence[str] = ()) -> HeadFacts:
+def _head(
+    doc_id: str = DOC_A, *, deleted: bool = False, tags: Sequence[str] = (), version: int = 1
+) -> HeadFacts:
     return HeadFacts(
-        version=1,
+        version=version,
         deleted=deleted,
         superseded_at=None,
         user_id="-",
@@ -230,6 +232,50 @@ async def test_a_retry_writes_over_its_record(world: _World) -> None:
     assert [r["removal_id"] for r in world.records("doc://a")] == [first["removal_id"]]
 
 
+async def test_a_removed_record_holds_the_version_of_the_head_its_removal_read(
+    world: _World,
+) -> None:
+    """A record written `removed` holds the version of the head the removal read at its
+    address, a retry the version it reads then, and every other record 0. Fails when a
+    record left `deferred`, or written `removed` with no row left at the address, holds
+    a version, or when a retry keeps the version of an earlier read."""
+    world.heads = {"doc://a": _head(version=7), "doc://held": _head(DOC_B, version=7)}
+    await _remove(["doc://a", "doc://held"], held=_Holds({"doc://held": (7,)}))
+    (removed,) = world.records("doc://a")
+    (deferred,) = world.records("doc://held")
+    assert (removed["state"], removed["removed_version"]) == ("removed", 7)
+    assert (deferred["state"], deferred["removed_version"]) == ("deferred", 0)
+    # The retry reads the tombstone of the same document; the hold is released and the
+    # removal reads the held document's head again.
+    world.heads = {
+        "doc://a": _head(version=9, deleted=True),
+        "doc://held": _head(DOC_B, version=8),
+    }
+    await _remove(["doc://a", "doc://held"], pass_id="p2")
+    (removed,) = world.records("doc://a")
+    (released,) = world.records("doc://held")
+    assert (removed["state"], removed["removed_version"]) == ("removed", 9)
+    assert (released["state"], released["removed_version"]) == ("removed", 8)
+    # An open record whose address has no row left by the time of the removal.
+    world.heads = {"doc://open": _head(version=7)}
+    await app.record_candidates(
+        ORG,
+        NS,
+        ["doc://open"],
+        cause="rule",
+        source=None,
+        change_id="c1",
+        deletes_at=None,
+        decided=RULE,
+    )
+    (candidate,) = world.records("doc://open")
+    assert (candidate["state"], candidate["removed_version"]) == ("candidate", 0)
+    world.heads = {}
+    await _remove(["doc://open"], cause="rule", change_id="c1")
+    (gone,) = world.records("doc://open")
+    assert (gone["state"], gone["removed_version"]) == ("removed", 0)
+
+
 async def test_a_removed_record_of_an_earlier_document_is_left(world: _World) -> None:
     world.heads = {"doc://a": _head(DOC_A)}
     await _remove(["doc://a"])
@@ -356,7 +402,7 @@ async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
             decided=LOOKUP,
         )
     await _remove(["doc://b"], cause="store_deleted", change_id="follow", decided=LOOKUP)
-    asked = ["doc://a", "doc://b", "doc://c", "doc://never"]
+    asked = {"doc://a", "doc://b", "doc://c", "doc://never"}
     n = await app.cancel_candidates_at(ORG, NS, asked, cause="store_deleted", change_id="follow")
     assert n == 1
     assert {r["source_uri"]: r["state"] for r in world.rows.values()} == {

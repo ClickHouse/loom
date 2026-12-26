@@ -53,9 +53,10 @@ bind user `example-user` and session `example-session`. Their memory searches
 explicitly select that agent and namespace; knowledge searches select the bound
 namespace.
 
-Writes use the server's configured embedding provider. Indexing may still be
-pending when a search runs. `operations.rs` and `blocking.rs` print search results
-without requiring an immediate hit; `memory.rs` requires its saved key to appear.
+Writes use the server's configured embedding provider. The memory save in each of
+the three basic examples sends `wait_for_verdict`, so it answers once a search finds
+the memory. `operations.rs` and `blocking.rs` print search results without requiring
+an immediate hit; `memory.rs` requires its saved key to appear.
 
 ## renew_login.rs
 

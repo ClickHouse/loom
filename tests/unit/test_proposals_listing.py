@@ -234,6 +234,7 @@ def _answer(
     answer = {
         "memory_key": key,
         "memory_id": mid,
+        "version_text": "1",
         "content_sha256": _sha(mid),
         "agent": "a",
         "actor": "human:alice",
@@ -288,6 +289,7 @@ _ANSWERS = {
         "lesson_deploy",
         "deploy on Tuesday",
         "2026-01-05 00:00:00",
+        version_text="3",
         graded=(2, 0),
         used=(3, 1),
         ready="accept",

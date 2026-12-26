@@ -613,8 +613,11 @@ release decides.
 `loom.document_removals` holds one record per address and removal: the address and the
 sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
 the state, the source's name, the item's type and time, the numbers of the holds that
-deferred it, the change, rule and pass that wrote it, and how the removal was decided
-(below). No title and no text. A record
+deferred it, the change, rule and pass that wrote it, how the removal was decided
+(below), and on a privacy record written `removed` the version of the head its removal
+read (`removed_version`; 0 when it read none, and on every other record). No title and no
+text. After a restore, `loom reconcile` compares a document head with that version
+([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
 state or `removed` to `deferred` while a hold covers its document; `set_state` refuses
 any other move before it writes, and writes only a record still stored in the state it
@@ -667,8 +670,8 @@ live document through the document funnel (`knowledge.bulk_delete`'s path, revie
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
 between the two leaves a record the purge finds. Under the Postgres authority the removal
 first asks, in the read a list delete uses, whether an address of the call (one it was
-given, or the live summary a recording's transcript takes with it) has a head above the
-row it read of it, or a head and no row. With one, the whole call is refused
+given, or the summary's address of a recording's transcript it was given) has a head
+above the row it read of it, or a head and no row. With one, the whole call is refused
 with 409 (`HeadMoved`) before it writes a record, a tombstone or an audit row
 ([storage authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
@@ -717,7 +720,10 @@ that fits one form field:
    follows. A head that transaction locks and the floors did not account for (live, or
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
-   since. A finished job goes only if it was created before the removal.
+   since. On a whole purge a job created before the removal goes, open or finished, and
+   a run of a deleted job stops at its next read or save of it; the per-item labels'
+   references to the address go too, each item set that held one retired in the same
+   statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -727,8 +733,14 @@ that fits one form field:
    value, preview or placeholder positions: the decision outlives the versions it was made
    on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
-   drafts and the decision proposals that quote the document, whichever namespace holds
-   their decision. None of an address written since the read: one the Postgres transaction
+   drafts, the decision proposals that quote the document, whichever namespace holds
+   their decision, and the per-item labels' references to it (`loom.label_item_sets`, by
+   its mirror). Each item set that held the document is first retired by a waited insert
+   of its retired row, and only those sets lose the item, so an item set first stored
+   since the read keeps it until the next pass. A retired set reads for nobody, even once
+   a document is written at the address again and a write cites it: that write stores its
+   items under another id ([labels](labels.md#per-item-entries)).
+   None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
@@ -741,12 +753,13 @@ that fits one form field:
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
-mark or an open job) keeps the whole floor: a write over no head numbers revision 1, like
-the rows a purge may have left, so no revision tells them apart. When the Postgres
-transaction finds it written, every floor of it drops to 0 and no later step names it.
-Otherwise its `loom.documents` delete is skipped when the check before step 6 finds it
-written since, and a write that lands after the transaction, or under the ClickHouse
-authority after the read, can lose its chunks and parses until it is written again.
+mark or a row a run in flight wrote after its step) keeps the whole floor: a write over
+no head numbers revision 1, like the rows a purge may have left, so no revision tells
+them apart. When the Postgres transaction finds it written, every floor of it drops to 0
+and no later step names it. Otherwise its `loom.documents` delete is skipped when the
+check before step 6 finds it written since, and a write that lands after the
+transaction, or under the ClickHouse authority after the read, can lose its chunks and
+parses until it is written again.
 
 Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
 heads and dataset catalog too: after its deletes, a purge that named an address takes its
@@ -1038,13 +1051,14 @@ writing agent with no stored basis as `self`, and a ref it cannot parse as the n
 
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
-- `decision_versions_read.versions` answers every version of a key held by an active
-  record, oldest first, keys in batches of 1,000: its texts, its people fields, its edges
-  (those whose `record_ids` or quotes name it; an edge that names none supports the active
+- `decision_versions_read.versions` answers, for each writer holding an active record of
+  a key, every version of that writer's decision at the key, under its decision key,
+  oldest first, keys in batches of 1,000: its texts, its people fields, its edges (those
+  whose `record_ids` or quotes name it; an edge that names none supports the active
   version) and the memory versions that hold its text (every one stating it, and the one
   written with its record when no record states that one,
   `redaction_lineage.versions_of_records`, over every version its writer holds of the
-  key), and optionally the key's pending proposals after them.
+  key), and optionally that writer's pending proposals at the key after them.
 - `decision_people_read.naming` answers the decision keys of some namespaces whose rows
   not deleted carry a people tag of any of a set of person keys, with the fields that
   matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom

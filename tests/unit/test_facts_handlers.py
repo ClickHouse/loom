@@ -412,7 +412,7 @@ async def test_facts_traverse_colours_nodes_by_community(
     assert out.seed_community_id == 0
     assert {n.entity: n.community_id for n in out.nodes} == {"alice": 1, "zed": None}
     lookup = [p for q, p in ch.query_all_calls if "FROM loom.entity_communities" in q][0]
-    assert set(lookup["ents"]) == {"user", "alice", "zed"} and lookup["nss"] == ["ns"]
+    assert set(lookup["ents"]) == {"user", "alice", "zed"} and lookup["ls_t0"] == "ns"
 
 
 @pytest.mark.asyncio
@@ -730,26 +730,26 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
                     {
                         "subject": "fatah",
                         "relation": "chairperson_of",
-                        "object": "mahmoud abba",
+                        "object": "hugo bank",
                         "source_keys": ["fatah_chairperson_of"],
                     },
                     {
                         "subject": "fatah",
                         "relation": "chairperson_of",
-                        "object": "moshe kahlon",
-                        "source_keys": ["moshe_kahlon_chairperson", "fatah_chairperson"],
+                        "object": "ivo lark",
+                        "source_keys": ["ivo_lark_chairperson", "fatah_chairperson"],
                     },
                 ]
             if "FROM loom.memory_embeddings FINAL" in sql:
                 assert sorted(params["keys"]) == [
                     "fatah_chairperson",
                     "fatah_chairperson_of",
-                    "moshe_kahlon_chairperson",
+                    "ivo_lark_chairperson",
                 ]
                 return [
                     {"memory_key": "fatah_chairperson_of", "statuses": [retired_status]},
                     {
-                        "memory_key": "moshe_kahlon_chairperson",
+                        "memory_key": "ivo_lark_chairperson",
                         "statuses": ["superseded", "active"],
                     },
                 ]
@@ -757,7 +757,7 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
                 {
                     "subject": "fatah",
                     "relation": "chairperson_of",
-                    "object": "mahmoud abba",
+                    "object": "hugo bank",
                     "co_occur": 2,
                     "last_seen": datetime(2026, 9, 14),
                     "provenance": "extracted",
@@ -765,7 +765,7 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
                 {
                     "subject": "fatah",
                     "relation": "chairperson_of",
-                    "object": "moshe kahlon",
+                    "object": "ivo lark",
                     "co_occur": 1,
                     "last_seen": datetime(2026, 9, 14),
                     "provenance": "extracted",
@@ -786,15 +786,15 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
         FactsListInput(org="clickhouse", namespace="ns", entity="fatah", include_source_status=True)
     )
     by_obj = {r.object: r for r in out.rows}
-    assert by_obj["mahmoud abba"].stale is True
-    assert [(s.memory_key, s.status) for s in by_obj["mahmoud abba"].sources] == [
+    assert by_obj["hugo bank"].stale is True
+    assert [(s.memory_key, s.status) for s in by_obj["hugo bank"].sources] == [
         ("fatah_chairperson_of", retired_status)
     ]
-    assert by_obj["moshe kahlon"].stale is False
-    assert {s.status for s in by_obj["moshe kahlon"].sources} == {"active", ""}
+    assert by_obj["ivo lark"].stale is False
+    assert {s.status for s in by_obj["ivo lark"].sources} == {"active", ""}
     assert by_obj["1959"].stale is False and by_obj["1959"].sources == []
     # include_sources was not asked for: the keys stay off the wire, the statuses ride
-    assert by_obj["mahmoud abba"].source_keys == []
+    assert by_obj["hugo bank"].source_keys == []
     assert len(ch.query_all_calls) == 3
     assert facts_handlers.source_status(["superseded", "duplicate"]) == "superseded"
     assert (

@@ -13,6 +13,7 @@ index never holds, and a request for hidden chunks sent to an index. CH-free.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -59,7 +60,16 @@ async def test_a_write_of_only_hidden_chunks_inserts_no_index_row(ch: _CH) -> No
 
 @pytest.mark.parametrize(
     "statement",
-    ["COPY_REVISION", "FILL_VERSIONS", "MISSING", "FILL", "EXACT_NEIGHBOURS", "LIVE_CHUNKS"],
+    [
+        "COPY_REVISION",
+        "FILL_VERSIONS",
+        "MISSING",
+        "FILL",
+        "MISSING_STAGING",
+        "FILL_STAGING",
+        "EXACT_NEIGHBOURS_STAGING",
+        "LIVE_CHUNKS",
+    ],
 )
 def test_every_statement_that_reads_chunks_for_the_index_leaves_hidden_ones_out(
     statement: str,
@@ -79,16 +89,5 @@ def test_a_request_for_hidden_chunks_reads_no_index() -> None:
         top_k=10,
         include_hidden=True,
     )
-    assert vector_index_read._request_refusal(q) == vi.SKIP_FILTERED
-    assert (
-        vector_index_read._request_refusal(
-            HybridSearchQuery(
-                org="acme",
-                namespaces=("docs",),
-                embedding_model=MODEL,
-                query_vec=[0.5] * WIDTH,
-                top_k=10,
-            )
-        )
-        == ""
-    )
+    assert vector_index_read._request_reason(q) == vi.SKIP_FILTERED
+    assert vector_index_read._request_reason(dataclasses.replace(q, include_hidden=False)) == ""

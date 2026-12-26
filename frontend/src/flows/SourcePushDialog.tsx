@@ -4,7 +4,15 @@ import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { CopyButton } from "../components/CopyButton";
 import { Alert, Loading, MetaList, MetaRow } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
-import { configureSourcePush, confirmSourcePush, sourcePushStatus, type PushStatus } from "../api/sourcePush";
+import { ChoiceGroup } from "../components/ui/ChoiceGroup";
+import {
+  configureSourcePush,
+  confirmSourcePush,
+  schemesFor,
+  sourcePushStatus,
+  type PushScheme,
+  type PushStatus,
+} from "../api/sourcePush";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { DialogFrame } from "./TaskDialogFrame";
@@ -24,7 +32,12 @@ export function SourcePushDialog({
 }) {
   const source = { org, namespace, name };
   const hintId = useId();
+  const schemes = schemesFor(kind);
+  const [chosen, setScheme] = useState<PushScheme | null>(null);
   const [status, setStatus] = useState<PushStatus | null>(null);
+  // The admin's choice, else the answered setup's scheme, so a new setup in place of an
+  // obsolete one keeps it, else the kind's first.
+  const scheme = chosen ?? schemes.find((s) => s === status?.scheme) ?? schemes[0] ?? "provider";
   const [secret, setSecret] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -49,10 +62,11 @@ export function SourcePushDialog({
       const result = await work();
       if (revision.current !== version) return;
       setStatus(result);
-      setSecret("");
     } catch (e) {
       setError(e);
     } finally {
+      // A typed secret is sent once and never kept, whatever the answer.
+      setSecret("");
       setBusy(false);
       refresh.current?.focus();
     }
@@ -60,6 +74,8 @@ export function SourcePushDialog({
   const pending = status?.status === "pending";
   const active = status?.status === "active";
   const configurable = status?.enabled && !active && !pending;
+  // A setup the sender signs as Standard Webhooks; an older server answers no scheme.
+  const standard = status?.scheme === "standard_webhooks";
   return (
     <DialogFrame
       open
@@ -104,7 +120,40 @@ export function SourcePushDialog({
               <CopyButton className="" text={status.callback_url} label="Copy notification address" />
             </div>
           )}
-          {kind === "linear" && pending && status.enabled && (
+          {configurable && schemes.includes("standard_webhooks") && (
+            <div>
+              {schemes.length > 1 ? (
+                <ChoiceGroup label="Signing" value={scheme} onChange={setScheme} options={SCHEME_OPTIONS} />
+              ) : (
+                <p className="text-sm">Signing: {STANDARD_WEBHOOKS}</p>
+              )}
+            </div>
+          )}
+          {standard && pending && status.enabled && (
+            <div>
+              <PasswordField
+                label="Signing secret (whsec_…)"
+                value={secret}
+                onChange={setSecret}
+                aria-describedby={hintId}
+                autoComplete="off"
+              />
+              <p id={hintId} className="mt-1 text-xs text-text-muted">
+                Give the sender the notification address above, then copy the whsec_ secret it shows for that address
+                here. Loom stores it sealed and never shows it again.
+              </p>
+              <BusyButton
+                type="primary"
+                htmlType="button"
+                busy={busy}
+                disabled={!secret.trim()}
+                onClick={() => void act(() => confirmSourcePush(source, status, secret))}
+              >
+                Enable push
+              </BusyButton>
+            </div>
+          )}
+          {kind === "linear" && !standard && pending && status.enabled && (
             <div>
               <PasswordField
                 label="Webhook signing secret"
@@ -186,7 +235,7 @@ export function SourcePushDialog({
             type="primary"
             htmlType="button"
             busy={busy}
-            onClick={() => void act(() => configureSourcePush(source, true))}
+            onClick={() => void act(() => configureSourcePush(source, true, scheme))}
           >
             {kind === "gdrive" ? "Enable push" : "Start setup"}
           </BusyButton>
@@ -196,7 +245,9 @@ export function SourcePushDialog({
             type="secondary"
             htmlType="button"
             busy={busy}
-            onClick={() => void act(() => configureSourcePush(source, true))}
+            onClick={() =>
+              void act(() => configureSourcePush(source, true, standard ? "standard_webhooks" : "provider"))
+            }
           >
             Restart setup
           </BusyButton>
@@ -215,6 +266,12 @@ export function SourcePushDialog({
     </DialogFrame>
   );
 }
+
+const STANDARD_WEBHOOKS = "Standard Webhooks";
+const SCHEME_OPTIONS: { value: PushScheme; label: string }[] = [
+  { value: "provider", label: "The provider's own signing" },
+  { value: "standard_webhooks", label: STANDARD_WEBHOOKS },
+];
 
 const STATUS: Record<string, string> = {
   disabled: "Disabled",

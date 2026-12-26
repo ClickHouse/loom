@@ -71,19 +71,23 @@ from server.memory.app.set_entities import (
     revision_entities,
     stored_entities,
 )
-from server.memory.app.triple_projections import project_stated_relations
+from server.memory.app.triple_projections import (
+    project_stated_relations,
+    project_stated_types,
+)
 from server.memory.app.write import nested_value_refusal
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
@@ -150,12 +154,15 @@ async def _revision_supersession(
     policy: str | None,
     follows: list[Follow],
     *,
+    expires_at: datetime | None,
+    valid_to: datetime | None,
     person_attested: bool = False,
 ) -> None:
     """Same-key supersession for a revision; `policy` None reads it. `tags`: the
     revision's, which with the row's type, its pin and `person_attested` (the row's
     attestation binds the revised text) give its stage (an undecided row retires
-    nothing)."""
+    nothing). `expires_at`, `valid_to`: the revision's ends (one past them retires nothing
+    either)."""
     from server.memory.app.key_supersession import supersede_same_key_rows
 
     batch = [
@@ -169,6 +176,8 @@ async def _revision_supersession(
             "tags": list(tags),
             "pinned": existing.pinned,
             "verification": "human" if person_attested else "",
+            "expires_at": expires_at,
+            "valid_to": valid_to,
         }
     ]
     await supersede_same_key_rows(
@@ -212,6 +221,8 @@ async def _supersede_and_probe(
                 cfg.policy,
                 follows,
                 person_attested=person_attested,
+                expires_at=memory_row["expires_at"],
+                valid_to=memory_row["valid_to"],
             )
         )
     await after_write.await_followups(jobs)
@@ -264,7 +275,8 @@ async def handle_memory_update_by_id(
     if existing is None:
         return _no_live_row()
     await gate_row("memory.update_by_id")
-    (notes,) = await write_notes.for_writes(input.org, namespace, [input.relations])
+    (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
+    notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
     if not out.updated:
@@ -272,6 +284,20 @@ async def handle_memory_update_by_id(
     if notes and out._states_facts:
         out.ontology_notes = write_notes.answered(notes)
     return out
+
+
+def _stated(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput, existing: MemoryRow
+) -> write_notes.Stated:
+    """What a revision of `existing` states, for its notes and the types it stores: its
+    triples, its `entity_types` and the entities the revised row names, as the revision
+    gives them (`_revision_entities`): when it sends none, all the stored ones over an
+    unchanged value, else the stored ones the new value still names."""
+    sha = "" if input.value is None else _content_sha256(input.value)
+    entities = _revision_entities(input.entities, existing, input.value, sha, high=False)
+    if entities is None:  # the row keeps its entities
+        entities = public_entities(existing.entities)
+    return write_notes.Stated(input.relations, input.entity_types, entities)
 
 
 def _no_live_row() -> MemoryUpdateByIdOutput:
@@ -392,7 +418,8 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     if existing is None:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
-    (notes,) = await write_notes.for_writes(input.org, input.namespace, [input.relations])
+    (noted,) = await write_notes.for_writes(input.org, input.namespace, [_stated(input, existing)])
+    notes, input._types = noted.notes, noted.types
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
@@ -760,12 +787,14 @@ async def row_verdict(
     cfg_task: Any,
     op: str,
     undecided: bool,
+    ended: bool,
     new_valid_at: datetime | None = None,
 ) -> Any:
     """The semantic conflict check memory.set runs, on the value a version of `row` will
     hold and against peers of the scope key its `tags` give it (an apply-everywhere is
     judged against everywhere rows); a pinned contradiction raises before the version is
-    written. `new_valid_at` dates the value against its peers' (`conflict_date`); without it
+    written. `ended`: that version is past its end (`past_end`), so it reads no peer and is
+    clear. `new_valid_at` dates the value against its peers' (`conflict_date`); without it
     the value is the newest statement.
 
     Under the Postgres authority no commit checks this verdict again, as memory.set's
@@ -786,11 +815,12 @@ async def row_verdict(
     # memory.set judges a write: never a shadow row it may not read.
     org, namespace = str(row_field(row, "org")), target_of(str(row_field(row, "namespace")))
     memory_type = str(row_field(row, "memory_type"))
-    # A row with no vector, of a type judged alone or in an append_only namespace reads no
-    # peer.
+    # A row with no vector, past its end, of a type judged alone or in an append_only
+    # namespace reads no peer.
     waits = (
         pg.enabled()
         and bool(embedding)
+        and not ended
         and not judged_alone(row)
         and cfg.policy != APPEND_ONLY_POLICY
     )
@@ -819,6 +849,7 @@ async def row_verdict(
             write_scope=fact_scope.scope_key(tags, row_field(row, "session_id")),
             write_tags=tags,
             undecided=undecided,
+            ended=ended,
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
@@ -1382,7 +1413,8 @@ async def _embed_and_check(
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
     row with no `embedder`. An undecided revision (by its new `tags`, and `attested`: a
     person's attestation binds its new text) disputes nothing: its conflict lands clear,
-    owing no judgement, and it probes no restatement; so does a distilled event's.
+    owing no judgement, and it probes no restatement; so does a distilled event's, and that
+    of a revision past its end.
     `probe`: the replaced value of a decided revision, when live and searchable, is
     embedded in the same request, for the restate probe (`restates`). `held`: the revision
     keeps the text of a row a person stands behind (`protection.undemoted`)."""
@@ -1397,6 +1429,9 @@ async def _embed_and_check(
     stage = memory_stage.stage_of(
         existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
     )
+    # A revision keeps the row's `valid_to`, and one of an expired row clears the expiry
+    # (`_refuse_blind_revival`).
+    ended = past_end(None, existing.valid_to)
     embed_retired = (
         probe
         and stage != "undecided"
@@ -1417,6 +1452,7 @@ async def _embed_and_check(
         cfg_task=cfg_task,
         op=op,
         undecided=stage == "undecided",
+        ended=ended,
     )
     conflict_result = memory_stage.undisputed(
         conflict_result,
@@ -1635,9 +1671,7 @@ async def _write_revision(
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
         )
-        await project_stated_relations(
-            memory_row, new_value, input.relations, revised=True, op=op, ch=ch
-        )
+        await _state_revision_facts(input, existing, memory_row, new_value, op=op, ch=ch)
     except Exception as e:
         if pending is not None:  # committed: what it retired is followed, and the 503 stands
             follow()
@@ -1647,6 +1681,38 @@ async def _write_revision(
     if pending is not None:
         raise pending
     return _revision_answer(memory_row, new_version, new_sha, conflict_result, duplicate_of_id)
+
+
+async def _state_revision_facts(
+    input: MemoryUpdateInput | MemoryUpdateByIdInput,
+    existing: MemoryRow,
+    memory_row: dict[str, Any],
+    new_value: Any,
+    *,
+    op: str,
+    ch: Any,
+) -> None:
+    """The relations and entity types a revision of `existing` states on its new row. One
+    that sends no types and changes the value keeps the types of the entities the new
+    value still names."""
+    previous = row_content_sha256(existing)
+    kept = input.entity_types is None and memory_row["content_sha256"] != previous
+    await asyncio.gather(
+        project_stated_relations(
+            memory_row, new_value, input.relations, revised=True, op=op, ch=ch
+        ),
+        project_stated_types(
+            memory_row,
+            input._types,
+            input.relations,
+            sent=input.entity_types or (),
+            revised=True,
+            also_named=existing.entities,
+            keep_from=previous if kept else None,
+            op=op,
+            ch=ch,
+        ),
+    )
 
 
 def _revision_answer(

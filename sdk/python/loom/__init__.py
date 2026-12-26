@@ -21,6 +21,7 @@ from loom._version import __version__
 from loom.agent import Agent
 from loom.assistant import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
@@ -30,6 +31,7 @@ from loom.assistant import (
     AssistantText,
     AssistantTextRetry,
     AssistantUsage,
+    ChartDropped,
 )
 from loom.audience import (
     WITHHELD_FOR_AUDIENCE,
@@ -54,6 +56,7 @@ from loom.errors import (
     DelegationRequired,
     ErrorCategory,
     IdempotentConflict,
+    LabelRefused,
     Locked,
     LoomError,
     NotAppliedError,
@@ -68,6 +71,14 @@ from loom.errors import (
     WrongCell,
 )
 from loom.publication import PartResult, Publication, PublicationError, PublicationSet
+from loom.push_session import (
+    PushDocument,
+    PushError,
+    PushNotDue,
+    PushResult,
+    PushSession,
+    PushTurnExpired,
+)
 from loom.questions import Question
 from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy
 from loom.session import Resumed, Session
@@ -87,6 +98,7 @@ __all__ = [
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantCompletion",
     "AssistantHistoryUsed",
@@ -101,6 +113,7 @@ __all__ = [
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "Datapack",
     "DelegatedToken",
     "DelegationClient",
@@ -108,6 +121,7 @@ __all__ = [
     "ErrorCategory",
     "GrantStore",
     "IdempotentConflict",
+    "LabelRefused",
     "Locked",
     "LoomError",
     "MemoryGrantStore",
@@ -123,6 +137,12 @@ __all__ = [
     "Publication",
     "PublicationError",
     "PublicationSet",
+    "PushDocument",
+    "PushError",
+    "PushNotDue",
+    "PushResult",
+    "PushSession",
+    "PushTurnExpired",
     "Question",
     "DEFAULT_RETRY_POLICY",
     "RateLimit",

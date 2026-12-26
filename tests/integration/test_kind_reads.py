@@ -178,7 +178,7 @@ async def test_search_filters_by_each_new_type(ns: KindsNamespace) -> None:
 async def _written_alone(ns: KindsNamespace, memory_type: str, rows: dict[str, str]) -> None:
     """Write `rows` in order and check each stays active, unmerged and unflagged."""
     for key, value in rows.items():
-        out = await ns.set(key, value, memory_type)
+        out = await ns.set(key, value, memory_type, wait_for_verdict=True)
         assert out["memory_key"] == key and out["status"] == "active", out
         assert not out["duplicate_of"] and not out["merged_into_key"], out
         assert out["conflict_verdict"] in ("", "clear") and out["peers"] == [], out
@@ -211,8 +211,8 @@ async def test_the_same_pairs_typed_semantic_are_judged(
     """The control for the three cases above: written as `semantic` rows, the second row of
     each pair is merged into the first or flagged against it."""
     (first, value), (second, other) = rows.items()
-    await ns.set(first, value, "semantic")
-    out = await ns.set(second, other, "semantic")
+    await ns.set(first, value, "semantic", wait_for_verdict=True)
+    out = await ns.set(second, other, "semantic", wait_for_verdict=True)
     assert out["duplicate_of"] or out["merged_into_key"] or out["conflict_verdict"] == "conflict"
 
 

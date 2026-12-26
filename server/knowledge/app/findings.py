@@ -15,13 +15,12 @@ with the record's own text.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Final
 
 from server.auth import machines
 from server.core import label_scope, leases
@@ -32,6 +31,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.ifc import copied_class
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import relations
@@ -77,10 +77,11 @@ from server.memory.api.models_records import (
     SchemaLinkInput,
 )
 from server.memory.app import records as memory_records
+from server.memory.app.decisions import parse_record_json
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import writer_actor
 from server.memory.app.records import RecordHead
-from server.memory.domain.provenance import source_class_for
+from server.memory.domain.provenance import fenced_class, source_class_for
 from server.memory.domain.record_kinds import KINDS
 from server.observability import degradations, metrics
 from server.observability.budget_shape import note_budget_shape
@@ -114,10 +115,12 @@ class Finding:
 
 @dataclass(frozen=True, slots=True)
 class RecordNode:
-    """A finding's record as a links read shows it: its namespace and title."""
+    """A finding's record as a links read shows it: its namespace, its title and the
+    class of that text (`imported` or `external` for a copied record, '' for Loom's)."""
 
     namespace: str
     title: str
+    source_class: str
 
 
 # ---- declaring a link ----
@@ -162,15 +165,7 @@ def _item_address(value: object) -> str | None:
         return None
 
 
-def _fields_of(head: RecordHead) -> dict[str, Any]:
-    try:
-        record = json.loads(head.record_json)
-    except ValueError:
-        return {}
-    return record if isinstance(record, dict) else {}
-
-
-async def _built(
+async def _finding_of(
     org: str, ref: FindingRef, link: SchemaLink, value: object, writer: Writer
 ) -> Finding:
     """The finding of record `ref` whose address field holds `value`; 422 when it links
@@ -235,13 +230,13 @@ async def prepare(input: MemoryRecordWriteInput, link_json: str, memory_key: str
     actor = writer_actor(fallback=input.agent)
     writer = Writer(
         actor=actor,
-        source_class=source_class_for(default="asserted"),
+        source_class=source_class_for(default="asserted", requested=input.source_class),
         agent=input.agent or "-",
         user_id=input.user_id or "-",
         session_id=input.session_id or "-",
     )
     ref = FindingRef(input.namespace, input.schema_name, memory_key)
-    return await _built(input.org, ref, link, None if field is None else field.value, writer)
+    return await _finding_of(input.org, ref, link, None if field is None else field.value, writer)
 
 
 @asynccontextmanager
@@ -345,7 +340,7 @@ def _confirmed_link(
     still names the item the caller saw at `from_address`; 422 `not_a_finding` for a
     record that names no item, 409 `finding_changed` for one that names another, 422 for
     a relation refused now (`link_relation`)."""
-    current = _item_address(_fields_of(head).get(link.address_field))
+    current = _item_address(parse_record_json(head.record_json).get(link.address_field))
     if current is None:
         raise _refused(_not_a_finding(), "")
     if current != _item_address(from_address):
@@ -446,7 +441,8 @@ async def handle_knowledge_links_confirm(
             for r in owned.get(input.finding, {}).values()
             if not r.removed and same_triple(r, a)
         )
-    metrics.record_finding("confirmed", n.relation)
+    if counts.written:  # a repeat that writes nothing confirms nothing new
+        metrics.record_finding("confirmed", n.relation)
     return KnowledgeLinksConfirmOutput(
         finding=input.finding,
         relation=n.relation,
@@ -494,6 +490,6 @@ async def resolve_records(
     for a, r in readable.items():
         if (head := heads.get(r.key)) is not None:
             link = links[(r.namespace, r.schema)]
-            title = finding_title(_fields_of(head), link, r.schema, r.memory_key)
-            out[a] = RecordNode(r.namespace, title)
+            title = finding_title(parse_record_json(head.record_json), link, r.schema, r.memory_key)
+            out[a] = RecordNode(r.namespace, title, copied_class(fenced_class(head.source_class)))
     return out

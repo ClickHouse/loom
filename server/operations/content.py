@@ -141,7 +141,8 @@ _BULK: Final = (
 _RECALL: Final = ("context.pack", "memory.for_file", "session.brief_get")
 _RENDERED: Final = ("decision.pr_block", "memory.instructions_plan")
 _READ: Final = (
-    "assistant.ask", "blacklist.list", "code.agent_use", "code.ask", "code.backport_gap",
+    "assistant.ask", "assistant.feedback.list",
+    "blacklist.list", "code.agent_use", "code.ask", "code.backport_gap",
     "code.backport_gaps", "code.bisect_candidates", "code.blame_range", "code.branch.diff",
     "code.callees", "code.callers", "code.catch_up", "code.changed_paths", "code.context_pack",
     "code.context_packs", "code.conventions", "code.coverage.watch", "code.coverage_claim",
@@ -160,7 +161,8 @@ _READ: Final = (
     "decision.outcome", "decision.precedents", "decision.record", "decision.review_queue",
     "entity.decide", "entity.history", "entity.suggestions", "erasure.export",
     "erasure.speaker_preview", "experiment.record", "facts.list", "facts.path", "facts.related",
-    "facts.traverse", "hypothesis.record", "inbox.list", "inbox.register", "insights.query",
+    "facts.traverse", "governance.declassify", "governance.labelled_list", "hypothesis.record",
+    "inbox.list", "inbox.register", "insights.query",
     "instance.bundle.get_part", "knowledge.add", "knowledge.bulk_add", "knowledge.catalog",
     "knowledge.citations.check", "knowledge.corrections.apply", "knowledge.corrections.cancel",
     "knowledge.corrections.checkpoint", "knowledge.corrections.close",
@@ -191,8 +193,8 @@ _READ: Final = (
     "memory.search", "memory.search_trace", "memory.search_trace_log", "memory.set",
     "memory.set_aside", "memory.set_from_messages", "memory.stack", "memory.suggestions",
     "memory.timeline", "memory.user_corrections.list", "memory_schema.list", "namespace.browse",
-    "namespace.confirm_ontology", "namespace.get", "namespace.guide_get",
-    "namespace.guide_history", "namespace.guide_set", "namespace.list",
+    "namespace.confirm_ontology", "namespace.export_ontology", "namespace.get",
+    "namespace.guide_get", "namespace.guide_history", "namespace.guide_set", "namespace.list",
     "namespace.list_categories", "namespace.list_mine", "namespace.list_ontology",
     "namespace.ontology_verbs", "namespace.register_ontology", "namespace.search_categories",
     "namespace.set_inherited_ontology", "namespace.summary", "namespace.taxonomy",

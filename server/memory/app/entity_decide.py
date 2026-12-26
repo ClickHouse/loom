@@ -6,7 +6,8 @@ decision on them, are decided by `server.memory.app.entity_address_decide`.
 
 Every check runs on a strict identity read (`identity.resolve_stored(strict=True)`):
 each check passes on the empty view a degraded read leaves, so a failed or slow read
-answers 503 `identity_unavailable` and writes nothing. Then the preview: the clusters
+answers 503 `identity_unavailable` and writes nothing, as does a read of a namespace whose
+graph the caller reads none of (`graph_support.withheld`). Then the preview: the clusters
 before and after, and in the time left the fact counts, the values that stop being
 current, the type conflict and the rows a separation cannot reach; a count the slice
 ends before, whose read fails or passes its cap, answers null and is named in
@@ -643,7 +644,7 @@ async def _type_conflict(
     """Each entity type of the two clusters a decision joins and the names of it, when
     both have a type and they differ; None otherwise. Raises when the read fails, so the
     count is named incomplete rather than read as types that agree."""
-    types = await read_cluster_types(ch, input, names, identity)
+    types = await read_cluster_types(ch, input.org, input.namespace, names, identity)
     if len(types) < len(names) or len(set(types.values())) < 2:
         return None
     out: dict[str, list[str]] = {}

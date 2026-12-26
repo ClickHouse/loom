@@ -7,7 +7,11 @@ alone lists the target's own rows and none of the labelled writes' (docs/archite
 The bot's revoke of an attestation its row does not hold, which writes nothing, and its
 deletes of those rows are listed the same way, and a plain writer's write or delete of a
 key or address that also holds a version hidden from it is listed to every reader of the
-target, as it would be with no such version.
+target, as it would be with no such version. The target's request ledger, exported to an
+admin of the target alone, holds the rows of the bot's requests, a replay of a keyed write
+among them, with no argument, and the plain writer's rows with their keys. A stewardship
+assign of a memory or a document a labelled write moved into the shadow is listed only to a
+reader of its label, and the document is no stewardship item to a reader of the target alone.
 
 Skips without LOOM_BASE_URL.
 """
@@ -28,6 +32,7 @@ SHADOW = "~derived"
 VALUE = "The r1 incident review names three follow-ups for the platform team."
 OWN_VALUE = "The platform team tracks each incident review follow-up on one board."
 URI = "notes/review.md"
+BLOCK = "handoff-notes"
 
 
 class _World:
@@ -41,12 +46,20 @@ class _World:
         name = f"sa:label-audit-{uuid.uuid4().hex[:6]}"
         return str(self.mint(org=self.org, namespaces=list(namespaces), roles=[role], subject=name))
 
-    def ok(self, token: str, op: str, body: dict[str, Any], run: str = "") -> dict[str, Any]:
+    def send(
+        self, token: str, op: str, body: dict[str, Any], run: str = "", key: str = ""
+    ) -> httpx.Response:
+        """The answer to `op`, sent in `run` and under the idempotency `key` when given."""
         headers = {"Authorization": f"Bearer {token}"}
         if run:
             headers["X-Loom-Run-Id"] = run
+        if key:
+            headers["Idempotency-Key"] = key
         with httpx.Client(base_url=self.base, timeout=60.0) as c:
-            r = c.post(f"/v1/{op}", json={"org": self.org, **body}, headers=headers)
+            return c.post(f"/v1/{op}", json={"org": self.org, **body}, headers=headers)
+
+    def ok(self, token: str, op: str, body: dict[str, Any], run: str = "") -> dict[str, Any]:
+        r = self.send(token, op, body, run)
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
         assert SHADOW not in r.text and "row_labels" not in r.text, f"{op}: {r.text[:400]}"
         return dict(r.json())
@@ -56,15 +69,25 @@ class _World:
         out = self.ok(token, "audit.list", {"namespace": self.c, "limit": 200})
         return [json.loads(r["subject"]) | {"event": r["event_type"]} for r in out["rows"]]
 
-    def labelled(self, x: str, *keys: str, uris: tuple[str, ...] = ()) -> dict[str, Any]:
-        """Bot `x`'s writes of `keys` and `uris` into the target in one run that read r1, so
-        each is stored in the target's derived shadow; the last key's `memory.set` answer."""
+    def ledger(self) -> list[dict[str, Any]]:
+        """The target's request ledger rows, as `erasure.export` serves them to an admin of
+        the target alone."""
+        export = {"scope_type": "namespace", "scope_value": self.c, "requester": "audit-check"}
+        out = self.ok(self.token(self.c, role="admin"), "erasure.export", export)
+        return [dict(r) for r in out["agent_events"]["rows"]]
+
+    def labelled(
+        self, x: str, *keys: str, uris: tuple[str, ...] = (), blocks: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
+        """Bot `x`'s writes of `keys`, `uris` and working-memory `blocks` into the target in
+        one run that read r1, so each is stored in the target's derived shadow; the last
+        key's `memory.set` answer. The run is kept in `run`."""
         self.ok(
             x,
             "memory.set",
             {"namespace": self.r1, "agent": "x", "memory_key": "incident", "value": VALUE},
         )
-        run = f"run-{uuid.uuid4().hex[:10]}"
+        run = self.run = f"run-{uuid.uuid4().hex[:10]}"
         begin = {"namespace": self.c, "agent": "x", "run_id": run, "goal": "summarise"}
         self.ok(x, "run.begin", begin)
         read = {"namespace": self.r1, "agent": "x", "memory_key": "incident"}
@@ -80,6 +103,10 @@ class _World:
             body = {"namespace": self.c, "source_uri": uri, "content": VALUE}
             doc = self.ok(x, "knowledge.upsert", body, run)
             assert doc["input_namespaces"] == [self.r1], doc
+        for block in blocks:
+            body = {"namespace": self.c, "agent": "x", "block_key": block, "content": VALUE}
+            note = self.ok(x, "working_memory.set", body, run)
+            assert note["input_namespaces"] == [self.r1], note
         return stored
 
 
@@ -89,19 +116,50 @@ def _names(subjects: list[dict[str, Any]], *marks: str) -> bool:
     return any(m in text for m in marks)
 
 
+def _ledger_of(rows: list[dict[str, Any]], operation: str) -> list[dict[str, Any]]:
+    """The `args` of each ledger row of `operation`."""
+    return [dict(r.get("args") or {}) for r in rows if r["operation"] == operation]
+
+
 @pytest.mark.slow
 def test_the_audit_rows_of_a_labelled_write_go_only_to_its_readers(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     w = _World(control_plane_url, mint_test_token)
     x = w.token(w.r1, w.c)
-    stored = w.labelled(x, "summary", uris=(URI,))
+    stored = w.labelled(x, "summary", uris=(URI,), blocks=(BLOCK,))
     own = {"namespace": w.c, "agent": "x", "memory_key": "board", "value": OWN_VALUE}
     w.ok(w.token(w.c), "memory.set", own)
-    marks = ("summary", URI, str(stored["memory_id"]), str(stored.get("content_sha256") or URI))
+    # A keyed labelled write, sent again: the replay runs no handler, and its ledger row
+    # keeps no argument, as the first call's row keeps none.
+    keyed = {
+        "namespace": w.c,
+        "agent": "x",
+        "memory_key": "owners",
+        "value": f"{VALUE} The board owner closes each one by the next review.",
+    }
+    idem = str(uuid.uuid4())
+    first = w.send(x, "memory.set", keyed, w.run, key=idem)
+    assert first.status_code == 200, first.text[:400]
+
+    def replayed() -> bool:
+        again = w.send(x, "memory.set", keyed, w.run, key=idem)
+        return again.status_code == 200 and again.headers.get("X-Idempotent-Replay") == "true"
+
+    wait_until(replayed, max_wait=30.0, description="the keyed write replayed")
+    marks = (
+        "summary",
+        "owners",
+        URI,
+        str(stored["memory_id"]),
+        str(first.json()["memory_id"]),
+        str(stored.get("content_sha256") or URI),
+    )
 
     # A reader of both lists the labelled writes' rows, without their labels.
     both = w.token(w.c, w.r1, role="viewer")
+    read = w.ok(both, "memory.get", {"namespace": w.c, "agent": "x", "memory_key": "summary"})
+    assert read["found"] is True, read
 
     def listed() -> bool:
         subjects = w.audit(both)
@@ -137,6 +195,28 @@ def test_the_audit_rows_of_a_labelled_write_go_only_to_its_readers(
     assert not _names(exported, *marks), exported
     assert out["counts"]["audit_log"] == len(exported)
 
+    # The request ledger of the target names none of the labelled rows either: the rows of
+    # the requests that wrote or read them, and of the replay, keep no argument and say
+    # so, while the plain write keeps its key.
+    def replay_listed() -> bool:
+        sets = _ledger_of(w.ledger(), "memory.set")
+        return any(a.get("out_idempotent_replay") == "replayed" for a in sets) and any(
+            a.get("memory_key") == "board" for a in sets
+        )
+
+    wait_until(replay_listed, max_wait=60.0, description="the replay's ledger row exported")
+    ledger = w.ledger()
+    written = {"memory.set", "knowledge.upsert", "memory.get", "working_memory.set"}
+    assert written <= {r["operation"] for r in ledger}, ledger
+    assert not _names(ledger, *marks, BLOCK), json.dumps(
+        [r for r in ledger if _names([r], *marks, BLOCK)]
+    )
+    replays = [a for a in _ledger_of(ledger, "memory.set") if a.get("out_idempotent_replay")]
+    assert replays and all(a.get("args_withheld") == "true" for a in replays), replays
+    for op in written:
+        withheld = [a for a in _ledger_of(ledger, op) if a.get("args_withheld") == "true"]
+        assert withheld, (op, ledger)
+
 
 def _named_by(subjects: list[dict[str, Any]], event: str, mark: str) -> bool:
     """Whether a listed row of `event` names `mark`."""
@@ -149,16 +229,20 @@ def test_a_bots_delete_of_a_labelled_row_goes_only_to_its_readers(
 ) -> None:
     """The bot's `memory.verify` revoke of its labelled key, which has no attestation and
     so writes nothing, then its `memory.delete` and `knowledge.delete` of the key and its
-    document: a reader of both namespaces lists their audit rows, a reader of the target
-    alone lists none of them."""
+    document and its `working_memory.delete` of its block: a reader of both namespaces
+    lists their audit rows, a reader of the target alone lists none of them, and the
+    ledger rows of the four calls, exported to an admin of the target alone, name
+    nothing."""
     w = _World(control_plane_url, mint_test_token)
     x = w.token(w.r1, w.c)
-    w.labelled(x, "summary", uris=(URI,))
+    stored = w.labelled(x, "summary", uris=(URI,), blocks=(BLOCK,))
     revoke = {"namespace": w.c, "agent": "x", "memory_key": "summary", "revoke": True}
     assert w.ok(x, "memory.verify", revoke)["changed"] is False
     gone = w.ok(x, "memory.delete", {"namespace": w.c, "agent": "x", "memory_key": "summary"})
     assert gone["tombstoned"] is True, gone
     assert w.ok(x, "knowledge.delete", {"namespace": w.c, "source_uri": URI})["deleted"] is True
+    block = {"namespace": w.c, "agent": "x", "block_key": BLOCK}
+    assert w.ok(x, "working_memory.delete", block)["deleted"] is True
     both = w.token(w.c, w.r1, role="viewer")
 
     def listed() -> bool:
@@ -175,6 +259,17 @@ def test_a_bots_delete_of_a_labelled_row_goes_only_to_its_readers(
     assert not _named_by(alone, "memory.delete", "summary"), alone
     assert not _named_by(alone, "knowledge.delete", URI), alone
     assert not _names(alone, "summary", URI), alone
+
+    removals = ("memory.verify", "memory.delete", "knowledge.delete", "working_memory.delete")
+
+    def ledger_listed() -> bool:
+        ledger = w.ledger()
+        return all(_ledger_of(ledger, op) for op in removals)
+
+    wait_until(ledger_listed, max_wait=60.0, description="the removals' ledger rows exported")
+    ledger = [r for r in w.ledger() if r["operation"] in removals]
+    assert not _names(ledger, "summary", URI, BLOCK, str(stored["memory_id"])), ledger
+    assert all(dict(r.get("args") or {}).get("args_withheld") == "true" for r in ledger), ledger
 
 
 @pytest.mark.slow
@@ -212,3 +307,105 @@ def test_a_write_or_delete_over_a_hidden_version_is_listed_to_the_targets_reader
             max_wait=60.0,
             description="the writer's own audit rows listed",
         )
+
+    # The writer's ledger rows keep their keys and its document's address, as they would
+    # with no hidden version.
+    def ledger_listed() -> bool:
+        ledger = w.ledger()
+        return all(
+            any(mark in a.values() for a in _ledger_of(ledger, event)) for event, mark in expected
+        )
+
+    wait_until(ledger_listed, max_wait=60.0, description="the writer's own ledger rows exported")
+
+
+@pytest.mark.slow
+def test_a_stewardship_assign_of_a_memory_moved_to_the_shadow_goes_only_to_its_readers(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An admin of the target puts `summary` under stewardship while every reader of the
+    target reads it, and the bot then writes it again in a run that read r1, which stores
+    it in the target's derived shadow. An admin of both changes its interval: the audit
+    row of that change, which names the key, is listed to a reader of both and to no
+    reader of the target alone, whom `memory.get` answers `found: false`, under either
+    authority (under Postgres the item reads `missing`, and the assign still writes)."""
+    w = _World(control_plane_url, mint_test_token)
+    x = w.token(w.r1, w.c)
+    key = {"namespace": w.c, "agent": "x", "memory_key": "summary"}
+    w.ok(x, "memory.set", {**key, "value": OWN_VALUE})
+    target = {"namespace": w.c, "target_kind": "memory", "target_key": "summary", "agent": "x"}
+    w.ok(w.token(w.c, role="admin"), "stewardship.assign", {**target, "review_every_days": 90})
+    w.labelled(x, "summary")
+    alone = w.token(w.c, role="viewer")
+    assert w.ok(alone, "memory.get", key)["found"] is False
+    changed = w.ok(
+        w.token(w.c, w.r1, role="admin"),
+        "stewardship.assign",
+        {**target, "review_every_days": 60},
+    )
+    assert changed["changed"] is True, changed
+
+    def assigns(token: str) -> list[int]:
+        return [
+            int(s["review_every_days"])
+            for s in w.audit(token)
+            if s["event"] == "stewardship.assign" and s.get("target_key") == "summary"
+        ]
+
+    both = w.token(w.c, w.r1, role="viewer")
+    wait_until(
+        lambda: sorted(assigns(both)) == [60, 90],
+        max_wait=60.0,
+        description="both assigns' audit rows listed",
+    )
+    assert assigns(alone) == [90], w.audit(alone)
+
+
+@pytest.mark.slow
+def test_a_document_moved_to_the_shadow_is_named_only_to_its_readers_by_stewardship(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An admin of the target puts a document under stewardship while every reader of the
+    target reads it, and the bot then writes it again in a run that read r1, which stores
+    it in the target's derived shadow and deletes its row under the target with a
+    tombstone that carries that row's own label. A reader of the target alone, whom
+    `knowledge.get` answers `found: false`, is listed no item of it and `stewardship.get`
+    answers `found: false`; a reader of both reads it `missing`, since stewardship reads a
+    document's head under the target alone. An admin of both changes its interval: the
+    audit row of that change, which names the address, is listed to a reader of both and
+    to no reader of the target alone, under either authority."""
+    w = _World(control_plane_url, mint_test_token)
+    x = w.token(w.r1, w.c)
+    # Content from outside Loom, which every reader of the target reads.
+    plain = {"namespace": w.c, "source_uri": URI, "content": OWN_VALUE, "labels": []}
+    w.ok(x, "knowledge.upsert", plain)
+    target = {"namespace": w.c, "target_kind": "document", "target_key": URI}
+    w.ok(w.token(w.c, role="admin"), "stewardship.assign", {**target, "review_every_days": 90})
+    w.labelled(x, uris=(URI,))
+    alone = w.token(w.c, role="viewer")
+    both = w.token(w.c, w.r1, role="viewer")
+    assert w.ok(alone, "knowledge.get", {"namespace": w.c, "source_uri": URI})["found"] is False
+    assert w.ok(alone, "stewardship.list", {"namespace": w.c})["items"] == []
+    assert w.ok(alone, "stewardship.get", target)["found"] is False
+    listed = w.ok(both, "stewardship.list", {"namespace": w.c})["items"]
+    assert [(i["target_key"], i["state"]) for i in listed] == [(URI, "missing")], listed
+    changed = w.ok(
+        w.token(w.c, w.r1, role="admin"),
+        "stewardship.assign",
+        {**target, "review_every_days": 60},
+    )
+    assert changed["changed"] is True, changed
+
+    def assigns(token: str) -> list[int]:
+        return [
+            int(s["review_every_days"])
+            for s in w.audit(token)
+            if s["event"] == "stewardship.assign" and s.get("target_key") == URI
+        ]
+
+    wait_until(
+        lambda: sorted(assigns(both)) == [60, 90],
+        max_wait=60.0,
+        description="both assigns' audit rows listed",
+    )
+    assert assigns(alone) == [90], w.audit(alone)

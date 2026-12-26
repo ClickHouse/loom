@@ -473,7 +473,8 @@ the mark's class (`[possibly stale]`, `[code changed (body)]`, `[code moved]`,
 cover it than `--limit` (default 10, at most 50) a last line gives the command that lists
 more, or under `--limit 50` says `the nearest 50 of N covering sections are listed`. A path
 that exists where you run it is read from the checkout's root; `--in` reads other namespaces
-or collections too.
+or collections too, as do the names after the first of a comma-separated `--namespace`
+(`--namespace docs,docs-internal`), whose first name is the namespace the command acts in.
 
 `--changed` checks every tracked file the branch changes since it forked from the base
 (default the trunk, `origin/HEAD`), committed, staged or modified (a new file once you

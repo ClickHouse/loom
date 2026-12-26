@@ -157,9 +157,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutput:
     """Assemble the provenance chain for a shared memory.
 
-    Fans out the target shared row, its audit chain (by promotion_event),
-    and a best-effort candidate match into one "how did this get here?"
-    response.
+    Fans out the target shared row, its audit chain (the events of its
+    promotion_event in the row's own organization and namespace), and a
+    best-effort candidate match into one "how did this get here?" response.
     """
     from server.insights.app.audit import audit_rows_for_request
     from server.memory.store import learnings as learnings_repo
@@ -196,8 +196,12 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         else:
             mechanism = "unknown"
 
+        # A promotion files its audit rows under the organization and namespace of the
+        # shared row it writes, which are the pair the row was read under.
         audit_rows = (
-            await audit_rows_for_request(promotion_event, limit=100) if promotion_event else []
+            await audit_rows_for_request(input.org, input.namespace, promotion_event, limit=100)
+            if promotion_event
+            else []
         )
 
         # Candidate match: exact via promoted_from_candidate_id, else a
@@ -284,6 +288,36 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         candidate=candidate,
         audit_chain=audit_chain,
     )
+
+
+async def duplicate_rings(
+    org: str, label: label_scope.LabelScope, *, limit: int | None = None, ch: Any = None
+) -> list[str]:
+    """The memory_ids of the live duplicates `label` admits whose chain of canonicals comes
+    back to them (a names b, b names a), ring after ring. Updates that exchange texts at
+    once leave one, each judged against the text the other is replacing, and so does a
+    rollback of one key of a move and its way back. No row of a ring is served and none is
+    gone, so a test of each row's canonical alone does not find it. `limit` stops before the
+    ring that would pass it, the first one excepted: once a part of a ring is served, the
+    rest is no ring and stays hidden behind another fact."""
+    import server.memory.store as memory_repo
+
+    canonical_of = await memory_repo.chained_duplicates(org, label, ch=ch)
+    rings: list[str] = []
+    walked: set[str] = set()
+    for start in canonical_of:
+        path: list[str] = []
+        at = start
+        while at in canonical_of and at not in walked:
+            walked.add(at)
+            path.append(at)
+            at = canonical_of[at]
+        if at in path:
+            ring = path[path.index(at) :]  # what comes before it leads into the ring
+            if limit is not None and rings and len(rings) + len(ring) > limit:
+                break
+            rings += ring
+    return rings
 
 
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:
@@ -594,9 +628,9 @@ async def handle_memory_dedup_collapse(
     vector sort. Re-emitting those mirror rows with `status='duplicate'` (a
     versioned insert, the `supersede_duplicates` pattern) lets the leg's own
     predicate skip them before the sort. `dry_run` (the default) reports the
-    pairs, the orphans (canonical no longer active — see
-    `memory.resolve_orphan_duplicates`) and the stale mirror rows without
-    writing. WRITER-callable: it changes no value, key or lifecycle state.
+    pairs, the orphans (canonical not active: gone, conflicted or itself a duplicate)
+    and the stale mirror rows without writing. WRITER-callable: it changes no value,
+    key or lifecycle state.
     """
     import server.memory.store as memory_repo
 

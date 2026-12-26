@@ -188,7 +188,11 @@ class LoomMemoryProvider(MemoryProvider):
         if name == "loom_read":
             return "memory.get", payload
         payload.update(
-            value=args["content"], memory_type="semantic", confidence=0.5, source_class="derived"
+            value=args["content"],
+            memory_type="semantic",
+            confidence=0.5,
+            source_class="derived",
+            wait_for_verdict=True,  # a model acts on the receipt and reads no row again
         )
         if "if_match_sha256" in args:
             payload["if_match_sha256"] = args["if_match_sha256"]

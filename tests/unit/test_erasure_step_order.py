@@ -92,19 +92,25 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
-# the index table's partitions: a drop in every mode, never a row delete. A user
-# erasure writes a reset request before the drop and after it; a namespace erasure
-# deletes the namespace's index state after the drop, lightweight.
-_DROP = ("DROP PARTITION", "loom.chunk_vectors")
-_CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
-_CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
+# the index table's partitions, its staging table's first: a drop in every mode, never
+# a row delete. A user erasure writes a reset request before the drops and after them; a
+# namespace erasure deletes the namespace's index state after them, lightweight.
+_DROP = (
+    ("DROP PARTITION", "loom.chunk_vectors_staging"),
+    ("DROP PARTITION", "loom.chunk_vectors"),
+)
+_CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), *_DROP, ("OTHER", "INSERT")))
+_CHUNK_VECTORS_NS = ("chunk_vectors.drop", (*_DROP, (L, "loom.chunk_vector_state")))
 # The same for the memory index table and its state.
-_MEMORY_DROP = ("DROP PARTITION", "loom.memory_vectors")
+_MEMORY_DROP = (
+    ("DROP PARTITION", "loom.memory_vectors_staging"),
+    ("DROP PARTITION", "loom.memory_vectors"),
+)
 _MEMORY_VECTORS_USER = (
     "memory_vectors.drop",
-    (("OTHER", "INSERT"), _MEMORY_DROP, ("OTHER", "INSERT")),
+    (("OTHER", "INSERT"), *_MEMORY_DROP, ("OTHER", "INSERT")),
 )
-_MEMORY_VECTORS_NS = ("memory_vectors.drop", (_MEMORY_DROP, (L, "loom.memory_vector_state")))
+_MEMORY_VECTORS_NS = ("memory_vectors.drop", (*_MEMORY_DROP, (L, "loom.memory_vector_state")))
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
 # deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
 # the user's namespaces in a user erasure's `memory.retire`.
@@ -396,12 +402,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets and removal entries, then the named ones' label settings.
+    # The namespaces' label sets, removal entries and mirrors' label items, then the named
+    # ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
     ),
@@ -434,6 +442,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
+    ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -539,6 +548,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_composites.delete", ((D, "loom.knowledge_composites"),)),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
+    ("knowledge_source_passes.delete", ((D, "loom.knowledge_source_passes"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
     (
@@ -823,6 +833,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
+    ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     (
         "code_search_trace.delete",
         (
@@ -1004,8 +1015,13 @@ async def test_namespace_saga_trace(
     with it, so a step that takes a lease a namespace takes one for the shadow too."""
     erased = 2 * (1 if scope_type == "namespace" else 2)
     want = [
-        # Each named namespace's new incarnation, first: one insert, no mutation.
+        # Before the sources retire, the owner notices recorded in the ledger row: no
+        # source of the fakes holds an owner's data, so none.
+        ("source_owner.capture", _SILENT),
+        # Each named namespace's new incarnation: one insert, no mutation.
         ("namespace_incarnations.bump", _SILENT),
+        # No plan in the request row: no read, no statement.
+        ("label_reached.erase", _SILENT),
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
         # A count of the open audio and video jobs: it changes nothing.
@@ -1031,7 +1047,8 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(_claims(NS_TRACE, erased), backends),
+        # Once every delete is done, each notice sent: none here.
+        *_with_tail([*_claims(NS_TRACE, erased), ("source_owner.notify", _SILENT)], backends),
     ]
     assert await run(scope_type, scope_value) == want
 

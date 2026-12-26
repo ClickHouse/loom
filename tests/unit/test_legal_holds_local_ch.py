@@ -292,7 +292,7 @@ ELSEWHERE = {
     "freed_in_mirror": {(MIRROR, "drive://a")},
     "freed_repo": {("team", f"repo-doc:{RID}:docs/a.md")},
     "active_in_mirror": [7, 9, 11, 13],
-    "namespaces": {"team", "other", MIRROR, GONE_MIRROR},
+    "namespaces": {"team", "other", MIRROR, GONE_MIRROR, "team~derived", "other~derived"},
     "named": {MIRROR},
     "versions": {(ORG, MIRROR): 2, (ORG, "team"): 2},
     "counts": {RID: 2, OTHER_RID: 1},
@@ -339,7 +339,7 @@ def test_an_erasure_reads_a_mirror_as_held_through_its_namespace(
     for rows in _ELSEWHERE:
         asyncio.run(ch.execute(rows))
     kept = asyncio.run(steps_held.held_namespaces(ORG, "user", "ana", ch=ch))  # type: ignore[arg-type]
-    assert kept == sorted(["other", "team", MIRROR, GONE_MIRROR])
+    assert kept == sorted(["other", "team", MIRROR, GONE_MIRROR, "other~derived", "team~derived"])
     named = asyncio.run(steps_held.held_namespaces(ORG, "namespace_list", [MIRROR, "x"], ch=ch))  # type: ignore[arg-type]
     assert named == [MIRROR]
     params = asyncio.run(steps_held.held_params_of(ORG, [MIRROR, UNKNOWN_MIRROR, "team"], ch=ch))  # type: ignore[arg-type]
@@ -351,6 +351,55 @@ def test_an_erasure_reads_a_mirror_as_held_through_its_namespace(
         "docs://u2": (7,),
         "docs://a1": (11,),
     }
+
+
+# team's derived shadow: a document at the address H-7 names, one of source a, one of the
+# repository H-13 names, and one no hold names. A shadow holds no holds of its own: its
+# documents are team's own, stored apart under a label, so every target of team's holds
+# keeps them.
+SHADOW = "team~derived"
+_SHADOW_DOCUMENTS = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, tags, version, superseded_at, ingested_at)
+VALUES
+  ('acme', '{SHADOW}', 'docs://u2', 'U2', ['source:z'], 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', '{SHADOW}', 'docs://sa', 'SA', ['source:a'], 1, NULL, '2026-12-01 10:00:00'),
+  ('acme', '{SHADOW}', 'repo-doc:{RID}:docs/b.md', 'b', ['repo:{RID}'], 1, NULL,
+   '2026-12-01 10:00:00'),
+  ('acme', '{SHADOW}', 'docs://free', 'F', ['source:z'], 1, NULL, '2026-12-01 10:00:00')
+"""
+
+
+@pytest.mark.legal_holds  # the store's and the erasure's own hold reads
+def test_a_shadow_reads_every_target_of_its_targets_holds(ch: clickhouse_local.KeptCH) -> None:
+    """Fails when a hold on a namespace keeps none of its shadow's documents: a labelled
+    document would be erased or deleted whatever the hold names."""
+    from server.erasure.store import steps_held
+
+    for rows in (*_ELSEWHERE, _SHADOW_DOCUMENTS):
+        asyncio.run(ch.execute(rows))
+    params = d.held_params(ORG, [SHADOW, MIRROR], owners={**OWNERS, SHADOW: "team"})
+    assert params["held_shadows"] == [(SHADOW, "team")]
+    assert params["held_mirrors"] == [(MIRROR, "team")]
+    held = asyncio.run(ch.query_all(d.HELD_DOCUMENTS_SQL, d.held_params(ORG, [SHADOW], owners={})))
+    assert _pairs(held) == {
+        (SHADOW, "docs://u2"),
+        (SHADOW, "docs://sa"),
+        (SHADOW, f"repo-doc:{RID}:docs/b.md"),
+    }
+    c = ch  # the store reads take the client as `ch`
+    active = asyncio.run(store.active_rows(ORG, SHADOW, ch=c))  # type: ignore[arg-type]
+    assert sorted(r["hold_no"] for r in active) == [7, 9, 11, 13]
+    assert asyncio.run(store.holds_versions([(ORG, SHADOW)], ch=c)) == {(ORG, SHADOW): 2}  # type: ignore[arg-type]
+    named = [SHADOW, "other~derived", "nowhere~derived"]
+    assert asyncio.run(store.active_namespaces(ORG, named, ch=c)) == {SHADOW, "other~derived"}  # type: ignore[arg-type]
+    scope = ["team", SHADOW, "nowhere~derived"]
+    kept = asyncio.run(steps_held.held_namespaces(ORG, "namespace_list", scope, ch=ch))  # type: ignore[arg-type]
+    assert kept == ["team", SHADOW]
+    sets = asyncio.run(steps_held.held_sets(ORG, [SHADOW], ch=ch))  # type: ignore[arg-type]
+    assert sets[SHADOW].sources == {"a": (7,), "b": (9,)}
+    assert sets[SHADOW].docs == {"docs://u2": (7,), "docs://a1": (11,)}
+    assert sets[SHADOW].repos == {RID: (13,)}
 
 
 # Waiting rows of one erasure in team: two of the held repository's document set and one
@@ -641,7 +690,8 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
         return []
 
     async def owed_heads(org: str, namespaces: Any, tags: Any, *_a: Any, **_k: Any) -> Any:
-        assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
+        # A user's scope reads the held namespace's derived shadow too.
+        assert (org, list(namespaces), list(tags)) == (ORG, ["team", SHADOW], ["source:plans"])
         head = {"namespace": "team", "source_uri": "docs://owed", "tags": ["source:plans"]}
         named = {"mine": True, "theirs": False}  # bo's head names the user
         return [{**head, "blob_path": "", "artifact_sha256": "", **named}]
@@ -678,7 +728,7 @@ def test_a_name_rewrite_keeps_a_document_held_through_an_unpublished_head_that_s
     asyncio.run(replay._scrub_restored_names(ORG, "ana", erasure_id=ERASURE, before=cut))
     assert len(filters) == 2
     for f in filters:
-        assert f is not None and f.by_address and f.namespaces == ("team",)
+        assert f is not None and f.by_address and f.namespaces == ("team", SHADOW)
         assert sorted(f.docs) == [("team", "docs://listed"), ("team", "docs://owed")]
 
     def counted_versions(kept: Any) -> int:
@@ -948,7 +998,8 @@ def _owed_world(
     async def owed_heads(
         org: str, namespaces: Any, tags: Any, *_a: Any, spellings: Any = (), before: Any = None
     ) -> list[dict[str, Any]]:
-        assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
+        # A user's scope reads the held namespace's derived shadow too.
+        assert (org, set(namespaces) - {SHADOW}, list(tags)) == (ORG, {"team"}, ["source:plans"])
         if state["published"]:
             return []
         head = {"namespace": "team", "tags": ["source:plans"], "artifact_sha256": ""}
@@ -1049,7 +1100,7 @@ def test_a_users_erasure_keeps_what_the_address_of_an_unpublished_held_head_hold
         "held_uploads": _team("l", "m", "t"),
         "reached": ["docs://free"],
         "erased": list(_team("f")),
-        "held_addresses": (["team"], _OWED_ADDRESSES, list(_team("l", "m", "t"))),
+        "held_addresses": (["team", SHADOW], _OWED_ADDRESSES, list(_team("l", "m", "t"))),
     }
     assert observe() == {**kept, "bound": _team("m", "n", "t", "z")}
     asyncio.run(ch.execute(_OWED_PUBLISHED))
@@ -1139,7 +1190,8 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
         return {(r["source_uri"], r["source_name"], r["state"]) for r in rows}
 
     waiting = {(uri, "plans", "waiting") for _, uri in _OWED_ADDRESSES}
-    written = asyncio.run(saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE))
+    record = saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE, reference="")
+    written = asyncio.run(record)
     assert written == 3 and recorded(ERASURE) == waiting
     assert state["sessions"] == []
 
@@ -1152,6 +1204,7 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
             "user_id",
             "ana",
             erasure_id=replayed,
+            reference="",
             before=bound,
             in_force_from=bound - timedelta(minutes=1),
         )
@@ -1174,6 +1227,83 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     )
     assert sorted((ns, uri) for ns, uri, _ in held.docs) == _OWED_ADDRESSES
     assert held.erasable_blobs == _team("f")
+
+
+@pytest.mark.legal_holds  # the erasure's and the store's own hold reads
+def test_a_hold_names_a_users_erasure_that_waits_on_it_by_its_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record of the held documents of a user's erasure writes, on each wait row,
+    the reference the erasure was requested with, and the hold that keeps the documents
+    names the erasure by it: among its waiting erasures, among the erasures its release
+    lets finish and as a document's waiting erasure."""
+    from datetime import datetime
+
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga, saga_steps
+    from server.erasure.store import hold_waits
+    from server.knowledge.api.models_legal_holds import WaitingErasure
+    from server.knowledge.app import legal_holds
+
+    _owed_world(tmp_path, monkeypatch)
+
+    async def spellings(_org: str, user: str) -> list[str]:
+        return [user]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    request = ErasureRequestInput(
+        org=ORG,
+        scope_type="user_id",
+        scope_value="ana",
+        requester="ops",
+        reference="req-made-up-1",
+    )
+    ledger_row = saga.request_row_template(
+        erasure_id=ERASURE,
+        input=request,
+        actor="ops",
+        requested_at=datetime(2026, 12, 3),
+        attempts=1,
+        reference=request.reference,
+        detail="",
+    )
+    assert asyncio.run(saga._record_waits(ORG, "user_id", "ana", ledger_row)) == 3
+
+    uris = [uri for _, uri in _OWED_ADDRESSES]
+    stored = asyncio.run(hold_waits.stored_rows(ORG, "team", ERASURE, uris))
+    assert sorted(stored) == uris
+    row = stored["docs://listed"]
+    assert row.pop("created_at") and int(row.pop("version")) > 0
+    assert row == {
+        "org": ORG,
+        "namespace": "team",
+        "erasure_id": ERASURE,
+        "source_uri": "docs://listed",
+        "source_name": "plans",
+        "agent": "-",
+        "user_id": "ana",
+        "session_id": "-",
+        "scope_type": "user_id",
+        "reference": "req-made-up-1",
+        "hold_ids": [1],
+        "turns": 0,
+        "suppression_entry": "",
+        "decision_keys": [],
+        "state": "waiting",
+        "finished_at": None,
+    }
+    assert {r["reference"] for r in stored.values()} == {"req-made-up-1"}
+
+    (hold,) = asyncio.run(legal_holds._active_holds(ORG, "team"))
+    waiting = WaitingErasure(erasure_id=ERASURE, reference="req-made-up-1", documents=3, turns=0)
+    assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold])) == {("team", 1): [waiting]}
+    # A release of the hold: the erasure it lets finish, by its id, reference and documents.
+    gone = [target_key(t) for t in hold.targets]
+    ((eid, reference, documents, _),) = asyncio.run(store.would_run_erasures(ORG, "team", 1, gone))
+    assert (eid, reference, documents) == (ERASURE, "req-made-up-1", 3)
+    assert asyncio.run(store.waiting_erasure_of(ORG, ["team"], ["docs://listed"])) == {
+        "docs://listed": "req-made-up-1"
+    }
 
 
 class _CensusCounts:
@@ -1351,6 +1481,14 @@ def test_a_head_handed_in_as_covered_is_a_held_document_of_the_scope_with_no_act
     )[0]
     user = scope_type == "user_id"
 
+    def named(*held: str) -> tuple[str, ...]:
+        """The held namespaces of the scope: a user's reaches each one's derived shadow."""
+        return tuple(sorted({*held, *(f"{ns}~derived" for ns in held)})) if user else held
+
+    def paired(*held: str) -> tuple[tuple[str, str], ...]:
+        """Each such shadow with the namespace whose holds it reads."""
+        return tuple((f"{ns}~derived", ns) for ns in held) if user else ()
+
     def scope(*covered: tuple[str, str, str, str, str]) -> HeldScope:
         return asyncio.run(
             steps_held.held_scope(
@@ -1379,7 +1517,7 @@ def test_a_head_handed_in_as_covered_is_a_held_document_of_the_scope_with_no_act
 
     uploads = _team("l") if user else ()  # a namespace's scope binds no upload record
     both = {
-        "namespaces": ("legal", "team"),
+        "namespaces": named("legal", "team"),
         "docs": [("legal", "docs://held", "cases"), ("team", "docs://listed", "plans")],
         "doc_keys": tuple(sorted((int(keys["listed"]), int(keys["held"])))),
         "version_ids": (101, 102, 104),
@@ -1389,9 +1527,11 @@ def test_a_head_handed_in_as_covered_is_a_held_document_of_the_scope_with_no_act
     }
     assert read(_COVERED) == both  # the hold on the source lists the address too
     asyncio.run(ch.execute(_HOLD_CHANGES["released"]))
-    assert read(_COVERED) == both
+    # The head handed in holds its namespace alone: no hold of it reaches its shadow.
+    assert read(_COVERED) == {**both, "namespaces": (*named("legal"), "team")}
     assert scope() == HeldScope(
-        namespaces=("legal",),
+        namespaces=named("legal"),
+        mirrors=paired("legal"),
         docs=(("legal", "docs://held", "cases"),),
         doc_keys=(int(keys["held"]),),
         version_ids=(104,),
@@ -1690,7 +1830,8 @@ def test_a_users_release_keeps_what_a_version_stored_at_an_unpublished_held_head
         return []  # no mirror, and no delivery that names an original
 
     async def owed_heads(org: str, namespaces: Any, tags: Any, *_a: Any, **_k: Any) -> Any:
-        assert (org, list(namespaces), list(tags)) == (ORG, ["team"], ["source:plans"])
+        # A user's scope reads the held namespace's derived shadow too.
+        assert (org, set(namespaces) - {SHADOW}, list(tags)) == (ORG, {"team"}, ["source:plans"])
         head = {"namespace": "team", "source_uri": "docs://owed", "tags": ["source:plans"]}
         answered = {"mine": True, "theirs": False, "users_delivery": False}
         return [{**head, "blob_path": "", "artifact_sha256": "", **answered}]
@@ -1943,3 +2084,36 @@ def test_a_users_erasure_keeps_the_bytes_another_writers_open_job_names(
     assert column(records, {"uid": "ana"}) == []
     assert "".join(column(records, {"uid": "bo"})) == "".join(sorted(_ORIGINALS))
     assert column(jobs) == before
+
+
+# One erasure waits on docs://u2 in team and on the shadow's document at the same address.
+_SHADOW_WAITS = f"""
+INSERT INTO loom.erasure_hold_waits
+  (org, namespace, erasure_id, source_uri, source_name, scope_type, reference, hold_ids,
+   turns, state, version)
+VALUES
+  ('acme', 'team', '{ERASURE}', 'docs://u2', '', 'namespace', '', [7], 0, 'waiting', 1),
+  ('acme', '{SHADOW}', '{ERASURE}', 'docs://u2', '', 'namespace', '', [7], 0, 'waiting', 1)
+"""
+
+
+@pytest.mark.legal_holds  # the store's own hold reads, not the suite's stand-ins
+def test_a_shadows_waiting_documents_count_on_its_namespaces_holds(
+    ch: clickhouse_local.KeptCH,
+) -> None:
+    """Fails when a hold's waiting erasures, or the erasures its release lets finish, leave
+    out a document of the namespace's derived shadow the hold keeps, or count it as the
+    namespace's document at the same address."""
+    for rows in (_SHADOW_DOCUMENTS, clickhouse_local.ddl("erasure_hold_waits"), _SHADOW_WAITS):
+        asyncio.run(ch.execute(rows))
+    got = asyncio.run(store.waiting_erasure_counts(ORG, ["team"], ch=ch))  # type: ignore[arg-type]
+    assert got == [("team", ERASURE, "", "", "docs://u2", "", 1, 0)] * 2
+    gone = [target_key(t) for t in (Target("source", "a"), Target("document", "docs://u2"))]
+    erasures = asyncio.run(store.would_run_erasures(ORG, "team", 7, gone, ch=ch))  # type: ignore[arg-type]
+    (x,) = asyncio.run(
+        ch.query_all(
+            "SELECT bitXor(cityHash64('docs://u2'), cityHash64({s:String}, 'docs://u2')) AS x",
+            {"s": SHADOW},
+        )
+    )
+    assert erasures == [(ERASURE, "", 2, int(x["x"]))]

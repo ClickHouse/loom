@@ -423,7 +423,16 @@ def warn_body_pools(memory: float | None = None) -> bool:
 
 
 async def require_session_protection(ch: Any) -> None:
-    """Persist an on switch before startup can admit clients or start workers."""
+    """Persist an on switch, or the latch of a live mirror, before startup can admit
+    clients or start workers."""
+    from server.knowledge.app.session_admission import latch_at_boot
+
+    await latch_at_boot(ch)
+
+
+async def reassert_session_protection(ch: Any) -> None:
+    """Persist an on switch again on each beat. A live mirror is not read here: the boot
+    set its latch, and a mirror made since set it at its creation."""
     from server.knowledge.app.session_admission import reassert_local_switch
 
     await reassert_local_switch(ch)
@@ -435,7 +444,7 @@ async def refresh_instance_state(ch: Any) -> None:
     from server.insights.app import sql_surface_pg
     from server.workers import leader
 
-    await require_session_protection(ch)
+    await reassert_session_protection(ch)
     await leader.read_holder(ch)
     await sql_surface_pg.refresh(ch)
 
@@ -493,6 +502,25 @@ def operator_orgs() -> set[str]:
     from server.tracker.domain import sources
 
     return repos.operator_orgs() | sources.operator_orgs()
+
+
+async def refuse_moved_away(ch: Any) -> None:
+    """Refuse to serve stores `loom deployment move` moved the deployment away from, or whose
+    every org an absorb into another deployment took (`server.core.moved_away`), before any
+    migration writes to them."""
+    from server.core import moved_away
+
+    refusal = await moved_away.moved_refusal(ch)
+    if refusal is not None:
+        logging.getLogger(__name__).error("%s", refusal)
+        raise RuntimeError(refusal)
+
+
+async def after_connect(ch: Any) -> None:
+    """Once ClickHouse answers: register what `/v1/health/ready` checks, each answering
+    not-ready until its state loads, then refuse stores the deployment moved away from."""
+    register_readiness_checks(ch)
+    await refuse_moved_away(ch)
 
 
 async def require_storage_authority(ch: Any) -> None:

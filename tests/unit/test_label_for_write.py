@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import shlex
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, machines, namespace_labels, sharing
+from server.auth import authz, machines, namespace_labels
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFacts
@@ -34,6 +35,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.label_scope import ItemRef, TargetGrants
 from server.core.principals import personal_name
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
@@ -44,8 +46,16 @@ from server.memory.api.models_working_memory import WorkingMemoryAppendInput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain.labels import Claims, Pair, principal_of
-from server.memory.domain.run_reads import BeginRow, RunReads
+from server.memory.domain.run_reads import (
+    PARENT,
+    PARENT_CHAIN_MAX,
+    READ,
+    READS_MAX,
+    BeginRow,
+    RunReads,
+)
 from server.observability import run_context
+from server.operations.base import Role
 from server.settings import settings
 
 ORG = "acme"
@@ -70,10 +80,12 @@ INGEST = SimpleNamespace(
     input_model=KnowledgeSourceWorkerPutInput,
 )
 MIRROR = "acl-0123456789abcdef01234567"
-# The real reads of the grants to everyone and of a cited document's head, kept before the
-# fixture replaces them.
-EVERYONE_GRANTED = namespace_labels.everyone_granted
+# The real reads of the grant facts and of a cited document's head, kept before the fixture
+# replaces them.
+TARGET_GRANTS = namespace_labels.target_grants
 READABLE_HEADS = document_reads.readable_heads
+# The real walk of a run's chain, kept before the fixture replaces it.
+LABEL_READS = run_reads.label_reads
 
 
 def _reads(*names: str, key: str = "k", truncated: bool = False) -> RunReads:
@@ -123,7 +135,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def label_reads(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         w.read_keys.append(key)
         if w.fail_records:
             raise run_reads.RunReadsUnavailable("down")
@@ -146,9 +160,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def label_person_writes(org: str, namespace: str) -> bool:
         return namespace in w.person_writes
 
-    async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        if w.fail_state:
+            raise LabelStateUnavailable()
         asked = set(names)
-        return frozenset(asked & (w.everyone | w.org_readable)), frozenset(asked & w.org_readable)
+        return TargetGrants(
+            target=target,
+            default_label=frozenset(w.default_label),
+            granted_everyone=frozenset(asked & (w.everyone | w.org_readable)),
+            org_readable=frozenset(asked & w.org_readable),
+        )
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         w.reach_asked.append(namespace)
@@ -179,7 +200,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
     monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
-    monkeypatch.setattr(labels.namespace_labels, "everyone_granted", everyone_granted)
+    monkeypatch.setattr(labels.namespace_labels, "target_grants", target_grants)
 
     async def labels_ready() -> bool:
         return w.labels_ready
@@ -250,11 +271,11 @@ async def test_unreadable_label_state_is_derivation_pending(world: World) -> Non
 async def test_an_unread_grant_is_derivation_pending(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def down(org: str, principals: Any) -> set[str]:
+    async def down(org: str, names: Any, **_: Any) -> Any:
         raise TimeoutError("down")
 
-    monkeypatch.setattr(labels.namespace_labels, "everyone_granted", EVERYONE_GRANTED)
-    monkeypatch.setattr(sharing, "audience_collections", down)
+    monkeypatch.setattr(labels.namespace_labels, "target_grants", TARGET_GRANTS)
+    monkeypatch.setattr(labels.namespace_labels, "_grant_primitives", down)
     world.records["tok:jti-x::"] = _reads("col-a")
     with pytest.raises(DerivationPendingError) as e:
         await _label()
@@ -759,10 +780,90 @@ async def test_a_person_citing_another_persons_run_is_unknown(world: World) -> N
         await _label(PERSON, run="q0")
 
 
-async def test_a_cited_run_that_read_nothing_declares_external_content(world: World) -> None:
+@pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
+async def test_a_companions_cited_run_that_read_nothing_is_unknown(world: World, op: Any) -> None:
+    """Fails when a companion writer's citation of its bot's run that recorded no read is
+    stored as content from outside Loom, on a stable op too, instead of refused as a run
+    the writer may not cite, in the body every other such run answers."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    with pytest.raises(DerivationUnknownError) as e:
+        await _label(op=op, run="y0")
+    with pytest.raises(DerivationUnknownError) as never_begun:
+        await _label(op=op, run="never-begun")
+    assert e.value.to_detail() == never_begun.value.to_detail()
+    assert e.value.to_detail()["reason"] == "derivation_unknown"
+    world.records["run:y0"] = _reads("r1", key="run:y0")
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.begin) == (frozenset({"r1#0"}), world.begins["run:y0"])
+    label = await _label(op=op, run="y0")
+    assert (label.entries, label.derived_from_run, label.declaration) == (("r1#0",), "y0", "")
+
+
+def _walked(
+    monkeypatch: pytest.MonkeyPatch, world: World, levels: dict[str, list[dict[str, Any]]]
+) -> None:
+    """Read each run's record through the real chain walk, from `levels`: the rows of each
+    run key."""
+
+    async def begin_of(org: str, key: str) -> BeginRow | None:
+        return world.begins.get(key) if org == ORG else None
+
+    async def read_level(org: str, keys: list[str], limit: int, since: Any) -> list[dict[str, Any]]:
+        return [{"run_key": k, **r} for k in keys for r in levels.get(k, [])][:limit]
+
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(
+        run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of, read_level=read_level)
+    )
+
+
+def _level_row(kind: str, namespace: str) -> dict[str, Any]:
+    return {"kind": kind, "namespace": namespace, "incarnation": 0, "audience": ""}
+
+
+async def test_a_companions_cited_run_whose_parent_read_is_admitted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a companion's run that read nothing itself is refused although a run it
+    continues read: the citation takes the chain's reads."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    _walked(
+        monkeypatch,
+        world,
+        {"run:y0": [_level_row(PARENT, "run:y1")], "run:y1": [_level_row(READ, "r1")]},
+    )
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.chain) == (frozenset({"r1#0"}), ("run:y0", "run:y1"))
+
+
+async def test_a_companions_chain_cut_before_its_reads_is_too_wide(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a companion's chain cut at `PARENT_CHAIN_MAX` runs, whose only read sits
+    past the cut, is refused as a run that read nothing instead of as a record too large to
+    read."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    keys = [f"run:y{i}" for i in range(PARENT_CHAIN_MAX + 1)]
+    levels = {k: [_level_row(PARENT, after)] for k, after in itertools.pairwise(keys)}
+    levels[keys[-1]] = [_level_row(READ, "r1")]
+    _walked(monkeypatch, world, levels)
+    got = await run_reads.cited(ORG, "y0", BOT)
+    assert (got.entries, got.truncated, len(got.chain)) == (frozenset(), True, PARENT_CHAIN_MAX)
+    with pytest.raises(LabelTooWideError) as e:
+        await _label(op=EXPERIMENTAL, run="y0")
+    assert (e.value.extra["cause"], e.value.extra["limit"]) == ("reads", READS_MAX)
+
+
+async def test_the_writers_own_cited_run_that_read_nothing_declares_external_content(
+    world: World,
+) -> None:
     world.begins["run:x0"] = BeginRow("sa:x", naive_utc_now())
     got = await _label(op=EXPERIMENTAL, run="x0")
     assert (got.declaration, got.derived_from_run, got.checked) == ("external", "x0", True)
+    assert (got.entries, got.writer_rule) == ((), "bot")
 
 
 async def test_a_delegated_write_reads_the_token_run_of_its_delegator(world: World) -> None:
@@ -1220,6 +1321,25 @@ async def test_one_call_reads_the_run_evidence_once_for_every_entry(world: World
     assert world.read_keys.count("tok:jti-x::") == 3
 
 
+async def test_one_call_reads_a_refused_cited_run_once_for_every_entry(world: World) -> None:
+    """Fails when a later entry of a bulk call that cites the same refused run reads its
+    record again: a call whose entries all cite a companion's run that read nothing would
+    walk the run's chain once per entry. Each entry is still refused, in the same body."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    details = []
+    with labels.one_call():
+        for _ in range(2):
+            with pytest.raises(DerivationUnknownError) as e:
+                await _label(op=EXPERIMENTAL, run="y0")
+            details.append(e.value.to_detail())
+    assert world.read_keys.count("run:y0") == 1
+    assert details[0] == details[1] and details[0]["reason"] == "derivation_unknown"
+    with pytest.raises(DerivationUnknownError):
+        await _label(op=EXPERIMENTAL, run="y0")
+    assert world.read_keys.count("run:y0") == 2
+
+
 async def test_one_call_reads_each_cited_item_once_for_every_entry(world: World) -> None:
     """Fails when each entry of a bulk call reads an item it cites again: a call whose
     entries all cite one source would read it once per entry, one entry after another."""
@@ -1274,3 +1394,138 @@ async def test_a_bulk_entry_waiting_for_every_build_refuses_the_whole_call(world
     with pytest.raises(OverloadedError) as e:
         await labels.entry_label(_ctx(), labels.Declared(labels=("r1",)))
     assert e.value.extra["reason"] == "rollout_incomplete"
+
+
+_PLAN = "https://docs.example.com/plan"
+
+
+class _Record:
+    """A run record store that keeps each statement's keys and answers each key's rows."""
+
+    def __init__(self, begins: dict[str, BeginRow]) -> None:
+        self.begins = begins
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.statements: list[tuple[str, ...]] = []
+
+    async def begin_of(self, org: str, key: str) -> BeginRow | None:
+        self.statements.append((key,))
+        return self.begins.get(key)
+
+    async def read_level(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> list[dict[str, Any]]:
+        self.statements.append(tuple(keys))
+        return [r for k in keys for r in self.rows.get(k, [])]
+
+    async def incomplete_of(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> set[tuple[str, str]]:
+        self.statements.append(tuple(keys))
+        return set()
+
+    def read_item(self, key: str) -> None:
+        self.rows[key] = [
+            {
+                "run_key": key,
+                "kind": "item",
+                "namespace": MIRROR,
+                "incarnation": 0,
+                "audience": "",
+                "item": _PLAN,
+                "reader_person": "",
+                "delegator": "",
+                "last_at": naive_utc_now(),
+            }
+        ]
+
+
+@pytest.mark.parametrize(
+    ("p", "run", "item_keys", "statements"),
+    [
+        # The run's begin row, its chain's level with the session run beside it, then the
+        # token run's level (a bot's) or the markers' read (a person's).
+        pytest.param(BOT, "r1", ("run:s1", "wid:bot:sa:x"), 3, id="bot in its run"),
+        pytest.param(BOT, "", ("wid:bot:sa:x",), 1, id="bot in no run"),
+        pytest.param(PERSON, "r1", ("run:s1", "wid:tok:jti-p"), 3, id="person in its run"),
+        pytest.param(PERSON, "", (), 0, id="person in no run"),
+    ],
+)
+async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    p: Any,
+    run: str,
+    item_keys: tuple[str, ...],
+    statements: int,
+) -> None:
+    """The MCP session's run joins the run's chain read, and the writer identity key the
+    token run's (a bot's) or the run's (a person's): a write sends as many statements
+    after an item read as before one, and the records it loads hold the item for
+    `item_evidence`. A person's write in no run of its own reads no record at all."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: run)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1" if run else "")
+    world.person_writes.add("c")
+    store = _Record({"run:r1": BeginRow(p.family, naive_utc_now())})
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    loaded: list[RunReads] = []
+
+    def kept(read: Any) -> Any:
+        async def wrapped(org: str, key: str, **kw: Any) -> RunReads:
+            loaded.append(await read(org, key, **kw))
+            return loaded[-1]
+
+        return wrapped
+
+    # A person's read takes its markers after the levels: the last record of a key wins.
+    monkeypatch.setattr(run_reads, "marked_reads", kept(run_reads.marked_reads))
+    monkeypatch.setattr(run_reads, "label_reads", kept(LABEL_READS))
+    auth = AuthInfo(
+        p.subject, ORG, ("c",), (Role.WRITER,), token_id=p.token_id, is_service_account=p is BOT
+    )
+    ctx = labels.WriteContext(ORG, "c", STABLE, auth, p, "")
+    declared = labels.Declared(labels=())
+    await labels.label_for_write(ctx, declared)
+    before = list(store.statements)
+    for key in item_keys:
+        store.read_item(key)
+    store.statements.clear()
+    run_reads._families.clear()
+    loaded.clear()
+    await labels.label_for_write(ctx, declared)
+    assert len(store.statements) == len(before) == statements
+    read = {k for keys in store.statements for k in keys}
+    assert set(item_keys) <= read
+    by_key = {r.run_key: r for r in loaded}
+    evidence = await labels.item_evidence(
+        ctx, by_key.get("run:r1", labels._NO_READS), by_key.get("tok:jti-x::", labels._NO_READS)
+    )
+    assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
+    assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)
+
+
+def _read_row(key: str, namespace: str) -> dict[str, Any]:
+    return {
+        "run_key": key,
+        "kind": "read",
+        "namespace": namespace,
+        "incarnation": 0,
+        "audience": "",
+    }
+
+
+async def test_a_bots_run_that_read_nothing_is_labelled_from_its_token_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MCP session's run, read beside the write's run, adds its reads to the run's
+    entries but does not make the run recorded: a bot's write in a begun run that read
+    nothing is labelled from its token run, which holds every read of the token, so what
+    it read outside the session is kept."""
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
+    store = _Record({"run:r1": BeginRow(BOT.family, naive_utc_now())})
+    store.rows["run:s1"] = [_read_row("run:s1", "public")]
+    store.rows["tok:jti-x::"] = [_read_row("tok:jti-x::", n) for n in ("public", "secret")]
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    assert (await _label()).entries == ("public#0", "secret#0")

@@ -949,6 +949,54 @@ test("replay drops a 403 or 404 line and goes on with the next one", () =>
     assert.equal(spoolBacklog({ tmp, now }).drops.refused, 2);
   }));
 
+const runUnknown = { status: 422, body: { detail: { code: "VALIDATION_FAILED", reason: "derivation_unknown" } } };
+const cited = (i) => write({ ts_ms: Date.now() - 1000 + i, body: { text: `cited ${i}`, derived_from_run: "R" } });
+
+test("a replayed line whose cited run the server does not know goes once more without it, and none is dropped", () =>
+  inTmp(async ({ tmp }) => {
+    const ws = [cited(0), cited(1)];
+    for (const w of ws) appendWrite(w, { tmp });
+    const calls = [];
+    const post = async (_op, body, { headers }) => {
+      calls.push([headers["Idempotency-Key"], body]);
+      return body.derived_from_run ? runUnknown : { status: 200, body: { ok: true } };
+    };
+    const out = await replayWrites({ tmp, post, isOff: () => false });
+    assert.deepEqual(calls, [
+      [ws[0].key, ws[0].body],
+      [ws[0].key, { text: "cited 0" }],
+      [ws[1].key, { text: "cited 1" }],
+    ]);
+    assert.equal(out.sent, 2);
+    assert.equal(out.refused, 0);
+    assert.deepEqual(keys(tmp), []);
+  }));
+
+test("a deadline or an off-record switch during the refusal of a cited run stops the second post", (t) =>
+  inTmp(async ({ tmp }) => {
+    let clock = Date.now();
+    t.mock.method(Date, "now", () => clock);
+    for (const stop of ["deadline", "off"]) {
+      const w = { ...cited(0), session_id: stop, tid: "t" };
+      appendWrite(w, { tmp });
+      let off = false;
+      const s = server(() => {
+        if (stop === "deadline") clock += 5000;
+        else off = true;
+        return runUnknown;
+      });
+      const out = await replayWrites({ tmp, post: s.post, deadlineMs: 1000, isOff: () => off });
+      assert.equal(s.calls.length, 1, stop);
+      assert.equal(out.kept, 1, stop);
+      assert.deepEqual(
+        lines(tmp).map((l) => l.body),
+        [w.body],
+        stop,
+      );
+      fs.rmSync(spoolFile(tmp));
+    }
+  }));
+
 test("replay expires a line a minute before the server's record of its key does", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();

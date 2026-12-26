@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
+from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
@@ -23,7 +24,7 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
-from server.identity.api.models_grants import FieldClassName
+from server.identity.api.models_grants import FieldClassName, GrantExpiry, GrantReason
 from server.identity.api.models_labels import (
     DeclassifyReviewField,
     DeclassifyRoleField,
@@ -37,6 +38,7 @@ from server.identity.api.models_labels import (
 from server.identity.domain.clean_up import CleanUpAuto
 from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
@@ -95,6 +97,16 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+# A namespace's default answer set, set by namespace.register and collection.settings_set;
+# a field left out keeps the stored value.
+AnswerDefaultsField = Annotated[
+    NamedNamespaces | None,
+    Field(
+        description="Namespaces an answer here also reads when its request names none, at "
+        "most assistant_max_namespaces with this one; [] reads this one only and null keeps "
+        "the set.",
     ),
 ]
 
@@ -419,6 +431,8 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
@@ -437,7 +451,12 @@ class NamespaceRegisterInput(BaseModel):
 
 
 class NamespaceRegisterOutput(BaseModel):
-    registered: bool  # False = no change; record already matched
+    # False when the call wrote nothing: a dry run, or a previewed change sent without
+    # `preview_sha256`.
+    registered: bool
+    # Whether this call created the namespace: false when it wrote a registered
+    # namespace's settings and when it wrote nothing.
+    created: bool = False
     namespace: str
     # When the registry row was written (UTC, whole seconds).
     updated_at: datetime
@@ -692,6 +711,13 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The namespaces an answer here reads when its request names none: whole to an admin
+    # of the namespace outside a narrowed audience, else only those the caller reaches;
+    # None when not found.
+    assistant_default_namespaces: list[str] | None = None
+    # The most namespaces one answer reads, this one included (the server's
+    # assistant_max_namespaces); None when not found.
+    assistant_max_namespaces: int | None = None
     attribution_opt_out: OptOutReadField = None
     # `deny` when facet counts and facets group_by over person-typed fields are refused
     # here (a stored value this build does not know reads as deny), else `allow`; None
@@ -960,6 +986,39 @@ class NamespaceMarkSeenOutput(BaseModel):
 UInt32 = Annotated[int, Field(ge=0, lt=2**32)]
 
 
+# not a setting: the largest incarnation both label stores hold, Postgres keeping a removal
+# entry's as a bigint and ClickHouse as a UInt64.
+_INCARNATION_MAX: Final = 2**63 - 1
+
+
+def _stored_incarnation(entry: str) -> str:
+    """`entry` when the label stores hold its incarnation; a person entry names none."""
+    if not is_person_entry(entry) and removal_parts(entry)[1] > _INCARNATION_MAX:
+        raise ValueError(f"an incarnation is at most {_INCARNATION_MAX}")
+    return entry
+
+
+# A label entry: `<namespace>#<incarnation>`, or a person's `user:<subject>` with its bot
+# form `user:<subject>/<bot>`. Bounded as stored: a namespace name, an incarnation of at
+# most `_INCARNATION_MAX`; a person entry is as long as its subject and its bot's.
+_LabelEntry = Annotated[
+    str,
+    StringConstraints(pattern=rf"^(user:\S+|[^#\s]{{1,{NAMESPACE_MAX_LEN}}}#\d{{1,19}})$"),
+    AfterValidator(_stored_incarnation),
+]
+# A removal entry: `<namespace>#<incarnation>:<rule>`.
+_RemovalEntry = Annotated[
+    str,
+    StringConstraints(
+        pattern=(
+            rf"^[^#\s]{{1,{NAMESPACE_MAX_LEN}}}#\d{{1,19}}"
+            rf":({'|'.join(get_args(RemovalRule))})$"
+        ),
+    ),
+    AfterValidator(_stored_incarnation),
+]
+
+
 class _SnapshotMemoryRow(BaseModel):
     """One memory row in a snapshot payload: every persisted loom.memory
     column but org, namespace (the restore target supplies them) and
@@ -1038,6 +1097,13 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
+    # the removal entries of the namespaces its readers lose. A restore stores a row with
+    # entries in the target's derived shadow, as the write that labelled it did. Neither
+    # list has a cap of its own: a derived row's label is the union of its sources', as
+    # long as they make it, and the payload's size bounds both.
+    input_namespaces: list[_LabelEntry] = Field(default_factory=list, fail_fast=True)
+    reach_removed: list[_RemovalEntry] = Field(default_factory=list, fail_fast=True)
 
     @field_validator("memory_id")
     @classmethod
@@ -1081,6 +1147,10 @@ class _SnapshotGrantRow(BaseModel):
     field_classes: list[FieldClassName] = Field(
         default_factory=list, max_length=MAX_GRANT_CLASSES, fail_fast=True
     )
+    # When the grant ends (UTC); None when it never ends. A restore keeps it.
+    expires_at: GrantExpiry = None
+    # Why the grant was given ("" for none). A restore keeps it.
+    reason: GrantReason = ""
 
 
 class _SnapshotAuditRow(BaseModel):
@@ -1174,8 +1244,9 @@ class NamespaceRestoreOutput(BaseModel):
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
     # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
-    # replay, the counts its first restore recorded.
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
+    # `grants_expired`, its grants past their expiry left out; on a replay, the counts its
+    # first restore recorded.
     counts: dict[str, int]
 
 

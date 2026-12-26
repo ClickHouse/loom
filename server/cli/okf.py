@@ -1945,7 +1945,8 @@ async def _send(client: _Client, body: dict[str, Any], *, over_rejected: bool) -
     caller its review rule covers. Over the proposal, whose row still requires a review,
     it stores that caller's write as a proposal too and refuses any other caller's (403).
     The concept, which changed since the rejection, is then sent as a proposal: a new
-    review of new content."""
+    review of new content. The run counts a merge by its verdict, so it waits for it."""
+    body = {**body, "wait_for_verdict": True}
     try:
         return await client.post("memory.set", body)
     except _OpRefused as e:

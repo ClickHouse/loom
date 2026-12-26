@@ -16,8 +16,8 @@ it.
 A counted value is a formatted value whose expression ends in a name that is, or holds
 as a word between underscores, one of `_WORDS`. The expression is read through
 attributes, subscripts, the operands of `or` and of a conditional expression, the calls
-`sorted`, `list`, `tuple` and `str`, a `join` and the element of a comprehension. Bare
-and `!r` count alike. A constant, a name in capitals, is not counted.
+`sorted`, `list`, `tuple`, `str` and `target_of`, a `join` and the element of a
+comprehension. Bare and `!r` count alike. A constant, a name in capitals, is not counted.
 
 The scan does not see a name under another word (`{owner}`, `{parent}`, `{refused}`), a
 name inside a call other than the ones it reads through (`{repr(org)}`,
@@ -57,7 +57,8 @@ _WORDS = frozenset(
     }
 )
 # The calls a formatted value is read through; a name inside any other call is not read.
-_THROUGH = frozenset({"sorted", "list", "tuple", "str", "join"})
+# `naming.target_of` returns the name it is passed, less a shadow's suffix.
+_THROUGH = frozenset({"sorted", "list", "tuple", "str", "join", "target_of"})
 # The functions that build a refusal from the text they are passed.
 _BUILDERS = frozenset(
     {"scope_refusal", "unwielded_note", "_refuse", "_refused", "_invalid", "_err", "_role_refused"}
@@ -102,11 +103,11 @@ BASELINE = {
     # A repository's 10-hex id (`repo:<id>`) the server made, which the scan reads as a name.
     "server/identity/app/code_refs.py": 1,
     "server/identity/app/collections.py": 7,
-    "server/identity/app/grants.py": 11,
+    "server/identity/app/grants.py": 9,
     "server/identity/app/invites.py": 4,
     "server/identity/app/me_service_accounts.py": 1,
     "server/identity/app/namespace.py": 3,
-    "server/identity/app/namespace_membership.py": 4,
+    "server/identity/app/namespace_membership.py": 2,
     "server/identity/app/namespace_rollback.py": 4,
     "server/identity/app/org_admin_changes.py": 4,
     "server/identity/app/skill_fork.py": 1,
@@ -119,7 +120,7 @@ BASELINE = {
     "server/knowledge/app/schema_checks.py": 3,
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync_recording.py": 2,
-    "server/knowledge/app/sources.py": 9,
+    "server/knowledge/app/sources.py": 7,
     "server/knowledge/app/writes.py": 2,
     "server/knowledge/store/pg_source_lock.py": 1,
     "server/knowledge/store/pg_suites.py": 1,
@@ -131,7 +132,6 @@ BASELINE = {
     "server/memory/app/extraction_policy.py": 1,
     "server/memory/app/instructions_plan.py": 1,
     "server/memory/app/ops.py": 2,
-    "server/memory/app/pg_admission.py": 1,
     "server/memory/app/procedure_evolve.py": 1,
     "server/memory/app/promote.py": 1,
     "server/memory/app/records.py": 1,
@@ -367,6 +367,11 @@ async def handler(input, caller, auth, row, refused, owner):
         raise ValidationError(f"another call {repr(org)} {input.namespace.strip()}")
     if p:
         raise ValidationError(f"an operator {org + '/' + input.namespace}")
+    if q:
+        raise ProjectionBehindError(
+            f"a target {naming.target_of(input.namespace)!r}, "
+            f"quoted {quoted_name(naming.target_of(input.namespace))}"
+        )
     log.warning("kept in the log: %s", PermissionError(f"{org}/{input.namespace}"))
     unused = f"never passed on {org}"
     return unused
@@ -382,6 +387,7 @@ async def handler(input, caller, auth, row, refused, owner):
         "', '.join((str(ns) for ns in refused))",  # the element of a comprehension
         "caller",  # the local passed on
         "input.branch if input else 'main'",  # a route helper, through a conditional
+        "naming.target_of(input.namespace)",  # through `target_of`
     ]
 
 

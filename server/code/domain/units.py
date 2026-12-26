@@ -1,10 +1,8 @@
 """CodeUnit assembly and token budgeting for code.* responses.
 
-The quality contract: a result is always a syntactically
-complete unit with a file:line pointer — and the response fits the caller's
-token budget by ELIDING whole units (signature + pointer survive, body
-drops), never by cutting a unit in half. Precision retrieval is itself a
-quality feature: a tight, relevant context beats a 30K-token dump.
+Ordinary budgets elide whole bodies, keeping the signature and source pointer.
+A single budgeted edit can return a verified window of whole lines. The answer
+identifies its revision and the ranges the caller can read to complete it.
 """
 
 from __future__ import annotations
@@ -250,7 +248,7 @@ _DEFAULT_GRANULARITY = "unit"
 
 
 class CodeUnit(BaseModel):
-    """One whole semantic unit of code, as returned by every code.* op."""
+    """An indexed unit or an explicitly marked source window."""
 
     @model_serializer(mode="wrap")
     def _compact(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -321,7 +319,9 @@ class CodeUnit(BaseModel):
     # how the body was served: "unit" (whole semantic unit), "card"
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or
-    # struct: the class text with method bodies elided, plus `outline`)
+    # struct: the class text with method bodies elided, plus `outline`),
+    # "window" (verified lines in a budgeted single edit) or "preview"
+    # (numbered lines from the start of a search hit, keeping its full span).
     granularity: str = "unit"
     # the one pasteable escalation when the body was withheld
     next: str = ""
