@@ -4756,6 +4756,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AssistantFeedbackListOutput>, crate::CallFailure> {
         self.call("assistant.feedback.list", &request, options)
     }
+    /// Call `assistant.feedback.close`.
+    pub fn assistant_feedback_close(
+        &self,
+        request: crate::AssistantFeedbackCloseInput,
+    ) -> Result<crate::AssistantFeedbackCloseOutput, crate::Error> {
+        self.assistant_feedback_close_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `assistant.feedback.close` with per-request options and metadata.
+    pub fn assistant_feedback_close_with_options(
+        &self,
+        request: crate::AssistantFeedbackCloseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AssistantFeedbackCloseOutput>, crate::CallFailure> {
+        self.call("assistant.feedback.close", &request, options)
+    }
     /// Call `decision.record`.
     pub fn decision_record(
         &self,
@@ -10329,6 +10346,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSuitesResultsOutput>, crate::CallFailure> {
         self.call("knowledge.suites.results", &request, options)
+    }
+    /// Call `knowledge.suites.decision_sample`.
+    pub fn knowledge_suites_decision_sample(
+        &self,
+        request: crate::DecisionSampleInput,
+    ) -> Result<crate::DecisionSampleOutput, crate::Error> {
+        self.knowledge_suites_decision_sample_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.decision_sample` with per-request options and metadata.
+    pub fn knowledge_suites_decision_sample_with_options(
+        &self,
+        request: crate::DecisionSampleInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionSampleOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.decision_sample", &request, options)
+    }
+    /// Call `knowledge.suites.decision_label`.
+    pub fn knowledge_suites_decision_label(
+        &self,
+        request: crate::DecisionLabelInput,
+    ) -> Result<crate::DecisionLabelOutput, crate::Error> {
+        self.knowledge_suites_decision_label_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.decision_label` with per-request options and metadata.
+    pub fn knowledge_suites_decision_label_with_options(
+        &self,
+        request: crate::DecisionLabelInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionLabelOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.decision_label", &request, options)
     }
     /// Call `knowledge.vector_search_status`.
     pub fn knowledge_vector_search_status(

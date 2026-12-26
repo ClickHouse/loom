@@ -191,6 +191,12 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
 
+// AssistantFeedbackCloseInput is the request to assistant.feedback.close.
+type AssistantFeedbackCloseInput = wire.AssistantFeedbackCloseInput
+
+// AssistantFeedbackCloseOutput is the response from assistant.feedback.close.
+type AssistantFeedbackCloseOutput = wire.AssistantFeedbackCloseOutput
+
 // AssistantFeedbackListInput is the request to assistant.feedback.list.
 type AssistantFeedbackListInput = wire.AssistantFeedbackListInput
 
@@ -541,6 +547,9 @@ type Citation = wire.Citation
 
 // CitationAnswer is a model used by Loom operations.
 type CitationAnswer = wire.CitationAnswer
+
+// CitationDecision is a model used by Loom operations.
+type CitationDecision = wire.CitationDecision
 
 // CitationDocSet is a model used by Loom operations.
 type CitationDocSet = wire.CitationDocSet
@@ -1751,6 +1760,12 @@ type DatasetRejectedOut = wire.DatasetRejectedOut
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut = wire.DecisionChangeOut
 
+// DecisionLabelInput is a model used by Loom operations.
+type DecisionLabelInput = wire.DecisionLabelInput
+
+// DecisionLabelOutput is a model used by Loom operations.
+type DecisionLabelOutput = wire.DecisionLabelOutput
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput = wire.DecisionOutcomeInput
 
@@ -1798,6 +1813,12 @@ type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
+
+// DecisionSampleInput is a model used by Loom operations.
+type DecisionSampleInput = wire.DecisionSampleInput
+
+// DecisionSampleOutput is a model used by Loom operations.
+type DecisionSampleOutput = wire.DecisionSampleOutput
 
 // DecisionStage is a model used by Loom operations.
 type DecisionStage = wire.DecisionStage
@@ -2344,6 +2365,9 @@ type GlossaryDefinition = wire.GlossaryDefinition
 
 // GlossaryResult is a model used by Loom operations.
 type GlossaryResult = wire.GlossaryResult
+
+// GoldDecisionIn is a model used by Loom operations.
+type GoldDecisionIn = wire.GoldDecisionIn
 
 // GovernanceDeclassifyInput is the request to governance.declassify.
 type GovernanceDeclassifyInput = wire.GovernanceDeclassifyInput
@@ -3689,6 +3713,18 @@ type KnowledgeSuitesAddDraftInput = wire.KnowledgeSuitesAddDraftInput
 // KnowledgeSuitesAddDraftOutput is the response from knowledge.suites.add_draft.
 type KnowledgeSuitesAddDraftOutput = wire.KnowledgeSuitesAddDraftOutput
 
+// KnowledgeSuitesDecisionLabelInput is the request to knowledge.suites.decision_label.
+type KnowledgeSuitesDecisionLabelInput = wire.KnowledgeSuitesDecisionLabelInput
+
+// KnowledgeSuitesDecisionLabelOutput is the response from knowledge.suites.decision_label.
+type KnowledgeSuitesDecisionLabelOutput = wire.KnowledgeSuitesDecisionLabelOutput
+
+// KnowledgeSuitesDecisionSampleInput is the request to knowledge.suites.decision_sample.
+type KnowledgeSuitesDecisionSampleInput = wire.KnowledgeSuitesDecisionSampleInput
+
+// KnowledgeSuitesDecisionSampleOutput is the response from knowledge.suites.decision_sample.
+type KnowledgeSuitesDecisionSampleOutput = wire.KnowledgeSuitesDecisionSampleOutput
+
 // KnowledgeSuitesDismissDraftsInput is the request to knowledge.suites.dismiss_drafts.
 type KnowledgeSuitesDismissDraftsInput = wire.KnowledgeSuitesDismissDraftsInput
 
@@ -3757,6 +3793,9 @@ type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
 
 // KnownSet is a model used by Loom operations.
 type KnownSet = wire.KnownSet
+
+// LabelItemOut is a model used by Loom operations.
+type LabelItemOut = wire.LabelItemOut
 
 // LabelMapRule is a model used by Loom operations.
 type LabelMapRule = wire.LabelMapRule
@@ -5444,6 +5483,9 @@ type OrgUpdateInput = wire.OrgUpdateInput
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = wire.OrgUpdateOutput
 
+// OriginProgress is a model used by Loom operations.
+type OriginProgress = wire.OriginProgress
+
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim
 
@@ -5569,6 +5611,9 @@ type PersonDecisionRef = wire.PersonDecisionRef
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
+
+// PointerIn is a model used by Loom operations.
+type PointerIn = wire.PointerIn
 
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput = wire.PolicyCheckInput
@@ -6329,6 +6374,12 @@ type RungView = wire.RungView
 // SQLAccessGrant is a model used by Loom operations.
 type SQLAccessGrant = wire.SQLAccessGrant
 
+// SampleRuleIn is a model used by Loom operations.
+type SampleRuleIn = wire.SampleRuleIn
+
+// SampledItemOut is a model used by Loom operations.
+type SampledItemOut = wire.SampledItemOut
+
 // SavedMessageHit is a model used by Loom operations.
 type SavedMessageHit = wire.SavedMessageHit
 
@@ -6688,6 +6739,9 @@ type SourceRetirements = wire.SourceRetirements
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
+
+// SpanIn is a model used by Loom operations.
+type SpanIn = wire.SpanIn
 
 // SpeakerAddedLine is a model used by Loom operations.
 type SpeakerAddedLine = wire.SpeakerAddedLine
@@ -7999,6 +8053,14 @@ func (s AssistantService) Ask(ctx context.Context, question string, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AssistantAskOutput](s.client, ctx, "assistant.ask", in)
+}
+
+// FeedbackClose calls assistant.feedback.close.
+func (s AssistantService) FeedbackClose(ctx context.Context, in AssistantFeedbackCloseInput) (*AssistantFeedbackCloseOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackCloseOutput](s.client, ctx, "assistant.feedback.close", in)
 }
 
 // FeedbackList calls assistant.feedback.list.
@@ -11917,6 +11979,34 @@ func (s KnowledgeService) SuitesAddDraft(ctx context.Context, in KnowledgeSuites
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSuitesAddDraftOutput](s.client, ctx, "knowledge.suites.add_draft", in)
+}
+
+// SuitesDecisionLabel calls knowledge.suites.decision_label.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesDecisionLabel(ctx context.Context, action string, opts ...Option[KnowledgeSuitesDecisionLabelInput]) (*KnowledgeSuitesDecisionLabelOutput, error) {
+	in := applyOptions(opts)
+	in.Action = action
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesDecisionLabelOutput](s.client, ctx, "knowledge.suites.decision_label", in)
+}
+
+// SuitesDecisionSample calls knowledge.suites.decision_sample.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesDecisionSample(ctx context.Context, action string, opts ...Option[KnowledgeSuitesDecisionSampleInput]) (*KnowledgeSuitesDecisionSampleOutput, error) {
+	in := applyOptions(opts)
+	in.Action = action
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesDecisionSampleOutput](s.client, ctx, "knowledge.suites.decision_sample", in)
 }
 
 // SuitesDismissDrafts calls knowledge.suites.dismiss_drafts.
@@ -16194,6 +16284,7 @@ var operationPolicies = map[string]operationPolicy{
 	"admin.users":                            {idempotent: true, readOnly: false, replays: false},
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
+	"assistant.feedback.close":               {idempotent: true, readOnly: false, replays: true},
 	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
 	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
@@ -16491,6 +16582,8 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_resources":      {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.worker_unlink":         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.add_draft":             {idempotent: true, readOnly: false, replays: true},
+	"knowledge.suites.decision_label":        {idempotent: true, readOnly: false, replays: true},
+	"knowledge.suites.decision_sample":       {idempotent: false, readOnly: false, replays: true},
 	"knowledge.suites.dismiss_drafts":        {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.get":                   {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.list":                  {idempotent: true, readOnly: false, replays: true},
@@ -16911,7 +17004,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
+	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -16924,7 +17017,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"grants.create":                          {{"field_classes", ""}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"counts", ""}, {"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},

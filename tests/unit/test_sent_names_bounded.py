@@ -1100,7 +1100,7 @@ def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_m
 
     async def _read() -> bool:
         set_current_auth(auth)
-        return await erasure_handlers._authorize_status_read(row)
+        return await erasure_handlers._authorize_status_read(row, {})
 
     assert asyncio.run(_read()) is reads
 
@@ -1171,7 +1171,7 @@ def test_a_failed_org_wide_read_answers_the_status_of_a_namespace_past_the_bound
     async def _read() -> tuple[bool, bool]:
         set_current_auth(_token(ORG, Role.ORG_ADMIN))
         request_work.begin()
-        served = await erasure_handlers._authorize_status_read(row)
+        served = await erasure_handlers._authorize_status_read(row, {})
         return served, fail_closed.answered_unverified()
 
     assert asyncio.run(_read()) == (False, True)

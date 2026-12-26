@@ -77,6 +77,7 @@ async def test_a_write_stored_in_the_shadow_raises_no_event(
     shadowed = {**note, "memory_key": "budget", "value": "The budget review moves to May."}
     wrote = await w.ok("w", "memory.set", shadowed, **{"X-Loom-Run-Id": "w0"})
     assert wrote["input_namespaces"] == ["r1"], wrote
-    plain = {**note, "memory_key": "office", "value": "The office opens at eight."}
+    # `labels: []`: outside its run the bot read nothing but the target.
+    plain = {**note, "memory_key": "office", "value": "The office opens at eight.", "labels": []}
     assert (await w.ok("w", "memory.set", plain))["input_namespaces"] == []
     assert await _outbox(w, waiting_for="office") == [(ENG, "office")]

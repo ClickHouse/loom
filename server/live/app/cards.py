@@ -53,10 +53,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
-from server.auth import machines
 from server.auth import reach as auth_reach
 from server.auth.context import current_auth
-from server.core import leases
+from server.core import instances, leases
 from server.core.background import (
     bounded_gather,
     detached_task,
@@ -940,9 +939,9 @@ async def _admitted(
 async def _fleet_has_lines() -> bool:
     """Whether every live replica runs `schema_cards.CATALOG_LINES_MIGRATION`: an earlier
     build's index refresh turns each line it did not produce into a tombstone. One
-    heartbeat read per `machines.FLEET_CACHE_S`. Raises while the replicas cannot be read,
+    heartbeat read per `instances.FLEET_CACHE_S`. Raises while the replicas cannot be read,
     so the refresh keeps the lines it has rather than retiring them."""
-    ready = await machines.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
+    ready = await instances.fleet_state_cached(schema_cards.CATALOG_LINES_MIGRATION)
     if ready is None:
         raise BackendUnavailableError("the Loom servers' versions are not read yet")
     return ready

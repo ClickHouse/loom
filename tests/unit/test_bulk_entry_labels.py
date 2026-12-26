@@ -26,11 +26,19 @@ from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, OntologyNote
 from server.memory.app import bulk_labels, labels, write
 from server.memory.app.write_notes import Noted
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import (
+    Claims,
+    Evidence,
+    LabelSet,
+    Pair,
+    TargetFacts,
+    principal_of,
+)
 from server.memory.domain.suite_gate import Held
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
+BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 
 
 class Calls:
@@ -50,7 +58,9 @@ class Calls:
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
+def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """The key reads and the batch and alone writes replaced; each entry's label is
+    computed as the server computes it."""
     c = Calls()
 
     async def key_pairs(identity: Any, keys: Any) -> dict[str, Pair[Any]]:
@@ -61,12 +71,6 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             hidden = tuple(r for r in rows if r["hidden"])
             out[k] = Pair(served=served, hidden=hidden, live=tuple(rows))
         return out
-
-    async def entry_label(ctx: Any, declared: labels.Declared, *, replaced: Any = None) -> Any:
-        if declared.labels == ("refused",):
-            return DerivationRequiredError("no derivation", mcp_message="send labels")
-        label = R1 if declared.labels or (replaced and replaced[0]) else PLAIN
-        return label
 
     async def batch(input: MemoryBulkSetInput, **options: Any) -> MemoryBulkSetOutput:
         c.batched.append([e.memory_key for e in input.entries])
@@ -107,12 +111,26 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         return ""
 
     monkeypatch.setattr(labels, "key_pairs", key_pairs)
-    monkeypatch.setattr(labels, "entry_label", entry_label)
-    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a: None))
     monkeypatch.setattr(labels, "person_user", person_user)
     monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
     return c
+
+
+@pytest.fixture
+def calls(computed: Calls, monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """`computed` with each entry's label set by its `labels`: `["refused"]` refuses it,
+    any other, or a replaced version's label, labels it with r1, and none leaves it plain."""
+
+    async def entry_label(ctx: Any, declared: labels.Declared, *, replaced: Any = None) -> Any:
+        if declared.labels == ("refused",):
+            return DerivationRequiredError("no derivation", mcp_message="send labels")
+        label = R1 if declared.labels or (replaced and replaced[0]) else PLAIN
+        return label
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: None))
+    return computed
 
 
 def _input(*entries: dict[str, Any]) -> MemoryBulkSetInput:
@@ -306,6 +324,29 @@ async def test_a_dry_run_writes_each_entry_alone_as_a_dry_run(calls: Calls) -> N
         dry_run=True,
     )
     assert calls.alone[0].dry_run is True
+
+
+@pytest.mark.usefixtures("computed")
+@pytest.mark.parametrize(("dry_run", "counted"), [(True, []), (False, ["memory.import"])])
+async def test_an_undeclared_entry_is_counted_only_when_the_import_is_no_dry_run(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool, counted: list[str]
+) -> None:
+    """Fails when the refusal of a dry run's entry that declares nothing after its bot read
+    nothing counts on loom.write.derivation_missing as a refused write it never was:
+    `loom memory import --dry-run` comes before the import, which would count it twice."""
+
+    async def read_nothing(ctx: labels.WriteContext, *_: Any) -> tuple[Evidence, TargetFacts]:
+        return Evidence(), TargetFacts(ctx.target)
+
+    missing: list[str] = []
+    monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)
+    monkeypatch.setattr(labels, "_evidence", read_nothing)
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", missing.append)
+    out, found = await bulk_labels.write_labelled(
+        _input({"memory_key": "k", "value": "one"}), op="memory.import", dry_run=dry_run
+    )
+    assert ([r.conflict_verdict for r in out.written], found) == (["derivation_required"], [None])
+    assert missing == counted
 
 
 async def test_a_dry_run_of_a_write_alone_answers_as_the_batch_dry_run_does(

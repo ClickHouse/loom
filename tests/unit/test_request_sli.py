@@ -1277,7 +1277,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     """A refusal `row_in_scope` makes without a readable grant marks the request
     the server's unless the call site says the answer is whole without that
     namespace (one Loom adds on its own), the call filters a listing the
-    caller did not scope, or another way in already admits the caller.
+    caller did not scope, another way in already admits the caller, or the
+    answer asked for is served whole and the check only picks an optional
+    field (a flag, a draft shown).
     Marking is the default, so a new call site counts an outage; this pins
     the opt-outs by file and function, and whether each is unconditional. A
     direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
@@ -1651,8 +1653,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/change_requests.py", "list_cards", never),
         # A labelled answer is listed either way; this picks whether its notes and cited
         # items are shown. An unread grant withholds them and is named in `degraded`
-        # (`identity: answer_reach_unverified`).
+        # (`identity: answer_reach_unverified`). A close it leaves unverified refuses with a
+        # 503 (BACKEND_UNAVAILABLE), which the request's row already counts as the server's.
         ("server/assistant/app/feedback.py", "_reach_of", never),
+        # A person's `wrong` is stored either way; this picks whether review drafts are
+        # filed in a cited item's namespace, which they are only where the labeler reads now.
+        ("server/knowledge/app/reports.py", "_takes_drafts", never),
     }
 
 

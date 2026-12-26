@@ -260,6 +260,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `archived_on` | `date \| None` | The date the namespace is archived from; None when none is set. |
 | `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
+| `decision_categories` | `list[str] \| None` | The categories its mined decisions take; [] when it stores none, which mines into the defaults. |
 | `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
 | `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
@@ -562,7 +563,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `derived_max_path` | `int \| None` | Steps a derived rule's path may hold on this deployment (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. |
 | `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
-| `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, and how many it offers per input. |
+| `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, 20 per input, those the input names first. |
 | `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
 | `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
 
@@ -669,6 +670,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+| `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
@@ -1125,7 +1127,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |
 | `findings` | `list[_NamespaceValidateFinding]` | One entry per check that ran, including checks whose count is 0. |
-| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark, `ontology_warnings` on a report scoped to `keys`), as "name: reason". |
+| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark, `ontology_warnings` and `types_over_offer` on a report scoped to `keys`), as "name: reason". |
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |

@@ -1019,9 +1019,12 @@ alone filters nothing and skips no section. The counts are the answer's top-leve
 `facet_counts`, over every readable item that passes the filters and exact-text
 predicates, whatever the ranking; a count that left items out, could not be read or ran
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
-facet that `knowledge.search` would refuse fails the call with the same 422 and reason
-before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. A count over a person field where a namespace the search reads turned
+facet condition, or a field to count, that `knowledge.search` would refuse fails the call
+with the same 422 and reason before any section runs, and a time field beside either is
+refused with 422 `facet_past_time`. With `facet_counts` alone, a read of the knowledge
+scope or of its declared fields that fails, or a scope past a read's bound, lists the
+knowledge section `unavailable` instead, and the other sections serve. A count over a
+person field where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
 `person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
 naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
@@ -1090,6 +1093,15 @@ ranked results in or not searched in, and one when hits could not be type-checke
 field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings and a
 union of one of them with `context`, and served but not listed on `coding`, `atomic`,
 `context` alone and a union with `coding` or `atomic`.
+
+Later pages differ by what they continue. The page the memory section's `cut.next` names,
+which repeats `entity_type`, serves the memory search's parked tail with the `type_check`
+of that search's own pass: not of the taken-up or private-note reads beside it, nor of
+the repository pass, which runs on the first page alone, and less any namespace its
+reader no longer reads. A page of the hits a reply budget cut from the answer serves the
+typed rows its first call kept and carries no `type_check`: the first answer's check
+names where they were searched. Over MCP a page call that sends no type reads the check's
+lines as `The search's entity_type ...`.
 
 A refusal of the memory leg is the call's answer, a 422 or a 503 (the type resolves in
 no namespace read, `entity_type_scope`, `ontology_unread`, `entity_types_unread`); a time

@@ -88,14 +88,13 @@ def state_links(
 
 
 class LinkOrg:
-    """A fresh org with two namespaces, `pub` and `restricted`, and a writer of both."""
+    """A fresh org with two namespaces, `pub` and `restricted`, and a writer of each."""
 
     def __init__(self, url: str, mint: Callable[..., str], ch: Any, label: str) -> None:
         self.url, self.mint, self.ch = url, mint, ch
         self.org = unique_org(label)
         tag = uuid.uuid4().hex[:6]
         self.pub, self.restricted = f"pub-{tag}", f"restricted-{tag}"
-        self.writer = mint(org=self.org, namespaces=["*"], roles=["writer"], subject="ana")
         self.version = 0
 
     def post(self, token: str, op: str, **body: Any) -> httpx.Response:
@@ -110,10 +109,14 @@ class LinkOrg:
         )
 
     def docs(self, ns: str, uris: Sequence[str]) -> None:
-        """A document at each of `uris` in `ns`, titled by its address."""
+        """A document at each of `uris` in `ns`, titled by its address, as content from
+        outside Loom (`labels: []`). Each call writes under a token of its own: a write is a
+        read of its namespace, which would refuse that declaration in the other one."""
+        writer = self.mint(org=self.org, namespaces=[ns], roles=["writer"], subject="ana")
         for start in range(0, len(uris), _BULK):
-            entries = notes(uris[start : start + _BULK])
-            r = self.post(self.writer, "knowledge.bulk_add", namespace=ns, entries=entries)
+            batch = notes(uris[start : start + _BULK])
+            entries = [{**entry, "labels": []} for entry in batch]
+            r = self.post(writer, "knowledge.bulk_add", namespace=ns, entries=entries)
             assert r.status_code == 200, r.text[:400]
 
     def links(

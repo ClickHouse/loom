@@ -38,13 +38,13 @@ out, unreadable, gone since) takes no place on it, so only a walk's last page is
 and it can be empty. A page of `derived_rows` or `decisions` names a next one only when a
 later recorded row serves, so those sections read the same with or without the rows the
 requester may not see. A read of the record takes no more rows than the page has room
-for, and one past a full page `_BATCH`, from the exported namespaces alone; their text is
-loaded `speaker_added.PAGE` rows at a time, and of a document only the passages are kept.
-A namespace of the request the record no longer holds is `unchecked`. The person's Loom
-user ids are resolved on the first page (`loom_users`) and carried by its cursors. The
-person's upstream ids are answered as hashes with their steps, never in clear, and the
-fixed words of the requester's view close the export, the same bytes whatever the person
-holds.
+for, and `_BATCH` past a full page or after a read none of whose rows served, from the
+exported namespaces alone; their text is loaded `speaker_added.PAGE` rows at a time, and
+of a document only the passages are kept. A namespace of the request the record no longer
+holds is `unchecked`. The person's Loom user ids are resolved on the first page
+(`loom_users`) and carried by its cursors. The person's upstream ids are answered as
+hashes with their steps, never in clear, and the fixed words of the requester's view
+close the export, the same bytes whatever the person holds.
 """
 
 from __future__ import annotations
@@ -286,22 +286,25 @@ async def _walk(
     with the row that crosses it, and the position at the recorded row of the last row
     served when a later recorded row follows (None otherwise). With `look_ahead`, only
     when a later recorded row serves one: a full page followed only by rows that serve
-    nothing is the last, as if they were not recorded. Each read takes at most the rows
-    the page has room for, so a page that needs one more row reads and loads one, and a
-    full page that looks ahead reads `_BATCH` rows at a time until one serves."""
+    nothing is the last, as if they were not recorded. A read takes at most the rows the
+    page has room for, so a page that needs one more row reads and loads one; a full page
+    that looks ahead, and a read after one none of whose rows served, take `_BATCH`, as
+    most rows that serve nothing load no text."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
     end: dict[str, Any] | None = None  # the full page's position, once it is full
+    want = min(_BATCH, limit)
     while True:
-        want = _BATCH if end is not None else min(_BATCH, limit - len(out))
         batch = list(await read(after, want + 1))
         more = len(batch) > want
         del batch[want:]
-        async with aclosing(serve(batch)) as served:
-            async for i, row in served:
+        served = False
+        async with aclosing(serve(batch)) as rows:
+            async for i, row in rows:
                 if end is not None:
                     return out, end
+                served = True
                 out.append(row)
                 size += _text_bytes(row)
                 if len(out) >= limit or size >= budget:
@@ -311,6 +314,7 @@ async def _walk(
         if not more:
             return out, None
         after = (batch[-1][0], batch[-1][1])
+        want = _BATCH if end is not None or not served else min(_BATCH, limit - len(out))
 
 
 def _text_bytes(row: Mapping[str, Any]) -> int:

@@ -1341,17 +1341,17 @@ generation, profile digest, selection, items, whether to list everything (`full`
 on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000, which the
 turn skips, and the source's `access` with, for a mirrored source, its
 `permission_lag_bound_s`. The claim also carries `page_size_floor` and `page_retries`,
-the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim, which
-a mapped listing steps a failing page down with ([page size](source-mapping.md#page-size)).
-It also answers `proven`, the capability words the stored
-[qualification](source-contract.md#qualification) proved for the spec the turn binds,
-its `profile_digest`, empty for none, and `cursor_hold_left`, the turns that may still
-keep the checkpoint on a page whose document failed with `upstream_unavailable` or
-`timeout`: 3, less the turns that kept it since a commit last moved it. Each commit
-carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes, the
-turn's counts so far and, once a document failed, `failed_reasons`: the failed
-documents by reason, each one of a closed set, at most 16, with any other reason
-refused 422. A commit whose `seq` the state already holds answers
+the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim,
+which a mapped listing steps a failing page down with
+([page size](source-mapping.md#page-size)). It also answers `proven`, the capability
+words the stored [qualification](source-contract.md#qualification) proved for the spec
+the turn binds, its `profile_digest`, empty for none, and `cursor_hold_left`, the turns
+that may still keep the checkpoint on a page whose document failed with
+`upstream_unavailable` or `timeout`: 3, less the turns that kept it since a commit last
+moved it. Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at
+most 4,096 bytes, the turn's counts so far and, once a document failed,
+`failed_reasons`: the failed documents by reason, each one of a closed set, at most 16,
+with any other reason refused 422. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
 commit says `done` with `listing: complete` or `partial`, `held` when the turn kept its
 checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-turn)),
@@ -1478,9 +1478,11 @@ source's cap (each new copy of the call counted, the turn's access probe never, 
 holds is retired when the keep-out entries are read, as a `put` retires it before its
 screen, and stays retired when an earlier entry
 then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
-sends it again. The call holds its texts until its write, so the texts of its entries,
-inflated or extracted, hold at most 32,000,000 bytes: the entry past that answers
-`failed` with `BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
+sends it again. The call holds its texts until its write, and inflating a text costs
+it the same whether or not it is written, so the texts of its entries, inflated or
+extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
+included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
+`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
 entries left are written on the bulk write path: one embedding pass, one chunks insert
 and one documents commit under the turn's proof, as `put` writes its copy. A failure of
 that write as a whole (the turn ended, a store, the provider) writes none of them and
@@ -1563,13 +1565,17 @@ what to report removed, so a turn's `stored` calls follow what it lists: one for
 500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
 the service and 40 beside an account host, and the page its bound cuts is listed again
 by the next turn, so a first import of N documents, in pages of up to 500 ids, makes
-about N / min(page size, `documents_per_turn`) `stored` calls. It pages every copy once,
-in the turn that ends a full listing of a `listed` source, to find the copies the
-listing no longer names. That read stops 30 seconds before the claim ends: the turn then
-ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
-answer that holds a copy the call did not name came from a build that does not read
-`document_ids`: the worker then pages every copy once and keeps the list for the rest of
-the turn.
+about N / min(page size, `documents_per_turn`) `stored` calls, and N /
+`documents_per_turn` more when the bound is a whole number of pages: the bound is
+checked at a document to upload, so a turn whose last upload ends a page lists the next
+page and asks for its copies before it stops, and the next turn asks again. At the
+service's defaults, 500 uploads a turn and pages of 500, that is about 2N / 500 calls.
+It pages every copy once, in the turn that ends a full listing of a `listed` source, to
+find the copies the listing no longer names. That read stops 30 seconds before the
+claim ends: the turn then ends `partial` and reports no copy absent, so its last commit
+lands inside the claim. An answer that holds a copy the call did not name came from a
+build that does not read `document_ids`: the worker then pages every copy once and keeps
+the list for the rest of the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to

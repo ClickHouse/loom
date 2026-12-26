@@ -127,9 +127,9 @@ CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _MOVED = "This source's retention changed meanwhile. Review it and save again."
-_WINDOW_UNREADABLE = (
+_CONTROLS_UNREADABLE = (
     "Loom couldn't read this source's controls: save its retention again, on or off, then "
-    "set its first-run window."
+    "make this change."
 )
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
 _CHECK_REQUIRED = "Loom needs a finished Zoom check first."
@@ -891,8 +891,9 @@ async def _checked(
 ) -> tuple[KnowledgeSource, SourceState]:
     """The source a save names and its state, read outside the sources lease, once every
     refusal that needs no plan has passed: a source that takes no retention, fields it
-    does not take, unreadable changes, a window alone over a controls row that does not
-    decode, and a fleet behind for a write."""
+    does not take, unreadable changes, a save over a controls row that does not decode
+    that would keep fields it does not send (`_keeps_unsent`), and a fleet behind for a
+    write."""
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_retention_governable(src)
@@ -909,10 +910,10 @@ async def _checked(
     state = await read_state(src)
     if not state.changes_readable:
         raise _change_unreadable(state)
-    if state.stored is None and _window_alone(input):
+    if state.stored is None and _keeps_unsent(input):
         # The defaults it would be saved beside would undo the retention, scope and
         # secret policy the row holds.
-        raise PreconditionFailedError(_WINDOW_UNREADABLE, reason=RETENTION_UNREADABLE)
+        raise PreconditionFailedError(_CONTROLS_UNREADABLE, reason=RETENTION_UNREADABLE)
     if not input.dry_run:
         await require_controls_fleet(src.kind, input.retention_days or 0, assigned=assigned)
     return src, state
@@ -945,14 +946,11 @@ def _window_sent(input: KnowledgeSourceSetRetentionInput) -> bool:
     return input.backfill_days is not None or input.backfill_all
 
 
-def _window_alone(input: KnowledgeSourceSetRetentionInput) -> bool:
-    """Whether a save sends the first-run window and no retention field."""
-    return (
-        _window_sent(input)
-        and input.retention_days is None
-        and not input.retention_scope
-        and input.follow_store is None
-    )
+def _keeps_unsent(input: KnowledgeSourceSetRetentionInput) -> bool:
+    """Whether a save sends neither `retention_days` nor `follow_store`, the two fields
+    whose saves rewrite the whole controls row by design: it keeps every field it does not
+    send as stored."""
+    return input.retention_days is None and input.follow_store is None
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:

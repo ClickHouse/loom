@@ -13,7 +13,7 @@ means nothing."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -471,6 +471,11 @@ def _user_args(
     return [org, uid, named_by, *(bound or {}).get(table, ())]
 
 
+# The user's storable spellings as the predicates of `named` bind them over the rows of the
+# copy, read on its connection: the erasure's `steps_pg.pg_people_spellings`.
+Widen = Callable[[Any, str, list[str]], Awaitable[list[str]]]
+
+
 async def forget_user(
     copy: Marker,
     org: str,
@@ -480,18 +485,19 @@ async def forget_user(
     named: Mapping[str, str],
     encoded: Mapping[str, str],
     bound: Mapping[str, Sequence[Any]],
+    widen: Widen,
 ) -> int:
     """`forget` every namespace in which the copy holds a row of `user_id`, or a row of any
     writer whose `row` names the user (`named`: the tables holding such rows, a document
     head's people or a memory head's principals, each with its predicate over the user's
-    lower-cased `spellings` as `$3` and the arguments `bound` gives it after them), found
-    under the org's lock, so a copy in flight that read them is among them. Returns those
-    rows deleted: the other rows of those namespaces go only to be copied again. A
-    namespace where the copy holds none of them is not forgotten; the next pass that copies
-    it brings its rows up to date. A spelling Postgres cannot store is kept in base64 in a
-    copied head, where no spelling matches it: while the user has one, every row holding a
-    name in base64 (`encoded`, per table of `named` whose rows can) goes too, to be copied
-    again, blanked, from ClickHouse."""
+    lower-cased `spellings` as `widen` gives them, as `$3`, and the arguments `bound` gives
+    it after them), found under the org's lock, so a copy in flight that read them is among
+    them. Returns those rows deleted: the other rows of those namespaces go only to be
+    copied again. A namespace where the copy holds none of them is not forgotten; the next
+    pass that copies it brings its rows up to date. A spelling Postgres cannot store is kept
+    in base64 in a copied head, where no spelling matches it: while the user has one, every
+    row holding a name in base64 (`encoded`, per table of `named` whose rows can) goes too,
+    to be copied again, blanked, from ClickHouse."""
     if pg.unstorable(org):
         return 0
     named_by = [s for s in spellings if not pg.unstorable(s)]
@@ -502,6 +508,7 @@ async def forget_user(
     uid = None if pg.unstorable(user_id) else user_id
     found: dict[str, int] = {}
     async with _copy(copy, org) as conn:
+        named_by = await widen(conn, org, named_by)
         for t in SCOPE_TABLES:
             for r in await conn.fetch(
                 f"SELECT namespace, count(*) AS n FROM loom.{t} WHERE org = $1 "
@@ -636,12 +643,14 @@ async def residue(
     named: Mapping[str, str],
     bound: Mapping[str, Sequence[Any]] | None = None,
     held: Sequence[tuple[str, str]] = (),
+    widen: Widen,
 ) -> dict[str, int]:
     """Rows of the scope the copy holds, per table (`copy:loom.<table>`), counted under the
     org's lock, so a copy in flight counts once it commits: for a user, a row whose `row`
-    names the user too (`named`, per table, over their lower-cased `spellings` as `$3` and
-    `bound`), as `forget_user` removes them; the rows of `held`, the (namespace, address)
-    of each document a legal hold keeps, never, as the erasure keeps them in ClickHouse."""
+    names the user too (`named`, per table, over their lower-cased `spellings` as `widen`
+    gives them, as `$3`, and `bound`), as `forget_user` removes them; the rows of `held`,
+    the (namespace, address) of each document a legal hold keeps, never, as the erasure
+    keeps them in ClickHouse."""
     arg: Any
     named_by = [s for s in spellings if not pg.unstorable(s)]
     # A value Postgres cannot store was never copied, so no row holds it, and a statement
@@ -661,6 +670,8 @@ async def residue(
     kept = [(n, u) for n, u in held if not pg.unstorable((n, u))]
     out: dict[str, int] = {}
     async with _copy(copy, org) as conn:
+        if scope_type != "namespace":
+            named_by = await widen(conn, org, named_by)
         for table in SCOPE_TABLES:
             if scope_type == "namespace":
                 args = [org, arg]

@@ -124,7 +124,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
-from server.core import leases, naming, request_work, source_context
+from server.core import instances, leases, naming, request_work, source_context
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
@@ -566,13 +566,13 @@ async def handle_knowledge_source_worker_claim(
     answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
-    if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
+    if features and await instances.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
-    if await machines.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
+    if await instances.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
         features.append(UPSTREAM_DISABLED_FEATURE)
-    if await machines.fleet_at_cached(WORKER_ORIGINALS_MIGRATION):
+    if await instances.fleet_at_cached(WORKER_ORIGINALS_MIGRATION):
         features.append(ORIGINALS)
-    if await machines.fleet_at_cached(MAIL_SOURCES_MIGRATION):
+    if await instances.fleet_at_cached(MAIL_SOURCES_MIGRATION):
         features.append(mail_guard.FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
@@ -2903,11 +2903,11 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
 
 
 async def kept_by_controls(
-    turn: Turn, date: str, *, holds_copy: Callable[[], Awaitable[bool]]
+    turn: Turn, date: str, *, copy_held: Callable[[], Awaitable[bool]]
 ) -> bool:
     """Whether the source's retention or first-run window keeps out an upload whose stored
     source date is `date` ('' for none): its item time is past retention, or before the
-    window with no copy stored (`holds_copy` answers false). `holds_copy` is awaited only
+    window with no copy stored (`copy_held` answers false). `copy_held` is awaited only
     for an upload before the window and within retention, so a put inside the window
     reads no copy here. An upload with no item time, or one of a source that takes no
     retention (a mirrored one, whatever controls row it kept from before an access
@@ -2922,7 +2922,7 @@ async def kept_by_controls(
     if controls.past_retention(at, now):
         return True
     anchor = window_anchor(turn.src.created_at, now)
-    return controls.before_window(at, anchor) and not await holds_copy()
+    return controls.before_window(at, anchor) and not await copy_held()
 
 
 def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
@@ -3099,7 +3099,7 @@ async def _upload_permissions(
     permissions = upload.access.to_domain(
         max_entries=int(settings.knowledge_source_acl_max_entries), now=now
     )
-    if permissions.discoverability and not await machines.fleet_at_cached(
+    if permissions.discoverability and not await instances.fleet_at_cached(
         access_list.DISCOVERABILITY_MIGRATION
     ):
         # A live older build reads a list with a key it does not know as unread, so the
@@ -3209,12 +3209,18 @@ def same_content(held: dict[str, Any], seen: screening.Screened) -> bool:
     return bool(held["searchable"]) and (own or held["content_sha256"]) == item_digest(seen)
 
 
+def secret_refusal(e: SecretRefusedError) -> ValidationError:
+    """A secret policy's refusal as a worker's upload answers it: VALIDATION_FAILED,
+    reason `secret_refused`, with the same `kinds`, a code every worker build counts
+    against the one document and goes on past."""
+    return ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"])
+
+
 async def screened_upload(
     src: KnowledgeSource, uri: str, content: str, title: str, policy: screening.ScreenPolicy
 ) -> screening.Screened:
     """A copy's `content` and `title` screened under `policy`: a refusal is
-    VALIDATION_FAILED, reason `secret_refused`, a code every worker build counts against
-    the one document and goes on past."""
+    `secret_refusal`'s."""
     try:
         return await screening.screen_text(
             org=src.org,
@@ -3226,7 +3232,7 @@ async def screened_upload(
             policy=policy,
         )
     except SecretRefusedError as e:
-        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
+        raise secret_refusal(e) from e
 
 
 async def unfurled_upload(
@@ -3353,7 +3359,7 @@ async def _store_upload(
         or await kept_by_controls(
             turn,
             upload.date,
-            holds_copy=functools.partial(holds_copy, src, home, uri, input.moved_from),
+            copy_held=functools.partial(holds_copy, src, home, uri, input.moved_from),
         )
         or (kept := await keep_out(turn, address, uri, upload.title, text)).held
     ):

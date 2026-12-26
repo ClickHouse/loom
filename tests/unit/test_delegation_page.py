@@ -32,6 +32,7 @@ from server.auth import (
 )
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import token_id
+from server.core import instances
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -76,7 +77,7 @@ def site(
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(oauth, "host_connection", AsyncMock(return_value=None))
-    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=True))
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
 
     async def live_roles(m: Any) -> list[tuple[str, str]]:
@@ -623,7 +624,7 @@ def test_with_delegation_off_the_page_says_so(
 def test_before_every_replica_serves_the_page_it_waits(
     site: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=False))
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=False))
     assert _client().get(consent.PAGE_PATH, params={"state": _link()}).status_code == 503
 
 

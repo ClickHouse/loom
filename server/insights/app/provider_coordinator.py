@@ -6,8 +6,7 @@ from time import monotonic, time_ns
 from typing import Any
 from uuid import UUID
 
-from server.auth import machines
-from server.core import embedding_space
+from server.core import embedding_space, instances
 from server.core.secrets_at_rest import seal, unseal
 from server.insights.app.provider_barrier import (
     SHUTDOWN_RETIRE_S,
@@ -134,7 +133,7 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
     # vectors empty, and this build reads every namespace's vectors from it. While one
     # serves, this process neither acknowledges a change nor runs its steps, so an older
     # coordinator, whose barrier waits for every participant, cannot run them either.
-    if not await machines.fleet_at_cached(VECTORS_IN_COPY_MIGRATION):
+    if not await instances.fleet_at_cached(VECTORS_IN_COPY_MIGRATION):
         return
     transition = UUID(str(candidate["config_id"]))
     if not await acknowledge_drain(transition) or candidate["state"] == "failed":

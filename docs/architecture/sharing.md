@@ -510,20 +510,26 @@ such a rule's source as removed, and the first profile a source added again unde
 applies replaces them. An entity kind's spec declares no class: an entity record is masked
 by the names its namespace hides, below.
 
-| Reader                                               | Reads unmasked                                                 |
-| ---------------------------------------------------- | -------------------------------------------------------------- |
-| An admin of the namespace by the gate                | Every class                                                    |
-| Anyone else                                          | The classes its live grant on the namespace lists              |
-| A token on a collection                              | The classes the grants of every principal it holds list there  |
-| A delegated token                                    | Its creator's classes, as the gate reads its creator's role    |
-| A read run through a bot, or narrowed to an audience | Only the classes both the caller and that bot or audience read |
+| Reader                                                                                     | Reads unmasked                                                                |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| An admin of the namespace by the gate                                                      | Every class                                                                   |
+| Anyone else                                                                                | The classes its live grant on the namespace lists                             |
+| A token on a collection                                                                    | The classes the grants of every principal it holds list there                 |
+| A delegated token                                                                          | Its creator's classes, as the gate reads its creator's role                   |
+| An op call or a download run through a bot or a trusted caller, or narrowed to an audience | Only the classes the caller and that bot, trusted caller or audience all read |
 
 A person audience reads as that person, every class when the person is an admin of the
 namespace by grants. A group, everyone or the public reads the classes the grants of its
 principals list and never every class, as the gate reads such an audience as a viewer at
 most. A bot reads the classes its own grants list, an agent of a bot no more than its bot.
-An admin of the namespace is a party like any other, so an admin's read run through a bot
-or narrowed to an audience shows only the classes that bot or audience reads too.
+A trusted caller is a party of each op call and download it carries for another subject,
+read by the grants of its own subject as a person audience is, an agent of a bot no more
+than its bot. With no grant of its own on the namespace it reads no class, except through
+the grants it is also read by there: on a collection its own on a collection above, and
+its groups' and everyone's there or above; elsewhere an inheriting service account's
+creator's. An admin of the namespace is a party like any other, so an admin's read run
+through a bot or narrowed to an audience shows only the classes that bot or audience reads
+too.
 
 A grant lists its classes in `grants.create`'s `field_classes`; a write that leaves the
 field out keeps the classes of the subject's live grant, `[]` clears them, and a
@@ -637,12 +643,12 @@ The text is not lexed, so a quote or comment form that ClickHouse reads otherwis
 scan (a Unicode quote, a `$` inside a name) hides nothing.
 `knowledge.dedup_list`, and the list and a release or purge without its confirm of
 `knowledge.source.held`, refuse the same way where a class of the namespace is hidden from
-the request, as from an admin's read run through a bot or narrowed to an audience that
-does not read it: their answers name documents' titles, and the held list the text around
-a value, and none is masked. A release or purge sent with its confirm is not refused this
-way. A 403 `field_class_not_granted` names the class and the grants that may lack it (the
-caller's, that of a bot the read runs through and that of the audience it is narrowed
-to), never which of them does.
+the request, as from an admin's read run through a bot or a trusted caller, or narrowed to
+an audience, that does not read it: their answers name documents' titles, and the held
+list the text around a value, and none is masked. A release or purge sent with its confirm
+is not refused this way. A 403 `field_class_not_granted` names the class and the grants
+that may lack it (the caller's, that of a bot or trusted caller the read runs through and
+that of the audience it is narrowed to), never which of them does.
 A read of a
 [tracker binding on Loom's store](../features/tracker/loom-store.md#who-reads-what)
 serves no item where a class is hidden from the request in a read namespace it reads, as

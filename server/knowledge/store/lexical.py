@@ -17,7 +17,7 @@ from typing import Any, Protocol
 from server.core import bm25, naming
 from server.core.background import gather_or_cancel
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS, nearest_unretired
 
 # The words a chunk is scored in: its context's and its text's, split once.
 WORDS = "arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc))"
@@ -40,7 +40,6 @@ TOKEN_GUARD = (
 )
 # A chunk version's key, the same columns in `loom.chunks` and in its coded copy.
 KEY = "namespace, source_uri, chunk_idx, doc_version"
-_KEY_COLUMNS = tuple(KEY.split(", "))
 # The exact-key leg. A chunk is a candidate when its `keys` hold one of the query's
 # keys, and it is scored by how many of them it holds. The query's keys are not bound
 # as `keys`: the row read binds a page's chunk keys under that name
@@ -249,33 +248,38 @@ async def nearest(
     *,
     places: int,
     words: str = "",
-    fetch_multiplier: float | None = None,
+    shortlist: float | None = None,
 ) -> list[dict[str, Any]]:
     """The rows of `nearest_sql` over the chunks the scope `where` and the group's own
     `terms` select, bound to `params`, the `places` nearest, nearest first, ranked from
     their copy rows. A key whose copy row was written again before the delete of the
     first applied holds two rows: the copy is ranked `CANDIDATE_SPARE_KEYS` rows past
-    `places`, and each key keeps its nearest row. The readable shadows among the names the
-    scope binds as `nss` have no copy rows: their chunks are ranked on their own vectors
-    in a statement sent beside, and the two lists merge by distance. A scope of shadows
-    alone sends that statement only."""
+    `places`, and each key keeps its nearest row. `shortlist`: the rows the compact-code
+    read rescores, the spare rows among them (the deployment's multiplier for None). The
+    readable shadows among the names the scope binds as `nss` have no copy rows: their
+    chunks are ranked on their own vectors in a statement sent beside, and the two lists
+    merge by distance. A scope of shadows alone sends that statement only."""
     condition = " AND ".join([*where, *terms])
     sent = text_index_settings(where)
     depth = int(places) + CANDIDATE_SPARE_KEYS
     sql = nearest_sql(
-        condition, places=depth, copy=True, words=words, fetch_multiplier=fetch_multiplier
+        condition,
+        places=depth,
+        copy=True,
+        words=words,
+        fetch_multiplier=_multiplier(shortlist, depth),
     )
     bound = {**params, "places": depth}
     names = params.get("nss", ())
     shadows = [name for name in names if naming.is_shadow(name)]
     if not shadows:
-        return _first_of_each_key(await ch.query_all(sql, params=bound, **sent))[:places]
+        return _first_of_each_key(await ch.query_all(sql, params=bound, **sent), places)
     beside = nearest_sql(
         f"{condition} AND {IN_SHADOWS}",
         places=places,
         copy=False,
         words=words,
-        fetch_multiplier=fetch_multiplier,
+        fetch_multiplier=_multiplier(shortlist, places),
     )
     in_shadows = {**params, "places": int(places), "shadows": shadows}
     if len(shadows) == len(names):
@@ -285,15 +289,21 @@ async def nearest(
         ch.query_all(beside, params=in_shadows, **sent),
     )
     merged = sorted([*copied, *shadowed], key=lambda r: float(r["distance"]))
-    return _first_of_each_key(merged)[:places]
+    return _first_of_each_key(merged, places)
 
 
-def _first_of_each_key(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The first row of each chunk key among `rows`, in their order."""
-    first: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for row in rows:
-        first.setdefault(tuple(row[name] for name in _KEY_COLUMNS), row)
-    return list(first.values())
+def _multiplier(shortlist: float | None, limit: int) -> float | None:
+    """The fetch multiplier under which a read of `limit` rows rescores `shortlist` rows;
+    None for None. Half a row over survives ClickHouse's Float32 rounding of the
+    multiplier, ClickHouse refuses one above 1000, and one below 1 would fetch fewer rows
+    than the read's `LIMIT`."""
+    return None if shortlist is None else min(max((shortlist + 0.5) / limit, 1.0), 1000.0)
+
+
+def _first_of_each_key(rows: list[dict[str, Any]], places: int) -> list[dict[str, Any]]:
+    """The first row of each of the first `places` chunk keys among `rows`, in their
+    order (`nearest_unretired`: a copy row carries no retired flag)."""
+    return list(nearest_unretired(rows, places)[0].values())
 
 
 async def tie_group(
@@ -363,20 +373,17 @@ async def keys_tie_group(
     The compact-code read's short list is `KEYS_GROUP_SHORTLIST` rows for each row of
     `page_rows`, the leg's page, whatever part of that page the group fills: a group
     that fills three places of twenty is cut from the short list a group that fills all
-    twenty is. ClickHouse's largest multiplier caps it at 1,000 rows a place. A ranking
-    of the copy multiplies the spare rows it reads too (`nearest`). The order is exact
-    when the group is no larger than the short list."""
+    twenty is. ClickHouse's largest multiplier caps it at 1,000 rows a place. The spare
+    rows a ranking of the copy reads past `places` come from the same short list
+    (`nearest`). The order is exact when the group is no larger than the short list."""
     tied = f"{KEYS_MATCHED_N} = {{matched_n:UInt32}}"
-    # Half a row over survives ClickHouse's Float32 rounding of the multiplier, and
-    # ClickHouse refuses one above 1000.
-    multiplier = min((KEYS_GROUP_SHORTLIST * page_rows + 0.5) / places, 1000.0)
     return await nearest(
         ch,
         where,
         [KEY_CANDIDATE, tied],
         {**_without(params, "top_k"), "matched_n": int(matched_n)},
         places=places,
-        fetch_multiplier=multiplier,
+        shortlist=min(KEYS_GROUP_SHORTLIST * page_rows, 1000.0 * places),
     )
 
 

@@ -781,7 +781,8 @@ export const DOCS_TEXT = {
   "ui.structure.notes_left_ten": "10 characters left",
   "ui.structure.notes_limit": "At the limit",
   "ui.structure.aliases": "Aliases",
-  "ui.structure.aliases_help_entity": "Other names of this type, separated by commas. At most 16.",
+  "ui.structure.aliases_help_entity":
+    "Other names for this type, separated by commas; delivery, extraction and filters accept them. At most 16.",
   "ui.structure.parent_type": "Parent type",
   "ui.structure.parent_none": "None (a top-level type)",
   // An entity type as the Parent type select and a subtype's row name it.

@@ -14,6 +14,7 @@ import pytest
 
 from server.auth import context as auth_ctx
 from server.auth import machines
+from server.core import instances
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
@@ -62,7 +63,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return await fleet_at(None, migration)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     return asked
 
 
@@ -179,7 +180,7 @@ async def test_a_rule_is_no_memory_verb(table: Ontology, fleet: list[int]) -> No
     # Nor does a pending rule make a fact's verb pending.
     await _register(name="reaches", derived=PATH, status="pending")
     snap = await onto.load_snapshot("acme", "eng")
-    assert [e.name for e in snap.entries] == ["closes"]
+    assert snap.offerable.verbs == ("closes",)
     assert list(snap.relation_map.defs) == ["closes"]
     assert snap.relations.relations["affects"].derived == STORED
     assert snap.states_by_key == {}

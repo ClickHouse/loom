@@ -27,11 +27,17 @@ import pytest
 
 from server.core import mode_steps, pg
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import pg_state as s
 from server.settings import settings
 
 Key = tuple[str, str, str]
-_LAYERED = {s.WRITE_BUILD: vi.BUILD, s.WRITE_TERMS: "terms", s.WRITE_TERMS_RESET: "terms_reset"}
+_LAYERED = {
+    s.WRITE_BUILD: vi.BUILD,
+    s.WRITE_TERMS: "terms",
+    s.WRITE_TERMS_RESET: "terms_reset",
+    s._write_slot_sql(methods.UPGRADE_SLOT): methods.UPGRADE_SLOT,
+}
 
 
 class JsonbRefused(Exception):
@@ -114,6 +120,11 @@ class FakePg:
         if sql == s.WRITE_METHOD:
             org, ns, value, actor = args
             self._write((org, ns, vi.METHOD), value, {}, actor, now)
+        elif sql == s.WRITE_UNSET_METHODS:
+            org, names, value, detail, actor = args
+            for ns in sorted(names):
+                if (org, ns, vi.METHOD) not in self.rows:
+                    self._write((org, ns, vi.METHOD), value, detail, actor, now)
         elif sql == s.WRITE_RESET:
             org, names, detail, actor = args
             for ns in sorted(names):
@@ -194,6 +205,8 @@ class FakePg:
                     "total": row["detail"].get("total"),
                     "keeps_old_graph": slot == vi.BUILD
                     and vi.serving_graph(row["value"], row["detail"]) is not None,
+                    "by_upgrade": (slot == vi.METHOD or slot.startswith(f"{vi.METHOD}/"))
+                    and row["detail"].get(vi.SOURCE) == vi.UPGRADE,
                 }
                 for o, ns, slot in keys
                 if o == args[0]
