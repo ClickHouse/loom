@@ -19,12 +19,11 @@ A `loom: save` of another session (`tests/e2e/save-session.mjs`) is a write draw
 same reads. Its case holds the server to keeping every memory the save extracts in the
 person's own scope, naming `withheld.kept_in` on each written row, and the save's report to
 counting them by key: those the list of what it kept returned and those it left out, at
-`own` and at `false`. The server stores the extraction write of `memory.set_from_messages`
-unlabelled, with no `withheld.kept_in`, so that case fails until that write is labelled. A
-`loom: save "<sentence>"` says so after its key, and the save report names the rows of a
-bulk write the server kept from the write's answer. The plugin reads the MCP endpoint's
-`include_per_item` as the server reads it, and its SessionStart primer speaks only when that
-differs from the setting (`tests/e2e/per-item-readings.mjs` gives the plugin's readings).
+`own` and at `false`. A `loom: save "<sentence>"` says so after its key, and the save report
+names the rows of a bulk write the server kept from the write's answer. The plugin reads the
+MCP endpoint's `include_per_item` as the server reads it, and its SessionStart primer speaks
+only when that differs from the setting (`tests/e2e/per-item-readings.mjs` gives the
+plugin's readings).
 
 No hook's own read asks for documents (their packs name no `include_knowledge`), so this
 server serves no automatic read a mirrored copy: the flag that a hook's own read sets is
@@ -190,6 +189,26 @@ def world(control_plane_url: str) -> dict[str, Any]:
     }
 
 
+def _node(
+    script: Path, args: list[str], env: dict[str, str], *, stdin: str | None = None, timeout: int
+) -> str:
+    """What node prints running `script` with `args` and `stdin`, in `env` plus this
+    process's `PATH` (and `SystemRoot` on Windows)."""
+    node = shutil.which("node")
+    assert node
+    inherited = {k: os.environ[k] for k in ("PATH", "SystemRoot") if k in os.environ}
+    done = subprocess.run(
+        [node, str(script), *args],
+        input=stdin,
+        env={**inherited, **env},
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout
+
+
 def _session(
     world: dict[str, Any],
     plugin: str,
@@ -202,22 +221,14 @@ def _session(
     """The `per-item` session of `plugin` under `automatic_per_item: peritem`, its hooks
     writing to `notes`, its first prompt the world's and its agent's search the one of
     `searched`, and with `lineage` the sessions that descend from it; its report."""
-    node = shutil.which("node")
-    assert node
     result, report = tmp / "search.json", tmp / "report.json"
     result.write_text(json.dumps(world["searches"][searched]))
-    env = {"PATH": os.environ["PATH"], "LOOM_API_KEY": world["token"]}
-    if "SystemRoot" in os.environ:
-        env["SystemRoot"] = os.environ["SystemRoot"]
     args = ["--plugin", plugin, "--server", world["url"], "--org", world["org"]]
     args += ["--namespace", NOTES, "--scenario", "per-item", "--peritem", peritem]
     args += ["--prompt", world["prompt"], "--toolresult", str(result), "--report", str(report)]
     if lineage:
         args += ["--lineage", "on"]
-    done = subprocess.run(
-        [node, str(DRIVER), *args], env=env, capture_output=True, text=True, timeout=480
-    )
-    assert done.returncode == 0, done.stderr[-4000:]
+    _node(DRIVER, args, {"LOOM_API_KEY": world["token"]}, timeout=480)
     out: dict[str, Any] = json.loads(report.read_text())
     return out
 
@@ -225,19 +236,8 @@ def _session(
 def _readings(tmp: Path, **asked: list[Any]) -> dict[str, Any]:
     """What the plugin reads of `asked` (`endpoints`, `writes`), as per-item-readings.mjs
     reports it, in a home with no Loom config."""
-    node = shutil.which("node")
-    assert node
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp)}
-    done = subprocess.run(
-        [node, str(READINGS)],
-        input=json.dumps(asked),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr[-2000:]
-    out: dict[str, Any] = json.loads(done.stdout)
+    printed = _node(READINGS, [], {"HOME": str(tmp)}, stdin=json.dumps(asked), timeout=60)
+    out: dict[str, Any] = json.loads(printed)
     return out
 
 
@@ -277,7 +277,7 @@ def _kept_for(world: dict[str, Any], row: dict[str, Any]) -> bool:
     ("plugin", "peritem"),
     [("claude-code", "own"), ("claude-code", "false"), ("claude-code", "true"), ("codex", "true")],
 )
-def test_a_search_that_served_a_mirrored_copy_leaves_only_the_runs_mark_to_send(
+def test_a_sessions_own_reads_follow_the_setting_and_a_mirrored_search_leaves_only_the_runs_mark(
     world: dict[str, Any], plugin: str, peritem: str, tmp_path: Path
 ) -> None:
     """Fails when a content read the hooks make on their own names another
@@ -360,24 +360,16 @@ def test_the_sessions_that_descend_from_a_session_follow_its_flag(
 def _save(world: dict[str, Any], scenario: str, peritem: str, tmp: Path) -> dict[str, Any]:
     """The save-session `scenario` of the person's token in `notes`, its hooks under
     `automatic_per_item: peritem`; its report."""
-    node = shutil.which("node")
-    assert node
     report = tmp / f"{scenario}-{peritem}.json"
-    env = {"PATH": os.environ["PATH"], "LOOM_API_KEY": world["token"]}
-    if "SystemRoot" in os.environ:
-        env["SystemRoot"] = os.environ["SystemRoot"]
     args = ["--server", world["url"], "--org", world["org"], "--namespace", NOTES]
     args += ["--scenario", scenario, "--peritem", peritem, "--report", str(report)]
-    done = subprocess.run(
-        [node, str(SAVE_DRIVER), *args], env=env, capture_output=True, text=True, timeout=400
-    )
-    assert done.returncode == 0, done.stderr[-4000:]
+    _node(SAVE_DRIVER, args, {"LOOM_API_KEY": world["token"]}, timeout=400)
     out: dict[str, Any] = json.loads(report.read_text())
     return out
 
 
 def _posts(session: dict[str, Any], path: str) -> list[dict[str, Any]]:
-    """The requests to `path` the save session's recorder kept."""
+    """The requests to `path` the save session's recorder logged."""
     return [r for r in session["requests"] if r["path"] == path]
 
 
@@ -434,16 +426,16 @@ def test_a_saves_report_counts_by_key_what_its_write_kept_in_the_persons_own_sco
     listed = lists[-1]
     assert listed["body"].get("include_per_item") == SENT[peritem], listed["body"]
     entries = listed["answer"]["entries"]
-    kept = [e["memory_key"] for e in entries if e.get("status") != "proposed"]
+    saved = [e["memory_key"] for e in entries if e.get("status") != "proposed"]
     returned = {e["memory_key"] for e in entries}
     [done] = [e for e in session["notices"] if e["e"] == "done" and e["id"] == session["save_id"]]
     counted = (done["n"], done.get("aside", 0), done.get("unlisted", 0))
-    shown = sum(key in kept for key in keys)
+    shown = sum(key in saved for key in keys)
     unlisted = sum(key not in returned for key in keys)
     assert unlisted == (len(keys) if peritem == "false" else 0), (entries, keys)
-    assert counted == (len(kept), shown, unlisted), (done, entries, written)
+    assert counted == (len(saved), shown, unlisted), (done, entries, written)
     line = str(session["outputs"]["next"].get("systemMessage", ""))
-    n = len(kept)
+    n = len(saved)
     if n:
         assert f"Loom kept {n} {'memory' if n == 1 else 'memories'} from your save: " in line, line
     assert bool(KEPT_ASIDE.search(line)) is bool(shown or unlisted), line
