@@ -1495,7 +1495,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_rows", never),
+        ("server/knowledge/app/source_health.py", "_judged", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
