@@ -70,10 +70,14 @@ def test_the_pinned_ops_and_their_contracts() -> None:
     assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == {
         "insights.catalog": 1,
         "insights.query": 1,
+        "knowledge.bulk_add": 1,
         "knowledge.get": 1,
         "knowledge.query": 1,
+        "memory.bulk_set": 1,
+        "memory.set": 1,
         "search.query": 1,
         "stewardship.get": 1,
+        "working_memory.set": 1,
     }
     assert (
         Deprecation(

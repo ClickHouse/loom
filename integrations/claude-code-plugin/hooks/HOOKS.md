@@ -752,6 +752,23 @@ in.
   before it reads the payload. The agent has the code tools either way, and
   where prompts get no pointers the instruction block says when to search
   (**loom-session-start, setup line**, below).
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to ask for at
+  most one pointer. The hook drops code context over 480 UTF-8 bytes.
+  Unset, prompts get the pointers described above. The five options below
+  work in this mode alone and are off by default. A switch among them is on
+  only when its value is exactly `on`: `true`, `yes` and `1` leave it off.
+  - `LOOM_PROMPT_FOCUS=on` lets up to eight recently read or edited files
+    break ties in the checkout's own index. Their repository-relative paths
+    go to the server with the lookup.
+  - `LOOM_PROMPT_CONNECTIVITY` set to `support`, `pagerank` or `weighted`
+    ranks results by graph connections on structural questions.
+  - `LOOM_PROMPT_OVERLAP=on` lets a close tie favor the range the session
+    has read less of.
+  - `LOOM_PROMPT_REUSE=on` skips the lookup for a bare edit at a line that a
+    completed turn already read and verified. A request to read or check
+    again still gets the lookup.
+  - `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer size
+    locally, for a disposable session. Receipts omit prompt and source text.
 - **`prompt_context` off is for a session whose prompt already carries
   Loom's answer**: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the prompt and then starts the agent. Set

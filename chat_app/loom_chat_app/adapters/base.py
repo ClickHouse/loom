@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, Literal, Protocol
+from typing import ClassVar, Final, Literal, Protocol
 
 from loom_chat_app.renderer import ir
 
@@ -19,6 +19,10 @@ Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
 # A one-to-one conversation with the app, one with several people and the app, a channel
 # anyone in the workspace may join, or one only its members see.
 ConversationKind = Literal["direct", "group_direct", "public", "private"]
+# The platform's session status of a thread: working on an answer, or not.
+SessionState = Literal["processing", "idle"]
+# The most messages `Adapter.thread` reads of one thread, its oldest first.
+THREAD_MAX: Final = 2000
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,15 @@ class PlatformEvent:
     subtype: str
     delivery_tag: str  # what `ack` needs
     bot_id: str = ""  # the posting bot's id when `from_bot`
+    # A button click (kind "action"): the neutral action it asks for, such as "stop", and
+    # the value the button carries. `requester` is who clicked and `key` the message the
+    # button is on. A platform stop (kind "stop") names its thread in `thread_key`.
+    action: str = ""
+    value: str = ""
+    # An edit (kind "edit"), which an adapter delivers only from a direct conversation
+    # with the app: whether it added a mention of the app the message lacked. `key` and
+    # `posted_at` are the edited message's own.
+    mention_added: bool = False
 
     @property
     def ref(self) -> MessageRef:
@@ -126,10 +139,20 @@ class Person:
 
 @dataclass(frozen=True)
 class ThreadMessage:
+    """A message as the core reads it, in the one plain rendering every adapter writes
+    with `threads`' helpers: conversation references, mentions and links as text, the
+    app's own mention removed, attachments as lines, and for the app's answers the
+    sources as their titles."""
+
     ref: MessageRef
-    author: str
+    author: str  # the author's platform user id; a bot's id for a bot without a user
     text: str
-    from_bot: bool
+    from_bot: bool  # posted by any bot or app, the app itself included
+    author_name: str  # a display name, a bot's name, or "": a label, never identity
+    is_self: bool  # posted by the app
+    files: tuple[str, ...]  # the names of its attachments
+    meta_part: str  # the `part` of the app's post metadata; "" on any other message
+    sent_at: datetime
 
 
 # The code of a directory read past the most people the adapter reads: unlike another
@@ -146,8 +169,27 @@ class PlatformError(Exception):
         self.retryable = retryable
 
 
+class PlatformRateLimited(PlatformError):
+    """The platform refused the call for now: asking again before `retry_after_s` is
+    refused too."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__("ratelimited", retryable=True)
+        self.retry_after_s = retry_after_s
+
+
 class Adapter(Protocol):
+    """A chat platform. The signals' calls, `update`, `delete`, `mark`, `unmark`,
+    `set_status` and the `post` of a progress message (metadata part `progress`), raise
+    `PlatformRateLimited` on a rate limit at once, never waiting it out: the core decides
+    how long a signal may wait."""
+
     name: str
+    # The error codes of a clearing call (`unmark`, `delete`, `set_status` idle) meaning
+    # it is already as wanted, and those meaning nothing is left to clear: the
+    # conversation is gone or the app left it.
+    SETTLED: ClassVar[frozenset[str]]
+    GONE: ClassVar[frozenset[str]]
 
     def scopes_used(self) -> frozenset[str]:
         """The platform permissions the adapter's calls and events need."""
@@ -171,6 +213,24 @@ class Adapter(Protocol):
 
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         """The message as it reads now; None once it was deleted."""
+
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
+        """The thread's messages, the app's own included, oldest first from its root, at
+        most `THREAD_MAX`; [] once the thread is gone. Of the others' messages, only the
+        newest `keep` with text sent before `before` need their text and author's name:
+        an adapter may leave both "" on the rest rather than look up the names they
+        show."""
+
+    async def count_since(
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
+    ) -> tuple[int, bool]:
+        """How many messages anyone but the app posted after `after`: in the thread
+        `thread_key`, or at the top of the conversation when it is "". At most `limit`,
+        and whether there were more, or more than the adapter reads."""
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        """A link that opens the message, a reply in the thread `thread_key` when one is
+        named."""
 
     async def person(self, user_id: str) -> Person:
         """The platform user; `PlatformError` when the lookup fails."""
@@ -204,9 +264,27 @@ class Adapter(Protocol):
         conversation and thread. It carries no metadata and is not kept: a later read of
         the conversation never returns it."""
 
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        """Show an inventory payload in place of a post's, keeping its metadata."""
+
+    async def delete(self, posted: Posted) -> None:
+        """Delete a post of the app."""
+
     async def mark(self, ref: MessageRef, mark: str) -> None:
         """Mark the message with the platform mark `mark`, such as a reaction; a mark
         the app already placed is kept."""
+
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        """Remove the app's mark `mark` from the message."""
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        """Whether the platform shows a session status in a conversation of this kind."""
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        """Set the thread's session status. `title` and `initiator`, the person who
+        asked, apply when the call starts the session; '' sends neither."""
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         """The app's posts in the target's thread, or at the top of its conversation,

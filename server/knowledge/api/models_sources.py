@@ -2823,7 +2823,9 @@ class KnowledgeSourceUnresolved(BaseModel):
     truncated: bool = False
     # When the check worker last ended a lap of looking up again the namespace's links no
     # namespace held; the same for every source of the namespace. Null for a source with no
-    # checked link, or before the worker's first recheck lap of the namespace ends.
+    # checked link, or before the worker's first turn of the namespace. That turn ends a
+    # lap before it checks any link, so until the next lap ends this predates the checks
+    # the counts hold.
     checked_at: AwareDatetime | None = None
     # False while the check worker's first walk of the namespace's links runs: links not
     # checked yet are in no count, so an empty report does not mean every link resolves.

@@ -20,7 +20,9 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
 - a stored `default` is a cleared override: the class default, with no fallback to the
   namespace-wide row;
 - `codes_first` on a table without a Quantized codec reads as `exact`;
-- `hnsw` serves once its `build` row says `ready`, and the scan serves until then;
+- `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
+  unless the build keeps the graph it replaces serving until it moves its own parts
+  in (`state.SlotValues.serving_graphs`);
 - `ivf` always serves: at the generation its `generation` row names, or, with none, as
   one cluster, a scan of the whole coded copy. Its phase is its `build` row's.
 
@@ -250,7 +252,7 @@ async def method_for(
 
 
 def method_from(
-    values: Mapping[tuple[str, str], str] | None, ns: str, cls: VectorClass, scope: str = ""
+    values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
 ) -> MethodState:
     """`method_for` over an org's slot values as `state.slot_values` read them, for a
     caller that resolves many namespaces from one read; None, an unread state, serves
@@ -288,10 +290,14 @@ def method_from(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build = values.get((ns, slot("build", cls, scope)), "")
+        build_slot = (ns, slot("build", cls, scope))
+        build = values.get(build_slot, "")
         if build != vi.READY:
-            serving = scan
             phase, reason = _NOT_READY.get(build, _QUEUED)
+            if build_slot in values.serving_graphs:
+                reason = None  # the graph the build replaces serves until its swap
+            else:
+                serving = scan
     elif method == "ivf":
         phase = _IVF_PHASES.get(values.get((ns, slot("build", cls, scope)), ""), "queued")
         generation = generation_of(values.get((ns, slot("generation", cls, scope)), ""))

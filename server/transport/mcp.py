@@ -1163,11 +1163,11 @@ def attach(app: FastAPI) -> None:
 
         # Verify the bearer once per request (single or batch). In open mode tolerate a
         # stale/malformed bearer — clients template Authorization from env vars that may
-        # not resolve in demo setups — unless it is an answer token's
-        # (`_served_without_token`). Every other mode answers an invalid or missing
-        # bearer with HTTP 401 + WWW-Authenticate: the reference SDK reports 401 as
-        # "needs authentication", while a 200 carrying an id:null error frame fails its
-        # schema parse and surfaces as an opaque zod error.
+        # not resolve in demo setups — unless `_served_without_token` refuses it. Every
+        # other mode answers an invalid or missing bearer with HTTP 401 +
+        # WWW-Authenticate: the reference SDK reports 401 as "needs authentication", while
+        # a 200 carrying an id:null error frame fails its schema parse and surfaces as an
+        # opaque zod error.
         mode = _effective_auth_mode()
         try:
             auth = await _verify_bearer(request)
@@ -1253,7 +1253,7 @@ def attach(app: FastAPI) -> None:
         except PermissionError as e:
             return _not_on_mcp(response, None, e)
         except TokenError as e:
-            if mode != "open" or e.reason == "provisioning":
+            if mode != "open" or not _served_without_token(request, e):
                 return _token_refused(request, response, None, e)
             auth = None
         if mode != "open" and auth is None:

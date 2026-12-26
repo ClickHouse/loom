@@ -70,6 +70,12 @@ EVERY_FIELD = {
     "snippet": "Deploys freeze from Friday noon until Monday morning.",
     "sql_digest": "",
     "doc_sets": [],
+    # A live call's fields, empty on every other kind.
+    "operation": "",
+    "operation_title": "",
+    "parameter_digest": "",
+    "fetched_at": None,
+    "row_count": None,
 }
 # Every field a verified citation may carry beyond the check itself, as an unread one has it.
 EMPTY = {
@@ -160,21 +166,21 @@ def test_the_stream_the_whole_answer_and_the_op_carry_the_same_citation(
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         return {"results": [HIT] if name == "loom_knowledge_search" else []}
 
-    def answered(*, live: bool) -> tuple[Any, list[Any]]:
+    def answered(*, progress: bool) -> tuple[Any, list[Any]]:
         text = f"Deploys freeze on Fridays {CITED}."
         return run_answer(
             monkeypatch,
             "When do deploys freeze?",
             turns=[Turn(text)],
             tools_answer=tools_answer,
-            live=live,
+            progress=progress,
         )
 
-    _, events = answered(live=True)
+    _, events = answered(progress=True)
     (streamed,) = next(
         e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
     )["citations"]
-    whole, _ = answered(live=False)
+    whole, _ = answered(progress=False)
     output = AssistantAskOutput(citations=whole.citations).model_dump(mode="json")
     assert output["citations"] == [streamed] == [c.model_dump() for c in whole.citations]
     assert streamed["verified"] and {k: streamed[k] for k in EVERY_FIELD} == EVERY_FIELD

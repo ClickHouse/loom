@@ -68,6 +68,96 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         '`bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time '
         "clip at every `top_k`.",
     ),
+    # A bulk op's output row names the list whose entries carry `label_unchecked_reason`.
+    Deprecation(
+        "memory.set",
+        "labels",
+        "input",
+        "changed",
+        2,
+        "A write under the bot rules (an agent, registered bot, service account, minted or "
+        "workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` "
+        "while its run recorded no read is refused 422 `derivation_required` once every live "
+        "replica records runs' reads; `labels: []` declares content from outside Loom.",
+    ),
+    Deprecation(
+        "memory.set",
+        "label_unchecked_reason",
+        "output",
+        "deprecated",
+        2,
+        "Once every live replica records runs' reads, `label_checked` is true on every stored "
+        "write: the write this field explains is refused 422 `derivation_required` instead.",
+    ),
+    Deprecation(
+        "working_memory.set",
+        "labels",
+        "input",
+        "changed",
+        2,
+        "A write under the bot rules (an agent, registered bot, service account, minted or "
+        "workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from_run` or `labels` while its run "
+        "recorded no read is refused 422 `derivation_required` once every live replica "
+        "records runs' reads; `labels: []` declares content from outside Loom.",
+    ),
+    Deprecation(
+        "working_memory.set",
+        "label_unchecked_reason",
+        "output",
+        "deprecated",
+        2,
+        "Once every live replica records runs' reads, `label_checked` is true on every stored "
+        "write: the write this field explains is refused 422 `derivation_required` instead.",
+    ),
+    Deprecation(
+        "memory.bulk_set",
+        "entries",
+        "input",
+        "changed",
+        2,
+        "An entry of a call under the bot rules (an agent, registered bot, service account, "
+        "minted or workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` "
+        "while its run recorded no read is refused alone, with `conflict_verdict` "
+        "`derivation_required`, once every live replica records runs' reads; `labels: []` "
+        "declares content from outside Loom.",
+    ),
+    Deprecation(
+        "memory.bulk_set",
+        "written",
+        "output",
+        "changed",
+        2,
+        "Each entry drops `label_unchecked_reason`, and once every live replica records runs' "
+        "reads, `label_checked` is true on every stored one: an entry that would carry "
+        "`label_unchecked_reason` is refused with `conflict_verdict` `derivation_required` "
+        "instead.",
+    ),
+    Deprecation(
+        "knowledge.bulk_add",
+        "entries",
+        "input",
+        "changed",
+        2,
+        "An entry of a call under the bot rules (an agent, registered bot, service account, "
+        "minted or workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` "
+        "while its run recorded no read is refused alone, as outcome `refused` with reason "
+        "`derivation_required`, once every live replica records runs' reads; `labels: []` "
+        "declares content from outside Loom.",
+    ),
+    Deprecation(
+        "knowledge.bulk_add",
+        "outcomes",
+        "output",
+        "changed",
+        2,
+        "Each outcome drops `label_unchecked_reason`, and once every live replica records "
+        "runs' reads, `label_checked` is true on every stored entry: an entry that would carry "
+        "`label_unchecked_reason` is `refused` with reason `derivation_required` instead.",
+    ),
 )
 
 

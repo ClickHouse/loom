@@ -87,6 +87,12 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("memory_vectors", "embedding"): Excluded(
             "the memory graph table: a copy of memory_embeddings.embedding"
         ),
+        ("chunk_vectors_staging", "embedding"): Excluded(
+            "the documents staging table: a build's copy of chunks.embedding"
+        ),
+        ("memory_vectors_staging", "embedding"): Excluded(
+            "the memory staging table: a build's copy of memory_embeddings.embedding"
+        ),
         ("embedding_cache", "embedding"): Excluded(
             "a cache of provider embeddings by text; no search ranks it"
         ),
@@ -155,6 +161,15 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
             f"{name}.{column} has no vector class: map it in server/core/vectors/index/classes.py"
         )
     return found
+
+
+def graph_class(table: str) -> VectorClass:
+    """The class whose graph index tables (`ClassTables.graph`) include `table`,
+    `loom.`-qualified. Raises ValueError for a table no class builds a graph in."""
+    for cls, tables in CLASS_TABLES.items():
+        if any(table in t.graph for t in tables):
+            return cls
+    raise ValueError(f"{table} is no graph index table of a vector class")
 
 
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:

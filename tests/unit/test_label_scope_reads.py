@@ -182,6 +182,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:tombstone_embedding_if_message_gone",
             "server.knowledge.store.conversations:unsave_message",
             "server.knowledge.store.conversations:untitle_emptied_threads",
+            "server.knowledge.store.document_purge:_closing_records",
             "server.knowledge.store.document_purge:_plan",
             "server.knowledge.store.document_purge:_purge_slice",
             "server.knowledge.store.document_purge:_written_since",
@@ -543,11 +544,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:touched_clusters",
             "server.knowledge.store.vector_copy:unheld_copies",
             "server.knowledge.store.vector_index:_counts",
+            "server.knowledge.store.vector_index:_fill",
+            "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
-            "server.knowledge.store.vector_index:exact_neighbours",
-            "server.knowledge.store.vector_index:fill",
             "server.knowledge.store.vector_index:fill_versions",
-            "server.knowledge.store.vector_index:missing",
+            "server.knowledge.store.vector_index:staging_exact_neighbours",
             "server.knowledge.store.vector_recentre:_held",
             "server.memory.app.edge_repair:close_overtaken_values",
             "server.memory.app.edge_repair:value_ended_at",
@@ -855,12 +856,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:holds_items",
             "server.knowledge.store.item_links:mark_source_pending",
-            "server.knowledge.store.item_links:owned_end_rows",
             "server.knowledge.store.item_links:pending_items",
             "server.knowledge.store.item_links:retract_source_rows",
             "server.knowledge.store.item_links:unstamped_since",
         ),
         _SOURCE,
+    ),
+    "server.knowledge.store.item_links:owned_end_rows": (
+        "one writer class's live links at an end (`item_links_read.owned_ends`): a github "
+        "source's board step rewrites or retracts its rows, which carry their owner head's "
+        "label columns, and serves none of them; the code plane's closure readers serve "
+        "rows owned under `code:closing/`, which carry no label columns and where a "
+        "caller's write stores no document (`document_review.refuse_reserved_address`)"
     ),
     **dict.fromkeys(
         (

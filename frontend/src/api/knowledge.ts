@@ -665,8 +665,9 @@ export interface LinkNode {
   kind: string;
   /** The namespace to read it in; "" for an entity. */
   namespace: string;
-  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
-   *  entity no item stands for. */
+  /** `live` (an entity: one record, or one verified key's records, answers it);
+   *  `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no record answers strongly. */
   state: "live" | "revised" | "gone" | "unresolved";
   /** Hops from the document read: 0 for the document itself. */
   hop: number;
@@ -1448,8 +1449,8 @@ export interface SyncedFrom {
 export type Authority = "primary" | "authoritative" | "corroborating" | "unrated";
 
 /** How a hit matched: the literal string, the query's words, its meaning, an identifier the
- *  query names, the item's title. */
-export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title";
+ *  query names, the item's title, or only the filters of a listing with no query word. */
+export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title" | "filter";
 
 /** What a read of now covers (`coverage` of a read with no time field, and of the reads
  *  behind an assistant's answer): `complete` is false when a source read is not current or
