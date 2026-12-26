@@ -46,26 +46,41 @@ the same attribute.
 """
 
 
-def slim_sweep_system_prompt(system_prompt: str, types_block: str) -> str:
+def slim_sweep_system_prompt(
+    system_prompt: str, types_block: str, *, profile_block: str = ""
+) -> str:
     """The sweep's own system prompt. The full
     extraction prompt is ~86k characters, three quarters of it worked
     examples for the FIRST reading; re-sending it would make every sweep call
     ~45k input tokens. The
     second reading needs the role, the output schema (taken verbatim from
-    the live prompt so the two never drift), the sweep addendum and the
-    system prompt part of the namespace's entity types block (`offer_blocks`, ""
-    without types).
-    Falls back to the full prompt, which already holds the block, when the
-    schema header is not found. Pure."""
+    the live prompt so the two never drift), the sweep addendum, the
+    extraction density profile block (`extraction_profile_block`, "" for
+    balanced) and the system prompt part of the namespace's entity types
+    block (`offer_blocks`, "" without types). Falls back to the full prompt,
+    which already holds those blocks when built by `_extraction_system_prompt`,
+    when the schema header is not found. Pure."""
     i = system_prompt.find("OUTPUT SCHEMA")
     if i < 0:
+        if profile_block and profile_block not in system_prompt:
+            return system_prompt + _COVERAGE_SWEEP_ADDENDUM + f"\n{profile_block}"
         return system_prompt + _COVERAGE_SWEEP_ADDENDUM
     # The header line and its rule of '=' just above it.
     start = system_prompt.rfind("\n", 0, max(0, i - 1))
     start = system_prompt.rfind("\n", 0, start) + 1 if start > 0 else 0
     j = system_prompt.find("EXAMPLE", i)
     schema = system_prompt[start : j if j > 0 else len(system_prompt)].rstrip()
-    return _SLIM_SWEEP_ROLE + schema + _COVERAGE_SWEEP_ADDENDUM + types_block
+    if profile_block:
+        # When the base prompt has no EXAMPLE after OUTPUT SCHEMA (such as the
+        # coding-session prompt), strip the profile block and anything appended
+        # after it so the density guidance appears once after the addendum.
+        k = schema.find(f"\n\n{profile_block}")
+        if k >= 0:
+            schema = schema[:k].rstrip()
+        profile_suffix = f"\n{profile_block}"
+    else:
+        profile_suffix = ""
+    return _SLIM_SWEEP_ROLE + schema + _COVERAGE_SWEEP_ADDENDUM + profile_suffix + types_block
 
 
 _COVERAGE_SWEEP_ADDENDUM = (
@@ -227,6 +242,7 @@ async def _coverage_sweep(
     base_prompt: str,
     operator_policy: str,
     types_block: str,
+    profile_block: str = "",
     observation_date: str | None,
     last_messages: list[dict[str, object]] | None,
     max_tokens: int,
@@ -267,7 +283,10 @@ async def _coverage_sweep(
     batch_items = int(settings.memory_extract_coverage_sweep_batch_items)
     groups = sweep_batches(idxs, sent_map, batch_items)
     client = client if client is not None else get_llm_client()
-    system = with_policy(slim_sweep_system_prompt(base_prompt, types_block), operator_policy)
+    system = with_policy(
+        slim_sweep_system_prompt(base_prompt, types_block, profile_block=profile_block),
+        operator_policy,
+    )
     sem = asyncio.Semaphore(4)
 
     async def _one(g_idxs: list[int], g_sents: dict[int, list[str]]) -> LLMResult | None:

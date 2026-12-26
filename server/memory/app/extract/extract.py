@@ -63,6 +63,7 @@ from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.extraction_prompts import (
     _NO_RECITATION_ADDENDUM,
     ExtractProfile,
+    extraction_profile_block,
     with_strict_examples_preamble,
 )
 from server.memory.domain.grounding import grade_facts
@@ -505,6 +506,68 @@ def _log_parse_discards(discards: list[str]) -> None:
         )
 
 
+def _extract_prompt_parts(
+    messages: list[dict[str, object]],
+    *,
+    compact_prompt: bool | None,
+    extract_profile: ExtractProfile | None,
+    observation_date: str | None,
+    existing_memories: list[dict[str, str]] | None,
+    last_messages: list[dict[str, object]] | None,
+    namespace_categories: list[dict[str, str]] | None,
+    custom_instructions: str,
+    agent_learnings: bool,
+    coding_session: bool,
+    fix_record: bool,
+    types_block: str,
+    types_input: str,
+    operator_policy: str,
+) -> tuple[str, str, str, str]:
+    """Build `(base_prompt, system_prompt, user_prompt, profile_block)` once so
+    the first pass, retries, and coverage sweep share identical profile guidance."""
+    user_prompt = _build_extraction_user_prompt(
+        messages, observation_date, existing_memories, last_messages, types_input
+    )
+    compact = _use_compact_prompt(messages) if compact_prompt is None else compact_prompt
+    profile = _resolve_extract_profile(extract_profile)
+    input_chars = _input_content_chars(messages)
+    profile_block = extraction_profile_block(profile, input_chars=input_chars)
+    # The prompt without the operator's policy; each call appends the policy
+    # last, after any retry addendum, so nothing follows it.
+    base_prompt = _extraction_system_prompt(
+        compact,
+        existing_memories=existing_memories,
+        namespace_categories=namespace_categories,
+        custom_instructions=custom_instructions,
+        agent_learnings=agent_learnings,
+        coding_session=coding_session,
+        fix_record=fix_record,
+        types_block=types_block,
+        extract_profile=profile,
+        input_chars=input_chars,
+    )
+    return base_prompt, with_policy(base_prompt, operator_policy), user_prompt, profile_block
+
+
+async def _backfill_non_rule_relations(
+    facts: list[ExtractedFact],
+    accumulated: LLMResult,
+    *,
+    agent_learnings: bool,
+    client: Any,
+) -> tuple[list[ExtractedFact], list[ExtractedFact], LLMResult, int]:
+    """Split bot rules aside, then backfill typed relations on the remaining facts."""
+    facts, rules = _split_agent_rules(facts, agent_learnings)
+    if not facts:
+        return facts, rules, accumulated, 0
+    facts, result, count = await _backfill_relations(facts, client=client)
+    if result is not None:
+        accumulated = _merge_llm_results(accumulated, result)
+    if count:
+        log.info("relation backfill gave %d fact(s) a typed relation", count)
+    return facts, rules, accumulated, count
+
+
 @staged("extract")
 async def extract_from_messages(
     messages: list[dict[str, object]],
@@ -572,27 +635,22 @@ async def extract_from_messages(
     if not messages:
         return _no_messages_result()
     client = _extractor_client(org=org, namespace=namespace, llm_cache=llm_cache)
-    user_prompt = _build_extraction_user_prompt(
-        messages, observation_date, existing_memories, last_messages, types_input
-    )
-    compact = _use_compact_prompt(messages) if compact_prompt is None else compact_prompt
-    profile = _resolve_extract_profile(extract_profile)
-    input_chars = _input_content_chars(messages)
-    # The prompt without the operator's policy; each call appends the policy
-    # last, after any retry addendum, so nothing follows it.
-    base_prompt = _extraction_system_prompt(
-        compact,
+    base_prompt, system_prompt, user_prompt, profile_block = _extract_prompt_parts(
+        messages,
+        compact_prompt=compact_prompt,
+        extract_profile=extract_profile,
+        observation_date=observation_date,
         existing_memories=existing_memories,
+        last_messages=last_messages,
         namespace_categories=namespace_categories,
         custom_instructions=custom_instructions,
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
         types_block=types_block,
-        extract_profile=profile,
-        input_chars=input_chars,
+        types_input=types_input,
+        operator_policy=operator_policy,
     )
-    system_prompt = with_policy(base_prompt, operator_policy)
     # JSON mode keeps the reply valid JSON; one failed parse is retried on top of it.
     json_format = {"type": "json_object"}
     prompt_key = scoped_key(system_prompt, user_prompt, max_tokens, json_format, org=org)
@@ -645,7 +703,8 @@ async def extract_from_messages(
     if (
         _sweep_effective(coverage_sweep, settings, messages) or _uncovered_fires
     ) and _is_nontrivial(messages):
-        # The sweep is a model call too: its own slim prompt ends with the policy.
+        # The sweep is a model call too: its slim prompt keeps only OUTPUT SCHEMA,
+        # so pass the profile block alongside types_block and end with the policy.
         facts, _cs_result, coverage_swept = await _coverage_sweep(
             messages,
             facts,
@@ -653,6 +712,7 @@ async def extract_from_messages(
             operator_policy=operator_policy,
             types_block=types_block,
             types_input=types_input,
+            profile_block=profile_block,
             observation_date=observation_date,
             last_messages=last_messages,
             max_tokens=max_tokens,
@@ -664,19 +724,10 @@ async def extract_from_messages(
         if _cs_result is not None:
             accumulated = _merge_llm_results(accumulated, _cs_result)
 
-    # Relation backfill: the facts the first pass left without a typed relation get
-    # one more, smaller call. Before the relation key rewrite below, which keys a fact
-    # by its single-valued relation, and before the judge, which then grades the
-    # backfilled facts too. A bot's rule takes no part: it is filed to the learnings
-    # queue, never keyed by a relation.
-    facts, rules = _split_agent_rules(facts, agent_learnings)
-    relations_backfilled = 0
-    if facts:
-        facts, _bf_result, relations_backfilled = await _backfill_relations(facts, client=client)
-        if _bf_result is not None:
-            accumulated = _merge_llm_results(accumulated, _bf_result)
-        if relations_backfilled:
-            log.info("relation backfill gave %d fact(s) a typed relation", relations_backfilled)
+    # Relation backfill runs before key rewrite and the judge; bot rules are kept aside.
+    facts, rules, accumulated, relations_backfilled = await _backfill_non_rule_relations(
+        facts, accumulated, agent_learnings=agent_learnings, client=client
+    )
     facts = _settle_facts(
         facts,
         messages,
