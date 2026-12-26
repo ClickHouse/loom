@@ -14,7 +14,7 @@
  *     await tools.close();
  *
  * The server cuts a long result to the connection's reply budget and says how to read the
- * rest; the text is returned whole. A field the server answered without throws
+ * rest. The text is returned whole by default. A field the server answered without throws
  * `NotAppliedError` whatever `raiseErrors` says.
  */
 
@@ -57,6 +57,12 @@ export interface ToolCallOptions {
   promptId?: string;
   /** Names the tool call on the call's ledger row (`x-loom-tool-call-id`). */
   toolCallId?: string;
+  /**
+   * Save the full text of a low-risk `code.search` reply before returning only ranked
+   * paths and the follow-up note. Applies to simple `bodies: "paths"` replies with up
+   * to five hits. A failed save rejects the call. Other replies pass through unchanged.
+   */
+  compactPaths?: (receipt: string) => void | Promise<void>;
 }
 
 // The tool that runs an op it names.
@@ -193,8 +199,8 @@ export class ToolsetTools implements ToolSource {
   }
 
   /**
-   * Run one tool call over MCP; the result is the text an MCP client of the same
-   * connection reads. A refusal is that text too, unless `raiseErrors` was set. The call
+   * Run one tool call over MCP. By default the result is the text an MCP client of the
+   * same connection reads. A refusal is that text too, unless `raiseErrors` was set. The call
    * waits for its answer as long as an HTTP call of its op does.
    */
   async execute(name: string, args: unknown, opts: ToolCallOptions = {}): Promise<string> {
@@ -237,6 +243,13 @@ export class ToolsetTools implements ToolSource {
       attempts: 1,
     };
     checkApplied(op, inner, call, headers);
+    if (opts.compactPaths && op === "code.search" && inner.bodies === "paths" && !inner.explain) {
+      const lines = pathLines(result, answer, text);
+      if (lines !== undefined) {
+        await opts.compactPaths(text);
+        return lines;
+      }
+    }
     return text;
   }
 
@@ -314,6 +327,59 @@ export class ToolsetTools implements ToolSource {
     }
     return [op, inner];
   }
+}
+
+function onlyField(value: unknown, key: string): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1) return;
+  return (value as Record<string, unknown>)[key];
+}
+
+/** Any extra field or text could carry a warning the model needs to see. */
+function pathLines(result: Record<string, unknown>, answer: Record<string, unknown>, text: string): string | undefined {
+  const { content, structuredContent, isError, ...metadata } = result;
+  if (Object.keys(metadata).length || (isError !== undefined && isError !== false)) return;
+  if (!Array.isArray(content) || content.length !== 1) return;
+  const block = content[0];
+  if (block?.type !== "text" || block.text !== text || Object.keys(block).length !== 2) return;
+  try {
+    if (JSON.stringify(JSON.parse(text)) !== JSON.stringify(structuredContent)) return;
+  } catch {
+    return;
+  }
+
+  const { results, retrieval_risk, retrieval_confidence, as_of, trace_run_id, note, ...extra } = answer;
+  const commit = onlyField(as_of, "commit");
+  if (
+    Object.keys(extra).length ||
+    retrieval_risk !== "low" ||
+    typeof retrieval_confidence !== "number" ||
+    !Number.isFinite(retrieval_confidence) ||
+    retrieval_confidence < 0 ||
+    retrieval_confidence > 1 ||
+    typeof commit !== "string" ||
+    !/^[a-f0-9]{7,64}$/.test(commit) ||
+    typeof trace_run_id !== "string" ||
+    !/^[a-f0-9]{32}$/.test(trace_run_id) ||
+    (note !== undefined && note !== "More hits with bodies=auto.") ||
+    !Array.isArray(results) ||
+    results.length < 1 ||
+    results.length > 5
+  )
+    return;
+  const paths = new Set<string>();
+  for (const row of results) {
+    const path = onlyField(row, "path");
+    if (
+      typeof path !== "string" ||
+      !/^[A-Za-z0-9_@.$+/-]{1,1024}$/.test(path) ||
+      path.startsWith("-") ||
+      path.split("/").some((part) => !part || part === "." || part === "..") ||
+      paths.has(path)
+    )
+      return;
+    paths.add(path);
+  }
+  return note ? [...paths, note].join("\n") : [...paths].join("\n");
 }
 
 /** Carry `runId` on a write's arguments that name no run of their own (the Python SDK's `stamp_write`). */
