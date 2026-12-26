@@ -19,7 +19,9 @@ import {
   GONE,
   GROUPS_CAPTION,
   LOADING,
+  NO_CONTAINER,
   NO_LINKS,
+  NO_SCHEME,
   NOT_REPORTED,
   OUT_OF_REACH_NOTE,
   RELOAD,
@@ -53,6 +55,15 @@ function readOf(list: KnowledgeSourceList, sourceName: string): Read {
   return entry.unresolved ? { kind: "report", report: entry.unresolved } : { kind: "not_reported" };
 }
 
+/** A part of a group's target address as served, or `empty` in words when it is "". */
+function AddressPart({ value, empty }: { value: string; empty: string }) {
+  return value ? (
+    <code className="font-mono text-xs break-all">{value}</code>
+  ) : (
+    <span className="text-xs text-text-muted">{empty}</span>
+  );
+}
+
 /** A report's groups in the answer's order, each sample shown as served. */
 function Groups({ report }: { report: Report }) {
   return (
@@ -71,8 +82,8 @@ function Groups({ report }: { report: Report }) {
         id: `${g.relation}\u0000${g.scheme}\u0000${g.container}`,
         items: [
           { label: <code className="font-mono text-xs">{g.relation}</code> },
-          { label: <code className="font-mono text-xs">{g.scheme}</code> },
-          { label: <code className="font-mono text-xs break-all">{g.container}</code> },
+          { label: <AddressPart value={g.scheme} empty={NO_SCHEME} /> },
+          { label: <AddressPart value={g.container} empty={NO_CONTAINER} /> },
           { label: <span className="tabular">{fmtInt(g.unresolved)}</span> },
           { label: <span className="tabular">{fmtInt(g.unresolvable)}</span> },
           {

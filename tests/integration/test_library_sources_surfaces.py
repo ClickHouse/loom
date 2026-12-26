@@ -62,6 +62,7 @@ from tests.integration.test_findings_links import ISSUE_2, Space, findings, node
 from tests.integration.test_findings_links import space as space  # the fixture
 from tests.integration.test_link_target_checks import _declare, _scoped
 from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
+from tests.integration.test_unresolved_report import AN_HOUR_AGO_NS
 
 # What the dashboard adds to every body it posts: the transport reads it, and no answer
 # names it as ignored.
@@ -364,9 +365,6 @@ async def test_a_finding_confirmed_as_the_links_section_confirms_it_reads_decide
     [decided] = findings(await links("leads"))
     assert (decided["basis"], decided["authority"]) == ("decided", "strong")
     assert sorted(decided["asserters"]) == sorted([agent, person])
-
-
-AN_HOUR_AGO_NS = 3600 * 10**9
 
 
 @pytest.mark.usefixtures("ch_target_required", "open_fleet")

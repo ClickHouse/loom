@@ -2876,6 +2876,14 @@ _UNRESOLVED_ADMIN_ONLY = (
 )
 _UNRESOLVED_TRUNCATED = "more groups than shown: the largest are listed"
 _UNRESOLVED_ALONE = "--unresolved goes without --progress or --unread"
+# The parts of a group's line, each with what it prints in place of an empty value: the
+# server serves scheme '' for a target address without one, and container '' for one
+# whose only `/` is its first character.
+_UNRESOLVED_GROUP_PARTS = (
+    ("relation", ""),
+    ("scheme", "(no scheme)"),
+    ("container", "(no container)"),
+)
 
 
 def _cmd_list_unresolved(args: argparse.Namespace) -> int:
@@ -2928,7 +2936,8 @@ def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
     its sample addresses beneath, as served. A source answered without a report, one whose
     links are not checked, is `not reported`. While the first walk of the namespace's
     links runs (`complete` false) the head says so, since links not checked yet are in no
-    count. Every server string passes `_one_line`, and every count `_count`."""
+    count. An empty scheme or container prints in words. Every server string passes
+    `_one_line`, and every count `_count`."""
     name = _one_line(str(source.get("name") or ""))
     report = source.get("unresolved")
     if not isinstance(report, Mapping):
@@ -2950,7 +2959,7 @@ def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
         if not isinstance(group, Mapping):
             continue
         where = " · ".join(
-            _one_line(str(group.get(key) or "")) for key in ("relation", "scheme", "container")
+            _one_line(str(group.get(key) or "")) or empty for key, empty in _UNRESOLVED_GROUP_PARTS
         )
         line = f"  {where}: {_count(group.get('unresolved'))} unresolved"
         if apart := _count(group.get("unresolvable")):
