@@ -1,6 +1,7 @@
 """`loom contracts check | report`: a deployment's consumer census of its bots' ops held
 against this build's stable contracts (server/operations/consumer_census.py). `check` reads
-the file alone; `report` also reads each bot's calls in the ledger."""
+the file alone; `report` also reads each bot's org in the bot registry and its calls in the
+ledger, once per org."""
 
 from __future__ import annotations
 
@@ -14,11 +15,13 @@ from typing import TYPE_CHECKING, Any
 from server.cli._ch import ClickHouseUnreachable, reads, run_connected
 
 if TYPE_CHECKING:
-    from server.core.ch import CHClient
-    from server.operations.consumer_census import ConsumerCensus, OpCalls
+    from collections.abc import Mapping, Sequence
 
-# The exit code of a census that cannot be loaded and of a ledger that cannot be read;
-# 1 is a finding.
+    from server.core.ch import CHClient
+    from server.operations.consumer_census import CensusPrincipal, ConsumerCensus, OpCalls
+
+# The exit code of a census that cannot be loaded or names a bot the registry does not hold
+# in its org, and of a ledger that cannot be read; 1 is a finding.
 EXIT_UNREAD = 2
 DAYS_DEFAULT = 14
 DAYS_MAX = 90  # not a setting: one report's reach into the ledger
@@ -41,7 +44,8 @@ def register_contracts_cli(sub: Any) -> None:
         "report",
         help="List each op every census bot called in its org, from the ledger, with its "
         "maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a "
-        "finding, and 2 when the ledger cannot be read.",
+        "finding, and 2 when a bot is not registered in the org the census names or the "
+        "ledger cannot be read.",
     )
     _add_census(p_report)
     p_report.add_argument(
@@ -93,8 +97,28 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 1 if findings else 0
 
 
+class _Unregistered(Exception):
+    """Census bots the registry does not hold in the org the census names, a line each in
+    its args."""
+
+
+def _registered(principals: Sequence[CensusPrincipal], held: Mapping[str, str]) -> None:
+    """Raises _Unregistered naming each bot of `principals` that `held`, the registry's org
+    of each bot, does not hold in the org its census names: its report would read no call
+    and pass."""
+    refused: list[str] = []
+    for p in principals:
+        if (org := held.get(p.principal)) is None:
+            refused.append(f"{p.principal} is not a registered bot")
+        elif org != p.org:
+            refused.append(f"{p.principal} is a bot of org {org}, not {p.org}")
+    if refused:
+        raise _Unregistered(*refused)
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
-    from server.insights.store.principal_calls import principal_op_calls
+    from server.auth import machines
+    from server.insights.store.principal_calls import op_calls_by_bot
     from server.operations.consumer_census import OpCalls, judge_calls
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -104,25 +128,38 @@ def _cmd_report(args: argparse.Namespace) -> int:
     if not principals:
         print(f"  ✗ {args.census}: no principal {args.principal}", file=sys.stderr)
         return EXIT_UNREAD
+    bots_of: dict[str, list[str]] = {}
+    for p in principals:
+        bots_of.setdefault(p.org, []).append(p.principal)
 
-    async def _read(ch: CHClient) -> list[list[OpCalls]]:
-        read: list[list[OpCalls]] = []
-        for p in principals:
-            rows = await principal_op_calls(ch, org=p.org, bot=p.principal, days=args.days)
-            read.append([OpCalls(*row) for row in rows])
-        return read
+    async def _read(ch: CHClient) -> dict[str, list[OpCalls]]:
+        _registered(principals, await machines.orgs_of([p.principal for p in principals], ch=ch))
+        # One read of each org's ledger for all of its bots; a bot with no call is absent.
+        called: dict[str, list[OpCalls]] = {}
+        for org, bots in bots_of.items():
+            read = await op_calls_by_bot(ch, org=org, bots=bots, days=args.days)
+            for bot, rows in read.items():
+                called[bot] = [
+                    OpCalls(op=r.op, calls=r.calls, first_ts=r.first_ts, last_ts=r.last_ts)
+                    for r in rows
+                ]
+        return called
 
     # Every bot is read before anything is printed: a failed read prints no report.
     try:
         calls = run_connected(_read, org_free=reads("reads the call ledger"))
+    except _Unregistered as e:
+        for line in e.args:
+            print(f"  ✗ {args.census}: {line}", file=sys.stderr)
+        return EXIT_UNREAD
     except ClickHouseUnreachable as e:
         return _unread(str(e).lstrip(" ✗"))
     except Exception as e:  # noqa: BLE001 — a ledger not read exits 2, never an empty report
         return _unread(f"{type(e).__name__}: {e}")
     failed = False
     document: list[dict[str, Any]] = []
-    for p, called in zip(principals, calls, strict=True):
-        rows, findings = judge_calls(p, called, ops=OPERATIONS_BY_NAME)
+    for p in principals:
+        rows, findings = judge_calls(p, calls.get(p.principal, []), ops=OPERATIONS_BY_NAME)
         failed = failed or (p.migrated and bool(findings))
         for finding in findings:
             # Before its cutover a bot's findings are warnings.

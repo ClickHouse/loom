@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -256,6 +257,18 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
             params={"name": name},
         )
     return row
+
+
+async def orgs_of(names: Sequence[str], *, ch: Any = None) -> dict[str, str]:
+    """The org of each bot of `names` the registry holds, active or disabled."""
+    if pg.enabled():
+        return await pg_machines.orgs_of(names)
+    with own_write_reads():
+        rows = await (ch or get_client()).query_all(
+            f"SELECT name, org FROM {TABLE} FINAL WHERE name IN {{names:Array(String)}}",
+            params={"names": list(names)},
+        )
+    return {str(r["name"]): str(r["org"]) for r in rows}
 
 
 def _machine(row: dict[str, Any]) -> Machine:

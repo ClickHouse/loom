@@ -45,6 +45,8 @@ FindingCode = Literal[
     "optional_adopted",
     "remap_pending",
 ]
+# A report row's: `ok`, the code of its first finding, or `-` for a name not judged.
+Verdict = Literal["ok", "-"] | FindingCode
 # An op's name: two to four dotted words.
 _OP: Final = r"^[a-z_]+(?:\.[a-z_]+){1,3}$"
 # not a setting: a census is a reviewed file, and this bounds what one load reads
@@ -164,7 +166,7 @@ class ReportRow:
     calls: int
     # None: not called.
     last_ts: datetime | None
-    verdict: Literal["ok"] | FindingCode
+    verdict: Verdict
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -208,8 +210,8 @@ def load(path: Path) -> ConsumerCensus:
 
 
 def check(census: ConsumerCensus, *, ops: Mapping[str, Operation]) -> list[Finding]:
-    """Each census entry `ops`, this build's ops by name, does not bear out, at most one
-    finding per entry, in the census's order."""
+    """The findings of the census entries this build's `ops` (by name) do not bear out: at
+    most one per entry, in the census's order."""
     findings: list[Finding] = []
     for p in census.principals:
         for entry in p.ops:
@@ -222,24 +224,26 @@ def judge_calls(
     p: CensusPrincipal, calls: Sequence[OpCalls], *, ops: Mapping[str, Operation]
 ) -> tuple[list[ReportRow], list[Finding]]:
     """A row for each op `p` called or its census names, by name, and the findings of its
-    calls. A name this build has no op of is listed and not judged."""
+    calls. A name this build has no op of is listed with maturity and verdict `-`, not
+    judged."""
     entries = {entry.op: entry for entry in p.ops}
     called = {c.op: c for c in calls}
     rows: list[ReportRow] = []
     findings: list[Finding] = []
     for name in sorted(entries.keys() | called.keys()):
         op, entry, c = ops.get(name), entries.get(name), called.get(name)
-        found = _call_findings(p.principal, c, entry, op, ops) if c and op else []
+        found = [] if c is None or op is None else _call_findings(p.principal, c, entry, op, ops)
         findings += found
+        verdict: Verdict = "-" if op is None else (found[0].code if found else "ok")
         rows.append(
             ReportRow(
                 principal=p.principal,
                 op=name,
-                maturity=op.maturity if op else "-",
-                disposition=(entry.disposition if entry else None) or "-",
-                calls=c.calls if c else 0,
-                last_ts=c.last_ts if c else None,
-                verdict=found[0].code if found else "ok",
+                maturity="-" if op is None else op.maturity,
+                disposition=(None if entry is None else entry.disposition) or "-",
+                calls=0 if c is None else c.calls,
+                last_ts=None if c is None else c.last_ts,
+                verdict=verdict,
             )
         )
     return rows, findings

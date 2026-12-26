@@ -75148,7 +75148,7 @@
         },
         {
          "dest": "report",
-         "help": "List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a finding, and 2 when the ledger cannot be read.",
+         "help": "List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a finding, and 2 when a bot is not registered in the org the census names or the ledger cannot be read.",
          "metavar": "report"
         }
        ]

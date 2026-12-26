@@ -1,7 +1,8 @@
 """A consumer census holds each bot's ops against this build's maturities: `check` fails a
 run-time call of an experimental op with no disposition, naming the bot and the op, and
 `judge_calls` fails a migrated bot's ledger calls that its census does not cover. The
-ledger read scopes by org and finds a bot by its column or by its subject."""
+report refuses a bot the registry does not hold in its census org, and reads each org's
+ledger once, finding a bot by its column or by its subject."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 import yaml
 
+from server.auth import machines
 from server.cli import app, contracts
 from server.insights.store import principal_calls
 from server.operations.consumer_census import (
@@ -32,7 +34,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests" / "fixtures" / "consumer_census.yaml"
-BOT = "example-support-bot"
+BOT, DIGEST = "example-support-bot", "example-digest-bot"
 
 # Ops the fixture does not name, so its entries never stand in for a test's.
 _NAMED = {entry.op for p in load(FIXTURE).principals for entry in p.ops}
@@ -207,6 +209,18 @@ def test_a_remapped_or_optional_experimental_op_still_called_is_a_finding() -> N
     ]
 
 
+def test_a_name_this_build_has_no_op_of_is_listed_and_not_judged() -> None:
+    p = CensusPrincipal.model_validate(_principal({"op": "memory.no_such_op"}))
+
+    rows, findings = judge_calls(p, [_calls("mcp.initialize")], ops=OPERATIONS_BY_NAME)
+
+    assert findings == []
+    assert [(r.op, r.maturity, r.calls, r.verdict) for r in rows] == [
+        ("mcp.initialize", "-", 3, "-"),
+        ("memory.no_such_op", "-", 0, "-"),
+    ]
+
+
 def _ops(n: int) -> list[dict[str, Any]]:
     return [{"op": f"memory.op_{chr(97 + i // 26)}{chr(97 + i % 26)}"} for i in range(n)]
 
@@ -262,26 +276,64 @@ def test_load_refuses_a_file_over_its_size_unparsed(tmp_path: Path) -> None:
         load(path)
 
 
-def test_the_report_fails_a_migrated_bot_on_an_experimental_call_and_reads_its_org_alone(
+def _registry(ch: RecordingCH, **orgs: str) -> RecordingCH:
+    """`ch` answering the bot registry's read with `orgs`, each bot's org by name."""
+    return ch.on("loom.machine_identities", [{"name": n, "org": o} for n, o in orgs.items()])
+
+
+def _report(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
+    monkeypatch.setattr(contracts, "run_connected", lambda run, **_: asyncio.run(run(ch)))
+    return app.main(["contracts", "report", *argv])
+
+
+def test_the_report_fails_a_migrated_bot_and_reads_each_org_once_for_its_own_bots(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    row = {"calls": 2, "first_ts": datetime(2027, 1, 2), "last_ts": datetime(2027, 1, 3)}
-    ch = RecordingCH().on(
-        "GROUP BY operation",
-        [{"operation": EXPERIMENTAL, **row}, {"operation": "search.query", **row}],
-        times=1,
-    )
-    ch.on("GROUP BY operation", [])
-    monkeypatch.setattr(contracts, "run_connected", lambda run, **_: asyncio.run(run(ch)))
+    row = {
+        "caller": BOT,
+        "calls": 2,
+        "first_ts": datetime(2027, 1, 2),
+        "last_ts": datetime(2027, 1, 3),
+    }
+    acme = [{"operation": EXPERIMENTAL, **row}, {"operation": "search.query", **row}]
+    ch = _registry(RecordingCH(), **{BOT: "acme", DIGEST: "globex"})
+    ch.on("GROUP BY caller", lambda _sql, params: acme if params["org"] == "acme" else [])
 
-    code = app.main(["contracts", "report", "--census", str(FIXTURE)])
+    code = _report(ch, monkeypatch, "--census", str(FIXTURE))
 
     out, err = capsys.readouterr()
     assert code == 1
     assert f"{BOT}\t{EXPERIMENTAL}\texperimental\t-\t2\t2027-01-03T00:00:00Z\tnot_in_census" in out
+    assert f"{DIGEST}\tinsights.query\tstable\t-\t0\t-\tok" in out
     assert err.startswith(f"{BOT}\t{EXPERIMENTAL}\tnot_in_census\t")
-    reads = [(s.params["org"], s.params["bot"], s.params["days"]) for s in ch.calls]
-    assert reads == [("acme", BOT, 14), ("acme", "example-digest-bot", 14)]
+    [registry, *reads] = ch.calls
+    assert registry.params == {"names": [BOT, DIGEST]}
+    ledger = [(s.params["org"], s.params["bots"], s.params["days"]) for s in reads]
+    assert ledger == [("acme", [BOT], 14), ("globex", [DIGEST], 14)]
+
+
+@pytest.mark.parametrize(
+    ("orgs", "refused"),
+    [
+        ({DIGEST: "globex"}, f"{BOT} is not a registered bot"),
+        ({BOT: "globex", DIGEST: "globex"}, f"{BOT} is a bot of org globex, not acme"),
+    ],
+    ids=["unregistered", "other-org"],
+)
+def test_the_report_refuses_a_bot_the_registry_does_not_hold_in_its_org_unread(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    orgs: dict[str, str],
+    refused: str,
+) -> None:
+    ch = _registry(RecordingCH(), **orgs)
+
+    code = _report(ch, monkeypatch, "--census", str(FIXTURE))
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (2, "")
+    assert err == f"  ✗ {FIXTURE}: {refused}\n"
+    assert [s.params for s in ch.calls] == [{"names": [BOT, DIGEST]}]  # no ledger read
 
 
 def test_the_report_fails_closed_when_the_ledger_cannot_be_read(
@@ -312,7 +364,7 @@ def _event(
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_the_ledger_read_finds_a_bot_by_column_or_subject_in_its_org_and_window() -> None:
+async def test_the_ledger_read_finds_each_bot_by_column_or_subject_in_its_org_and_window() -> None:
     sa = f"sa:{BOT}"
     ch = LocalCH(
         ddl("agent_events"),
@@ -329,17 +381,33 @@ async def test_the_ledger_read_finds_a_bot_by_column_or_subject_in_its_org_and_w
             namespace="acl-0123456789abcdef01234567",
             bot=BOT,
         ),
+        _event("acme", "memory.import", subject=f"sa:{DIGEST}"),
+        # The one bot the ledger names behind a call, not the one it acted for.
+        _event("acme", "memory.set", bot="example-other-bot", impersonated_by=sa),
         _event("globex", "memory.statuses", bot=BOT),
         _event("acme", "worker.extraction_queue.pass", bot=BOT, kind="worker"),
         _event("acme", "memory.list", subject=f"{sa}2"),
         _event("acme", "insights.query", bot=BOT, ts="now64(3) - toIntervalDay(20)"),
     )
 
-    rows = await principal_calls.principal_op_calls(ch, org="acme", bot=BOT, days=14)
+    called = await principal_calls.op_calls_by_bot(ch, org="acme", bots=[BOT, DIGEST], days=14)
 
-    assert [(op, calls) for op, calls, *_ in rows] == [
-        ("knowledge.get", 1),
-        ("memory.get", 1),
-        ("memory.keys", 1),
-        ("search.query", 2),
-    ]
+    assert {bot: [(r.op, r.calls) for r in rows] for bot, rows in called.items()} == {
+        BOT: [("knowledge.get", 1), ("memory.get", 1), ("memory.keys", 1), ("search.query", 2)],
+        DIGEST: [("memory.import", 1)],
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_registry_read_names_each_bots_latest_org_disabled_or_not() -> None:
+    ch = LocalCH(
+        ddl("machine_identities"),
+        "INSERT INTO loom.machine_identities (name, org, active, version) VALUES "
+        f"('{BOT}', 'acme', 1, 1), ('{BOT}', 'globex', 1, 2), ('{DIGEST}', 'globex', 0, 1), "
+        "('example-other-bot', 'acme', 1, 1)",
+    )
+
+    held = await machines.orgs_of([BOT, DIGEST, "example-unknown-bot"], ch=ch)
+
+    assert held == {BOT: "globex", DIGEST: "globex"}

@@ -352,9 +352,9 @@ A consumer census lists each of a deployment's bots and the ops it calls, with w
 call keeps working across releases. `contracts check` reads the file alone, against the ops
 of the installed build, so it runs in the deployment's CI with no connection. `contracts
 report` also reads each bot's calls from the ledger and exits 1 when a bot marked
-`migrated` called an experimental op its census does not cover, and 2 when the ledger
-cannot be read. The format, the findings and the report's columns are in
-[Consumer census](operations.md#consumer-census).
+`migrated` called an experimental op its census does not cover, and 2 when a bot is not
+registered in the org its census names or the ledger cannot be read. The format, the
+findings and the report's columns are in [Consumer census](operations.md#consumer-census).
 
 ### Connect a client
 

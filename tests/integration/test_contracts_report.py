@@ -1,7 +1,8 @@
 """`loom contracts report` on a server's ledger: two bots in two orgs, each signed in with
 its own key and calling a stable and an experimental op, are each reported from their own
-org's rows; the experimental call fails the report of a migrated bot and warns for one
-before its cutover, and a ledger that cannot be read exits 2 with no report."""
+org's rows, and a census naming a bot under another org than the registry's is refused;
+the experimental call fails the report of a migrated bot and warns for one before its
+cutover, and a ledger that cannot be read exits 2 with no report."""
 
 from __future__ import annotations
 
@@ -153,30 +154,31 @@ def test_each_bot_is_reported_from_its_own_org_and_a_migrated_experimental_call_
         _call_both(base, bot, key)
         _ledgered(ch_client, bot)
     covered = {"ops": [{"op": STABLE}]}
+    first_migrated = {"principal": first.name, "org": first.org, "migrated": True, **covered}
 
-    # The second bot under the first's org: its calls, in its own org, are not read.
+    # The second bot under the first's org: refused, the registry holding it in its own.
+    misplaced = _report(
+        _census(tmp_path, first_migrated, {"principal": second.name, "org": first.org, **covered})
+    )
+
+    assert (misplaced.returncode, misplaced.stdout) == (2, ""), misplaced.stderr
+    assert f"{second.name} is a bot of org {second.org}, not {first.org}" in misplaced.stderr
+
     ran = _report(
-        _census(
-            tmp_path,
-            {"principal": first.name, "org": first.org, "migrated": True, **covered},
-            {"principal": second.name, "org": first.org, "migrated": True, **covered},
-        )
+        _census(tmp_path, first_migrated, {"principal": second.name, "org": second.org, **covered})
     )
 
     assert ran.returncode == 1, ran.stderr
-    assert _rows(ran) == {
-        first.name: {(STABLE, 1, "ok"), (EXPERIMENTAL, 1, "not_in_census")},
-        second.name: {(STABLE, 0, "ok")},
-    }
+    called = {(STABLE, 1, "ok"), (EXPERIMENTAL, 1, "not_in_census")}
+    assert _rows(ran) == {first.name: called, second.name: called}
     assert f"{first.name}\t{EXPERIMENTAL}\tnot_in_census\t" in ran.stderr, ran.stderr
+    assert f"warning: {second.name}\t{EXPERIMENTAL}\t" in ran.stderr, ran.stderr
 
     before_cutover = _report(
         _census(tmp_path, {"principal": second.name, "org": second.org, **covered})
     )
     assert before_cutover.returncode == 0, before_cutover.stderr
-    assert _rows(before_cutover) == {
-        second.name: {(STABLE, 1, "ok"), (EXPERIMENTAL, 1, "not_in_census")}
-    }
+    assert _rows(before_cutover) == {second.name: called}
     assert f"warning: {second.name}\t{EXPERIMENTAL}\t" in before_cutover.stderr
 
 

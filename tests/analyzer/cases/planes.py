@@ -1392,11 +1392,13 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`loom contracts report`'s read of one bot's calls in an org, over both ledger
-    streams."""
+    """`loom contracts report`'s reads: the org of each census bot in the bot registry, and
+    the calls of an org's bots, over both ledger streams."""
+    from server.auth import machines
     from server.insights.store import principal_calls
 
-    await principal_calls.principal_op_calls(ch, org=ORG, bot="b1", days=14)
+    await machines.orgs_of(["b1", "b2"], ch=ch)
+    await principal_calls.op_calls_by_bot(ch, org=ORG, bots=["b1", "b2"], days=14)
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -4473,7 +4473,7 @@
  ],
  "loom contracts": [
   "usage: loom contracts [-h] {check,report} ...",
-  "positional arguments: {check,report} check Check a census file against this build's operations, with no connection. Exits 1 with a line per finding, such as an experimental op called at run time with no disposition. report List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a finding, and 2 when the ledger cannot be read.",
+  "positional arguments: {check,report} check Check a census file against this build's operations, with no connection. Exits 1 with a line per finding, such as an experimental op called at run time with no disposition. report List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a finding, and 2 when a bot is not registered in the org the census names or the ledger cannot be read.",
   "options: -h, --help show this help message and exit"
  ],
  "loom contracts check": [

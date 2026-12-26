@@ -257,15 +257,19 @@ The dispositions:
 | `not_stable`       | `stable` names an op that is experimental or carries no contract number.          |
 | `remap_not_stable` | `remapped_to` names an op that is not stable, or no op of the build.              |
 
-`loom contracts report --census FILE` reads, for each bot in the file (or the one
-`--principal` names), the calls the ledger holds of it in its org over the last 14 days
-(`--days`, at most 90), the calls that read a mirror included. A call is the bot's when the ledger names the bot, or when it came from or
-acted for its subject (`sa:<name>`, or an agent of its CI trust). The report prints a row
-per op the bot called or the census names, its fields separated by tabs, or one JSON
-document with `--json`: principal, op, maturity, disposition, calls, the last call and the
-verdict, `ok` or the code of the row's first finding. A name the build has no op of, such
-as an MCP connection's `mcp.initialize`, is listed with maturity `-` and not judged. A
-call's findings:
+`loom contracts report --census FILE` first looks up each bot in the file (or the one
+`--principal` names) in the bot registry. It exits 2, naming the bot, when the registry
+does not hold the bot or holds it in another org than the census names, since a report read
+from the wrong org would find none of the bot's calls and pass. It then reads the calls the
+ledger holds of each bot in its org over the last 14 days (`--days`, at most 90), the calls
+that read a mirror included, in one read of each org's ledger for all of its bots. A call
+is the bot's when the ledger names the bot behind it, or, on a row written before the
+ledger named one, when it came from or acted for the bot's subject (`sa:<name>`, or an
+agent of its CI trust). The report prints a row per op the bot called or the census names,
+its fields separated by tabs, or one JSON document with `--json`: principal, op, maturity,
+disposition, calls, the last call and the verdict. The verdict is `ok`, the code of the
+row's first finding, or `-` for a name the build has no op of, such as an MCP connection's
+`mcp.initialize`, which is listed with maturity `-` and not judged. A call's findings:
 
 | Code                                               | Finding                                                                                                                                           |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
