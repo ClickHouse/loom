@@ -5,9 +5,9 @@ routes file provisions for the org and the collection's active approvals of prof
 no longer provisions, which the administrator can then revoke. The cursor is the last
 key shown; a next page exists exactly when either list holds a key past it. Each profile
 shows what its spec is proven to do from the collection's own sources (`worker_spec`).
-When they cannot be read, the page lists every profile without one and `degraded` names
-`spec_unread`: the summary is advice, and the list is where an administrator finds an
-approval to revoke."""
+When the reports cannot be read, the page lists every profile without a summary and
+`degraded` names `spec_unread`: the summary is advice, and the list is where an
+administrator finds an approval to revoke."""
 
 from uuid import UUID
 

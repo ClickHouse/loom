@@ -615,6 +615,7 @@ def _handler_failed(
         refused is not None
         and refused["code"] == "OP_NOT_ON_MCP"
         and refused.get("fields")
+        and "instead" not in refused
         and (instead := person_field_instead(op.name, refused["fields"][0]))
     ):
         refused["instead"] = instead

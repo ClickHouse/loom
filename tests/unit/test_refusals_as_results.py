@@ -169,6 +169,17 @@ def test_a_handlers_person_field_refusal_says_what_to_do_instead_as_the_gate_doe
     assert events[0]["error_code"] == "OP_NOT_ON_MCP"
 
 
+def test_a_handlers_person_field_refusal_keeps_the_way_forward_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the transport replaces the `instead` a handler's refusal names itself."""
+    e = AuthInsufficientError(
+        "bound elsewhere", code="OP_NOT_ON_MCP", fields=["profile_digest"], instead="Ask again."
+    )
+    out, _ = _fail(monkeypatch, e, op_name="knowledge.source.worker_assign")
+    assert out["result"]["structuredContent"]["instead"] == "Ask again."
+
+
 def test_a_handlers_refusal_of_a_field_with_no_way_forward_stays_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

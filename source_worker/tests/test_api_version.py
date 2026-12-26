@@ -44,20 +44,23 @@ def _soon() -> float:
 
 class _Versioned:
     """`PagesApi` whose answers report `version`: in the `x-api-version` header, or in
-    the `api` member of a fetch's JSON body when `in_body`."""
+    the `api` member of a fetch's JSON body when `in_body`. A listing page's body reports
+    `listed` in its `api` member, unless it is None."""
 
-    def __init__(self, version: Any, *, in_body: bool = False) -> None:
+    def __init__(self, version: Any, *, in_body: bool = False, listed: Any = None) -> None:
         self.pages = PagesApi(["one", "two"])
-        self.version, self.in_body = version, in_body
+        self.version, self.in_body, self.listed = version, in_body, listed
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         answer = self.pages(request)
         if not self.in_body:
             answer.headers["x-api-version"] = self.version
             return answer
-        if request.url.path == "/v1/pages" or answer.status_code != 200:
+        listing = request.url.path == "/v1/pages"
+        if answer.status_code != 200 or (listing and self.listed is None):
             return answer
-        return json_answer({**json.loads(answer.content), "api": self.version})
+        reported = self.listed if listing else self.version
+        return json_answer({**json.loads(answer.content), "api": reported})
 
 
 def _http_reader(site: Origin, version: dict[str, Any]) -> SourceReader:
@@ -153,6 +156,26 @@ async def test_a_json_path_is_read_in_the_first_success_of_its_binding_alone() -
     versioned.version = "3"
     document = await reader.fetch("two", deadline=_soon())
     assert document.title == "Page two"
+
+
+@pytest.mark.parametrize(
+    ("listed", "fetched", "error", "observed"),
+    [("3", "2", "api_version_changed", "3"), ("2", "3", "", None)],
+)
+async def test_a_version_bound_to_the_listing_is_read_in_a_listing_page_alone(
+    listed: str, fetched: str, error: str, observed: str | None
+) -> None:
+    """Fails when a listing page that reports another version than the one bound to
+    `list` is read on, or a fetch answer is read for that version."""
+    site = Origin(_Versioned(fetched, in_body=True, listed=listed))
+    version = {"value": "2", "path": "$.api", "binding": "list"}
+    loom, report = await _turn(_http_reader(site, version), ["api_version_hold"])
+
+    assert report.error == error
+    assert report.counts["uploaded"] == (0 if error else 2)
+    last = _last(loom)
+    assert last["error"] == error
+    assert last.get("observed_api_version") == observed
 
 
 @pytest.mark.parametrize(("value", "error"), [("1", ""), ("2", "api_version_changed")])
