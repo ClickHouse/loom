@@ -1439,6 +1439,7 @@ class TableReader:
                 complete,
                 more=not final,
                 total_estimate=total,
+                leg=legs[leg],
             )
             if final:
                 return

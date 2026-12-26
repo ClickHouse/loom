@@ -2250,7 +2250,7 @@ async def test_a_manifest_turn_reads_nothing_the_server_does_not_need(
     assert loom.sent("put") == [] and store.requests == []
 
 
-@pytest.mark.parametrize("newest", ["current", "uncopied"])
+@pytest.mark.parametrize("newest", ["current", "uncopied", "given_up"])
 @pytest.mark.parametrize(
     ("refusal", "error", "passed"),
     [
@@ -2265,31 +2265,32 @@ async def test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again(
     """Fails when a turn that resumes a walk ends at a file it gives up after its listing
     by change named the newest row again: that listing starts a minute before the newest
     row it named, so every turn would reach the file past that row alone and end there,
-    and no row older than the file would ever be copied. The newest row is current, or
-    one the server copies nothing of, which each turn fetches again. The file's upload
-    finds no extractor, the bucket refuses its key's signature before serving any read,
-    or only a turn's first instant leaves the time to carry it. The turn that fetched a
-    row before the file and moved its checkpoint on ends there, and the next one passes
-    it and copies the rows after it."""
-    # A row a walk page, each older than the one before by more than the lookback.
-    file_key = "calls/Week 3 review.pdf"
-    rows = [
-        _object_row(f"row-{n}", START_MS + n * 100_000, f"calls/{n}.pdf", _PDF)
-        for n in (1, 2, 4, 5, 6)
-    ]
-    loom, store = _Held(), _store(*((f"calls/{n}.pdf", _PDF) for n in (1, 2, 4, 5, 6)))
+    and no row older than the file would ever be copied. The newest row is current, one
+    the server copies nothing of, which each turn fetches again, or a file each turn gives
+    up and passes, which must not count as the walk's pass. The file's upload finds no
+    extractor, the bucket refuses its key's signature before serving any read, or only a
+    turn's first instant leaves the time to carry it. The turn that fetched a row before
+    the file and moved its checkpoint on ends there, and the next one passes it and copies
+    the rows after it."""
+    # A row a walk page, each older than the one before by more than the lookback, and
+    # the rows whose files the turns give up.
+    keys = {n: f"calls/Week {n} review.pdf" for n in range(1, 7)}
+    given_up = [3, 6] if newest == "given_up" else [3]
+    loom, store = _Held(), _store(*((key, _PDF) for key in keys.values()))
     loom.features = ["originals"]
-    size = len(_PDF)
+    sizes = dict.fromkeys(keys, len(_PDF))
     if refusal == "extractor":
-        loom.upload_answers["row-3"] = "extractor_unavailable"
+        loom.upload_answers = {f"row-{n}": "extractor_unavailable" for n in given_up}
     elif refusal == "signature":
-        refused = b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
-        store.instead["team-recordings", file_key] = httpx.Response(403, content=refused)
+        refused = httpx.Response(403, content=b"<Error><Code>SignatureDoesNotMatch</Code></Error>")
+        store.instead.update({("team-recordings", keys[n]): refused for n in given_up})
     else:
         window = loom.turn_ends_in_s - COMMIT_RESERVE_S - ORIGINAL_RESERVE_S
-        size = window * ORIGINAL_MIN_BYTES_PER_S
-    rows.append(_object_row("row-3", START_MS + 300_000, file_key, _PDF, size_bytes=size))
-    store.put(file_key, _PDF)
+        sizes.update(dict.fromkeys(given_up, window * ORIGINAL_MIN_BYTES_PER_S))
+    rows = [
+        _object_row(f"row-{n}", START_MS + n * 100_000, key, _PDF, size_bytes=sizes[n])
+        for n, key in keys.items()
+    ]
     # The rows the turn fetches before the file read nothing of the bucket.
     uncopied = ["row-4", *(["row-6"] if newest == "uncopied" else [])]
     loom.probe_answers = dict.fromkeys(uncopied, "no_extractor")
@@ -2309,8 +2310,11 @@ async def test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again(
     again = await _turn(loom, table, held, store=store)
 
     assert again.error == "" and _cursors(table, "listing")[-1][1] == ""
-    named_again = "unchanged" if newest == "current" else "no_extractor"
-    assert (again.counts[named_again], again.counts[passed]) == (1, 1)
+    # The newest row is named again, and the file is passed, as is the newest row's when
+    # it is given up too.
+    named_again = {"current": "unchanged", "uncopied": "no_extractor"}.get(newest)
+    assert named_again is None or again.counts[named_again] == 1
+    assert again.counts[passed] == len(given_up)
     assert sorted(loom.copies) == ["row-1", "row-2", *copied]
 
 

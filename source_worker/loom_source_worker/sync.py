@@ -1107,8 +1107,9 @@ class _Turn(_Paced):
         # upload the next turn finds current (`_rest`).
         self._moved_on = False
         # Whether the turn fetched a listed row since the commit that ended the last page,
-        # and whether it passed a file it gave up (`_give_up`).
-        self._fetched = self._passed_file = False
+        # and the legs of the listing in which it passed a file it gave up (`_give_up`).
+        self._fetched = False
+        self._passed_in: set[str] = set()
         # The bound reader, when it paces itself, and its pace once the turn's share
         # allowed the listing's first request (`_rest`).
         self._paced: Paced | None = None
@@ -1724,13 +1725,14 @@ class _Turn(_Paced):
                             continue
                         seen.add(item.id)
                         # Where the turn ends if it gives up this row's file (`_give_up`).
-                        before = after if self._fetched or self._passed_file else None
+                        before = after if self._fetched or listed.leg in self._passed_in else None
                         try:
                             kind, moved = await self._document(reader, item, stored.get(item.id))
                         except _GivenUp as given:
                             # Returns only once the file is passed, and counted with the
                             # rows listed before it.
                             await self._give_up(given, item.checkpoint, before, place - counted)
+                            self._passed_in.add(listed.leg)
                             counted, kind, moved = place + 1, "", ""
                         if moved:
                             # The document lives at the id it moved to: the absence
@@ -2441,21 +2443,26 @@ class _Turn(_Paced):
         """Pass a file the turn gave up (`_GivenUp`), or end the turn at it by raising
         `given.ended`. `checkpoint` is the listing's position after the file, `before` the
         position after the row listed before it, None when the turn fetched no row of the
-        page before the file (`_fetched`) and passed no file (`_passed_file`), and `rows`
-        the rows of the page listed before the file that no commit counted yet.
+        page before the file (`_fetched`) and passed no file of the page's leg
+        (`_passed_in`), and `rows` the rows of the page listed before the file that no
+        commit counted yet.
 
-        A turn that fetched a row of the page before the file commits `before` and ends,
-        so the next turn lists from right before the file and fetches none of those rows
-        again. A turn that fetched none passes the file: it counts `given.count`, commits
-        the position after it and goes on. Ending there would start the next turn where
-        this one's page did, and that turn would reach the file past what the reader lists
-        first at each turn, as the table reader's listing by change before each walk page
-        fetches the rows written since and names the newest again: every turn would end
-        at the file and stall every row after it. A file the turn has no time left for is
-        passed so too, counted `too_large` although a turn with nothing to read before it
-        could carry it, and read again at the next listing that names it. A turn passes
-        one file at most and ends at the next one it gives up, as at each file when no
-        extractor answers or the secret is wrong.
+        A turn that fetched a row of the page before the file, or passed a file of the
+        page's leg earlier, commits `before` and ends, so the next turn lists from right
+        before the file and fetches none of those rows again. Any other turn passes the
+        file: it counts `given.count`, commits the position after it and goes on. Ending
+        there would start the next turn where this one's page did, and that turn would
+        reach the file past what the reader lists first at each turn, as the table
+        reader's listing by change before each walk page fetches the rows written since
+        and names the newest again: every turn would end at the file and stall every row
+        after it. A file the turn has no time left for is passed so too, counted
+        `too_large` although a turn with nothing to read before it could carry it, and
+        read again at the next listing that names it. A turn passes one file of each leg
+        at most (`Page.leg`) and ends at the next one it gives up there, as at each file
+        when no extractor answers or the secret is wrong. A pass in one leg does not end
+        the turn in another: the listing by change names its newest row again at each
+        turn, and a file of that row which every turn passes would otherwise end every
+        turn at the file the walk gives up next.
 
         Without a position after the file the turn ends where it is: committing '' would
         start the listing over, and meet the file again. On a page whose cursor the turn
@@ -2478,7 +2485,7 @@ class _Turn(_Paced):
         self._counts[given.count] += 1
         await self._page(self._observed, checkpoint, passed=rows + 1)
         self._observed = []
-        self._moved_on = self._passed_file = True
+        self._moved_on = True
 
     async def _put_original(
         self, arguments: dict[str, Any], held: _Copy | None, *, timeout_s: float | None = None

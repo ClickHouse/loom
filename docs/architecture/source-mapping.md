@@ -1054,13 +1054,15 @@ by change, which the next call starts 60 seconds before. Under `body_format: obj
 each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
 going on below a row of the walk and the listing by change above a row of that listing.
 A turn that gives up a row's file commits the checkpoint of the row listed before it and
-ends once it fetched another row of the file's page or passed a file, so the next turn
-lists from right before the file. Otherwise it commits the row's own and goes on, so a
-turn passes one file at most. A resumed walk is why: before each walk page its listing
-by change fetches the rows written since the last turn and names the newest row again,
-so ending at a file heading a walk page would end every turn there. A file the turn has
-no time left for is passed so too, counted `too_large` although a turn with nothing to
-read first could carry it. One id of 2,048 bytes fits a commit whatever characters it
+ends once it fetched another row of the file's page or passed a file of the same leg,
+which each page names (`Page.leg`), so the next turn lists from right before the file.
+Otherwise it commits the row's own and goes on, so a turn passes one file of each leg at
+most. A resumed walk is why: before each walk page its listing by change fetches the
+rows written since the last turn and names the newest row again, so ending at a file
+heading a walk page would end every turn there, and so would a pass of the newest row's
+file, which every turn makes again, if it counted for the walk. A file the turn has no
+time left for is passed so too, counted `too_large` although a turn with nothing to read
+first could carry it. One id of 2,048 bytes fits a commit whatever characters it
 holds; when both positions hold ids too long for the commit together, the listing by
 change keeps only its time, so the next call lists some of its rows again and skips
 none. A checkpoint the reader did not write, one of an earlier worker release included,
