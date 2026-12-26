@@ -23991,6 +23991,27 @@ def _ask_team(base: str, team: _NotedTeam, who: str, op: Any) -> list[tuple[Any,
     return [(body, _past_own_pace(base, team.tokens[who], op.name, body)) for body in bodies]
 
 
+def _asked_past_the_cut(
+    base: str, team: _NotedTeam, who: str, name: str, body: Any, first: httpx.Response
+) -> list[httpx.Response]:
+    """`first` and each answer to the same body asked after it, the last one whole. An
+    answer cut before the caller's own notes were read (`_NOTES_UNREAD`) never ran the
+    read that would show a note: it is kept, to be searched as any answer, and the body
+    is asked again for up to 30 seconds, past which the read has no answer to judge."""
+    asked = [first]
+
+    def cut() -> bool:
+        return asked[-1].status_code == 200 and _NOTES_UNREAD in asked[-1].text
+
+    def whole() -> httpx.Response | None:
+        if cut():
+            asked.append(_past_own_pace(base, team.tokens[who], name, body))
+        return None if cut() else asked[-1]
+
+    wait_until(whole, max_wait=30.0, interval=1.0, description=f"{name} with its notes read")
+    return asked
+
+
 # The reads whose answer to its owner shows a note, each with the walk's own body.
 _SHOWS_NOTES = {"memory.search", "memory.get", "memory.list", "memory.for_file", "context.pack"}
 
@@ -24000,7 +24021,8 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
     """No read of the team tells anyone but Pat that a note exists. `ops.capabilities` lists
     every op to every caller. A token for every namespace reads the person's own as it reads
     any other, so the read that is addressed by a row's id alone answers it the note, as a
-    row of that namespace."""
+    row of that namespace. A read is judged by an answer that read the caller's own notes:
+    one cut before them is searched and asked again (`_asked_past_the_cut`)."""
     told: dict[str, set[str]] = {}
     failed: dict[str, int] = {}
     exercised: set[str] = set()
@@ -24009,9 +24031,12 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
     reads = _team_reads()
     lite_refused = _LITE_REFUSED if os.environ.get("LOOM_IT_LITE") == "1" else {}
     for op in reads:
-        for body, r in _ask_team(control_plane_url, noted_team, who, op):
-            if found := _tells_of_a_note(noted_team.seed, r, body):
-                told.setdefault(op.name, set()).update(found)
+        for body, first in _ask_team(control_plane_url, noted_team, who, op):
+            asked = _asked_past_the_cut(control_plane_url, noted_team, who, op.name, body, first)
+            for each in asked:
+                if found := _tells_of_a_note(noted_team.seed, each, body):
+                    told.setdefault(op.name, set()).update(found)
+            r = asked[-1]
             if r.status_code != 422:
                 exercised.add(op.name)
             if r.status_code >= 500:
@@ -25781,6 +25806,7 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     _register(
         {**_restricted_row(org, ns, "owner@example.com", "open"), "classification": "standard"}
     )
+    # A bot is made with a public key or a CI trust (`account_admin.bot_from`).
     body = {"name": bot, "org": org, "namespace_roles": [f"{ns}=viewer"], "generate_key": True}
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
