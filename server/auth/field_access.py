@@ -40,11 +40,10 @@ async def held(org: str, namespace: str) -> Held:
     else:
         out = Held(False, await _listed(auth, org, namespace))
     bound = reach.current()
-    if bound is None:
-        return out
-    for party in _through(auth, bound.bot):
+    # The trusted caller is read from the token, so it is a party with no reach bound too.
+    for party in _through(auth, bound.bot if bound else ""):
         out = out.meet(await _party(org, namespace, party))
-    if bound.narrowed:
+    if bound is not None and bound.narrowed:
         out = out.meet(await _audience(org, namespace, bound.audience))
     return out
 

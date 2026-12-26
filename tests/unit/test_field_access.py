@@ -331,6 +331,36 @@ async def test_a_read_a_trusted_caller_carries_shows_only_what_the_caller_reads_
         assert await field_access.held(ORG, NS) == Held(False, frozenset())
 
 
+async def test_a_read_an_agent_of_a_bot_carries_shows_only_what_its_bot_reads_too(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call an agent of a bot carries for a principal of another bot reads a
+    class the grant of the agent's own bot does not list."""
+    monkeypatch.setattr(settings, "trusted_callers", "sa:helper:triage")
+    both = ("contact", "customer_id")
+    world.grant("sa:ci", *both)
+    world.grant("sa:helper:triage", *both)
+    world.grant("sa:helper", "contact")
+    auth = gateway.effective_auth(principal("viewer", subject="sa:helper:triage"), "sa:ci")
+    assert (auth.subject, auth.impersonated_by) == ("sa:ci", "sa:helper:triage")
+    world.bound = reach.for_token(auth, ORG)
+    assert world.bound.bot == "ci"  # the reach names the bot the call is carried for
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_a_carried_read_with_no_reach_bound_shows_only_what_the_caller_reads_too(
+    world: _World,
+) -> None:
+    """Fails when a call a trusted caller carries reads a class the caller's own grant does
+    not list where no reach is bound: the caller is read from the token."""
+    world.grant("u1", "contact", "customer_id")
+    world.grant("gateway", "contact")
+    assert world.bound is None
+    with acting_as(_carried("u1", "gateway")):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
 async def test_an_admins_read_a_trusted_caller_carries_shows_only_what_the_caller_reads_too(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -398,11 +428,17 @@ async def test_an_issuer_a_caller_naming_itself_and_a_callers_own_call_are_no_ot
     end_user = principal(
         "viewer", subject="user:u1", service_account=False, impersonated_by="issuer"
     )
-    for auth in (end_user, gateway.effective_auth(own, "gateway"), own):
+    alone = (end_user, gateway.effective_auth(own, "gateway"), own)
+    for auth in alone:
         world.bound = reach.for_token(auth, ORG)
         with acting_as(auth):
             assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
     assert "issuer" not in world.asked
+    world.admin = True  # a second party would cut every class to those its grant lists
+    for auth in alone:
+        world.bound = reach.for_token(auth, ORG)
+        with acting_as(auth):
+            assert await field_access.held(ORG, NS) == EVERY
 
 
 async def test_a_bots_own_token_the_gate_admits_as_admin_reads_every_class(

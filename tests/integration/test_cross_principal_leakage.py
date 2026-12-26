@@ -24785,11 +24785,12 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     it reaches the ledger rows, read receipts or search traces of those reads. The
     duplicate list and the source's held items list mask no title: each refuses the admin's
     request for that person, and the admin's own duplicate list names both titles. A
-    trusted caller that holds no grant carries a fetch for a person whose grant lists the
-    class, on a server that trusts `gateway` (LOOM_TRUSTED_CALLERS): fails when the value
-    reaches that answer or its records. The controls: the namespace's admin reads the
-    value, for itself and for a person whose grant lists the class, and so does a viewer
-    of another org whose source declares no class for the same field."""
+    trusted caller that holds no grant carries a fetch and a download for a person whose
+    grant lists the class, on a server that trusts `gateway` (LOOM_TRUSTED_CALLERS): fails
+    when the value reaches either answer or the fetch's records, or when a run whose
+    LOOM_TRUSTED_CALLERS names `gateway` sends neither. The controls: the namespace's
+    admin reads the value, for itself and for a person whose grant lists the class, and
+    so does a viewer of another org whose source declares no class for the same field."""
     from server.auth import field_access
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
@@ -24977,24 +24978,33 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
             assert value not in r.text.lower(), (op, r.text[:300])
             answers.append(r)
 
-    def carried_for_u2() -> httpx.Response | None:
-        """The fetch `gateway`, which holds no grant, carries for u2, whose grant lists
-        the class; None on a server that does not trust `gateway`."""
+    def carried_for_u2() -> tuple[httpx.Response, httpx.Response] | None:
+        """The fetch and the download `gateway`, which holds no grant, carries for u2,
+        whose grant lists the class; None on a server that does not trust `gateway`."""
         carrier = _mapped_token(org, "gateway", {ns: "viewer"})
         for_u2 = {"Authorization": f"Bearer {carrier}", "X-Loom-On-Behalf-Of": "u2"}
         with httpx.Client(base_url=base, timeout=30.0) as c:
             if c.get("/v1/whoami", headers=for_u2).json().get("effective_subject") != "u2":
                 return None
-            return past_rate_limit_sync(
-                lambda: c.post("/v1/knowledge.get", headers=for_u2, json=get)
+            return (
+                past_rate_limit_sync(lambda: c.post("/v1/knowledge.get", headers=for_u2, json=get)),
+                past_rate_limit_sync(
+                    lambda: c.get("/v1/knowledge.download", headers=for_u2, params=get)
+                ),
             )
 
     carried = carried_for_u2()
+    # A run whose server trusts `gateway` sends the carried reads.
+    assert carried is not None or "gateway" not in os.environ.get("LOOM_TRUSTED_CALLERS", "")
     if carried is not None:
-        assert carried.status_code == 200, carried.text[:300]
-        assert value not in carried.text.lower(), carried.text[:300]
-        assert MASKED in carried.json()["content"], carried.text[:300]
-        answers.append(carried)
+        fetched, downloaded = carried
+        assert fetched.status_code == 200, fetched.text[:300]
+        assert value not in fetched.text.lower(), fetched.text[:300]
+        assert MASKED in fetched.json()["content"], fetched.text[:300]
+        assert downloaded.status_code == 200, downloaded.text[:300]
+        assert value.encode() not in downloaded.content.lower(), downloaded.text[:300]
+        assert MASKED.encode() in downloaded.content, downloaded.text[:300]
+        answers.append(fetched)
 
     ids = [r.headers["X-Request-Id"] for r in answers]
 
