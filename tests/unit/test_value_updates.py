@@ -86,6 +86,30 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
 
 
 @pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("backfill", [True, False])
+@pytest.mark.parametrize("qualifier", [". This applies to {}.", " for {}.", " for the {} service."])
+def test_matching_values_across_days_keeps_each_services_history(
+    stored: bool,
+    backfill: bool,
+    qualifier: str,
+) -> None:
+    earlier = "The retry limit changed from 20 to 12" + qualifier.format("billing")
+    same = "The retry limit changed from 16 to 40" + qualifier.format("billing")
+    other = "The retry limit changed from 16 to 40" + qualifier.format("shipping")
+    if stored:
+        earlier, same, other = (f'"{text}"' for text in (earlier, same, other))
+    peers = [
+        _peer("p1", "first", same, "2023-05-23"),
+        _peer("p2", "second", other, "2023-05-23"),
+    ]
+    date = "2023-05-22" if backfill else "2023-05-30"
+    links = vu.decide_links("n1", "next", earlier, date, peers)
+    assert [(link.older_id, link.newer_id) for link in links] == [
+        ("n1", "p1") if backfill else ("p1", "n1")
+    ]
+
+
+@pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("reverse", [True, False])
 def test_the_retry_count_and_delay_can_both_apply(stored: bool, reverse: bool) -> None:
     count = "The maximum retry count for the sync service is 12 attempts."

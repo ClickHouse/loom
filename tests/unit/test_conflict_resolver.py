@@ -2054,6 +2054,54 @@ async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
+        ),
+        (
+            "The timeout is 12, down from 20 for uploads.",
+            "The timeout is 12, down from 20 for downloads.",
+        ),
+        (
+            "The retry limit is 12. This applies to billing.",
+            "The retry limit changed from 12 to 40. This applies to shipping.",
+        ),
+        (
+            "The retry limit changed from 20 to 12. This applies to billing.",
+            "The retry limit changed from 16 to 40. This applies to shipping.",
+        ),
+    ],
+)
+async def test_a_verdict_cannot_replace_the_limit_of_another_service(
+    row_env: NS, verdict: str, policy: str, reverse: bool, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import current_claims
+
+    left, right = current_claims(first, second)
+    assert left != right
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve(policy)
+    assert not row_env.acted and counts.skipped_no_action == 1
+    (entry,) = row_env.audits[0]
+    assert entry["action"] == cr.NOTHING and entry["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize(
+    "verdict, policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
         ("The report is ready. It was approved.", "The report is ready. It was rejected."),
         ("Our flight went from London to Paris.", "Our flight went from Berlin to Paris."),
         (
@@ -2233,14 +2281,6 @@ async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-18.",
         ),
         (
-            "The retry limit is 40 instead of 12 for billing.",
-            "The retry limit is 40 instead of 12 for shipping.",
-        ),
-        (
-            "The retry limit changed from 12 for billing to 40.",
-            "The retry limit changed from 12 for shipping to 40.",
-        ),
-        (
             "The meeting changed from 09:00 on Friday to 10:00.",
             "The meeting changed from 09:00 on Tuesday to 10:00.",
         ),
@@ -2255,10 +2295,6 @@ async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
         (
             "The release owner changed from Sam IN London to Pat.",
             "The release owner changed from Sam IN Paris to Pat.",
-        ),
-        (
-            "The release owner was Sam For Billing, is now Pat.",
-            "The release owner was Sam For Shipping, is now Pat.",
         ),
         (
             "The office is now in Rome. It moved from Paris In June.",
@@ -2279,10 +2315,6 @@ async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
         (
             "The retry limit is 40, up from 12 in Asia.",
             "The retry limit is 40, up from 12 in Europe.",
-        ),
-        (
-            "The timeout is 12, down from 20 for uploads.",
-            "The timeout is 12, down from 20 for downloads.",
         ),
         (
             "The office is now in Rome. It moved from Paris in June.",
@@ -2362,6 +2394,14 @@ async def test_an_independent_predicate_is_not_an_old_value(
             "The retry limit is 40. This applies to shipping.",
         ),
         (
+            "The retry limit changed from 20 to 12. This applies to billing.",
+            "The retry limit changed from 16 to 40. This applies to shipping.",
+        ),
+        (
+            "The retry limit changed from 20 to 12 for billing.",
+            "The retry limit changed from 16 to 40. This applies to shipping.",
+        ),
+        (
             "The release owner was Sam in New York, is now Pat.",
             "The release owner was Sam in New Jersey, is now Pat.",
         ),
@@ -2428,6 +2468,42 @@ async def test_a_change_to_one_service_leaves_another_alone(
     row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
     await _resolve()
     assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("service", ["billing", "shipping"])
+@pytest.mark.parametrize(
+    ("previous", "change"),
+    [
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40."),
+        ("The retry limit is 12.", "The retry limit was 12, now 40."),
+        ("The retry limit is 12.", "The retry limit is 40, up from 12."),
+        ("The retry limit is 12.", "The retry limit is 40 instead of 12."),
+        ("The timeout is 12 seconds.", "The timeout changed from 12 to 40 seconds."),
+        ("The release owner is Sam.", "The release owner changed from Sam to Pat."),
+    ],
+)
+async def test_a_change_only_replaces_the_value_in_its_service(
+    row_env: NS,
+    reverse: bool,
+    linked: bool,
+    service: str,
+    previous: str,
+    change: str,
+) -> None:
+    first = previous + " This applies to billing."
+    second = change + f" This applies to {service}."
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    if service == "billing":
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    else:
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
 
 
 @pytest.mark.parametrize("reverse", [True, False])
