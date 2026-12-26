@@ -2672,11 +2672,13 @@ The `worker-backfill` leg of `bench/documents_scale.py` measures a source worker
 lane. A worker subject stores 100,000 documents (`--size fifth`: 20,000) of 600 drawn
 words each in a fresh namespace through `knowledge.source.worker.put_batch` calls of 500
 entries, the most the op takes (`--worker-batch` sends fewer), at the default
-`source.worker.write` bucket, one claimed turn after another, each turn committing 30
-seconds before its claim ends. A document's modified time falls in the last 30 days, the
-first document the newest. The server embeds with the local embedder, which calls no
-provider, and has sign-in on: the worker's token is signed with the checkout's `.env`
-key. The leg loads no corpus and runs alone.
+`source.worker.write` bucket, one claimed turn after another. A turn's lease is never
+renewed, and a batch that outlives it is refused whole, so a turn starts its last batch
+while the op's 60-second p99 budget and 30 seconds for its commit remain, counted from
+when the claim was sent. A document's modified time falls in the last 30 days, the first
+document the newest. The server embeds with the local embedder, which calls no provider,
+and has sign-in on: the worker's token is signed with the checkout's `.env` key. The leg
+loads no corpus and runs alone.
 
 The bar is an hour (`fifth`: 720 s). The leg also misses on:
 
@@ -2690,15 +2692,19 @@ The bar is an hour (`fifth`: 720 s). The leg also misses on:
   copies ClickHouse would not count;
 - a server without a window setting for every content class, or one that still serves
   `knowledge_chunk_size`;
-- the hard stop at twice the bar.
+- a turn no longer than that budget and the commit's 30 seconds together, which leaves
+  no time for a batch;
+- the hard stop at twice the bar, which names the last claim's answer when that claim
+  started no turn, with the sources it says wait for a person.
 
 The row records documents an hour, overall and per source and process (one of each), the
 batch sizes, each call's time at p50, p99 and max with its 429 waits left out, the waits,
 each turn's put_batch statements and the rows they read (`system.query_log`), live windows
-a copy, the bucket's default limits and the window settings. The row is saved before
-ClickHouse is read, and a read ClickHouse refuses is named under `unread` without
-stopping the others. The local embedder runs on the server's cores, so the result names
-the host's cores and memory. No run is published; a published run commits its JSON as
+a copy, the class's default limits in the checkout with the server's actor and subject
+fractions of them, and the window settings. The row is saved before ClickHouse is read,
+and a read ClickHouse refuses is named under `unread` without stopping the others. The
+local embedder runs on the server's cores, so the result names the host's cores and
+memory. No run is published; a published run commits its JSON as
 `bench/results/documents_scale_worker_backfill.json` and reports the size, documents,
 elapsed time, documents an hour, batches, batch p50 and p99, 429 waits, windows a
 document, the embedder and the build.

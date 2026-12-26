@@ -65,9 +65,9 @@ documents of 600 drawn words (`fifth`: 20,000) in a fresh namespace through
 claimed turn after another, and the leg misses past an hour (`fifth`: 720 s). The server
 embeds with the local embedder (`LOOM_EMBEDDING_MODEL=local`), which calls no provider, and
 has sign-in on: the run signs the worker's token with this checkout's `.env` key. The run
-clears any rate limit override of the write class for its namespace and the org, so the
-default bucket applies, and deletes nothing: `namespace.delete` removes a run's namespace
-from a shared store:
+clears any rate limit override of the write class for the org, and its namespace is new,
+so the default bucket applies. It deletes nothing: `namespace.delete` removes a run's
+namespace from a shared store:
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
         --leg worker-backfill
@@ -163,7 +163,7 @@ WORKER_LEG = "worker-backfill"
 STANDALONE = frozenset({WORKER_LEG})
 WORKER_WORDS = 600  # words a document; the row reports the windows a document took
 WORKER_HARD_STOP = 2.0  # the leg gives up at this many times its bar
-TURN_MARGIN_S = 30.0  # a turn commits this long before its claim ends
+TURN_MARGIN_S = 30.0  # the time a turn leaves its commit after its last batch's budget
 RECENT_S = 30 * 86400  # the documents' modified times, newest first, span 30 days
 # A service account that is no agent's, so its source lives in a shared namespace.
 WORKER_SUBJECT = "sa:bench-backfill"
@@ -178,6 +178,8 @@ KEPT = ("stored", "unchanged")  # the entry answers that leave the document stor
 WINDOW_PREFIX = "knowledge_window_tokens_"
 STRIDE_SHARE = "knowledge_window_stride_share"
 CHARACTER_WINDOW = "knowledge_chunk_size"  # served only by a build of character windows
+# The shares of a namespace's and an org's bucket one caller may draw.
+RATE_SHARES = ("ratelimit_actor_fraction", "ratelimit_subject_fraction")
 
 
 @dataclass(frozen=True)
@@ -1425,28 +1427,30 @@ def worker_setup(run: Run) -> WorkerSetup | str:
         if assigned.status_code == 404:
             return f"the server does not serve {assign}"
         raise_for_status(assigned)
-        # With no override the class's default bucket applies.
-        for scope in ({"namespace": ns}, {"org": ORG}):
-            cleared = {**scope, "op_class": WRITE_CLASS, "clear": True}
-            raise_for_status(
-                http.post("/v1/admin/ratelimit.set", json=cleared, headers=run.tokens.admin)
-            )
+        # With no override the class's default bucket applies. Only the org can hold one:
+        # a namespace's is keyed by its name, and this name is new.
+        cleared = {"org": ORG, "op_class": WRITE_CLASS, "clear": True}
+        raise_for_status(
+            http.post("/v1/admin/ratelimit.set", json=cleared, headers=run.tokens.admin)
+        )
     token = mint_token(WORKER_SUBJECT, ORG, [ns], ["writer"], ttl_seconds=TOKEN_TTL_S)
     return WorkerSetup(ns, token)
 
 
-def window_settings(run: Run) -> tuple[dict[str, Any], list[str]]:
-    """The window settings the server runs with, by name, and their misses: a content
-    class without its window setting, and the character window a build before class
-    windows serves."""
+def listed_settings(run: Run) -> dict[str, Any]:
+    """Every setting the server runs with, by name."""
+    with httpx.Client(base_url=run.base_url, timeout=60) as http:
+        listed = http.post("/v1/admin/settings.list", json={}, headers=run.tokens.admin)
+    raise_for_status(listed)
+    return {s["name"]: s["value"] for s in listed.json()["settings"]}
+
+
+def window_settings(values: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The window settings among the server's `values`, by name, and their misses: a
+    content class without its window setting, and the character window a build before
+    class windows serves."""
     from server.knowledge.domain.content_class import CONTENT_CLASSES
 
-    with httpx.Client(base_url=run.base_url, timeout=60) as http:
-        listed = http.post(
-            "/v1/admin/settings.list", json={"prefix": "knowledge_"}, headers=run.tokens.admin
-        )
-    raise_for_status(listed)
-    values = {s["name"]: s["value"] for s in listed.json()["settings"]}
     held = {n: v for n, v in values.items() if n.startswith(WINDOW_PREFIX) or n == STRIDE_SHARE}
     misses = [
         f"no window setting for the {c} class"
@@ -1470,6 +1474,16 @@ class WorkerTurn:
     answers: Counter[str] = field(default_factory=Counter)
 
 
+def unclaimed(answer: dict[str, Any]) -> str:
+    """Why a claim started no turn: its status, and the sources it names as waiting for a
+    person, each with its status and the error code a blocked one ended on."""
+    held = ", ".join(
+        " ".join(filter(None, (a["name"], a["status"], a.get("reason", ""))))
+        for a in answer.get("attention", [])
+    )
+    return f"the claim answered {answer['status']}" + (f": {held}" if held else "")
+
+
 class WorkerBackfill:
     """The worker subject's backfill: claimed turns of the source, each sending the next
     documents in put_batch calls of `run.worker_batch` entries (by default the most the op
@@ -1479,10 +1493,12 @@ class WorkerBackfill:
 
     def __init__(self, run: Run, setup: WorkerSetup) -> None:
         from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
+        from server.settings.catalog import OP_BUDGETS_P99_MS
 
         self.run = run
         self.setup = setup
         self.batch = run.worker_batch or BATCH_ENTRIES_MAX
+        self.budget_s = OP_BUDGETS_P99_MS[PUT_BATCH] / 1000  # a put_batch's p99 budget
         self.http = httpx.Client(base_url=run.base_url, event_hooks={"response": [self._answered]})
         self.docs = run.shape.worker_docs
         self.since = time.time()  # the documents' modified times count back from here
@@ -1493,7 +1509,10 @@ class WorkerBackfill:
         self.missed: Counter[str] = Counter()  # answers that left an entry unstored
         self.waits = 0
         self.waited_s = 0.0
-        self.refused = ""  # the first call that got no answer to read
+        # Why the run stopped short: the first call with no answer to read, or a turn too
+        # short for one batch.
+        self.refused = ""
+        self.unclaimed = ""  # why the last claim started no turn, until one starts
         self.not_built = ""
         self.start = 0.0  # monotonic
         self.elapsed_s = 0.0
@@ -1512,6 +1531,9 @@ class WorkerBackfill:
         try:
             answer = post(self.http, f"/v1/{op}", body, token=self.setup.token, **kw)
         except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                # `post` raises the 429 past its waits instead of waiting it out.
+                self.waits -= 1
             why = f"{op} answered {e.response.status_code} {_error_code(e.response)}".rstrip()
         except httpx.TransportError as e:
             why = f"{op} failed: {type(e).__name__}"
@@ -1526,22 +1548,40 @@ class WorkerBackfill:
         poll = {"org": ORG, "readers": [WORKER_READER], "profile_digests": [WORKER_DIGEST]}
         with self.http:
             while self.stored < self.docs and not self.halted and time.monotonic() < deadline:
+                asked = time.monotonic()
                 claim = self.call(f"{WORKER_OPS}.claim", poll)
                 if claim is None:
                     break
                 if claim["status"] != "claimed":
+                    self.unclaimed = unclaimed(claim)
                     time.sleep(1)
                     continue
+                self.unclaimed = ""
                 if PUT_BATCH_FEATURE not in claim.get("server_features", []):
                     self.not_built = "the server does not offer put_batch"
                     break
-                ends = time.monotonic() + claim["turn_ends_in_s"] - TURN_MARGIN_S
+                turn_s = claim["turn_ends_in_s"]
+                if turn_s <= self.budget_s + TURN_MARGIN_S:
+                    # Only another build's turn floor or op budget gets here: this build's
+                    # turn is at least 180 s (`knowledge_source_sync_max_pass_seconds`).
+                    # The turn still commits, with no batch, to give its lease back.
+                    self.refused = (
+                        f"a turn of {turn_s} s is no longer than a put_batch's "
+                        f"{self.budget_s:g} s budget and the commit's {TURN_MARGIN_S:g} s margin"
+                    )
+                # The turn's lease is never renewed, and a batch still running when it
+                # lapses is refused whole. So the last batch starts while it can take the
+                # op's whole budget and leave the commit its margin, counted from the
+                # claim's send, which the lease cannot predate. A claim that answered too
+                # late for any batch commits its empty turn, and the loop claims again.
+                ends = asked + turn_s - self.budget_s - TURN_MARGIN_S
                 self.turn(claim["claim"], min(ends, deadline))
         self.elapsed_s = time.monotonic() - self.start
 
     def turn(self, claim: str, ends: float) -> None:
-        """Batches until `ends` (monotonic), then the turn's one commit: `complete` once
-        every document is stored, else `partial`, which makes the source due again."""
+        """Batches started before `ends` (monotonic), then the turn's one commit:
+        `complete` once every document is stored, else `partial`, which makes the source
+        due again."""
         turn = WorkerTurn(started=time.time())
         self.turns.append(turn)
         at = {"org": ORG, "namespace": self.setup.namespace, "name": WORKER_SOURCE, "claim": claim}
@@ -1667,26 +1707,25 @@ GROUP BY turn""",
 
 
 def store_counts(
-    run: Run, namespace: str, turns: list[WorkerTurn], entries: list[dict[str, Any]]
-) -> dict[str, Any]:
-    """What ClickHouse holds after the leg: the put_batch statements of each of `turns`
-    and the rows they read, added to its entry in `entries`, then the live and searchable
-    copies and the live windows a copy. Each read the store refuses is named under
-    `unread` with why, and leaves the others standing."""
+    run: Run, namespace: str, turns: list[WorkerTurn]
+) -> tuple[dict[str, Any], list[dict[str, int]] | None]:
+    """What ClickHouse holds after the leg: the live and searchable copies, the live
+    windows a copy and the rows a turn read at most and on average; then each of `turns`'
+    put_batch statements and the rows they read, None when the log is unread. Each read
+    the store refuses is named under `unread` with why, and leaves the others standing."""
     counts: dict[str, Any] = {}
     try:
         ch = run.ch or ch_client(run.env)
     except Exception as e:  # noqa: BLE001 — the leg's own timings stand without the store
-        return {"unread": dict.fromkeys(("query_log", "copies"), type(e).__name__)}
+        return {"unread": dict.fromkeys(("query_log", "copies"), type(e).__name__)}, None
     unread: dict[str, str] = {}
+    reads: list[dict[str, int]] | None = None
     try:
         flush_logs(ch, log="query_log")
         reads = turn_reads(ch, turns)
     except Exception as e:  # noqa: BLE001 — a refused log read must not skip the copy count
         unread["query_log"] = type(e).__name__
     else:
-        for entry, read in zip(entries, reads, strict=True):
-            entry.update(read)
         read_rows = [read["rows_read"] for read in reads]
         counts["rows_read_per_turn"] = {
             "max": max(read_rows, default=0),
@@ -1704,7 +1743,7 @@ def store_counts(
         )
     if unread:
         counts["unread"] = unread
-    return counts
+    return counts, reads
 
 
 def worker_backfill(run: Run, keep: Keep) -> dict[str, Any]:
@@ -1713,29 +1752,29 @@ def worker_backfill(run: Run, keep: Keep) -> dict[str, Any]:
     the rows each turn's statements read and the live, searchable copies it left, counted
     in ClickHouse, since a `stored` answer does not prove a live, embedded window."""
     from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS
-    from server.settings.catalog import OP_BUDGETS_P99_MS
 
     setup = worker_setup(run)
     if isinstance(setup, str):
         return {"not_built": setup}
-    windows, misses = window_settings(run)
+    settings = listed_settings(run)
+    windows, misses = window_settings(settings)
     fill = WorkerBackfill(run, setup)
     fill.backfill()
     if fill.not_built:
         return {"not_built": fill.not_built}
     docs, bar_s = run.shape.worker_docs, run.shape.worker_bar_s
     p50, p99 = _pct(fill.seconds, 0.50), _pct(fill.seconds, 0.99)
-    budget_s = OP_BUDGETS_P99_MS[PUT_BATCH] / 1000
     if fill.refused:
         misses.append(fill.refused)
     if fill.missed:
         misses.append(f"entries answered other than stored or unchanged: {dict(fill.missed)}")
     if fill.stored < docs and not fill.halted:
-        misses.append(f"the hard stop: stored {fill.stored:,} of {docs:,}")
+        stop = f"the hard stop: stored {fill.stored:,} of {docs:,}"
+        misses.append(f"{stop}; {fill.unclaimed}" if fill.unclaimed else stop)
     if fill.elapsed_s > bar_s:
         misses.append(f"stored {fill.stored:,} in {fill.elapsed_s:,.0f} s, over {bar_s:,.0f} s")
-    if p99 > budget_s:
-        misses.append(f"the put_batch p99 {p99:.1f} s is over the op's {budget_s:g} s budget")
+    if p99 > fill.budget_s:
+        misses.append(f"the put_batch p99 {p99:.1f} s is over the op's {fill.budget_s:g} s budget")
     pace = {"stored": fill.stored, "docs_per_hour": fill.rate()}
     turns = [
         {"claim_seq": k, "seconds": round(t.ended - t.started, 1), "batches": t.batches}
@@ -1763,15 +1802,20 @@ def worker_backfill(run: Run, keep: Keep) -> dict[str, Any]:
         },
         "waits_429": fill.waits,
         "turns": turns,
+        # The class's default buckets in this checkout, which a server of another build may
+        # not share, and the server's shares of them that one caller draws.
         "limits": {
             tier: {"capacity": limits[WRITE_CLASS].capacity, "rate": limits[WRITE_CLASS].rate}
             for tier, limits in (("namespace", DEFAULT_LIMITS), ("org", DEFAULT_ORG_LIMITS))
         },
+        "rate_shares": {name: settings.get(name) for name in RATE_SHARES},
         "window_settings": windows,
     }
     # Saved before ClickHouse is read, so a run cut short there keeps its timings.
     keep({**row, "misses": [*misses, "the copies were not counted"]})
-    counts = store_counts(run, setup.namespace, fill.turns, turns)
+    counts, reads = store_counts(run, setup.namespace, fill.turns)
+    if reads is not None:
+        row["turns"] = [{**turn, **read} for turn, read in zip(turns, reads, strict=True)]
     if "copies" in counts.get("unread", {}):
         misses.append(f"the copies were not counted: {counts['unread']['copies']}")
     elif min(counts["live_copies"], counts["searchable"]) < docs:
@@ -1927,16 +1971,10 @@ def host() -> dict[str, Any]:
 
 def worker_main(args: argparse.Namespace, env: dict[str, str], base_url: str) -> int:
     """A run of the legs that load no corpus, which run alone."""
-    from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
-
     if set(args.leg) - STANDALONE:
         raise SystemExit(
             f"{WORKER_LEG} runs alone: it needs a server on the local embedder with sign-in "
             "on; run the other legs in another call"
-        )
-    if args.worker_batch is not None and not 1 <= args.worker_batch <= BATCH_ENTRIES_MAX:
-        raise SystemExit(
-            f"--worker-batch takes 1 to {BATCH_ENTRIES_MAX} entries, the most a put_batch carries"
         )
     shape = SIZES[args.size]
     out = args.out or f"bench/out/documents_scale/{WORKER_LEG}-{shape.name}.json"
@@ -2002,6 +2040,16 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("no server: pass --base-url or set LOOM_BASE_URL")
     if args.corpus and not args.corpus_dir:
         raise SystemExit("--corpus needs --corpus-dir, the directory holding its files")
+    if args.worker_batch is not None:
+        from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
+
+        if WORKER_LEG not in (args.leg or ()):
+            raise SystemExit(f"--worker-batch sizes the batches of --leg {WORKER_LEG} alone")
+        if not 1 <= args.worker_batch <= BATCH_ENTRIES_MAX:
+            raise SystemExit(
+                f"--worker-batch takes 1 to {BATCH_ENTRIES_MAX} entries, the most a put_batch "
+                "carries"
+            )
     if STANDALONE.intersection(args.leg or ()):
         return worker_main(args, env, base_url)
     legs = args.leg or [leg for leg in LEGS if leg not in STANDALONE]

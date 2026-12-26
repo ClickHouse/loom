@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -25,6 +26,7 @@ from server.identity.api.models import NamespaceRegisterInput
 from server.insights.app.admin_models import RatelimitSetInput, SettingsListInput
 from server.knowledge.api.models_source_worker import (
     BATCH_ENTRIES_MAX,
+    KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerBatchEntry,
     KnowledgeSourceWorkerBatchResult,
     KnowledgeSourceWorkerClaimInput,
@@ -43,7 +45,7 @@ from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_class import CONTENT_CLASSES
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store.chunks import build_chunk_rows
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptClient, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 
@@ -769,23 +771,34 @@ class _Server:
     """A server for the worker-backfill leg on `clock`. Each call is decoded with its op's
     input model, and a worker call answered with its output model: a body the model
     refuses, or one that names a field the model does not declare, answers 422
-    VALIDATION_FAILED, and an op it does not serve, or one in `unserved`, 404. A put
+    VALIDATION_FAILED, and an op it does not serve, or one in `unserved`, 404. The n-th
+    claim (from 1) takes the turn's lease for `turn_s`, then `claim_s(n)` on the clock to
+    answer, and with `attention` set answers `none` naming it instead. A put_batch or a
+    commit that ends past the lease answers 409 CLAIM_LOST and writes nothing. A put
     stores a new document while the source holds fewer than its assignment's
     `max_documents` (`cap` in its place when set), and answers `over_cap` past it,
-    `unchanged` for a document it holds, and for one in `failing` `failed` with that code,
-    every later entry `not_attempted`. `refuse` answers the next put_batch calls before
-    any is decoded; the n-th answered call (from 1) takes `batch_s(n)` on the clock."""
+    `unchanged` for a document it holds, and for one in `failing` `failed` with that code
+    and `retry_after_s`, every later entry `not_attempted`. `refuse` answers the next
+    put_batch calls before any is decoded; the n-th answered call (from 1) takes
+    `batch_s(n)` on the clock."""
 
     def __init__(self, clock: ManualClock) -> None:
         self.clock = clock
         self.batch_s: Callable[[int], float] = lambda _n: 0.0
         self.turn_s = 600
+        self.claim_s: Callable[[int], float] = lambda _n: 0.0
+        self.leased_at = 0.0
+        self.attention: list[KnowledgeSourceWorkerAttention] | None = None
         self.features = ["budget_reservations", "put_batch"]
-        self.settings: dict[str, Any] = {**_CLASS_WINDOWS, ds.STRIDE_SHARE: 0.82}
+        self.settings: dict[str, Any] = {
+            **_CLASS_WINDOWS,
+            ds.STRIDE_SHARE: 0.82,
+            **dict.fromkeys(ds.RATE_SHARES, 1.0),
+        }
         self.strip: tuple[str, ...] = ()  # fields dropped from the leg's bodies and entries
         self.refuse: list[httpx.Response] = []
         self.unserved: set[str] = set()
-        self.failing: dict[str, str] = {}
+        self.failing: dict[str, tuple[str, int]] = {}  # document: error code, retry_after_s
         self.cap: int | None = None
         self.room = 0
         self.held: set[str] = set()
@@ -795,6 +808,12 @@ class _Server:
 
     def calls(self, op: str) -> list[dict[str, Any]]:
         return [body for path, body, _headers in self.sent if path == op]
+
+    def lapsed(self) -> httpx.Response | None:
+        """409 CLAIM_LOST once the turn's lease has lapsed on the clock."""
+        if self.clock.monotonic() - self.leased_at <= self.turn_s:
+            return None
+        return httpx.Response(409, json={"detail": {"code": "CLAIM_LOST", "message": "lost"}})
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -829,7 +848,14 @@ class _Server:
             )
         if op == "knowledge.source.worker.claim":
             _decoded(KnowledgeSourceWorkerClaimInput, body)
+            if self.attention is not None:
+                idle = KnowledgeSourceWorkerClaimOutput(
+                    status="none", retry_after_s=60, attention=self.attention
+                )
+                return _ok(idle)
             self.claims += 1
+            self.leased_at = self.clock.monotonic()
+            self.clock.advance(self.claim_s(self.claims))
             claim = KnowledgeSourceWorkerClaimOutput(
                 status="claimed",
                 claim=f"w1.1.secret-{self.claims}",
@@ -841,10 +867,14 @@ class _Server:
             return self._put_batch(body)
         if op == "knowledge.source.worker.commit":
             _decoded(KnowledgeSourceWorkerCommitInput, body)
-            return _ok(KnowledgeSourceWorkerCommitOutput(status="ok"))
+            return self.lapsed() or _ok(KnowledgeSourceWorkerCommitOutput(status="ok"))
         if op == "admin/settings.list":
-            _decoded(SettingsListInput, body)
-            rows = [{"name": name, "value": value} for name, value in self.settings.items()]
+            listed = _decoded(SettingsListInput, body)
+            rows = [
+                {"name": name, "value": value}
+                for name, value in self.settings.items()
+                if name.startswith(listed.prefix)
+            ]
             return httpx.Response(200, json={"settings": rows})
         return httpx.Response(404, json={"detail": "Not Found"})
 
@@ -856,14 +886,19 @@ class _Server:
         batch = _decoded(KnowledgeSourceWorkerPutBatchInput, body)
         self.answered += 1
         self.clock.advance(self.batch_s(self.answered))
+        # The turn is proved again after the embedding pass, before any entry is answered.
+        lost = self.lapsed()
+        if lost is not None:
+            return lost
         results: list[KnowledgeSourceWorkerBatchResult] = []
         for entry in batch.entries:
             doc = entry.document_id
             if results and results[-1].status in ("failed", "not_attempted"):
                 results.append(KnowledgeSourceWorkerBatchResult(status="not_attempted"))
             elif doc in self.failing:
+                code, retry_after_s = self.failing[doc]
                 failed = KnowledgeSourceWorkerBatchResult(
-                    status="failed", error_code=self.failing[doc]
+                    status="failed", error_code=code, retry_after_s=retry_after_s
                 )
                 results.append(failed)
             elif doc in self.held:
@@ -948,9 +983,10 @@ def _commits(server: _Server) -> list[dict[str, Any]]:
 
 
 def test_worker_backfill_stores_every_document_in_batches_of_500(server: _Server) -> None:
-    # A turn of 50 s commits 30 s before its end: two batches of 10 s, then a second turn.
+    # A turn of 110 s starts no batch in its last 90 s, the op's 60 s budget and the
+    # commit's 30: two batches of 10 s, then a second turn.
     server.batch_s = lambda _n: 10.0
-    server.turn_s = 50
+    server.turn_s = 110
     row = _backfill_row(server, docs=1_200)
     assert row["misses"] == []
     # By default a batch carries the most entries the op takes.
@@ -967,8 +1003,12 @@ def test_worker_backfill_stores_every_document_in_batches_of_500(server: _Server
     assert row["rows_read_per_turn"] == {"max": 1000, "mean": 1000}
     assert "unread" not in row
     assert row["windows_per_document"] == 3.0
-    assert row["window_settings"] == server.settings
-    assert row["limits"]["namespace"] == {"capacity": 40, "rate": 0.5}
+    assert row["window_settings"] == {**_CLASS_WINDOWS, ds.STRIDE_SHARE: 0.82}
+    assert row["limits"] == {
+        "namespace": {"capacity": 40, "rate": 0.5},
+        "org": {"capacity": 200, "rate": 20},
+    }
+    assert row["rate_shares"] == dict.fromkeys(ds.RATE_SHARES, 1.0)
 
 
 def test_the_leg_assigns_room_for_every_document(server: _Server) -> None:
@@ -1033,7 +1073,7 @@ def test_an_unreachable_store_keeps_the_row_and_misses_on_the_copies(
         raise ConnectionRefusedError
 
     monkeypatch.setattr(ds, "ch_client", unreachable)
-    server.turn_s = 50
+    server.turn_s = 110
     server.batch_s = lambda _n: 10.0
     kept: list[dict[str, Any]] = []
     row = ds.worker_backfill(replace(_worker_run(server), ch=None), kept.append)
@@ -1068,17 +1108,26 @@ def test_a_refused_copy_count_misses_and_keeps_the_turn_reads(server: _Server) -
     assert row["misses"] == ["the copies were not counted: PermissionError"]
 
 
-def test_a_failed_entry_is_a_miss_and_stops_the_turn(server: _Server) -> None:
-    server.failing = {"d0000003": "SOURCE_ADDRESS_TAKEN"}
+@pytest.mark.parametrize(
+    ("code", "retry_after_s"),
+    [("SOURCE_ADDRESS_TAKEN", 0), ("PROVIDER_UNAVAILABLE", 30), ("EXTRACTOR_UNAVAILABLE", 30)],
+)
+def test_a_failed_entry_is_a_miss_and_stops_the_turn(
+    server: _Server, clock: ManualClock, code: str, retry_after_s: int
+) -> None:
+    # An entry the server asks to send again later ends the run as well: the leg measures
+    # a lane that stores every document, and is not waited for.
+    server.failing = {"d0000003": (code, retry_after_s)}
     row = _backfill_row(server, docs=1_200)
     assert len(server.calls(ds.PUT_BATCH)) == 1
+    assert clock.sleeps == []
     (commit,) = _commits(server)
     assert commit["listing"] == "partial"
     assert commit["counts"] == {"listed": 500, "uploaded": 3, "unchanged": 0}
     assert row["stored"] == 3
     assert (
         "entries answered other than stored or unchanged: "
-        "{'failed:SOURCE_ADDRESS_TAKEN': 1, 'not_attempted': 496}"
+        f"{{'failed:{code}': 1, 'not_attempted': 496}}"
     ) in row["misses"]
 
 
@@ -1124,7 +1173,7 @@ def test_batch_latency_percentiles(server: _Server) -> None:
 
 def test_each_batch_carries_its_claim_and_sequence_as_replay_key(server: _Server) -> None:
     server.batch_s = lambda _n: 10.0
-    server.turn_s = 50
+    server.turn_s = 110
     # A 503 is sent again under its key.
     server.refuse = [httpx.Response(503, json={})]
     _backfill_row(server, docs=1_200)
@@ -1181,24 +1230,148 @@ def test_live_copies_statements_run_on_the_production_tables() -> None:
     assert list(run(setup, windows, bound)[0].values()) == [3]
 
 
+class _KeptLog(KeptClient):
+    """A `KeptClient` that reads system.query_log from loom.query_log, a table a test
+    writes."""
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        return super().query(
+            sql.replace("system.query_log", "loom.query_log"), parameters, settings
+        )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_turn_reads_give_each_statement_to_its_turn(tmp_path: Any) -> None:
+    # A table with the columns of system.query_log the statement reads, typed as there.
+    ch = _KeptLog(tmp_path)
+    ch.command(
+        "CREATE TABLE loom.query_log (event_date Date, event_time DateTime, "
+        "event_time_microseconds DateTime64(6), type Enum8('QueryStart' = 1, "
+        "'QueryFinish' = 2, 'ExceptionBeforeStart' = 3, 'ExceptionWhileProcessing' = 4), "
+        "log_comment String, read_rows UInt64) "
+        "ENGINE = MergeTree ORDER BY (event_date, event_time)"
+    )
+    base = 1_766_000_000
+    turns = [
+        ds.WorkerTurn(started=base + 0.5, ended=base + 10.5),
+        ds.WorkerTurn(started=base + 20.25, ended=base + 30.25),
+        ds.WorkerTurn(started=base + 40, ended=base + 50),
+    ]
+    put = "knowledge.source.worker.put"
+    logged = [
+        (1.0, "QueryFinish", ds.PUT_BATCH, 100),
+        (10.4, "QueryFinish", ds.PUT_BATCH, 200),
+        (25.0, "QueryFinish", ds.PUT_BATCH, 300),
+        # Left out: the second before the first turn, between turns, after the last, a
+        # statement not finished and those of other ops.
+        (0.4, "QueryFinish", ds.PUT_BATCH, 1),
+        (10.6, "QueryFinish", ds.PUT_BATCH, 1),
+        (60.0, "QueryFinish", ds.PUT_BATCH, 1),
+        (26.0, "QueryStart", ds.PUT_BATCH, 1),
+        (5.0, "QueryFinish", put, 1),
+        (25.0, "QueryFinish", f"{ds.WORKER_OPS}.commit", 1),
+    ]
+    values = ", ".join(
+        f"({int((base + at) * 10**6)}, '{kind}', '{op} req-{i}', {rows})"
+        for i, (at, kind, op, rows) in enumerate(logged)
+    )
+    ch.command(
+        "INSERT INTO loom.query_log SELECT toDate(t), toDateTime(t), t, kind, comment, rows "
+        "FROM (SELECT fromUnixTimestamp64Micro(us, 'UTC') AS t, kind, comment, rows FROM "
+        f"values('us Int64, kind String, comment String, rows UInt64', {values}))"
+    )
+    assert ds.turn_reads(ch, turns) == [
+        {"statements": 2, "rows_read": 300},
+        {"statements": 1, "rows_read": 300},
+        {"statements": 0, "rows_read": 0},
+    ]
+
+
 def test_a_429_is_waited_out_and_counted(server: _Server, clock: ManualClock) -> None:
     server.refuse = [httpx.Response(429, headers={"Retry-After": "0"}, json={})]
     row = _backfill_row(server, docs=500)
     assert (row["waits_429"], row["stored"], row["misses"]) == (1, 500, [])
     assert clock.sleeps == [0.2]  # bench._http's shortest wait
+    # The 429 past bench._http's eight waits ends the call unwaited, and is no wait.
+    server.held.clear()
+    clock.sleeps.clear()
+    server.refuse = [httpx.Response(429, headers={"Retry-After": "5"}, json={}) for _ in range(9)]
+    row = _backfill_row(server, docs=500)
+    assert (row["waits_429"], len(clock.sleeps)) == (8, 8)
+    assert f"{ds.PUT_BATCH} answered 429" in row["misses"]
 
 
 def test_the_turn_commits_before_its_end(server: _Server, clock: ManualClock) -> None:
-    # A turn of 40 s commits 30 s before its end: five batches of 2 s, then a claim again.
+    # A turn of 100 s starts batches for 10 s, counted from when its claim was sent: a
+    # claim answered after 4 s leaves three batches of 2 s, then a claim again.
     server.batch_s = lambda _n: 2.0
-    server.turn_s = 40
-    _backfill_row(server, docs=100, batch=10)
+    server.turn_s = 100
+    server.claim_s = lambda _n: 4.0
+    _backfill_row(server, docs=60, batch=10)
     ops = [
         op.rsplit(".", 1)[-1] for op, _b, _h in server.sent if op.startswith(f"{ds.WORKER_OPS}.")
     ]
-    turn = ["claim", *["put_batch"] * 5, "commit"]
+    turn = ["claim", *["put_batch"] * 3, "commit"]
     assert ops == [*turn, *turn]
     assert [c["listing"] for c in _commits(server)] == ["partial", "complete"]
+
+
+def test_a_slow_last_batch_does_not_end_the_run(server: _Server) -> None:
+    # Batches of 55 s, inside the op's 60 s budget: the tenth of a 600 s turn starts at
+    # 495 s and the commit follows at 550 s. An eleventh would end past the lease.
+    server.batch_s = lambda _n: 55.0
+    row = _backfill_row(server, docs=150, batch=10)
+    assert row["misses"] == []
+    assert [t["batches"] for t in row["turns"]] == [10, 5]
+    assert [c["listing"] for c in _commits(server)] == ["partial", "complete"]
+
+
+def test_a_batch_that_outlives_its_turn_is_refused(server: _Server) -> None:
+    # The lease lapses under a batch slower than the turn: the call writes nothing.
+    server.batch_s = lambda _n: 700.0
+    row = _backfill_row(server, docs=500)
+    assert len(server.calls(ds.PUT_BATCH)) == 1
+    assert (row["stored"], len(server.held)) == (0, 0)
+    assert row["misses"][0] == f"{ds.PUT_BATCH} answered 409 CLAIM_LOST"
+
+
+def test_a_turn_too_short_for_a_batch_is_refused(server: _Server) -> None:
+    # A turn of 80 s cannot hold a batch of the op's 60 s budget and a commit 30 s before
+    # its end: the leg gives the turn back and stops, rather than claim to its hard stop.
+    server.turn_s = 80
+    row = _backfill_row(server, docs=500)
+    assert server.claims == 1 and server.calls(ds.PUT_BATCH) == []
+    assert [c["listing"] for c in _commits(server)] == ["partial"]
+    assert row["misses"][0] == (
+        "a turn of 80 s is no longer than a put_batch's 60 s budget and the commit's 30 s margin"
+    )
+
+
+def test_a_claim_answered_too_late_for_a_batch_commits_and_claims_again(server: _Server) -> None:
+    # A turn of 100 s starts batches for 10 s from the claim's send: a claim answered after
+    # 15 s leaves none, so its turn commits empty and the next claim's turn stores.
+    server.batch_s = lambda _n: 2.0
+    server.turn_s = 100
+    server.claim_s = lambda n: 15.0 if n == 1 else 0.0
+    row = _backfill_row(server, docs=20, batch=10)
+    assert row["misses"] == []
+    assert [t["batches"] for t in row["turns"]] == [0, 2]
+    assert [c["listing"] for c in _commits(server)] == ["partial", "complete"]
+
+
+def test_the_hard_stop_names_why_no_turn_started(server: _Server) -> None:
+    server.attention = [
+        KnowledgeSourceWorkerAttention(
+            namespace="w", name="corpus", status="blocked", reason="UPSTREAM_AUTH"
+        ),
+        KnowledgeSourceWorkerAttention(namespace="w", name="wiki", status="needs_reconnect"),
+    ]
+    row = _backfill_row(server, docs=500, bar_s=3.0)
+    assert server.calls(ds.PUT_BATCH) == []
+    assert row["misses"][0] == (
+        "the hard stop: stored 0 of 500; the claim answered none: corpus blocked "
+        "UPSTREAM_AUTH, wiki needs_reconnect"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1250,6 +1423,15 @@ def test_a_batch_the_op_cannot_take_is_refused_before_the_run(tmp_path: Any, bat
         ds.main([*argv, "--leg", "worker-backfill", "--worker-batch", str(batch)])
 
 
+@pytest.mark.parametrize("legs", [[], ["--leg", "semantic"]])
+def test_a_worker_batch_without_the_worker_leg_is_refused(tmp_path: Any, legs: list[str]) -> None:
+    argv = ["--size", "fifth", "--base-url", "http://x", "--env", str(tmp_path / "none")]
+    with pytest.raises(
+        SystemExit, match="--worker-batch sizes the batches of --leg worker-backfill"
+    ):
+        ds.main([*argv, *legs, "--worker-batch", "10"])
+
+
 def test_the_default_run_leaves_the_standalone_leg_out(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -1267,13 +1449,12 @@ def test_the_default_run_leaves_the_standalone_leg_out(
     assert ran == [[leg for leg in ds.LEGS if leg != ds.WORKER_LEG]]
 
 
-def test_the_leg_clears_rate_overrides_for_its_namespace_and_org(server: _Server) -> None:
+def test_the_leg_clears_the_orgs_rate_override_in_a_new_namespace(server: _Server) -> None:
+    # A namespace's override is keyed by its name, and the leg's name is new.
     _backfill_row(server, docs=500)
     (registered,) = server.calls("namespace.register")
-    ns = registered["namespace"]
-    assert ns.startswith("worker-backfill-")
+    assert registered["namespace"].startswith("worker-backfill-")
     assert server.calls("admin/ratelimit.set") == [
-        {"namespace": ns, "op_class": "source.worker.write", "clear": True},
         {"org": "scale-docs", "op_class": "source.worker.write", "clear": True},
     ]
     admin = [h["authorization"] for op, _b, h in server.sent if op.startswith("admin/")]
