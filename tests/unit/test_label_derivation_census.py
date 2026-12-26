@@ -205,6 +205,11 @@ NOT_STORING: dict[str, str] = {
     "collection.settings_set": "stores a collection's settings in the namespace registry",
     "conflicts.allowlist_remove": "removes a pair from loom.conflict_allowlist",
     "conflicts.resolve": "allows a pair or tombstones the losing side with its row's columns",
+    "content.screen_terms.list": _READS,
+    "content.screen_terms.set": (
+        "stores an org's outbound screen terms and detector actions in "
+        "loom.content_screen_terms, no labelled table"
+    ),
     "context.offload": "stores a blob in loom.context_blobs, an unlabelled table",
     "conversation.create": (
         "opens a thread in loom.conversation_threads, a derived table whose row carries only "
