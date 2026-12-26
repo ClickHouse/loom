@@ -89,10 +89,7 @@ collection's `recall_per_item` limit
 content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
 `ConversationWindow`, which the Spring AI and LangChain4j chat memories keep their turns
 in, reads its thread through it (`conversation.get`, `conversation.threads`), so a chat
-memory reads back the turns its token kept or labelled as the setting says. A turn Loom
-kept in another namespace (`withheld.kept_in` in the append's answer), which the window
-does not read back, logs a `WARNING` on the `System.Logger` named after the class, naming
-where it was kept and the answer's ways forward.
+memory reads back the turns its token kept or labelled as the setting says.
 
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference

@@ -252,10 +252,10 @@ under the user it reads, and none that another writer kept in the same scope; a 
 kept anywhere else warns, as below. `False` reads back none, and `True` reads every one
 the token's per-item check admits. The reads behind a store's clear, pop, delete and update
 take the setting too, so at `False` they do not reach a kept row: a cleared session
-keeps it, and it comes back once the setting serves it. The checks before a save take the
-setting as well: at `False`, Haystack's `write_documents` writes over a kept document
-under every duplicate policy, and Agno's upsert of a kept memory's id gives it a new
-`created_at`.
+keeps it, and it comes back once the setting serves it. Haystack's duplicate check in
+`write_documents` reads at least the token's own documents (`"own"` in place of
+`False`), so `FAIL`, `SKIP` and the default `NONE` never write over a kept document. At
+`False`, Agno's upsert of a kept memory's id writes it as asked with a new `created_at`.
 
 | Adapter                              | Reads of its own rows                                                                |
 | ------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -276,17 +276,17 @@ user, than the store reads; the write's answer then names where in its
 user: the LangGraph stores read under none (`-`), the OpenAI Agents sessions, Agno,
 Mastra and n8n under theirs, the TypeScript Strands store under its scope's `userId`
 when it names one, and `Session`'s `resume()` reads a flush's memories under the
-session's user when it names one. The others compare the namespace alone: the Python
-Strands store, Haystack, a session's transcript, which `history()` reads by thread, and
-the Java conversation window. The store does not read such a row back, so it warns of
-the save, naming how many rows were kept, the namespace and user they were kept under,
-and the ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
+session's user when it names one. The Python Strands store and Haystack compare the
+namespace alone. The store does not read such a row back, so it warns of the save,
+naming how many rows were kept, the namespace and user they were kept under, and the
+ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
 `UserWarning`, which the default `warnings` filter shows once for each message and call
 site. TypeScript emits a process warning of type `LoomKeptWriteWarning` at each such
-save, or logs one where there is no `process`. The Java conversation window logs a
-`WARNING` on the `System.Logger` named `com.clickhouse.loom.ConversationWindow` for each
-such turn. The n8n node writes it to the execution's memory log and the n8n log. A row
-kept where the store reads is read back and not warned of.
+save, or logs one where there is no `process`. The n8n node writes it to the execution's
+memory log and the n8n log. A row kept where the store reads is read back and not warned
+of. A session's transcript turns and the Java conversation window's turns
+(`conversation.append`) are stored in their thread, where `history()` and the window
+read them, so they warn of nothing.
 
 Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
 a mirror (documents served through their own access lists), a session's later automatic

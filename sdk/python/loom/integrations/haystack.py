@@ -58,10 +58,11 @@ class LoomDocumentStore:
     state stays with the application and is not serialized with the connection.
     ``automatic_per_item`` is the clients' setting of the same name, which the store's
     own reads and ``LoomRetriever``'s send (``loom.per_item``): they serve the documents
-    this token kept or labelled as it says, the existence checks of ``write_documents``
-    and ``delete_documents`` included. So with ``False`` a kept document reads as
-    missing: ``delete_documents`` refuses it as missing, and ``write_documents`` writes
-    over it under every policy, ``FAIL`` and ``SKIP`` included. It is serialized. A
+    this token kept or labelled as it says, the existence check of ``delete_documents``
+    included, so with ``False`` a kept document reads as missing and ``delete_documents``
+    refuses it as missing. The duplicate check of ``write_documents`` reads at least this
+    token's own documents (``"own"`` in place of ``False``), so ``FAIL``, ``SKIP`` and
+    ``NONE`` never write over a kept document at any setting. It is serialized. A
     document kept outside the namespace, where the store does not read it back, warns
     with ``loom.LoomKeptWriteWarning``.
     """
@@ -106,7 +107,7 @@ class LoomDocumentStore:
         self._tag = "haystack:" + _digest(store)
         self._protection = _CallbackProtection(None)
 
-    def _client(self) -> SyncAgent:
+    def _client(self, automatic_per_item: per_item.AutomaticPerItem | None = None) -> SyncAgent:
         token = self.api_key.resolve_value()
         if not token:
             raise ValueError("The configured Loom token Secret has no value")
@@ -117,16 +118,21 @@ class LoomDocumentStore:
             base_url=self.base_url,
             api_key=token,
             consumer="haystack",
-            automatic_per_item=self.automatic_per_item,
+            automatic_per_item=(
+                self.automatic_per_item if automatic_per_item is None else automatic_per_item
+            ),
         )
 
     def _call(self, op: str, **fields: Any) -> dict[str, Any]:
         with _callback_scope(self._protection), self._client() as client:
             return client.call(op, fields)
 
-    def _read(self, op: str, **fields: Any) -> dict[str, Any]:
-        """`op` as a read the client makes on its own (`Agent.automatic_read`)."""
-        with _callback_scope(self._protection), self._client() as client:
+    def _read(
+        self, op: str, setting: per_item.AutomaticPerItem | None = None, /, **fields: Any
+    ) -> dict[str, Any]:
+        """`op` as a read the client makes on its own (`Agent.automatic_read`), sending
+        `setting` in place of the store's `automatic_per_item` when one is given."""
+        with _callback_scope(self._protection), self._client(setting) as client:
             return client.automatic_read(op, fields)
 
     def _download(self, source_uri: str) -> bytes:
@@ -137,8 +143,12 @@ class LoomDocumentStore:
     def _uri(self, document_id: str) -> str:
         return self._prefix + _digest(document_id)
 
-    def _get(self, source_uri: str) -> Document | None:
-        return self._document(source_uri, self._read("knowledge.get", source_uri=source_uri))
+    def _get(
+        self, source_uri: str, setting: per_item.AutomaticPerItem | None = None
+    ) -> Document | None:
+        return self._document(
+            source_uri, self._read("knowledge.get", setting, source_uri=source_uri)
+        )
 
     def _document(self, source_uri: str, result: dict[str, Any]) -> Document | None:
         """The stored document a `knowledge.get` answer of `source_uri` found."""
@@ -179,13 +189,16 @@ class LoomDocumentStore:
             DuplicatePolicy.OVERWRITE,
         ):
             raise ValueError("Unsupported duplicate policy")
+        # The duplicate check reads at least this token's own documents, so a policy that
+        # refuses or skips a duplicate never writes over a kept one that `False` hides.
+        check = self.automatic_per_item or per_item.DEFAULT_AUTOMATIC_PER_ITEM
         count = 0
         for document in documents:
             if not isinstance(document, Document):
                 raise TypeError("documents must contain Haystack Documents")
             uri = self._uri(document.id)
             if policy in (DuplicatePolicy.FAIL, DuplicatePolicy.NONE, DuplicatePolicy.SKIP):
-                existing = self._get(uri)
+                existing = self._get(uri, check)
                 if existing is not None:
                     if policy is DuplicatePolicy.SKIP:
                         continue

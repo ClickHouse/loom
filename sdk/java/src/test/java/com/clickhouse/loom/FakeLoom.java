@@ -68,9 +68,6 @@ public final class FakeLoom implements AutoCloseable {
   /** When set, the next append answers {@code stored} and {@code reason} with it and stores nothing. */
   public volatile String nextAppendReason;
 
-  /** When set, the next append that stores its turn also answers it as {@code withheld}. */
-  public volatile JsonNode nextAppendWithheld;
-
   public FakeLoom() {
     try {
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -199,11 +196,6 @@ public final class FakeLoom implements AutoCloseable {
               new Message(msgId, in.path("role").asText(), in.path("content").asText(), meta, ++seq));
           out.put("stored", true);
           out.put("reason", "");
-          JsonNode withheld = nextAppendWithheld;
-          if (withheld != null) {
-            nextAppendWithheld = null;
-            out.set("withheld", withheld);
-          }
         }
       }
       case "conversation.create" -> {

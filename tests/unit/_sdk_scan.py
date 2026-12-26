@@ -57,7 +57,7 @@ def read_wrappers(tree: ast.Module) -> set[str]:
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        params = [a.arg for a in node.args.args if a.arg != "self"]
+        params = [a.arg for a in (*node.args.posonlyargs, *node.args.args) if a.arg != "self"]
         for call in ast.walk(node):
             if (
                 isinstance(call, ast.Call)

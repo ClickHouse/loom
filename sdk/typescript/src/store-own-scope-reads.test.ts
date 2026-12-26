@@ -287,7 +287,6 @@ describe("the kept warning", () => {
     const { agent } = harness({
       "memory.get": { found: false },
       "memory.set": one,
-      "conversation.append": one,
       "memory.set_from_messages": { written: [{ memory_key: "k", withheld: kept }] },
     });
     await new LoomStore(agent).put(["u"], "k", { seat: "aisle" });
@@ -302,20 +301,14 @@ describe("the kept warning", () => {
   }
 
   it("each store's save warns when it was kept where the store does not read it", async () => {
-    expect(await warners(withheld())).toEqual([
-      "LoomStore",
-      "LoomMemoryStore",
-      "LoomMemoryStorage",
-      "Session",
-      "Session",
-    ]);
+    expect(await warners(withheld())).toEqual(["LoomStore", "LoomMemoryStore", "LoomMemoryStorage", "Session"]);
     // Kept in the namespace under the storage's user, only the LangGraph store, which reads
     // under no user, misses it; under a person's user the storage misses it too.
     expect(await warners(withheld("support"))).toEqual(["LoomStore"]);
     expect(await warners(withheld("support", {}, "alice@example.com"))).toEqual(["LoomStore", "LoomMemoryStorage"]);
     expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
     // A session that names a user: `resume()` reads its flush's memories under that user
-    // alone, and `history()` its turns by thread. "-" names none.
+    // alone. "-" names none.
     const person = withheld("support", {}, "alice@example.com");
     expect(await warners(person, "alice")).toEqual(["LoomStore", "LoomMemoryStorage", "Session"]);
     expect(await warners(withheld("support"), "alice")).toEqual(["LoomStore"]);

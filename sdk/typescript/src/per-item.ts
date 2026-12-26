@@ -121,6 +121,9 @@ export interface Withheld {
   ways_forward?: WayForward[];
 }
 
+/** A `withheld` that names where its row is kept, as `keptElsewhere` returns it. */
+export type Kept = Withheld & { kept_in: KeptIn };
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -133,15 +136,15 @@ function record(value: unknown): Record<string, unknown> | undefined {
  * reads are scoped to `userId`, another user. The answer itself for a write of one row, each
  * row of its `written` for a write of many.
  */
-export function keptElsewhere(answer: unknown, namespace: string, userId?: string): Withheld[] {
+export function keptElsewhere(answer: unknown, namespace: string, userId?: string): Kept[] {
   const written = record(answer)?.written;
   const rows = [answer, ...(Array.isArray(written) ? written : [])];
-  const kept: Withheld[] = [];
+  const kept: Kept[] = [];
   for (const row of rows) {
     const withheld = record(record(row)?.withheld);
     const keptIn = record(withheld?.kept_in);
     if (withheld && keptIn && (keptIn.namespace !== namespace || (userId !== undefined && keptIn.user_id !== userId))) {
-      kept.push(withheld as unknown as Withheld);
+      kept.push(withheld as unknown as Kept);
     }
   }
   return kept;
@@ -151,7 +154,7 @@ export function keptElsewhere(answer: unknown, namespace: string, userId?: strin
  * What `writer` says of the rows its save kept where it does not read them back
  * (`keptElsewhere`): how many, where they are kept and the ways forward the answer offers.
  */
-export function keptMessage(writer: string, kept: Withheld[]): string {
+export function keptMessage(writer: string, kept: Kept[]): string {
   const where = kept[0].kept_in;
   const ways = new Set<string>();
   for (const withheld of kept) {
@@ -163,7 +166,7 @@ export function keptMessage(writer: string, kept: Withheld[]): string {
   }
   const rows = kept.length === 1 ? "1 saved row was" : `${kept.length} saved rows were`;
   const text =
-    `${writer}: ${rows} kept in namespace '${where?.namespace}' under user '${where?.user_id}', ` +
+    `${writer}: ${rows} kept in namespace '${where.namespace}' under user '${where.user_id}', ` +
     "a scope it does not read back";
   return ways.size ? `${text}; ways forward: ${[...ways].join(", ")}` : text;
 }

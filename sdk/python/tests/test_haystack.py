@@ -74,7 +74,7 @@ def fake(monkeypatch):
             }
         raise AssertionError(op)
 
-    def read(self, op, **fields):
+    def read(self, op, setting=None, /, **fields):
         # A read the client makes on its own (`_read`), marked so a test can tell it apart.
         return call(self, op, read="automatic", **fields)
 
@@ -179,7 +179,7 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
 def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
     kept = {"kept_in": {"namespace": "personal", "user_id": "alice"}, "ways_forward": []}
     answers = {"knowledge.upsert": {"withheld": kept}}
-    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, op, **fields: {"found": False})
+    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, *_, **fields: {"found": False})
     monkeypatch.setattr(LoomDocumentStore, "_call", lambda self, op, **fields: answers[op])
     with pytest.warns(LoomKeptWriteWarning) as caught:
         assert store().write_documents([Document(id="one", content="aisle")]) == 1
@@ -194,6 +194,37 @@ def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error", LoomKeptWriteWarning)
         store().write_documents([Document(id="two", content="window")])
+
+
+@pytest.mark.parametrize(("setting", "check"), [("own", "own"), (False, "own"), (True, True)])
+def test_the_duplicate_check_finds_a_kept_document_at_every_setting(monkeypatch, setting, check):
+    kept = Document(id="kept", content="aisle")
+    sent = []
+
+    def read(self, op, sent_setting=None, /, **fields):
+        # A document this token kept: every setting but False reads it.
+        sent.append((op, sent_setting))
+        served = (self.automatic_per_item if sent_setting is None else sent_setting) is not False
+        return {"found": served, "metadata": {"haystack_document": 1}}
+
+    def call(self, op, **fields):
+        raise AssertionError(f"{op} sent over a kept document")
+
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
+    monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(
+        LoomDocumentStore, "_download", lambda self, uri: json.dumps(kept.to_dict()).encode()
+    )
+    db = store(automatic_per_item=setting)
+    with pytest.raises(DuplicateDocumentError):
+        db.write_documents([kept])
+    assert db.write_documents([kept], DuplicatePolicy.SKIP) == 0
+    assert sent == [("knowledge.get", check)] * 2
+    # The check before a delete reads as the store's other reads do.
+    if setting is False:
+        with pytest.raises(MissingDocumentError):
+            db.delete_documents(["kept"])
+        assert sent[-1] == ("knowledge.get", None)
 
 
 def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):

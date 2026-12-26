@@ -495,11 +495,6 @@ public final class LoomClient {
     return agent;
   }
 
-  /** The namespace this client reads and writes. */
-  String namespace() {
-    return namespace;
-  }
-
   /**
    * Turn transcript recording on or off for this client's namespace; returns the switch as it now
    * stands. Needs the {@code admin} role. While it is off, {@code conversation.append} answers
