@@ -52,6 +52,7 @@ from server.identity.domain import read_scope
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
 from server.live.api.models import (
+    CallStatus,
     CompositePart,
     CompositeRef,
     LiveCallIn,
@@ -87,6 +88,11 @@ _EXTRA_FIELD_TEXT: Final = (
 NO_ESTIMATE_TEXT: Final = (
     "A composite call runs its parts and has no estimate; call it again without estimate_only."
 )
+# not a setting: the widest time an entry names, in ms, past any request's deadline
+# (`live_query_deadline_max_s` is at most 600 s)
+WIDEST_MS: Final = 999_999
+# The keys an entry names a time at: a part's and the call's `elapsed_ms`, a leg's `ms`.
+_TIME_KEYS: Final = frozenset({"elapsed_ms", "ms"})
 REPLY_TOO_SMALL_TEXT: Final = (
     "Sent alone, this composite call needs a reply_chars of {min_reply_chars} to answer its "
     "entry with every part's result left out, more than the reply budget allows ({bound_by}). "
@@ -95,7 +101,7 @@ REPLY_TOO_SMALL_TEXT: Final = (
 # A live part's call answer keys the part itself answers.
 _LIVE_OWN: Final = frozenset({"id", "status", "reason", "receipt"})
 # A part's status as its coverage leg's state.
-_LEG_STATES: Final[Mapping[str, LegState]] = {
+_LEG_STATES: Final[Mapping[CallStatus, LegState]] = {
     "ok": "searched",
     "partial": "partial",
     "cut_off": "cut_off",
@@ -127,7 +133,7 @@ class CompositeCall:
 
     name: str
     digest: str
-    status: str
+    status: CallStatus
     reason: str | None = None
     rewrite: dict[str, Any] | None = None
     params: dict[str, Any] | None = None
@@ -136,6 +142,23 @@ class CompositeCall:
     parts: list[PartRun] | None = None
     elapsed_ms: int = 0
     upstream_calls: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _CallRun:
+    """What every part of one composite call runs with."""
+
+    org: str
+    namespace: str
+    decl: dom.Declaration
+    # The call's parameters as bound.
+    args: Mapping[str, Any]
+    reach: LiveReach
+    # The request's deadline, a `time.monotonic()` reading.
+    deadline: float
+    # Each part's share of the reply budget; None for no budget.
+    share: int | None
+    slots: asyncio.Semaphore
 
 
 async def route(
@@ -153,7 +176,11 @@ async def route(
         return LiveCallResult(id=cid, op=call.address, status="cut_off", reason="deadline")
     if run is None:
         return query.not_found(cid, call.address)
-    entry = fit_entry(_entry(cid, call.address, run), current_budget())
+    entry = _entry(cid, call.address, run)
+    budget = current_budget()
+    if budget.chars is not None:
+        # Off the event loop: each measure dumps every result the entry holds.
+        entry = await asyncio.to_thread(fit_entry, entry, budget)
     if entry.parts:
         for part, wire in zip(run.parts or (), entry.parts, strict=True):
             if part.receipts is not None and wire.result is not None:
@@ -184,9 +211,7 @@ async def run_call(
     if row is None or decl is None:
         return None
     if call.estimate_only:
-        return CompositeCall(
-            row.name, row.digest, "refused", "estimate_unsupported", {"text": NO_ESTIMATE_TEXT}
-        )
+        return _refused(row, "estimate_unsupported", {"text": NO_ESTIMATE_TEXT})
     if extra := sorted(call.model_fields_set - _CALL_FIELDS):
         rewrite = {
             "param": extra[0],
@@ -194,29 +219,30 @@ async def run_call(
             "value": None,
             "text": _EXTRA_FIELD_TEXT.format(field=extra[0]),
         }
-        return CompositeCall(row.name, row.digest, "refused", "param_invalid", rewrite)
+        return _refused(row, "param_invalid", rewrite)
     try:
         args = dom.bind_params(decl, call.params)
     except ValidationError as e:
         rewrite = {k: e.extra.get(k) for k in ("param", "schema", "value")} | {"text": e.message}
-        return CompositeCall(row.name, row.digest, "refused", "param_invalid", rewrite)
+        return _refused(row, "param_invalid", rewrite)
     began = time.perf_counter()
     chars = current_budget().chars
-    share = None if chars is None else max(REPLY_FLOOR_CHARS, chars // len(decl.parts))
+    ctx = _CallRun(
+        org=org,
+        namespace=namespace,
+        decl=decl,
+        args=args,
+        reach=reach,
+        deadline=deadline,
+        share=None if chars is None else max(REPLY_FLOOR_CHARS, chars // len(decl.parts)),
+        slots=_slots(reach),
+    )
     by_id = {p.id: p for p in decl.parts}
-    slots = _slots(reach)
     done: dict[str, PartRun] = {}
     for wave in dom.waves(decl):
         # Each part answers its own errors, so one never cancels the others.
         async with asyncio.TaskGroup() as tg:
-            tasks = {
-                pid: tg.create_task(
-                    _part(
-                        org, namespace, decl, by_id[pid], args, done, reach, deadline, share, slots
-                    )
-                )
-                for pid in wave
-            }
+            tasks = {pid: tg.create_task(_part(ctx, by_id[pid], done)) for pid in wave}
         done |= {pid: t.result() for pid, t in tasks.items()}
     runs = [done[p.id] for p in decl.parts]
     wires = [r.wire for r in runs]
@@ -230,6 +256,13 @@ async def run_call(
         parts=runs,
         elapsed_ms=request_work.ms_since(began),
         upstream_calls=sum(_upstream_calls(w) for w in wires),
+    )
+
+
+def _refused(row: store.CompositeRow, reason: str, rewrite: dict[str, Any]) -> CompositeCall:
+    """The call of composite `row` refused for `reason`, with no part run."""
+    return CompositeCall(
+        name=row.name, digest=row.digest, status="refused", reason=reason, rewrite=rewrite
     )
 
 
@@ -250,7 +283,7 @@ def _entry(cid: str, op: str, run: CompositeCall) -> LiveCallResult:
     return LiveCallResult(
         id=cid,
         op=op,
-        status=run.status,  # type: ignore[arg-type]  # a call status by construction
+        status=run.status,
         reason=run.reason,
         rewrite=run.rewrite,
         composite=CompositeRef(name=run.name, digest=run.digest, receipt=run.receipt),
@@ -268,28 +301,30 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     (`units.text_block_chars`). While it measures more, the result of the last part that
     still holds one is left out: null, the part marked `truncated`, its status, coverage
     and receipt kept. The entry then names the cut, `dropped` the parts left out, with no
-    `next`: the parts' results are read by calling again with a larger budget. An entry
-    still over `budget` with every result left out is refused `reply_budget_too_small`,
-    with the `reply_chars` that serves it sent alone, as a call whose first row does not
-    fit is. No budget, or an entry that fits, is returned as it is. `live.query` places
-    the entry in its reply as it comes and never cuts it."""
+    `next`: the parts' results are read by calling again with a larger budget. Each result
+    is measured once, alone, and the entry again only when the results left out should
+    cover what it is over. An entry still over `budget` with every result left out is
+    refused `reply_budget_too_small`, as a call whose first row does not fit is, with the
+    `reply_chars` that serves it sent alone (`query.alone_chars`): the entry is measured
+    with every time it names at its widest, since the call sent again takes its own. No
+    budget, or an entry that fits, is returned as it is. `live.query` places the entry in
+    its reply as it comes and never cuts it."""
     if budget.chars is None or not entry.parts:
         return entry
-    parts = list(entry.parts)
-    fitted, dropped = entry, 0
-    for i in reversed(range(len(parts))):
-        if _measure(fitted, budget) <= budget.chars:
-            return fitted
-        if parts[i].result is None:
-            continue
-        parts[i] = parts[i].model_copy(update={"result": None, "truncated": True})
-        dropped += 1
-        cut = Cut(reason=budget.cut_reason, dropped=dropped)
-        fitted = entry.model_copy(update={"parts": list(parts), "truncated": True, "cut": cut})
-    need = _measure(fitted, budget)
-    if need <= budget.chars:
-        return fitted
-    least = query.alone_chars(entry.id, entry.op, budget) + need
+    over = _measure(entry, budget) - budget.chars
+    if over <= 0:
+        return entry
+    # The parts that hold a result, the last first: the entry leaves out a prefix of them.
+    held = [i for i in reversed(range(len(entry.parts))) if entry.parts[i].result is not None]
+    fitted = entry
+    for n, i in enumerate(held, 1):
+        over -= units.text_block_chars(entry.parts[i].result, budget)
+        if over <= 0 or n == len(held):
+            fitted = _left_out(entry, held[:n], budget)
+            over = _measure(fitted, budget) - budget.chars
+            if over <= 0:
+                return fitted
+    least = query.alone_chars() + _measure(fitted, budget, widest_times=True)
     bound_by = budget.bound_by or "call"
     rewrite = {
         "min_reply_chars": least,
@@ -307,56 +342,54 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     )
 
 
-def _measure(entry: LiveCallResult, budget: ReplyBudget) -> int:
-    return units.text_block_chars(entry.model_dump(mode="json"), budget)
+def _left_out(entry: LiveCallResult, at: list[int], budget: ReplyBudget) -> LiveCallResult:
+    """`entry` with the results of its parts at `at` left out and the cut named."""
+    parts = list(entry.parts or ())
+    for i in at:
+        parts[i] = parts[i].model_copy(update={"result": None, "truncated": True})
+    cut = Cut(reason=budget.cut_reason, dropped=len(at))
+    return entry.model_copy(update={"parts": parts, "truncated": True, "cut": cut})
+
+
+def _measure(entry: LiveCallResult, budget: ReplyBudget, *, widest_times: bool = False) -> int:
+    dumped = entry.model_dump(mode="json")
+    return units.text_block_chars(_widest_times(dumped) if widest_times else dumped, budget)
+
+
+def _widest_times(dumped: Any) -> Any:
+    """`dumped`, an entry's JSON, with every time it names at its widest (`WIDEST_MS`)."""
+    if isinstance(dumped, dict):
+        return {
+            k: WIDEST_MS if k in _TIME_KEYS and isinstance(v, int) else _widest_times(v)
+            for k, v in dumped.items()
+        }
+    if isinstance(dumped, list):
+        return [_widest_times(v) for v in dumped]
+    return dumped
 
 
 # ---- one part
 
 
-async def _part(
-    org: str,
-    namespace: str,
-    decl: dom.Declaration,
-    part: dom.Part,
-    args: Mapping[str, Any],
-    done: Mapping[str, PartRun],
-    reach: LiveReach,
-    deadline: float,
-    share: int | None,
-    slots: asyncio.Semaphore,
-) -> PartRun:
+async def _part(ctx: _CallRun, part: dom.Part, done: Mapping[str, PartRun]) -> PartRun:
     """Part `part`'s answer, every step of it under the call's deadline: its wait for a
     slot, its checks and its handler."""
     began = time.perf_counter()
-    timer = asyncio.timeout(_left_s(deadline))
+    timer = asyncio.timeout(_left_s(ctx.deadline))
     try:
         async with timer:
-            return await _run_part(
-                org, namespace, decl, part, args, done, reach, deadline, share, slots
-            )
+            return await _run_part(ctx, part, done)
     except TimeoutError:
         if timer.expired():
             return _failed(part, "cut_off", "deadline", began)
         return _failed(part, "unavailable", "timeout", began)  # a timer of the handler's own
     except Exception as e:  # noqa: BLE001 — one part's failure must not fail the composite call
         # The error's text may hold a value the part read: its class alone.
-        log.warning("composite part %s/%s failed: %s", decl.name, part.id, type(e).__name__)
+        log.warning("composite part %s/%s failed: %s", ctx.decl.name, part.id, type(e).__name__)
         return _failed(part, "unavailable", "internal_error", began)
 
 
-async def _run_part(
-    org: str,
-    namespace: str,
-    decl: dom.Declaration,
-    part: dom.Part,
-    args: Mapping[str, Any],
-    done: Mapping[str, PartRun],
-    reach: LiveReach,
-    deadline: float,
-    share: int | None,
-    slots: asyncio.Semaphore,
-) -> PartRun:
+async def _run_part(ctx: _CallRun, part: dom.Part, done: Mapping[str, PartRun]) -> PartRun:
     from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
 
     began = time.perf_counter()
@@ -373,21 +406,21 @@ async def _run_part(
     if op is None:
         return _failed(part, "unavailable", "not_configured", began)
     bounds = dom.list_bounds(_input_schema(op.input_model), part)
-    request, applied = dom.bind(part, args, picked, bounds)
-    ns = dom.part_namespace(part.kind, request, namespace)
-    async with slots:
+    request, applied = dom.bind(part, ctx.args, picked, bounds)
+    ns = dom.part_namespace(part.kind, request, ctx.namespace)
+    async with ctx.slots:
         # A verdict that could not be read counts as out of reach.
-        if await reach.admits(ns, op.required_role) is not True:
+        if await ctx.reach.admits(ns, op.required_role) is not True:
             return _missing(part)
         auth = current_auth()
         await note_restricted_access(
-            auth, op=op.name, org=org, namespace=ns, transport=PART_TRANSPORT
+            auth, op=op.name, org=ctx.org, namespace=ns, transport=PART_TRANSPORT
         )
         if not read_scope.nested_call_served(op.name, auth, audience=auth_reach.narrowed()):
             return _failed(part, "refused", "not_permitted", began)
-        payload = dom.op_payload(part.kind, org, ns, part.id, request)
+        payload = dom.op_payload(part.kind, ctx.org, ns, part.id, request)
         if part.kind == "live":
-            left_ms = int(_left_s(deadline) * 1000) - LIVE_RESERVE_MS
+            left_ms = int(_left_s(ctx.deadline) * 1000) - LIVE_RESERVE_MS
             if left_ms < 1:
                 return _failed(part, "cut_off", "deadline", began)
             payload["deadline_ms"] = left_ms
@@ -398,13 +431,13 @@ async def _run_part(
         # An input model's own refusal, or a read scope that does not resolve.
         except LoomServerError as e:
             return _failed(part, _status_of(e), dom.part_reason(e.code), began)
-        if not await policy_gate.admits_nested(op, model, org, ns):
+        if not await policy_gate.admits_nested(op, model, ctx.org, ns):
             return _failed(part, "refused", "policy", began)
         try:
             # A live part stores no handle: the entry may leave its result out after it ran.
             with (
                 read_receipts.apart() as receipts,
-                budget_share(share),
+                budget_share(ctx.share),
                 query.without_handles(),
                 ch.query_step_tag(op.name),
             ):
@@ -420,7 +453,7 @@ async def _run_part(
                 limit = {k: e.extra.get(k) for k in ("setting", "limit", "sent")}
                 return _failed(part, "refused", "limit_exceeded", began, rewrite=limit)
             return _failed(part, _status_of(e), dom.part_reason(e.code), began)
-    return _returned(decl, part, op.name, request, out, applied, began, receipts)
+    return _returned(ctx.decl, part, op.name, request, out, applied, began, receipts)
 
 
 @functools.cache
@@ -428,7 +461,7 @@ def _input_schema(model: type[pydantic.BaseModel]) -> dict[str, Any]:
     return model.model_json_schema()
 
 
-def _status_of(e: LoomServerError) -> str:
+def _status_of(e: LoomServerError) -> CallStatus:
     if e.code == "RATE_LIMITED":
         return "rate_limited"
     return "refused" if e.status_code in (400, 403, 409, 422) else "unavailable"
@@ -449,7 +482,7 @@ def _returned(
     whether its result is whole (`dom.completeness`)."""
     ms = request_work.ms_since(began)
     own = getattr(out, "coverage", None)
-    status: str
+    status: CallStatus
     reason: str | None
     if isinstance(out, LiveQueryOutput):
         call = out.calls[0]
@@ -468,7 +501,7 @@ def _returned(
     wire = CompositePart(
         id=part.id,
         kind=part.kind,
-        status=status,  # type: ignore[arg-type]  # a call status by construction
+        status=status,
         reason=reason,
         coverage=coverage,
         receipt=dom.part_receipt(op_name, part.id, request, result),
@@ -481,7 +514,11 @@ def _returned(
 
 
 def _leg_coverage(
-    part_id: str, status: str, reason: str | None, hits: int | None = None, ms: int | None = None
+    part_id: str,
+    status: CallStatus,
+    reason: str | None,
+    hits: int | None = None,
+    ms: int | None = None,
 ) -> Coverage:
     """A part's coverage of one leg, `part:<id>`, in its status."""
     leg = LegCoverage(
@@ -492,7 +529,7 @@ def _leg_coverage(
 
 def _failed(
     part: dom.Part,
-    status: str,
+    status: CallStatus,
     reason: str,
     began: float,
     *,
@@ -503,7 +540,7 @@ def _failed(
         CompositePart(
             id=part.id,
             kind=part.kind,
-            status=status,  # type: ignore[arg-type]  # a call status by construction
+            status=status,
             reason=reason,
             rewrite=rewrite,
             coverage=_leg_coverage(part.id, status, reason),
@@ -541,7 +578,9 @@ def _missing(part: dom.Part) -> PartRun:
 
 
 def _coverage(wires: list[CompositePart]) -> Coverage:
-    """The call's coverage: one leg `part:<id>` per part, in its status."""
+    """The call's coverage: one leg `part:<id>` per part, in its status, with its hits and
+    its time, 0 for a part that did not run, so which legs name a time never turns on how
+    fast the parts ran (`fit_entry` measures them at their widest)."""
     legs: list[LegCoverage] = []
     for w in wires:
         hits = None if w.result is None else dom.result_count(w.kind, w.result)
@@ -551,7 +590,7 @@ def _coverage(wires: list[CompositePart]) -> Coverage:
                 state=_LEG_STATES[w.status],
                 reason=w.reason,
                 hits=hits,
-                ms=w.elapsed_ms or None,
+                ms=w.elapsed_ms,
             )
         )
     return present_coverage(

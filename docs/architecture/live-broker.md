@@ -295,9 +295,9 @@ makes before a direct call run first, in the router:
 - the `namespace.restricted_access` audit row a direct call of the op leaves for a
   restricted namespace, under the part's op with transport `composite`;
 - the read-scope gate as the transport judges it (`read_scope.nested_call_served`): under
-  an audience that narrows the read, an op that keeps its answer to the audience; under
-  a scope below the namespace, an op that keeps its answer inside it (`not_permitted`
-  otherwise);
+  an audience that narrows the read, an op that keeps its answer to the audience, for a
+  token that reads the whole namespace; under a scope below the namespace, an op that
+  keeps its answer inside it (`not_permitted` otherwise);
 - the op's input model over the bound request, with the caller's read scope pinned
   (`pin_read_filters`);
 - the history policy gate, asked as for any call a handler makes on its caller's behalf
@@ -312,9 +312,12 @@ answer `cut_off` first; they are live legs of their own, with their breakers, in
 shares and receipts. A live part names no composite, so a composite never runs another.
 Each part runs under an equal share of the call's reply budget, at least 2,000
 characters, so its op fits its own answer; the router then measures the entry as
-`live.query` measures its reply and leaves out the last part's result first. An entry
-still over its share with every result left out is refused `reply_budget_too_small`,
-with the `reply_chars` that serves it sent alone. A part's handler writes the read
+`live.query` measures its reply and leaves out the last part's result first, measuring
+each result once and the entry again only when what it left out should cover what the
+entry is over. An entry still over its share with every result left out is refused
+`reply_budget_too_small`, with the `reply_chars` that serves it sent alone: the reply
+around the entry under the id its answer carries and with the request's `applied`, and
+the entry with every time it names at its widest. A part's handler writes the read
 receipts of its own answer, and only a part whose result the entry keeps passes them on
 ([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
 audit rows, the call writes nothing, and it stores no handle: a live part runs without

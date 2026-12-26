@@ -888,7 +888,7 @@ def result_count(kind: PartKind, result: Mapping[str, Any]) -> int:
 
 def completeness(
     kind: PartKind, result: Mapping[str, Any], coverage: Mapping[str, Any] | None
-) -> tuple[str, str | None]:
+) -> tuple[Literal["ok", "partial"], str | None]:
     """A search, fetch or query part's status and reason from its result: `partial` for
     a search whose coverage is not complete, with the reason of its first leg not
     searched; a fetch whose graph was cut, at the node cap (`hits`) or the reply budget

@@ -5,6 +5,7 @@ caller alone nothing changes."""
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -114,15 +115,21 @@ def test_the_assistant_passes_the_scope_to_keep_the_audience_itself() -> None:
 
 
 @pytest.mark.parametrize("bound", [_group(), reach.Reach(org=ORG)], ids=["audience", "alone"])
-def test_a_nested_call_is_served_as_its_direct_call_would_be(bound: reach.Reach) -> None:
-    """Inside a `live.query` call the gate admitted, `nested_call_served` answers for a
-    call a handler makes on the caller's behalf what the read-scope step answers for the
-    same op called directly with no user, session or scope: every op, but one that keeps
-    the audience itself."""
-    auth = principal("viewer")
+@pytest.mark.parametrize(
+    "auth",
+    [principal("viewer"), principal("viewer", read_scope="own_user", read_user_id="alice")],
+    ids=["namespace-token", "pinned-token"],
+)
+def test_a_nested_call_is_served_as_its_direct_call_would_be(bound: reach.Reach, auth: Any) -> None:
+    """Under the read scope the gate bound for a `live.query` call, `nested_call_served`
+    answers for a call a handler makes on the caller's behalf what the read-scope step
+    answers for the same op called directly with no user, session or scope: every op, but
+    one that keeps the audience itself. The gate refuses `live.query` to a pinned token,
+    after it bound the token's scope, and the rule holds for that scope too."""
     body = SimpleNamespace(read_scope=None, user_id=None, session_id=None)
     with reach.bound(bound):
-        gates.read_scope(OPERATIONS_BY_NAME["live.query"], auth, body)
+        with contextlib.suppress(AuthInsufficientError):
+            gates.read_scope(OPERATIONS_BY_NAME["live.query"], auth, body)
         for op in OPERATIONS_BY_NAME.values():
             if op.name in gates._KEEPS_AUDIENCE_ITSELF:
                 continue

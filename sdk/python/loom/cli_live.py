@@ -1075,8 +1075,13 @@ def part_table_lines(call: Mapping[str, Any]) -> list[str]:
     and milliseconds."""
     parts = [p for p in call.get("parts") or () if isinstance(p, Mapping)]
     rows = [
-        dict(zip(_PART_COLUMNS, (p.get("id"), p.get("kind"), p.get("status")), strict=False))
-        | {"REASON": p.get("reason") or "-", "MS": p.get("elapsed_ms") or 0}
+        {
+            "PART": p.get("id"),
+            "KIND": p.get("kind"),
+            "STATUS": p.get("status"),
+            "REASON": p.get("reason") or "-",
+            "MS": p.get("elapsed_ms") or 0,
+        }
         for p in parts
     ]
     return table_lines({"columns": list(_PART_COLUMNS), "rows": rows})

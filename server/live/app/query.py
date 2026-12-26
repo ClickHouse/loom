@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import difflib
+import functools
 import heapq
 import itertools
 import logging
@@ -203,7 +204,9 @@ class CompositeRouter(Protocol):
     """Answers a call addressed to a reserved registration name in a namespace the caller
     reads (`resolve` admits it first, and refuses a call that sends `reduce`); judges an
     operation's audience itself and answers `not_found(...)` for a name it cannot serve or
-    a caller it does not admit."""
+    a caller it does not admit. It runs under its call's share of the reply budget, and
+    `alone_chars()` answers what the reply around its entry holds when the call is sent
+    alone."""
 
     async def __call__(
         self,
@@ -246,11 +249,17 @@ def without_handles() -> Iterator[None]:
         _STORES_HANDLES.reset(token)
 
 
-def alone_chars(call_id: str, op: str, budget: ReplyBudget) -> int:
-    """What a reply to the call `call_id` of `op`, sent alone, holds besides the call's own
-    entry, as routed calls share a reply (`_envelope_chars`): a router whose entry needs
-    `n` characters names `alone_chars(...) + n` as the `reply_chars` that serves it."""
-    return _envelope_chars(request_id_var.get() or "", [call_id], [LiveCallIn(op=op)], [], budget)
+# Measures what `alone_chars` answers for the router `_route` runs.
+_ALONE: ContextVar[Callable[[], int]] = ContextVar("live_query_alone_chars")
+
+
+def alone_chars() -> int:
+    """What the reply to the routed call being answered holds besides the call's own entry
+    when the call is sent alone, as `live.query` measures what routed calls share
+    (`_envelope_chars`): under the id its answer carries, with the request's `applied`. A
+    router whose entry needs `n` characters names `alone_chars() + n` as the `reply_chars`
+    that serves it. Only inside a router's call."""
+    return _ALONE.get()()
 
 
 @dataclass(frozen=True, slots=True)
@@ -784,10 +793,20 @@ async def suggestion_rewrite(
 
 
 async def _route(
-    org: str, p: _Routed, call: LiveCallIn, reach: LiveReach, deadline: float, share: int | None
+    org: str,
+    p: _Routed,
+    call: LiveCallIn,
+    reach: LiveReach,
+    deadline: float,
+    share: int | None,
+    alone: Callable[[], int],
 ) -> LiveCallResult:
-    with read_envelope.budget_share(share):
-        return await p.router(org, p.namespace, p.name, call, reach, deadline)
+    token = _ALONE.set(alone)
+    try:
+        with read_envelope.budget_share(share):
+            return await p.router(org, p.namespace, p.name, call, reach, deadline)
+    finally:
+        _ALONE.reset(token)
 
 
 def _deadline_s(deadline_ms: int | None, applied: list[Applied]) -> float:
@@ -894,7 +913,20 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         # stopped, inside the lease.
         got = await gather_or_cancel(
             broker.run(legs, deadline, reach),
-            *(_route(input.org, p, requested[i], reach, deadline, share) for i, p in routed),
+            *(
+                _route(
+                    input.org,
+                    p,
+                    requested[i],
+                    reach,
+                    deadline,
+                    share,
+                    functools.partial(
+                        _envelope_chars, request_id, [ids[i]], [requested[i]], applied, budget
+                    ),
+                )
+                for i, p in routed
+            ),
         )
         leg_results = cast(list[LegResult], got[0])
         routed_results = dict(
@@ -1633,8 +1665,9 @@ def _rewrite(name: str, r: LegResult) -> dict[str, Any] | None:
 def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
-    Under an audience that narrows the read, a call skipped for it keeps its leg, which
-    keeps the answer incomplete, and the summary names no such leg."""
+    A leg's hits are its call's rows, or the items a composite call's parts answered
+    (`_hits`). Under an audience that narrows the read, a call skipped for it keeps its
+    leg, which keeps the answer incomplete, and the summary names no such leg."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
@@ -1646,17 +1679,25 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
                 leg=base[: LEG_CHARS - len(tag)] + tag,
                 state="searched" if c.status == "ok" else c.status,
                 reason=c.reason,
-                hits=c.row_count,
+                hits=_hits(c),
                 ms=c.stats.elapsed_ms if c.stats is not None else None,
                 retry_after_s=c.retry_after_s,
             )
         )
     return read_envelope.present_coverage(
         legs,
-        empty=not any(c.row_count for c in calls),
+        empty=not any(leg.hits for leg in legs),
         view="summary",
         narrowed=auth_reach.narrowed(),
     )
+
+
+def _hits(c: LiveCallResult) -> int | None:
+    """The rows call `c` answered; for a composite call that ran its parts, the items they
+    answered, which its own coverage legs count whether or not the reply keeps them."""
+    if c.parts is None or c.coverage is None:
+        return c.row_count
+    return sum(leg.hits or 0 for leg in c.coverage.legs)
 
 
 # ---- reductions

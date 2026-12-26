@@ -702,12 +702,12 @@ def keeps_audience(op_name: str) -> bool:
 def nested_call_served(op_name: str, auth: Any, *, audience: bool) -> bool:
     """Whether the transports' read-scope step (`gates.read_scope`) would serve a call of
     `op_name` that a handler makes in this request on its caller's behalf, naming no user,
-    session or scope of its own (a composite read's part): under a read scope below the
-    namespace (one that does not resolve counts), an op that keeps its answer inside it;
-    under an audience that narrows the read (`audience`), an op that keeps its answer to
-    the audience, and the scope is the token's own, since the audience binds one of its
-    own for the request."""
-    if audience and not keeps_audience(op_name):
-        return False
-    narrowed = token_read_narrowed(auth) if audience else request_read_narrowed(auth)
-    return not narrowed or honours_read_scope(op_name)
+    session or scope of its own (a composite read's part). Under an audience that narrows
+    the read (`audience`): an op that keeps its answer to the audience, for a token that
+    reads the whole namespace, since the step refuses every call under one to a token
+    pinned to a user or whose scope does not resolve. Without one: under a read scope
+    below the namespace (one that does not resolve counts), an op that keeps its answer
+    inside it."""
+    if audience:
+        return keeps_audience(op_name) and not token_read_narrowed(auth)
+    return not request_read_narrowed(auth) or honours_read_scope(op_name)

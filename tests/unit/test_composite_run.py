@@ -25,11 +25,11 @@ from pydantic import BaseModel, ConfigDict
 
 from server.clients import upstream_draw
 from server.code.domain import units
-from server.core import ch, read_envelope
+from server.core import ch, read_envelope, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import LimitExceededError, NotFoundError, ValidationError
 from server.core.logging_config import request_id_var
-from server.core.read_envelope import ReplyBudget
+from server.core.read_envelope import ABSENCE_SENTENCE, ReplyBudget
 from server.identity.app import namespace_classification, policy_gate
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain import read_scope
@@ -697,18 +697,30 @@ async def test_each_part_runs_under_its_share_of_the_calls_budget(world: World) 
     assert world.budgets == [composite_run.REPLY_FLOOR_CHARS] * 4
 
 
-async def test_the_entry_fits_its_share_the_last_result_left_out_first(world: World) -> None:
+async def test_the_entry_fits_its_share_the_last_result_left_out_first(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def long_backports(model: Any) -> Out:
         out = _fetch(model)
         if "backport" in model.links.relations:
             out.items = [{**i, "title": "x" * 3_000} for i in out.items]
         return out
 
+    measured: list[LiveCallResult] = []
+    measure = composite_run._measure
+
+    def counted(entry: LiveCallResult, budget: ReplyBudget, **kw: Any) -> int:
+        measured.append(entry)
+        return measure(entry, budget, **kw)
+
     world.answers["knowledge.get"] = long_backports
+    monkeypatch.setattr(composite_run, "_measure", counted)
     budget = ReplyBudget(chars=8_000)
     with read_envelope.bind_budget(budget):
         entry = await composite_run.route(ORG, NS, NAME, _call(), reach(), time.monotonic() + 5)
     assert units.text_block_chars(entry.model_dump(mode="json"), budget) <= 8_000
+    # The whole entry, then the entry with the one result its measure says to leave out.
+    assert len(measured) == 2 and measured[-1] == entry
     parts = {p.id: p for p in entry.parts or ()}
     assert parts["lines"].result is None and parts["lines"].truncated is True
     assert parts["lines"].status == "ok" and parts["lines"].receipt is not None
@@ -724,12 +736,17 @@ async def test_the_entry_fits_its_share_the_last_result_left_out_first(world: Wo
 
 
 async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
-    world: World, live: ScriptedReach
+    world: World, live: ScriptedReach, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Sent again alone with the `min_reply_chars` it names, under the id its answer
+    carries and with the request's `applied` (a deadline past the ceiling here), the call
+    answers its entry, every result left out, whatever its parts take then."""
+    monkeypatch.setattr(settings, "live_query_deadline_max_s", 30.0)
+    request = LiveQueryInput(org=ORG, calls=[_call()], deadline_ms=60_000)
     token = request_id_var.set("r1")
     try:
         with read_envelope.bind_budget(ReplyBudget(chars=900)):
-            (entry,) = (await query.handle_live_query(_request(_call()))).calls
+            (entry,) = (await query.handle_live_query(request)).calls
         assert (entry.status, entry.reason) == ("refused", "reply_budget_too_small")
         assert entry.parts is None
         assert entry.composite is not None and entry.composite.receipt is None
@@ -738,14 +755,17 @@ async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
         assert rewrite["bound_by"] == "call" and str(rewrite["min_reply_chars"]) in rewrite["text"]
         # A part whose result the reply does not carry records nothing.
         assert world.recorded == []
-        # Sent alone with that reply_chars (and a few for its ids and timing digits), the
-        # call answers its entry, every result left out.
-        with read_envelope.bind_budget(ReplyBudget(chars=rewrite["min_reply_chars"] + 16)):
-            (served,) = (await query.handle_live_query(_request(_call()))).calls
+        # The parts take longer than they did.
+        monkeypatch.setattr(request_work, "ms_since", lambda began: 99_999)
+        with read_envelope.bind_budget(ReplyBudget(chars=rewrite["min_reply_chars"])):
+            out = await query.handle_live_query(request)
     finally:
         request_id_var.reset(token)
-    assert served.status == "ok" and served.parts is not None
+    assert [a.field for a in out.applied] == ["deadline_ms"]
+    (served,) = out.calls
+    assert (served.id, served.status) == ("c0", "ok") and served.parts is not None
     assert all(p.result is None and p.truncated for p in served.parts)
+    assert served.stats is not None and served.stats.elapsed_ms == 99_999
 
 
 async def test_an_entry_that_fits_is_answered_as_it_ran(world: World) -> None:
@@ -1043,6 +1063,20 @@ async def test_the_reply_fits_its_budget_with_every_call_in_it(
         out = await query.handle_live_query(_request(_call(), _call(topic="other")))
     assert units.reply_chars(out.model_dump(mode="json")) <= 16_000
     assert [(c.status, c.truncated) for c in out.calls] == [("ok", True), ("ok", True)]
+
+
+async def test_a_composite_call_whose_parts_answered_items_is_no_empty_result(
+    world: World, live: ScriptedReach
+) -> None:
+    """The reply's coverage counts the items a composite call's parts answered as its
+    leg's hits, so a call that found some reads as no empty result."""
+    out = await query.handle_live_query(_request(_call()))
+    (call,) = out.calls
+    assert call.status == "ok" and call.coverage is not None
+    found = sum(leg.hits or 0 for leg in call.coverage.legs)
+    assert out.coverage is not None and [leg.hits for leg in out.coverage.legs] == [found]
+    assert found > 0 and out.coverage.complete is True
+    assert ABSENCE_SENTENCE not in out.coverage.summary
 
 
 async def test_a_receipt_a_kept_part_cannot_commit_refuses_the_request(

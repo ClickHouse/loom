@@ -4089,7 +4089,9 @@ when it is read. A missing or deferred item carries none.
 Over MCP the per-item `_meta` is left out of `structuredContent` and the text, a hit
 leaves out `members`, a label every hit of a section carries is stated once on the
 section, and the tool result's own `_meta.ifc` lists the label of every item the reply
-serves ([MCP results](../reference/mcp.md#result-_meta)). A client that posts a reply
+serves ([MCP results](../reference/mcp.md#result-_meta)). A `loom_query` result sets
+none, also when a composite call's parts serve hits or documents: each keeps its own
+label fields in its part's `result`. A client that posts a reply
 checks each item against the audience it posts to: `public` may reach anyone, `internal`
 any member of the org, and any other label only the readers it names. It treats a missing
 label, as from a server that does not label a section, as unknown and never as

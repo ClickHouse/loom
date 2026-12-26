@@ -11,6 +11,7 @@ way.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Container, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -304,11 +305,12 @@ def _composite_measures(calls: list[Any]) -> dict[str, str]:
     ]
     if not parts:
         return {}
-    shown, states = list[str](), dict[str, int]()
+    shown: list[str] = []
+    states: Counter[str] = Counter()
     for part in parts:
         status = _read(part, "status")
         status = status if isinstance(status, str) and status in CALL_STATUSES else "other"
-        states[status] = states.get(status, 0) + 1
+        states[status] += 1
         if len(shown) < _COMPOSITE_PARTS_MAX:
             ms = _read(part, "elapsed_ms")
             shown.append(f"{status}:{ms if is_count(ms) else 0}")

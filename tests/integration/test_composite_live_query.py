@@ -5,10 +5,11 @@ and a live source over the run's error events: a reader of the namespace runs th
 approved version, its search, fetch, query and live parts each answering its own status,
 coverage, receipt and result; the read receipts of what the parts served are filed under
 the reader; a newer pending version leaves the approved one running; the ledger row of a
-call that reads no mirror keeps each part's status and milliseconds; a live part held past the request's deadline is cut off while the others
-answer; a part in a namespace the reader cannot read answers as one in a namespace that
-does not exist; and a reader of another namespace, and a call of a name nobody approved,
-get the entry of an operation that does not exist."""
+call that reads no mirror keeps each part's status and milliseconds; a live part held
+past the request's deadline is cut off while the others answer; a part in a namespace
+the reader cannot read answers as one in a namespace that does not exist; and a reader
+of another namespace, and a call of a name nobody approved, get the entry of an
+operation that does not exist."""
 
 from __future__ import annotations
 
