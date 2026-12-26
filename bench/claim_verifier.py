@@ -32,8 +32,13 @@ bench/judge_configs.py names for it, from building the prompts to reading the re
         --items ITEMS --answers ANSWERS --max-spend-usd USD --out DIR
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec SPEC \\
         --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM
+    PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \\
+        --judgments DIR/judgments.jsonl --suite NAME --revision N --content-sha256 HEX \\
+        (--memory-key KEY | --source-uri URI) --model MODEL --out results.json
 
-`run` pays two models for every answer and repeat: it runs on request only.
+`run` pays two models for every answer and repeat: it runs on request only. `suite-body`
+writes a release-tier `knowledge.suites.submit_results` body that names the judge, for
+`loom suites submit`.
 """
 
 from __future__ import annotations
@@ -46,7 +51,7 @@ import os
 import re
 import sys
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -165,6 +170,9 @@ _UNESCAPED: Final[Mapping[str, str]] = {
 _SLOT: Final = re.compile(r"\{\{(\w+)\}\}")
 # What `gate` exits with: 0 on pass, 1 on fail, 3 on any other verdict, 2 when it refuses.
 GATE_EXIT: Final[Mapping[str, int]] = {"pass": 0, "fail": 1}
+# A suite case's outcome by its item's majority label; any other label is `unavailable`.
+SUITE_OUTCOMES: Final[Mapping[str, str]] = {"CORRECT": "pass", "WRONG": "fail"}
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
 
 Outcome = Literal["verified", "refuted", "unverifiable", "error"]
 Reason = Literal[
@@ -1205,6 +1213,69 @@ def gate(args: argparse.Namespace) -> int:
     return GATE_EXIT.get(result.verdict, 3)
 
 
+def _trial_rule(answers: Collection[int]) -> str:
+    """The trial rule a suite body states: a majority of each item's answers."""
+    lo, hi = min(answers), max(answers)
+    return f"majority of {lo}" if lo == hi else f"majority of {lo} to {hi}"
+
+
+def suite_body(args: argparse.Namespace) -> int:
+    """`suite-body`: a release-tier `knowledge.suites.submit_results` body, without `org`
+    and `namespace`, from one arm's judgments of one judge. Each item is a case under its
+    own id: `pass` when its majority label is CORRECT, `fail` when WRONG, `unavailable`
+    when every judgment of the item errored. The server checks the cases and the
+    revision."""
+    try:
+        rows = [row for _, row in _jsonl(Path(args.judgments))]
+        arms = sorted({str(r.get("arm")) for r in rows})
+        if args.arm:
+            rows = [r for r in rows if r.get("arm") == args.arm]
+        elif len(arms) > 1:
+            raise ValueError(
+                f"{args.judgments} holds the answers of arms {', '.join(arms)}; name the arm "
+                "that ran the candidate with --arm"
+            )
+        if not rows:
+            of_arm = f" of arm {args.arm}" if args.arm else ""
+            raise ValueError(f"{args.judgments}: no answers{of_arm}")
+        judge = rows_fingerprint(rows, source=args.judgments)
+    except (OSError, ValueError, MixedFingerprintError) as e:
+        return _refused([str(e)])
+    labels: dict[str, list[str]] = {}
+    for r in rows:
+        labels.setdefault(str(r["item_id"]), []).append(str(r["label"]))
+    outcomes = [
+        {
+            "case_id": item,
+            "candidate": SUITE_OUTCOMES.get(majority_label(labels[item]), "unavailable"),
+        }
+        for item in sorted(labels)
+    ]
+    target = {"memory_key": args.memory_key} if args.memory_key else {"source_uri": args.source_uri}
+    body = {
+        "suite": args.suite,
+        "revision": args.revision,
+        **target,
+        "content_sha256": args.content_sha256,
+        "outcomes": outcomes,
+        "config": {
+            "model": args.model,
+            "grader": "claim_verifier",
+            "trials": _trial_rule([len(v) for v in labels.values()]),
+            "tier": "release",
+            "judge": judge,
+        },
+    }
+    Path(args.out).write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+    counts = Counter(o["candidate"] for o in outcomes)
+    print(
+        f"wrote {args.out}: {len(outcomes)} cases, {counts['pass']} pass, {counts['fail']} fail, "
+        f"{counts['unavailable']} unavailable; judge {judge}. Record it with "
+        f"`loom suites submit {args.out} --namespace <namespace> --apply`"
+    )
+    return 0
+
+
 async def toolset() -> int:
     """`toolset`: the digest of this checkout's three read tools, for a judge spec."""
     descriptors = verifier_descriptors(await offline_listing())
@@ -1237,6 +1308,38 @@ def _usd(value: str) -> float:
     return usd
 
 
+def _sha256(value: str) -> str:
+    if not _SHA256.fullmatch(value):
+        raise argparse.ArgumentTypeError("64 lower-case hex characters, as the server served it")
+    return value
+
+
+def _suite_body_parser(sub: Any) -> None:
+    s = sub.add_parser(
+        "suite-body",
+        help="write a release-tier knowledge.suites.submit_results body from one arm's judgments",
+    )
+    s.add_argument("--judgments", required=True, help="a run's judgments.jsonl")
+    s.add_argument(
+        "--arm",
+        default="",
+        help="the arm whose answers ran the candidate; needed when the file holds several",
+    )
+    s.add_argument("--suite", required=True, help="the suite whose cases the items are")
+    s.add_argument("--revision", type=_at_least_one, required=True, help="the suite's revision")
+    target = s.add_mutually_exclusive_group(required=True)
+    target.add_argument("--memory-key", help="the memory key the candidate content is for")
+    target.add_argument("--source-uri", help="the document the candidate content is a revision of")
+    s.add_argument(
+        "--content-sha256",
+        type=_sha256,
+        required=True,
+        help="the candidate content's content_sha256, as the server served it",
+    )
+    s.add_argument("--model", required=True, help="the model that answered")
+    s.add_argument("--out", required=True, help="the file the body is written to")
+
+
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = ap.add_subparsers(dest="command", required=True)
@@ -1265,6 +1368,7 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--a", required=True, help="the base arm")
     g.add_argument("--b", required=True, help="the arm compared against it")
     add_gate_arguments(g, repeats=False, credit=False, verdict=False)  # it prints the verdict
+    _suite_body_parser(sub)
     return ap
 
 
@@ -1274,6 +1378,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(toolset())
     if args.command == "run":
         return asyncio.run(run(args))
+    if args.command == "suite-body":
+        return suite_body(args)
     return gate(args)
 
 

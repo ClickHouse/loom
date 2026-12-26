@@ -217,13 +217,16 @@ built from it is right.
   (`bench/rubrics/entailment.md`); consistency by turn index.
 - **`retrieval_recall.py`** — ranking regression gate over a corpus that
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
-  `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
-  overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  `best_cos_rank`, overall and per query kind; `--min-recall` / `--min-mrr` /
+  `--min-recall-kind` gate; `--param KEY=VALUE` overrides any `memory.search`
+  field, and `--op search.query` scores `search.query`. Request failures are
+  excluded from the ratios, never counted as misses. `served_status_fixture.py` seeds the committed
   corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
-  and every ranking arm swept against it on the paired bootstrap bound.
+  and every ranking arm swept against it on the paired bootstrap bound, overall
+  and per query kind; `--compare-runs` gates two saved sweeps, before and after
+  a setting change.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
 - **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
