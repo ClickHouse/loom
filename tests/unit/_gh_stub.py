@@ -15,7 +15,8 @@ The state file holds:
     prs      pull requests: number, headRefName, isCrossRepository, state (OPEN, CLOSED or
              MERGED), headRefOid, mergedAt, title, body, closer (the closer's type, or
              null), comments ({id, author: login or null, body}) and, once merged,
-             mergeCommit (the commit the REST commits/{sha}/pulls call finds it by)
+             mergeCommit (the commit the REST commits/{sha}/pulls call and the GraphQL
+             associatedPullRequests find it by)
     calls    every call's arguments, in order
 """
 
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -158,6 +160,29 @@ def closer_json(pr: dict[str, Any]) -> dict[str, Any]:
     return {"data": {"repository": {"pullRequest": {"timelineItems": items}}}}
 
 
+def commit_pulls_json(state: dict[str, Any], query: str) -> dict[str, Any]:
+    """The answer to the ontology workflow's pulls query: under each commit's alias, the
+    pull request it is the merge commit of."""
+    commits = {
+        alias: {
+            "associatedPullRequests": {
+                "nodes": [
+                    {
+                        "number": pr["number"],
+                        "body": pr["body"],
+                        "mergedAt": pr["mergedAt"],
+                        "baseRefName": "main",
+                    }
+                    for pr in state["prs"]
+                    if pr.get("mergeCommit") == oid
+                ]
+            }
+        }
+        for alias, oid in re.findall(r'(\w+):object\(oid:"(\w+)"\)', query)
+    }
+    return {"data": {"repository": commits}}
+
+
 def add_comment(state: dict[str, Any], pr: dict[str, Any], body: str) -> None:
     ids = [c.get("id", 0) for p in state["prs"] for c in p["comments"]]
     pr["comments"].append({"id": max(ids, default=0) + 1, "author": state["viewer"], "body": body})
@@ -199,6 +224,8 @@ def run(state: dict[str, Any], args: list[str]) -> int:
         return pr_list(state, options)
     if command == "pr create":
         return pr_create(state, options)
+    if command == "api graphql" and "associatedPullRequests" in fields["query"]:
+        return jq(commit_pulls_json(state, fields["query"]), options.get("--jq"))
     if command == "api graphql":
         return jq(closer_json(find_pr(state, fields["n"])), options.get("--jq"))
     if words[0] == "api":

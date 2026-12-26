@@ -177,7 +177,7 @@ def test_every_python_call_keeps_the_checkout_off_sys_path() -> None:
     """The working directory is the repository's checkout: `python -m` and `python script`
     without -P would import a `json.py` or a `loom/` merged there, beside a token."""
     calls = [call for script in scripts() for call in re.findall(r"\bpython3? +\S+", script)]
-    assert len(calls) == 12
+    assert len(calls) == 14
     assert [call for call in calls if not call.endswith(" -P")] == []
 
 
@@ -332,14 +332,14 @@ def test_comment_template(scope: None) -> None:
         "(base `3f2a1c9e4b7d`, applied 2 days ago by `ci-bot`)\n\n"
         "| Action | Term | Change | Consequence |\n"
         "|---|---|---|---|\n"
-        "| Add | `incident` (entity type) | — | Extraction offers it within a minute\\. |\n"
         "| Conflict | `customer` (entity type) | description: base `A paying account.` · "
         "Loom `A paying account; billed monthly.` (`ann`, 2 days ago) · "
         "file `An account that pays.` | Choose Loom\\'s or the file\\'s description\\. |\n"
-        "| Change | `deal` (entity type) | usage notes: base `Amounts in cents.` · "
-        "file `In USD.` | Agents read the new notes in new sessions\\. |\n"
         "| Refused | `outage_report_v2` (entity type) | aliases: `outage` | Not applied\\: "
-        "alias outage is already an alias of entity type outage\\_report\\. |\n\n"
+        "alias outage is already an alias of entity type outage\\_report\\. |\n"
+        "| Add | `incident` (entity type) | — | Extraction offers it within a minute\\. |\n"
+        "| Change | `deal` (entity type) | usage notes: base `Amounts in cents.` · "
+        "file `In USD.` | Agents read the new notes in new sessions\\. |\n\n"
         "Add 1 · Change 1 · Conflict 1 · Refused 1 · 40 same\n\n"
         "To resolve `customer`, add one line to the pull request body:\n\n"
         "    Loom-Ontology: take-file entity_type/customer\n"
@@ -481,6 +481,23 @@ def test_comment_caps_rows_and_summary_holds_them(scope: None) -> None:
     assert done.summary().count("| Add |") == 300
 
 
+def test_comment_lists_blocking_rows_first(scope: None) -> None:
+    """A conflict after 150 added terms is among the comment's 100 rows, with both lines
+    that resolve it."""
+    rows = [plan_row(f"type_{n:03}", "add") for n in range(150)]
+    rows.append(plan_row("customer", "conflict"))
+    answer = {"namespace": NAMESPACE, "rows": rows}
+    comment = render.report("plan", answer, applied_file(), "", NOW).comment(
+        render.PLAN_MARKER, RUN_URL
+    )
+    assert "|---|---|---|---|\n| Conflict | `customer` (entity type) |" in comment
+    assert comment.count("\n| Add | `") == 99
+    assert (
+        "    Loom-Ontology: take-file entity_type/customer\n"
+        "    Loom-Ontology: keep-loom entity_type/customer\n"
+    ) in comment
+
+
 def test_comment_stays_under_github_s_limit(scope: None) -> None:
     long = "x" * 500
     fields = [{"field": f"f{n}", "base": long, "file": long} for n in range(20)]
@@ -511,8 +528,9 @@ def test_comment_cuts_a_long_tail_in_the_comment_alone(scope: None) -> None:
 
 def test_resolutions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Lines of the body, CRLF ones too; a quoted name with a space; the last line of a term
-    wins, in the place it stands; a line that is not one, a bare NAME or one starting with
-    `-` among them, is reported by number only."""
+    wins, in the place it stands; a line that is not one, a bare NAME, one starting with
+    `-`, and one indented or after a list or quote marker among them, is reported by number
+    only."""
     body = (
         "Fixes the deal notes.\r\n"
         "Loom-Ontology: take-file entity_type/customer\r\n"
@@ -524,6 +542,10 @@ def test_resolutions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "Loom-Ontology: take-file entity_type/a\x1b--apply\n"
         "Loom-Ontology: take-file customer\n"
         "Loom-Ontology: take-file -x\n"
+        "    Loom-Ontology: take-file entity_type/customer\n"  # copied from the code block
+        "- Loom-Ontology: keep-loom entity_type/deal\n"
+        "> loom-ontology: take-file entity_type/deal\n"
+        "See the Loom-Ontology: lines above.\n"
     )
     monkeypatch.setenv("PR_BODY", body)
     flags, ignored = render.resolutions(tmp_path / "commits")  # none fetched
@@ -541,10 +563,14 @@ def test_resolutions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "Ignored line 8 of the pull request body",
         "Ignored line 9 of the pull request body",
         "Ignored line 10 of the pull request body",
+        "Ignored line 11 of the pull request body",
+        "Ignored line 12 of the pull request body",
+        "Ignored line 13 of the pull request body",
     ]
     assert ignored[0] == (
         "Ignored line 4 of the pull request body: write 'Loom-Ontology: take-file|keep-loom "
-        "KIND/NAME', such as 'Loom-Ontology: take-file entity_type/customer'."
+        "KIND/NAME' at the start of a line, such as 'Loom-Ontology: take-file "
+        "entity_type/customer'."
     )
 
 
@@ -562,28 +588,55 @@ def test_resolutions_command_writes_the_flags_and_the_ignored_lines(
     assert capsys.readouterr().err == f"::warning::{said}\n"
 
 
+def pull(
+    number: int, body: str = "", base: str = "main", merged: str | None = "x"
+) -> dict[str, Any]:
+    """A pull request as the pulls query's answer gives it."""
+    return {"number": number, "body": body, "mergedAt": merged, "baseRefName": base}
+
+
+def pulls_answer(pulls: Mapping[str, list[dict[str, Any]]]) -> str:
+    """An answer to render.pulls_query: each commit's pull requests, under its alias."""
+    commits = {f"c{sha}": {"associatedPullRequests": {"nodes": prs}} for sha, prs in pulls.items()}
+    return json.dumps({"data": {"repository": commits}})
+
+
+def test_pulls_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One query reads the pull requests of every commit it names, each under its alias."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    first, second = "1a" * 20, "2b" * 20
+    pulls = (
+        "{...on Commit{associatedPullRequests(first:5){nodes{number body mergedAt baseRefName}}}}"
+    )
+    assert render.pulls_query([first, second]) == (
+        '{repository(owner:"acme",name:"shop"){'
+        + f'c{first}:object(oid:"{first}")'
+        + pulls
+        + f'c{second}:object(oid:"{second}")'
+        + pulls
+        + "}}"
+    )
+
+
 def test_dispatch_inputs_follow_the_commits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each commit's merged pull request body, else its message, oldest first, then the
-    dispatch inputs; keep_loom after take_file. An ignored line names a commit by its sha."""
-    first, second = "1a" * 20, "2b" * 20
-    pulls = [
-        {
-            "number": 4,
-            "body": "Loom-Ontology: take-file entity_type/customer",
-            "merged_at": "x",
-            "base": {"ref": "main"},
-        }
-    ]
-    (tmp_path / f"1.{first}.pulls.json").write_text(json.dumps(pulls))
-    (tmp_path / f"1.{first}.message").write_text("Loom-Ontology: keep-loom entity_type/deal")
-    (tmp_path / f"2.{second}.pulls.json").write_text("[]")
+    dispatch inputs; keep_loom after take_file. An ignored line names a commit by its sha,
+    and a message that is not UTF-8 is still read."""
+    first, second, third = "1a" * 20, "2b" * 20, "3c" * 20
+    body = "Loom-Ontology: take-file entity_type/customer"
+    (tmp_path / "0.pulls.json").write_text(pulls_answer({first: [pull(4, body)], second: []}))
+    (tmp_path / "100.pulls.json").write_text(pulls_answer({third: []}))
+    (tmp_path / f"0.{first}.message").write_text("Loom-Ontology: keep-loom entity_type/deal")
     # A NUL would split the flags file into one more argument.
-    (tmp_path / f"2.{second}.message").write_text(
+    (tmp_path / f"1.{second}.message").write_text(
         "Fix\n\nLoom-Ontology: take-file entity_type/deal\n"
         "Loom-Ontology: take-file entity_type/a\x00--apply\n"
     )
+    # git prints a message that has no encoding header byte for byte.
+    latin_1 = "Caf\xe9\n\nLoom-Ontology: keep-loom entity_type/order\n".encode("latin-1")
+    (tmp_path / f"2.{third}.message").write_bytes(latin_1)
     monkeypatch.setenv("DEFAULT_BRANCH", "main")
     monkeypatch.setenv("TAKE_FILE", "entity_type/invoice\n\n  entity_type/customer  ")
     monkeypatch.setenv("KEEP_LOOM", "entity_type/invoice\nbad name\ninvoice")
@@ -591,6 +644,8 @@ def test_dispatch_inputs_follow_the_commits(
     assert flags == [
         "--take-file",
         "entity_type/deal",
+        "--keep-loom",
+        "entity_type/order",
         "--take-file",
         "entity_type/customer",
         "--keep-loom",
@@ -610,13 +665,11 @@ def test_applied_pulls_names_each_merged_pull_request_once(
     """A rebase merge puts several commits of one pull request on the default branch. A
     pull request into another branch, or one not merged, did not bring its commit."""
     monkeypatch.setenv("DEFAULT_BRANCH", "main")
-
-    def pull(number: int, base: str = "main", merged: str | None = "x") -> dict[str, Any]:
-        return {"number": number, "body": "", "merged_at": merged, "base": {"ref": base}}
-
     fetched = [[pull(4)], [pull(4)], [], [pull(6, base="release"), pull(5)], [pull(7, merged=None)]]
-    for n, pulls in enumerate(fetched, 1):
-        (tmp_path / f"{n}.{n:040x}.pulls.json").write_text(json.dumps(pulls))
+    shas = [f"{n:040x}" for n in range(len(fetched))]
+    for n, sha in enumerate(shas):
+        (tmp_path / f"{n}.{sha}.message").write_text("")
+    (tmp_path / "0.pulls.json").write_text(pulls_answer(dict(zip(shas, fetched, strict=True))))
     assert render.applied_pulls(tmp_path) == [4, 5]
 
 
@@ -1115,12 +1168,15 @@ class Lab:
         body: str | None = None,
         fork: bool = False,
         base_ref: str = "main",
+        main: str = "",
     ) -> Run:
         """The plan job of a pull request event; `head`, `body` and the base branch as its
-        payload names them (by default the pull request's)."""
+        payload names them (by default the pull request's), and `main`, the default
+        branch's commit its merge commit is built on (by default the tip), which a re-run
+        keeps."""
         pr = self.pr(number)
         head = head or pr["headRefOid"]
-        main = self.tip()
+        main = main or self.tip()
         runner = self.runner(main)
         git(runner, "merge", "--quiet", "--no-ff", "-m", "Merge", head)  # refs/pull/N/merge
         merge = git(runner, "rev-parse", "HEAD")
@@ -1412,6 +1468,27 @@ def test_a_merged_resolution_not_yet_applied_resolves_the_next_plan(lab: Lab) ->
     lab.merge(b)
     assert_ok(lab.apply())
     assert lab.loom.described() == {"customer": "An account that pays.", "invoice": "A bill."}
+
+
+def test_a_rerun_after_a_later_apply_plans_nothing(lab: Lab) -> None:
+    """A re-run keeps the event's merge commit. Once Loom has applied a later commit of
+    main, the file there is no base for it: main's change would read as a change back. The
+    comment says how to plan again, and a push plans the new merge commit."""
+    applied_once(lab, {"customer": "A paying account.", "deal": "A sale."})
+    terms = {"customer": "A paying account.", "deal": "A sale.", "invoice": "A bill."}
+    pr = lab.open_pr({FILE: ontology(terms)})
+    event_main = lab.tip()
+    assert_ok(lab.plan(pr))
+    lab.commit({FILE: ontology({"customer": "An account that pays.", "deal": "A sale."})})
+    assert_ok(lab.apply())
+    lab.loom.calls.clear()
+    run = lab.plan(pr, main=event_main)
+    assert run.code == 1, run.output
+    assert run.summary == f"{render.STALE}\n"
+    assert lab.comments(pr) == [f"{render.PLAN_MARKER}\n{render.STALE}\n"]
+    assert lab.loom.ops() == ["namespace.list_ontology"]
+    assert_ok(lab.plan(pr))
+    assert lab.comments(pr)[0].startswith(HEADLINE + "1 change** (base ")
 
 
 def test_a_module_in_the_checkout_never_runs(lab: Lab) -> None:
@@ -1718,6 +1795,34 @@ def test_a_cancelled_run_s_resolutions_apply_with_the_next(lab: Lab) -> None:
         "deal": "A sale we closed.",
     }
     assert lab.loom.files[SOURCE]["commit"] == head
+
+
+def test_a_150_commit_range_costs_two_github_calls(lab: Lab) -> None:
+    """A blocked apply's range grows by one commit at each push, and every run reads it
+    all: 100 commits to a GraphQL call. The second call reads the 130th commit's pull
+    request, whose body resolves the conflict."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    for n in range(1, 130):
+        git(lab.dev, "commit", "--quiet", "--allow-empty", "-m", f"Change {n}")
+    (lab.dev / FILE).write_text(ontology({"customer": "An account that pays."}))
+    git(lab.dev, "commit", "--quiet", "-am", "Change 130")
+    merged = git(lab.dev, "rev-parse", "HEAD")
+    for n in range(131, 151):
+        git(lab.dev, "commit", "--quiet", "--allow-empty", "-m", f"Change {n}")
+    git(lab.dev, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    state = lab.read_gh()
+    body = "Loom-Ontology: take-file entity_type/customer\n"
+    merged_pr = {"number": 1, "body": body, "mergedAt": "x", "mergeCommit": merged, "comments": []}
+    state.update(prs=[merged_pr], calls=[])
+    lab.write_gh(state)
+    assert_ok(lab.apply())
+    assert [call[:2] for call in lab.read_gh()["calls"]] == [
+        ["api", "graphql"],
+        ["api", "graphql"],
+        ["api", f"repos/{REPO}/issues/1/comments"],  # the applied pull request's comment
+    ]
+    assert lab.loom.described() == {"customer": "An account that pays."}
 
 
 def test_a_direct_push_resolves_in_its_message(lab: Lab) -> None:

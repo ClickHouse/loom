@@ -37,7 +37,9 @@ git origin, a stub gh, the CLI from this repository and a stub Loom server.
 3. Add the repository variables `LOOM_BASE_URL`, the server (the jobs refuse to run
    without it), and `LOOM_SCOPE_KEY`, a name for the namespace such as `acme/billing`: it
    names the apply's concurrency group, so applies to the namespace from this repository
-   run one at a time.
+   run one at a time. A repository holds one copy of the template, so one vocabulary file:
+   a second copy would share this variable's concurrency group, the plan comment and the
+   check's name with the first.
 4. Add a repository secret `LOOM_VIEWER_TOKEN`, a viewer token of the namespace:
 
    ```bash
@@ -103,8 +105,9 @@ The plan is one comment, edited at each run, and the job summary:
   compared with Loom as it is ("no earlier applied version"); so is a recorded commit this
   repository's history lacks, after a rewritten branch.
 - One row per term the merge changes, refuses or leaves to Loom (same terms are counted),
-  with each field's base, Loom and file values and what applying it does. The comment holds
-  at most 100 rows; the summary holds every row.
+  with each field's base, Loom and file values and what applying it does. Conflicts and
+  refused terms come first. The comment holds at most 100 rows; the summary holds every
+  row.
 - A refused term or an unresolved conflict fails the check.
 
 A term changed both in the file and in Loom since the base is a conflict. Resolve it with a
@@ -117,10 +120,12 @@ Loom-Ontology: keep-loom entity_type/customer
 
 `take-file` writes the file's version, `keep-loom` keeps Loom's. Editing the body plans
 again. The term is `KIND/NAME` as the comment prints it, and a name with a space is
-written in double quotes (`entity_type/"Sales Order"`). The last line for a term wins. Any
-other line that starts `Loom-Ontology:`, a bare `NAME` among them, is ignored, and the
-comment and the job summary name its line number and the body or commit it is in: a
-pushed commit message cannot be edited, so no line in one may stop a later apply.
+written in double quotes (`entity_type/"Sales Order"`). The last line for a term wins. A
+line is read only from its first character. Any other line that starts `Loom-Ontology:`,
+after any indent or `-`, `*` or `>` marker, is ignored: a bare `NAME`, a list item, or a
+line copied from the comment's source with the code block's indent. The comment and the
+job summary name its line number and the body or commit it is in: a pushed commit message
+cannot be edited, so no line in one may stop a later apply.
 
 The plan reads the lines the apply will read, in the same order: those of every default
 branch commit since the one Loom holds, then the pull request body's. A resolution merged
@@ -139,6 +144,13 @@ failed (exit 1); the job log says why. Re-run the job." and the check fails. A p
 request that deletes or moves the file at `ONTOLOGY_PATH` gets no Loom call: the comment
 names the missing file and the check fails.
 
+A re-run plans the merge commit of the event that started the run. When Loom has since
+applied a later commit of the default branch, the file at that commit is no base for this
+merge commit: each term the default branch changed after it would show as a change back.
+The plan stops, the comment says "No plan: Loom has applied a commit of the default branch
+that this run's merge commit predates", and the check fails until a push to the branch, or
+closing and reopening the pull request, plans a new merge commit.
+
 ## On a push
 
 Each run of `apply` reads the commit Loom last applied and:
@@ -149,7 +161,10 @@ Each run of `apply` reads the commit Loom last applied and:
    commit since it, oldest first: from the body of the pull request that merged the commit,
    else from its message. GitHub keeps one waiting run per concurrency group and cancels the
    older one, so the run that applies the newest commit carries the lines of the runs it
-   replaced.
+   replaced. While applies are blocked that range grows at each push, and the plan of each
+   pull request reads it too, so the jobs look up the pull requests 100 commits to a
+   GraphQL call: `GITHUB_TOKEN` allows 1,000 requests an hour to every workflow in the
+   repository together.
 3. Applies the file with those resolutions and with
    `--source <repository>:<path> --commit <sha>`, and with `--prune` only when it has a
    base, so a first run, or one whose recorded commit this history lacks, retires nothing
@@ -180,7 +195,10 @@ is fixed in the file and pushed again.
 
 The run that later applies the commit edits the failed run's comment to "Applied and
 recorded `3f2a1c9e4b7d`", as it does such a comment on every pull request whose commit it
-applies, so no conflict stays up after it is resolved. It posts no new comment.
+applies, so no conflict stays up after it is resolved. It posts no new comment. With no
+recorded commit in this history (the first apply, or after a rewritten branch), a run
+applies the head commit's lines alone and edits only the head's pull request: a comment an
+earlier failed run left on another pull request stays up.
 
 A dispatch's inputs exist only in its own run. One still waiting behind a running apply is
 cancelled when a push joins the concurrency group, and its inputs go with it: run it again

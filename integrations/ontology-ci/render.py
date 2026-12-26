@@ -3,17 +3,22 @@ and the term flags its `Loom-Ontology:` lines ask for. Standard library only, so
 runs it with the Python the CLI is installed in.
 
     render.py recorded APPLIED          the commit in `loom ontology applied --json`
+    render.py pulls-query SHA...        the GraphQL query for each commit's pull requests
     render.py resolutions DIR           the --take-file and --keep-loom flags
     render.py plan --rc N --applied-rc N --no-base WHY --dir DIR
     render.py apply --rc N --applied-rc N --no-base WHY --dir DIR
 
-`resolutions` reads the commits the job fetched to DIR/commits, writes the flags
-NUL-separated to DIR/flags and each line it ignored to DIR/ignored. `plan` and `apply` read
-DIR/applied.json, DIR/plan.json (DIR/answer.json for apply) and DIR/ignored, write
-DIR/comment.md for the pull request, append the summary to $GITHUB_STEP_SUMMARY and exit
-with the job's code: 1 while a term is refused or a conflict unresolved, or while
-ONTOLOGY_PATH is not a file. A written apply instead writes DIR/applied.md and DIR/pulls,
-the pull requests it applied, one number per line, whose earlier comment the job edits.
+`resolutions` reads what the job fetched to DIR/commits: each commit's message as
+N.SHA.message, N its place from the oldest, and each answer to `pulls-query` as
+K.pulls.json. It writes the flags NUL-separated to DIR/flags and each line it ignored to
+DIR/ignored. `plan` and `apply` read DIR/applied.json, DIR/plan.json (DIR/answer.json for
+apply) and DIR/ignored, write DIR/comment.md for the pull request, append the summary to
+$GITHUB_STEP_SUMMARY and exit with the job's code: 1 while a term is refused or a conflict
+unresolved, while ONTOLOGY_PATH is not a file, or for a stale plan. A written apply instead
+writes DIR/applied.md and DIR/pulls, the pull requests it applied, one number per line,
+whose earlier comment the job edits. WHY is '' when the run has a base, else `none` (no
+commit recorded), `missing` (the recorded commit is not in this history) or, for a plan,
+`stale` (the recorded commit comes after the merge commit's default branch).
 
 Every value from the file or from Loom is shown in a code span cut at 80 characters, and
 every sentence with each ASCII punctuation character backslash-escaped, so nothing in the
@@ -55,7 +60,7 @@ TERM = re.compile(_KIND + _NAME)
 LINE = re.compile(r"Loom-Ontology: (take-file|keep-loom) " + _KIND + _NAME)
 FLAG = {"take-file": "--take-file", "keep-loom": "--keep-loom"}
 LINE_FORM = (
-    "'Loom-Ontology: take-file|keep-loom KIND/NAME', such as "
+    "'Loom-Ontology: take-file|keep-loom KIND/NAME' at the start of a line, such as "
     "'Loom-Ontology: take-file entity_type/customer'"
 )
 INPUT_FORM = "one KIND/NAME per line, such as entity_type/customer"
@@ -73,6 +78,7 @@ ACTION_WORDS = {
     "untouched": "Untouched",
 }
 QUIET = ("same", "untouched")  # counted, never listed
+BLOCKING = ("conflict", "refused")  # nothing is written while one stands
 WRITES = ("add", "change", "retire", "follow", "hide", "show")
 KIND_WORDS = {
     "entity_type": "entity type",
@@ -82,6 +88,11 @@ KIND_WORDS = {
 NO_PLAN = "No plan: the call to Loom failed (exit {rc}); the job log says why. Re-run the job."
 NO_FILE = (
     "No plan: {path} is not a file at this commit. Commit it, or set ONTOLOGY_PATH to its path."
+)
+STALE = (
+    "No plan: Loom has applied a commit of the default branch that this run's merge commit "
+    "predates, and a re-run plans the same merge commit. Push to the branch, or close and "
+    "reopen the pull request, to plan again."
 )
 APPLIED = "Applied and recorded {commit}; the [job summary]({run_url}) lists what it wrote."
 NO_BASE = {
@@ -145,7 +156,7 @@ def text(value: Any, limit: int = TEXT_CHARS) -> str:
 def term_ref(row: Mapping[str, Any]) -> str | None:
     """The row's KIND/NAME as a resolution line takes it, the name quoted when it holds a
     space; None for a name no line can carry: over 200 characters, or holding a double
-    quote or a character that does not print. Every line break is one, so no name ends the
+    quote or a character that does not print. Line breaks do not print, so no name ends the
     comment's code block or splits the line `resolution_lines` reads."""
     kind, name = str(row.get("kind")), str(row.get("name"))
     if not 0 < len(name) <= 200 or '"' in name or not name.isprintable():
@@ -172,15 +183,14 @@ def ago(at: Any, now: datetime) -> str:
 
 
 def resolution_lines(body: str, where: str, ignored: list[str]) -> Iterator[tuple[str, str]]:
-    """The (flag, term) of each `Loom-Ontology:` line in `body`; each line that starts so
-    and does not match is named in `ignored`, by number only."""
+    """The (flag, term) of each `Loom-Ontology:` line in `body`. Each other line that starts
+    so, after any indent or `-`, `*` or `>` marker, is named in `ignored`, by number only: a
+    line copied from the comment's code block keeps its indent."""
     for number, line in enumerate(body.splitlines(), 1):
         line = line.rstrip()
-        if not line.lower().startswith("loom-ontology"):
-            continue
         if match := LINE.fullmatch(line):
             yield FLAG[match[1]], match[2] + match[3].removeprefix('"').removesuffix('"')
-        else:
+        elif line.lstrip(" \t-*>").lower().startswith("loom-ontology"):
             ignored.append(f"Ignored line {number} of {where}: write {LINE_FORM}.")
 
 
@@ -195,40 +205,61 @@ def input_terms(value: str, flag: str, where: str, ignored: list[str]) -> Iterat
             ignored.append(f"Ignored line {number} of {where}: write {INPUT_FORM}.")
 
 
-def pulls_files(directory: Path) -> list[Path]:
-    """Each N.SHA.pulls.json the apply job fetched beside N.SHA.message, oldest first."""
-    return sorted(directory.glob("*.pulls.json"), key=lambda p: int(p.name.split(".")[0]))
+# A commit's pull requests, as REST's commits/{sha}/pulls lists them, the one that merged
+# it among them. A query names each commit under an alias, so one call reads 100 commits.
+COMMIT_PULLS = (
+    "...on Commit{associatedPullRequests(first:5){nodes{number body mergedAt baseRefName}}}"
+)
 
 
-def merged_pull(pulls: Path) -> dict[str, Any] | None:
-    """The pull request in `pulls` that merged its commit into the default branch; None
-    for a direct push."""
+def pulls_query(shas: Sequence[str]) -> str:
+    """One GraphQL query for the pull requests of each commit in `shas`, under c<sha>."""
+    owner, _, name = os.environ.get("GITHUB_REPOSITORY", "").partition("/")
+    repository = f"repository(owner:{json.dumps(owner)},name:{json.dumps(name)})"
+    commits = "".join(f'c{sha}:object(oid:"{sha}")' + "{" + COMMIT_PULLS + "}" for sha in shas)
+    return "{" + repository + "{" + commits + "}}"
+
+
+def messages(directory: Path) -> list[tuple[str, Path]]:
+    """(sha, N.SHA.message) of each fetched commit, oldest first."""
+    files = sorted(directory.glob("*.message"), key=lambda p: int(p.name.split(".")[0]))
+    return [(path.name.split(".")[1], path) for path in files]
+
+
+def merged_pulls(directory: Path) -> dict[str, dict[str, Any]]:
+    """By sha, the pull request that merged each fetched commit into the default branch,
+    read from the answers to `pulls_query`; a direct push has none."""
     branch = os.environ.get("DEFAULT_BRANCH", "")
-    merged = (
-        pr
-        for pr in json.loads(pulls.read_text())
-        if pr.get("merged_at") and (pr.get("base") or {}).get("ref") == branch
-    )
-    return next(merged, None)
+    merged: dict[str, dict[str, Any]] = {}
+    for answer in directory.glob("*.pulls.json"):
+        commits = json.loads(answer.read_text(encoding="utf-8"))["data"]["repository"]
+        for alias, commit in commits.items():
+            for pr in commit["associatedPullRequests"]["nodes"]:
+                if pr.get("mergedAt") and pr.get("baseRefName") == branch:
+                    merged.setdefault(alias.removeprefix("c"), pr)
+    return merged
 
 
 def commit_texts(directory: Path) -> Iterator[tuple[str, str]]:
     """(text, where) of each fetched commit, oldest first: the body of the pull request that
     merged it, else its message."""
-    for pulls in pulls_files(directory):
-        if pr := merged_pull(pulls):
+    merged = merged_pulls(directory)
+    for sha, message in messages(directory):
+        if pr := merged.get(sha):
             yield str(pr.get("body") or ""), f"pull request {int(pr['number'])}"
         else:
-            number, sha = pulls.name.split(".")[:2]
-            message = directory / f"{number}.{sha}.message"
-            yield message.read_text(), f"commit {sha[:COMMIT_CHARS]}"
+            # git prints a message that has no encoding header byte for byte, and a pushed
+            # message cannot be edited: no byte in it may stop every later apply.
+            text = message.read_text(encoding="utf-8", errors="replace")
+            yield text, f"commit {sha[:COMMIT_CHARS]}"
 
 
 def applied_pulls(directory: Path) -> list[int]:
     """The pull requests that merged the fetched commits, each once: a rebase merge puts
     several commits of one pull request on the default branch."""
-    merged = (merged_pull(pulls) for pulls in pulls_files(directory))
-    return list(dict.fromkeys(int(pr["number"]) for pr in merged if pr))
+    merged = merged_pulls(directory)
+    found = (merged[sha] for sha, _ in messages(directory) if sha in merged)
+    return list(dict.fromkeys(int(pr["number"]) for pr in found))
 
 
 def resolutions(commits: Path) -> tuple[list[str], list[str]]:
@@ -469,7 +500,12 @@ def report(
     for line in (answer.get("first_types"), answer.get("scope_mismatch")):
         if line:
             head.append(text(line))
-    rows = [r for r in answer["rows"] if r.get("action") not in QUIET]
+    # Blocking rows first, so the comment, which lists at most 100, shows each one and the
+    # lines that resolve it.
+    rows = sorted(
+        (r for r in answer["rows"] if r.get("action") not in QUIET),
+        key=lambda r: r.get("action") not in BLOCKING,
+    )
     listed = [
         (table_row(r, with_base, now), plan_notes(r, with_base) if verb == "plan" else [])
         for r in rows
@@ -522,7 +558,7 @@ def applied_report(
 
 
 def blocked(answer: Mapping[str, Any]) -> bool:
-    return any(r.get("action") in ("conflict", "refused") for r in answer["rows"])
+    return any(r.get("action") in BLOCKING for r in answer["rows"])
 
 
 # --- commands -----------------------------------------------------------------------------
@@ -558,6 +594,8 @@ def outcome(
     path = os.environ.get("ONTOLOGY_PATH", "")
     if not Path(path).is_file():  # first: without the file the job calls no Loom op
         return Report([NO_FILE.format(path=code(path))]), 1, on_failure
+    if why == "stale":  # the job made no plan: the file at Loom's commit is no base here
+        return Report([STALE]), 1, on_failure
     applied = read_json(directory / "applied.json") if applied_rc == 0 else None
     name = "plan.json" if verb == "plan" else "answer.json"
     answer = plan_answer(read_json(directory / name)) if applied_rc == 0 else None
@@ -587,12 +625,13 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(prog="render.py")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("recorded").add_argument("applied", type=Path)
+    commands.add_parser("pulls-query").add_argument("shas", nargs="+")
     commands.add_parser("resolutions").add_argument("dir", type=Path)
     for verb in ("plan", "apply"):
         rendering = commands.add_parser(verb)
         rendering.add_argument("--rc", type=int, required=True)
         rendering.add_argument("--applied-rc", type=int, required=True)
-        rendering.add_argument("--no-base", choices=("", *NO_BASE), required=True)
+        rendering.add_argument("--no-base", choices=("", *NO_BASE, "stale"), required=True)
         rendering.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "recorded":
@@ -601,6 +640,9 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
         except (OSError, ValueError) as e:
             print(f"render.py recorded: {e}", file=sys.stderr)
             return 1
+        return 0
+    if args.command == "pulls-query":
+        print(pulls_query(args.shas))
         return 0
     if args.command == "resolutions":
         flags, ignored = resolutions(args.dir / "commits")

@@ -171,10 +171,16 @@ jobs:
           arc=$rc
           base=()
           no_base=none
-          commits="" # with no base, the apply reads this pull request's lines alone
+          : > "$out/commits.txt" # with no base, the apply reads this pull request's lines alone
           if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
             if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
               no_base=missing
+            elif ! git merge-base --is-ancestor "$recorded" HEAD^1 &&
+              git merge-base --is-ancestor HEAD^1 "$recorded"; then
+              # A re-run keeps the event's merge commit, and Loom has since applied a later
+              # commit of the default branch: the file at it is no base for this merge.
+              no_base=stale
+              rc=1 # no plan; render.py says why
             else
               git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit 1
               no_base=""
@@ -182,17 +188,21 @@ jobs:
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
               # The default branch's commits no apply has landed yet: HEAD is the merge
               # commit, its first parent the default branch.
-              commits=$(git log --first-parent --reverse --format=%H "$recorded..HEAD^1") || exit 1
+              git log --first-parent --reverse --format=%H "$recorded..HEAD^1" > "$out/commits.txt" || exit 1
             fi
           fi
           if [ "$rc" = 0 ]; then
             # As in apply: the lines of each of those commits, then this body's, so the plan
             # resolves what merging would apply.
-            n=0
-            for sha in $commits; do
-              n=$((n + 1))
-              gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" > "$out/commits/$n.$sha.pulls.json" || exit 1
-              git log -1 --format=%B "$sha" > "$out/commits/$n.$sha.message" || exit 1
+            mapfile -t commits < "$out/commits.txt"
+            for i in "${!commits[@]}"; do
+              git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit 1
+            done
+            # Each commit's pull request, 100 commits to a call: every workflow in the
+            # repository shares GITHUB_TOKEN's 1,000 requests an hour.
+            for ((i = 0; i < ${#commits[@]}; i += 100)); do
+              query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit 1
+              gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit 1
             done
             python -P "$RENDER" resolutions "$out"
             rc=$?
@@ -309,7 +319,7 @@ jobs:
           arc=$rc
           base=()
           no_base=none
-          commits=$GITHUB_SHA # the head alone, with no recorded commit in this history
+          echo "$GITHUB_SHA" > "$out/commits.txt" # the head alone, with no recorded commit in this history
           if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
             if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
               no_base=missing
@@ -321,17 +331,21 @@ jobs:
               no_base=""
               base=(--base "$out/base.yaml")
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
-              commits=$(git log --first-parent --reverse --format=%H "$recorded..$GITHUB_SHA") || exit 1
+              git log --first-parent --reverse --format=%H "$recorded..$GITHUB_SHA" > "$out/commits.txt" || exit 1
             fi
           fi
           if [ "$rc" = 0 ]; then
             # The resolutions of each commit since the one Loom holds, oldest first: the body
             # of the pull request that merged it, else its message. They go to files only.
-            n=0
-            for sha in $commits; do
-              n=$((n + 1))
-              gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" > "$out/commits/$n.$sha.pulls.json" || exit 1
-              git log -1 --format=%B "$sha" > "$out/commits/$n.$sha.message" || exit 1
+            mapfile -t commits < "$out/commits.txt"
+            for i in "${!commits[@]}"; do
+              git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit 1
+            done
+            # As in plan: 100 commits to a call, since a blocked apply's range grows by one
+            # commit at each push.
+            for ((i = 0; i < ${#commits[@]}; i += 100)); do
+              query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit 1
+              gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit 1
             done
             python -P "$RENDER" resolutions "$out" || exit 1
             mapfile -d '' flags < "$out/flags"
@@ -355,19 +369,17 @@ jobs:
               fi
             fi
           elif [ -s "$out/applied.md" ]; then
-            # Applied: a comment a blocked run left on a pull request this run applied says
-            # so, and its conflicts no longer stand. No pull request gets a new comment. A
-            # failed edit only warns: Loom applied and recorded the commit, so the job's status
-            # stays the apply's, and a re-run would stop at "Already applied".
+            # Edit each applied pull request's blocked-run comment; a failed edit only warns,
+            # since Loom recorded the commit.
             while read -r pr; do
               ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT")
-              edited=$?
-              if [ "$edited" = 0 ] && [ -n "$ids" ]; then
+              status=$?
+              if [ "$status" = 0 ] && [ -n "$ids" ]; then
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
                   -F "body=@$out/applied.md" > /dev/null
-                edited=$?
+                status=$?
               fi
-              if [ "$edited" != 0 ]; then
+              if [ "$status" != 0 ]; then
                 echo "::warning::Pull request $pr may still show a blocked run's comment: editing it failed."
               fi
             done < "$out/pulls"
