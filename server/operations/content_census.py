@@ -1967,6 +1967,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_search:MemorySearchOutput.score_explanation": "server_text",
     "server.memory.api.models_search:MemorySearchOutput.searched": "server_text",
     "server.memory.api.models_search:MemorySearchTraceOutput.entity_filter": "not_content:the request's entity filter, echoed",
+    "server.memory.api.models_search:TypeCheck.ranked_only": "id",
+    "server.memory.api.models_search:TypeCheck.skipped": "id",
     "server.memory.api.models_search:_MemorySearchHit.audience_label": "not_content:an audience word, or restricted: and a namespace name",
     "server.memory.api.models_search:_MemorySearchHit.author": "id",
     "server.memory.api.models_search:_MemorySearchHit.code_changed_since": "hash",

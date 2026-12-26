@@ -4011,6 +4011,7 @@ def _leg_ctx(**over: Any) -> Any:
         "resolved_dates": [],
         "query_vec": [0.1],
         "embedder": SimpleNamespace(model_name="m"),
+        "type_scope": None,
         "endpoint": None,
         "query_shape": "",
     }

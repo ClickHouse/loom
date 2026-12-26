@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from tests.analyzer.cases._common import (
     AGENT,
     MODEL,
@@ -206,6 +206,14 @@ async def _date_window(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _entity_type(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.search's `entity_type` on the fact leg: the type's entity names, in one bound
+    list or, past one form field, in two."""
+    wide = tuple(f"entity-{i:05d}".ljust(64, "x") for i in range(1_200))
+    names = ("acme", "globex") if c["lists"] == 1 else wide
+    await _vector_search(ch, _q(search_mode=c["search_mode"], entity_names=TypeNames(names)))
+
+
 async def _fact_leg_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The thread pin is a setting."""
     await _vector_search(ch, _q(search_mode="semantic", top_k=30))
@@ -346,6 +354,13 @@ def cases() -> list[Case]:
                 "until": (False, True),
                 "search_mode": ("semantic", "hybrid", "lexical"),
             },
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.entity_type",
+            MODULE,
+            _entity_type,
+            {"lists": (1, 2), "search_mode": ("semantic", "hybrid", "lexical")},
             rows=_ROWS,
         ),
         Case(
