@@ -57,6 +57,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
+    base |= {"terms_attestation": None}
     base |= {"acknowledge_wide_credential": None}
     base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
     base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
@@ -682,6 +683,8 @@ EXPIRING = (
             EXPIRING,
         ),
         ({"copies": "retiring"}, "Its stored copies will be removed."),
+        # A removed rolling source's: its terms keep none once it is removed.
+        ({"copies": "purging"}, "Its copies are being deleted for good."),
         ({"copies": "none"}, "Nothing is stored for this source."),
         # A word a later server sends is printed as sent; an empty one prints nothing.
         ({"copies": "archived"}, "archived"),
@@ -3077,8 +3080,9 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         (
             "later_option=1",
             "later_option: not a kind option; known: archived, audience_attested, author_tags, "
-            "include_comments, private_channels, private_repositories_attested, private_teams, "
-            "private_teams_attested, rolling_days, rolling_rederive, unshare_bound_s",
+            "board_rules, include_comments, private_channels, private_repositories_attested, "
+            "private_teams, private_teams_attested, rolling_days, rolling_rederive, "
+            "terms_attestation, unshare_bound_s",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),
@@ -3161,6 +3165,21 @@ def test_update_sends_a_rolling_window(calls: list[Any]) -> None:
     both = [*update, "--kind-option", "rolling_rederive=true", "--rolling-days", "1"]
     assert _run(both) == 0
     assert calls[-1][1]["kind_options"] == {"rolling_rederive": True, "rolling_days": 1}
+
+
+def test_update_sends_a_terms_attestation_and_its_withdrawal(calls: list[Any]) -> None:
+    """Fails when `--terms-attestation` is sent as other than the typed option, or does
+    not go beside `--rolling-days` in one update: a withdrawal from a window past the
+    limit lowers it in the same call."""
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    reference = "Written permission, file ACME-12"
+    assert _run([*update, "--terms-attestation", reference]) == 0
+    assert calls[-1][1]["kind_options"] == {"terms_attestation": {"reference": reference}}
+    assert _run([*update, "--terms-attestation", "", "--rolling-days", "30"]) == 0
+    assert calls[-1][1]["kind_options"] == {
+        "rolling_days": 30,
+        "terms_attestation": {"reference": ""},
+    }
 
 
 def test_a_rolling_window_past_the_bound_prints_the_servers_refusal(

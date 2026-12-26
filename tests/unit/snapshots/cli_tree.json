@@ -55563,6 +55563,7 @@
                 "acknowledge_wide_credential",
                 "kind_option",
                 "rolling_days",
+                "terms_attestation",
                 "declared_rps",
                 "burst",
                 "class_rps",
@@ -56293,8 +56294,23 @@
                "nargs": null,
                "type": "builtins:int",
                "required": false,
-               "help": "gdrive: the rolling window, 2 to 30 days: each copy is derived again before it is N days old (kind_options.rolling_days)",
+               "help": "gdrive: the rolling window, 2 to 30 days, or to 365 with a terms attestation: each copy is derived again before it is N days old (kind_options.rolling_days)",
                "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--terms-attestation"
+               ],
+               "dest": "terms_attestation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "gdrive, an org admin: record the content owner's written permission, named by where it is kept, which lifts the source's 30-day limit on keeping copies; '' withdraws it, with --rolling-days 30 or less when the window is longer (kind_options.terms_attestation)",
+               "metavar": "REFERENCE"
               },
               {
                "option_strings": [
@@ -61997,7 +62013,7 @@
             },
             {
              "dest": "remove",
-             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live (knowledge.source.remove).",
+             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
              "metavar": "remove"
             },
             {

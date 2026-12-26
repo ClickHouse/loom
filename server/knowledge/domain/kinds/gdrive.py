@@ -1,19 +1,25 @@
 """The `gdrive` kind's spec: its files and meeting exports, located by file id. A Drive
 source is rolling (`rolling.rolling_of`): its options set the window and whether a copy is
-derived again before it ends."""
+derived again before it ends. An org admin's record of the content owner's written
+permission (`terms_attestation`) lifts the terms' ceiling (`kinds.ceiling_of`): the source
+then keeps its copies as any source does, unless it sets a window of its own."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Final
 
+from server.core.datetimes import utc_now
+from server.core.hashing import sha256_text
 from server.knowledge.domain import rolling
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
+    REMOVE,
     KindLag,
     KindSpec,
     OptionSpec,
+    answer_withheld,
     by_item_id,
     capabilities,
     last_complete,
@@ -24,6 +30,7 @@ from server.knowledge.domain.sources import (
     GDRIVE_FORMATS_MIGRATION,
     GDRIVE_ROLLING_MIGRATION,
     ITEM_FIELDS,
+    TERMS_ATTESTATION_MIGRATION,
 )
 
 document_id = by_item_id("file_id")
@@ -68,12 +75,49 @@ ROLLING_REDERIVE = OptionSpec(
 )
 
 
+REFERENCE_MAX_CHARS: Final = 500  # not a setting: wire contract, an attestation's reference
+
+
+def _attestation(value: Any) -> object:
+    """`{"reference": text}` as stored: when it was recorded and the reference's SHA-256,
+    never the text, which only the update's audit row keeps; `REMOVE` for a blank
+    reference, which withdraws the attestation. ValueError for any other value."""
+    if not isinstance(value, Mapping) or set(value) != {"reference"}:
+        raise ValueError
+    reference = value["reference"]
+    if not isinstance(reference, str) or len(reference) > REFERENCE_MAX_CHARS:
+        raise ValueError
+    if not reference.strip():
+        return REMOVE
+    return {"at": utc_now().replace(microsecond=0).isoformat(), "sha256": sha256_text(reference)}
+
+
+# An org admin's record of the content owner's written permission to keep the source's
+# copies with no window: only a person over HTTP sends it, and the entry never answers it.
+TERMS_ATTESTATION = OptionSpec(
+    key=rolling.ATTESTATION_KEY,
+    default=None,
+    parse=_attestation,
+    expects=(
+        f"an object {{reference}}, the permission's reference in at most "
+        f"{REFERENCE_MAX_CHARS} characters; '' withdraws it"
+    ),
+    person_only=True,
+    gate=TERMS_ATTESTATION_MIGRATION,
+    answer=answer_withheld,
+)
+
+
 def check(merged: Mapping[str, Any]) -> str | None:
     """The refusal of a window past the terms' ceiling on a source without a terms
-    attestation; None for any other options."""
+    attestation, a withdrawal's among them; None for any other options."""
     days = merged.get(rolling.DAYS_KEY)
     if type(days) is int and days > rolling.CEILING_DAYS and not rolling.attested(merged):
-        return f"{rolling.DAYS_KEY}: {days} is past this source's {rolling.CEILING_DAYS}-day limit"
+        return (
+            f"{rolling.DAYS_KEY}: {days} is past this source's {rolling.CEILING_DAYS}-day "
+            f"limit without a terms attestation; set it to {rolling.CEILING_DAYS} or less in "
+            "the same call"
+        )
     return None
 
 
@@ -81,7 +125,7 @@ SPEC = KindSpec(
     kind="gdrive",
     item_types=tuple(ITEM_FIELDS["gdrive"]),
     document_item_types=frozenset({"", "meeting_transcript"}),
-    options=(AUTHOR_TAGS, INCLUDE_COMMENTS, ROLLING_DAYS, ROLLING_REDERIVE),
+    options=(AUTHOR_TAGS, INCLUDE_COMMENTS, ROLLING_DAYS, ROLLING_REDERIVE, TERMS_ATTESTATION),
     author_tags_default=frozenset(),
     ceiling=Terms("bounded", rolling.CEILING_DAYS),
     capabilities=capabilities(
@@ -106,13 +150,16 @@ SPEC = KindSpec(
     document_id=document_id,
     synced_at=synced_at,
     check=check,
+    raised_by=TERMS_ATTESTATION.key,
 )
 
 __all__ = [
     "INCLUDE_COMMENTS",
     "ROLLING_DAYS",
+    "REFERENCE_MAX_CHARS",
     "ROLLING_REDERIVE",
     "SPEC",
+    "TERMS_ATTESTATION",
     "check",
     "document_id",
     "synced_at",

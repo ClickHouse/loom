@@ -1335,20 +1335,32 @@ async def test_the_copies_are_found_at_every_home_a_worker_source_can_hold_them(
 
 
 async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a worker source's mode is not its card's computed rung, or when a native
+    source whose sync writes its copies under a window is not rolling, whatever its card
+    computes: a shared Drive source's card computes a lower rung while its words lack a
+    release's proof, and its copies are still kept only for the window."""
     rung = "rolling"
+    reads = 0
 
     async def computed(org: str, ns: str, srcs: Sequence[KnowledgeSource]) -> dict[str, Any]:
+        nonlocal reads
+        reads += 1
         assert ch.decision_reads_var.get()
         if rung == "":
             raise RuntimeError("state unread")
         return {s.source_id: SimpleNamespace(name=rung) for s in srcs}
 
     monkeypatch.setattr(catalog, "computed_rungs", computed)
-    assert await rp.is_rolling(_src()) is True
+    assert await rp.is_rolling(_assigned()) is True
     rung = "versioned"
-    assert await rp.is_rolling(_src()) is False
+    assert await rp.is_rolling(_assigned()) is False
+    shared = _src(credential_mode="shared", owner_subject="")
+    assert await rp.is_rolling(shared) is True and reads == 2
+    # An attestation that sets no window: the card decides.
+    attested = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
+    assert await rp.is_rolling(_src(kind_options=attested)) is False
     rung = ""
-    assert await rp.is_rolling(_src()) is None
+    assert await rp.is_rolling(_assigned()) is None
     assert await rp.rolling_ids([]) == frozenset()
 
 
@@ -1474,3 +1486,63 @@ def test_an_unread_queue_or_count_is_noted_and_the_pass_goes_on(
     # The noted failure brings the next pass sooner; a behind mark would not wait it out.
     assert noted == ["revocation purge"]
     assert (tally.behind, tally.done) == (False, 0 if unread == "queue" else 1)
+
+
+@pytest.mark.parametrize(
+    ("cause", "mode_reads", "recorded"),
+    [
+        ("source_removed", 0, ("source_removed", "source_removed")),
+        ("credential_revoked", 1, ("credential_revoked", "revocation")),
+        ("access_revoked", 1, ("credential_revoked", "revocation")),
+    ],
+)
+async def test_each_cause_s_records_and_receipt_name_how_it_was_decided(
+    world: World, cause: str, mode_reads: int, recorded: tuple[str, str]
+) -> None:
+    """Fails when a removed source's entry waits on the mode of a row its removal retired,
+    which no card lists, or when its records and receipt name a revocation: its copies go
+    because the source was removed."""
+    await _queued(world, "drive/a", "drive/b", cause=cause)
+    world.mode_reads = 0
+    if cause == "source_removed":
+        world.src = _src(active=False)
+        world.rolling = None  # a retired row's mode does not read
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert (tally.done, world.entry().state, world.mode_reads) == (1, "done", mode_reads)
+    assert {(r.cause, r.mechanism) for r in world.records.values()} == {recorded}
+    [receipt] = world.receipts()
+    assert (receipt["cause"], receipt["mechanism"]) == recorded
+
+
+async def test_a_removal_turns_a_pending_revocation_into_its_own(world: World) -> None:
+    """Fails when a source removed while its revocation is pending leaves an entry whose
+    leg reads the retired row's mode, or when the removal moves the entry's times."""
+    await _queued(world, "drive/a")
+    later = LEARNED + timedelta(minutes=5)
+    assert await rp.queue(_src(), cause="source_removed", learned_at=later)
+    entry = world.entry()
+    assert (entry.cause, entry.learned_at) == ("source_removed", LEARNED)
+    assert entry.due_by == LEARNED + timedelta(seconds=3600)
+    world.src, world.rolling, world.mode_reads = _src(active=False), None, 0
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert (tally.done, world.mode_reads) == (1, 0)
+    [receipt] = world.receipts()
+    assert receipt["cause"] == "source_removed"
+
+
+async def test_copies_a_removal_with_its_documents_removed_are_purged_on_its_records(
+    world: World,
+) -> None:
+    """Fails when the purge of a source removed with its documents writes a second record
+    of a copy the removal already recorded, or leaves one of them unpurged."""
+    copies = ("drive/a", "drive/b")
+    for u in copies:
+        world.records[NS, u] = World._record(u, "source_removed", False, "pass-removal", LEARNED)
+    await _queued(world, *copies, cause="source_removed")
+    world.src, world.rolling = _src(active=False), None
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert tally.done == 1
+    assert sorted(u for _, u in world.records) == list(copies)
+    assert {r.state for r in world.records.values()} == {"purged"}
+    assert "pass-removal" not in {r.pass_id for r in world.records.values()}
+    assert len(world.receipts()) == 1

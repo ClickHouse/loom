@@ -232,6 +232,12 @@ NOTION_UNSHARE_MIGRATION = 384
 # kind's `board_rules` option. Either is written only once every live process runs it: an
 # older build refuses the item field on an update and keeps no proposal or board link.
 GITHUB_BOARDS_MIGRATION = 438
+# The migration whose build first reads a Drive source's `terms_attestation` and finishes
+# a revocation purge entry of cause `source_removed` without reading the removed source's
+# mode again. Either is written only once every live process runs it: an older build
+# rewrites the options without the attestation, and its purge leg would read a removed
+# source's mode on every pass and never finish the entry.
+TERMS_ATTESTATION_MIGRATION = 454
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -2599,7 +2605,9 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days
-    if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
+    # A chat source's purge waits out the days; a rolling source's is queued at once.
+    due = revoked_purge_at(shown.get("revoked_since"), days) if src.kind == "slack" else None
+    if due is not None:
         shown["revoked_purge_at"] = due.isoformat()
     if not mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
@@ -2723,6 +2731,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TERMS_ATTESTATION_MIGRATION",
     "TIER_MIGRATION",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",

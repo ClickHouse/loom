@@ -392,6 +392,34 @@ describe("EditSourceItemsDialog", () => {
     }
   });
 
+  it("lets an attested Drive source keep its copies up to 365 days, and says so", async () => {
+    open({
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      owned_by_caller: false,
+      access: "namespace" as const,
+      mine_decisions: false,
+      terms_attested_at: "2026-12-01T00:00:00+00:00",
+      kind_options: {
+        author_tags: null,
+        include_comments: false,
+        rolling_days: 60,
+        rolling_rederive: true,
+      },
+    });
+    const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
+    expect(days).toHaveAttribute("max", "365");
+    expect(screen.getByText(/a terms attestation lifts the 30-day limit/)).toBeInTheDocument();
+    fireEvent.input(days, { target: { value: "366" } });
+    expect(screen.getByText(/Rolling window: 2 to 365 days\./)).toBeInTheDocument();
+    fireEvent.input(days, { target: { value: "90" } });
+    await review();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "notes", {
+      kind_options: { rolling_days: 90 },
+    });
+  });
+
   it("sets a page store source's unshare bound in hours and minutes, and says what a refusal names", async () => {
     const pages = {
       ...SOURCE,

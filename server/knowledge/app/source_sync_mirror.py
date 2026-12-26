@@ -99,8 +99,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     then write its new and changed files and retire the gone ones. `state` is the
     namespace row, which holds only the source's sync request; the turn's own state is
     under the mirror (`sync.mirror_state`). A rolling source's due copies are derived
-    again as the listing reaches them (`sync.rolling_turn`), and the versions below each
-    address the turn wrote are purged (`sync.purging`)."""
+    again as the listing reaches them (`sync.rolling_turn`), the versions below each
+    address the turn wrote are purged (`sync.purging`), and a refused token runs its
+    revoked-token clock (`sync.rolling_revocation`)."""
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(src.org, src.namespace)
     detail = await own_state(src, known, asked)
@@ -111,6 +112,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     sync.start_waits(result, detail)
     started = datetime.now(UTC)
     opened = await sync.open_listing(src, result, run, fields=gdrive.LISTED_WITH_PERMISSIONS)
+    # A refused token ends the turn before it knows its mirror: the clock is the namespace
+    # row's.
+    await sync.rolling_revocation(src, asked, result)
     if opened is None:
         return result
     current = functools.partial(sync.require_current, src)

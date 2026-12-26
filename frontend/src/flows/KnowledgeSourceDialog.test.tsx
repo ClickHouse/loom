@@ -42,6 +42,7 @@ import {
   AddSourceDialog,
   CheckSourceDialog,
   RetireSourceDialog,
+  ROLLING_RETIRE_DESCRIPTION,
   RotateSourceDialog,
   SyncNowDialog,
 } from "./KnowledgeSourceDialog";
@@ -1673,6 +1674,39 @@ describe("RetireSourceDialog", () => {
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
     expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", "design-docs", null);
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(said);
+  });
+
+  // Fails when retiring a rolling source offers to keep its copies, which its terms do not
+  // allow once it is removed, or does not say they are deleted for good.
+  it("says a rolling source's copies are deleted for good and offers no choice", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "decks",
+      documents_pending: 0,
+      copies: "purging",
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="decks"
+        enabled
+        access="namespace"
+        removalPurges
+        onRetired={onRetired}
+      />,
+    );
+    expect(screen.getByText(ROLLING_RETIRE_DESCRIPTION)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "decks" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire and delete copies" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    // The server purges the copies of a rolling source whatever the request asks, so the
+    // dialog asks no removal for good, which needs a reason and a requester.
+    expect(removeKnowledgeSource).toHaveBeenCalledWith(NS, "decks", "decks", null);
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired decks. Its copies are being deleted for good.");
   });
 
   it.each([true, false])("explains mandatory mirrored-copy retirement with sync enabled=%s", async (enabled) => {

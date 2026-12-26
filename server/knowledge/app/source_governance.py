@@ -121,7 +121,7 @@ from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as store
-from server.knowledge.store.revocation_queue import REMOVAL_CAUSE
+from server.knowledge.store.revocation_queue import REVOKED_CAUSE
 from server.knowledge.store.source_governance import StoredItem
 from server.llm import customer
 from server.memory.domain import lineage
@@ -1890,7 +1890,7 @@ async def _revocations_held(
     owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
     counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
     at = {(ns, v) for (ns, _), ts in targets.items() for k, v in ts if k == "document"}
-    on_docs = await holds_store.deferred_at(org, at, cause=REMOVAL_CAUSE)
+    on_docs = await holds_store.deferred_at(org, at, cause=REVOKED_CAUSE)
     out: dict[tuple[str, str], int] = {}
     for (ns, label), ts in targets.items():
         sources = {v for k, v in ts if k == "source"}
@@ -1898,7 +1898,7 @@ async def _revocations_held(
         n = sum(
             c
             for (where, name, why), c in counts.items()
-            if why == REMOVAL_CAUSE and name in sources and owner_of.get(where, where) == ns
+            if why == REVOKED_CAUSE and name in sources and owner_of.get(where, where) == ns
         )
         n += sum(
             1 for where, uri, name in on_docs if where == ns and uri in docs and name not in sources

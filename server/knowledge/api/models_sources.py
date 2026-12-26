@@ -64,6 +64,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
@@ -1766,7 +1767,9 @@ class KnowledgeSourceSync(BaseModel):
     last_synced_at: str = ""
     # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
     # credential_revoked (a Slack token refused as revoked for a day: see
-    # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
+    # `revoked_purge_at`; a Drive source's shared credential refused by its token endpoint
+    # on two passes far enough apart, whose copies a rolling source then purges: see
+    # `revocation`), upstream_budget_unavailable (the budget store did not answer,
     # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
     # answer, so the pass stopped and charged no item: see `dependency_hold`),
     # credential_unavailable (the deployment's sealing root is not available; the next
@@ -1943,13 +1946,15 @@ class KnowledgeSourceSync(BaseModel):
     )
     revoked_since: str = Field(
         default="",
-        description="Slack only: since when every sync pass found the source's token "
-        "revoked, ISO UTC; the status reads credential_revoked once that is a day ago. "
+        description="Slack and a Drive source's shared credential: since when every sync "
+        "pass found the source's token revoked, ISO UTC; the status reads "
+        "credential_revoked once that is a day ago (Slack), or ten minutes ago or a quarter "
+        "of LOOM_ROLLING_REVOCATION_PURGE_S when less (Drive). "
         "Empty while the token is not refused as revoked, and after a rotation.",
     )
     revoked_purge_at: str = Field(
         default="",
-        description="With `revoked_since`: when the source's copies are deleted for good "
+        description="Slack, with `revoked_since`: when the source's copies are deleted for good "
         "unless the token is rotated first, `revoked_since` plus "
         "LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS, ISO UTC. Empty otherwise.",
     )
@@ -2576,14 +2581,16 @@ class KnowledgeSourceTableContract(BaseModel):
 # (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
 # are being removed), `expiring` (the copies stay until two times pass, which the answer
 # carries) or `none` (nothing is stored for the source); `withheld_after_acl_bound` for
-# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); '' for
-# any other call (a namespace source's pause, a resume of a native source).
+# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); `purging`
+# for the removal of a rolling source, whose copies are deleted for good; '' for any other
+# call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
     "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
     "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
-    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; '' "
-    "for any other call."
+    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
+    "`purging` for the removal of a rolling source, whose copies the removal queued for "
+    "deletion for good; '' for any other call."
 )
 
 
@@ -2646,6 +2653,19 @@ class KnowledgeSourcePrivateAccess(ClosedModel):
     )
 
 
+class KnowledgeSourceTermsAttestation(ClosedModel):
+    """The content owner's written permission to keep a Drive source's derived copies with
+    no window, as an org admin records it."""
+
+    reference: str = Field(
+        ...,
+        max_length=REFERENCE_MAX_CHARS,
+        description="Where the written permission is kept (a contract or document "
+        f"reference), at most {REFERENCE_MAX_CHARS} characters; '' withdraws the "
+        "attestation. Recorded in the audit log, never returned.",
+    )
+
+
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
@@ -2679,6 +2699,14 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="gdrive only: whether a copy is fetched and derived again before its "
         "rolling_days window ends; false (strict) derives none again, so a copy changes "
         "only when its file does. Default true; null keeps the stored value on update.",
+    )
+    terms_attestation: KnowledgeSourceTermsAttestation | None = Field(
+        default=None,
+        description="gdrive, shared credential, update only: an org admin who administers "
+        "the namespace records the content owner's written permission, which lifts this "
+        "source's 30-day limit on keeping derived copies (rolling_days then goes up to "
+        "365, and unset keeps them with no window); refused over MCP (a person gives it). "
+        "Always null in an answer: see terms_attested_at.",
     )
     private_channels: KnowledgeSourcePrivateAccess | None = Field(
         default=None,
@@ -2748,6 +2776,15 @@ _KIND_OPTIONS = (
 _AUTHOR_TAG_TYPES = (
     "The document item types (metadata `source_item_type`, '' for a kind's plain "
     "documents) the stored `author_tags` choice covers; None when `kind_options` is."
+)
+_TERMS_ATTESTED_AT = (
+    "When an org admin recorded the content owner's written permission for the source "
+    "(kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown "
+    "the items."
+)
+_REMOVAL_PURGES = (
+    "Whether removing the source deletes every copy it wrote for good, whatever "
+    "delete_documents says: a rolling source's terms keep no copy once it is removed."
 )
 
 
@@ -3018,6 +3055,8 @@ class KnowledgeSourceEntry(BaseModel):
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
+    terms_attested_at: str = Field(default="", description=_TERMS_ATTESTED_AT)
+    removal_purges: bool = Field(default=False, description=_REMOVAL_PURGES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -4571,6 +4610,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
+    terms_attested_at: str = Field(default="", description=_TERMS_ATTESTED_AT)
+    removal_purges: bool = Field(default=False, description=_REMOVAL_PURGES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -4900,7 +4941,12 @@ class KnowledgeSourceRemoveInput(BaseModel):
     removed only by the subject that assigned it or by a platform admin
     (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace administrator included).
     Its copies always go: the call retires them for up to 20 seconds, answers how many are
-    still live in `documents_pending`, and the retirement worker retires the rest."""
+    still live in `documents_pending`, and the retirement worker retires the rest.
+    Removing a rolling Drive source (`removal_purges` on its entry) deletes every copy it
+    wrote for good whatever `delete_documents` says, as its terms keep no copy once it is
+    removed: the call queues their purge, answered `copies: purging`, and the governance
+    worker finishes it within LOOM_ROLLING_REVOCATION_PURGE_S, filing its receipt
+    (`knowledge.source.copies_purged`) in the namespace's audit log."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

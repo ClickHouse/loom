@@ -1,17 +1,22 @@
-"""The release evaluator of cause `rolling_expired`: what a legal hold kept of a rolling
-source's copies past their window (`rolling_sweep`) once the hold is released
-(docs/architecture/source-governance.md#rolling-sources)."""
+"""The release evaluators of a rolling source's copies a legal hold kept
+(docs/architecture/source-governance.md#rolling-sources): cause `rolling_expired`, past
+their window (`rolling_sweep`), and a Drive source's `credential_revoked`, whose purge a
+refused token queued (`source_sync.rolling_revocation`). A removed source's copies
+(`source_removed`) go on release whatever its kind (`hold_release`): its terms' duty to
+delete outlives its row."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
 
-from server.core.datetimes import parse_iso_aware, utc_now
+from server.core.ch import decision_reads, sequential_reads
+from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.knowledge.app import document_state, hold_release
 from server.knowledge.domain import rolling
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.sources import KnowledgeSource, source_tag
+from server.knowledge.domain.sources import LAST_OK_AT, KnowledgeSource, json_object, source_tag
+from server.knowledge.store import sources as sources_store
 
 log = logging.getLogger(__name__)
 
@@ -54,4 +59,46 @@ async def rolling_expired(
     return out
 
 
+async def drive_revoked(
+    src: KnowledgeSource | None, removals: Sequence[Removal]
+) -> dict[str, hold_release.Verdict]:
+    """Of a shared credential's source, whose own turns run the refused-token clock: cancel
+    once the registration that wrote the record is active and read its folder store again
+    after it, its token passing: no clock runs, and a turn ended ok since (`LAST_OK_AT`),
+    so its copies are its own again. Else remove, as the terms' duty to delete outlives
+    the source row: the source is gone, removed or stopped, its token still refused, or
+    the row a later registration of the name. Keep while the sync state cannot be read.
+    A worker or connected source's records are judged as every kind's
+    (`revocation_purge.revoked_verdicts`)."""
+    if src is not None and src.credential_mode != "shared":
+        from server.knowledge.app import revocation_purge  # it imports the release leg
+
+        return dict(await revocation_purge.revoked_verdicts(src, removals))
+    if src is None or not src.active:
+        return {r.removal_id: "remove" for r in removals}
+    try:
+        with sequential_reads(), decision_reads():
+            states = await sources_store.read_states(
+                src.org, src.namespace, {src.name: src.source_id}
+            )
+    except Exception as e:  # noqa: BLE001 — an unread sync state is no verdict: the records wait for the next pass
+        log.warning("rolling release: %s: sync state unread: %s", src.name, type(e).__name__)
+        return {r.removal_id: "keep" for r in removals}
+    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    ok_at = None if detail.get("revoked_since") else parse_iso_aware(detail.get(LAST_OK_AT))
+    created = as_aware_utc(src.created_at)
+    out: dict[str, hold_release.Verdict] = {}
+    for r in removals:
+        written = as_aware_utc(r.changed_at)
+        back = (
+            ok_at is not None
+            and created is not None
+            and written is not None
+            and created <= written < ok_at
+        )
+        out[r.removal_id] = "cancel" if back else "remove"
+    return out
+
+
 hold_release.register("*", "rolling_expired", rolling_expired)
+hold_release.register("gdrive", "credential_revoked", drive_revoked)

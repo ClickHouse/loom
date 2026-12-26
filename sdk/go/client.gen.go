@@ -3422,6 +3422,9 @@ type KnowledgeSourceTableContract = wire.KnowledgeSourceTableContract
 // KnowledgeSourceTeam is a model used by Loom operations.
 type KnowledgeSourceTeam = wire.KnowledgeSourceTeam
 
+// KnowledgeSourceTermsAttestation is a model used by Loom operations.
+type KnowledgeSourceTermsAttestation = wire.KnowledgeSourceTermsAttestation
+
 // KnowledgeSourceTranscription is a model used by Loom operations.
 type KnowledgeSourceTranscription = wire.KnowledgeSourceTranscription
 

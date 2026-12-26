@@ -918,7 +918,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person or service account behind it, or a service account's correction, mark or
     withdraw); the message names no email. `knowledge.source.add` answers it with `reason:
     admin_required` for a `tier_override_reason` from a caller who is no admin of the
-    namespace. `memory.set_aside` answers it with `reason:
+    namespace, and `knowledge.source.update` with `reason: org_admin_required` for a Drive
+    source's terms attestation from a caller who is no org admin in their own right.
+    `memory.set_aside` answers it with `reason:
     not_permitted` when every kind row at the key the caller can read is another
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted

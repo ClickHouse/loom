@@ -414,3 +414,73 @@ def test_the_release_leg_finds_the_rolling_evaluator_for_any_source() -> None:
     assert (
         hold_release.evaluator_for(_drive(), "rolling_expired") is rolling_release.rolling_expired
     )
+
+
+CREATED = NOW - timedelta(days=60)
+WRITTEN = NOW - timedelta(days=2)  # when the purge recorded the held copy
+
+
+async def _revoked_verdict(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, detail: Any
+) -> str:
+    """The Drive evaluator's verdict on a held copy its revocation purge recorded, the
+    source's sync state reading `detail` (an exception: unread)."""
+    import json
+
+    from server.knowledge.app import rolling_release
+    from server.knowledge.store import sources as sources_store
+
+    async def read_states(org: str, ns: str, names: Any) -> dict[str, dict[str, str]]:
+        if isinstance(detail, Exception):
+            raise detail
+        return {n: {"state_value": "", "detail": json.dumps(detail)} for n in names}
+
+    monkeypatch.setattr(sources_store, "read_states", read_states)
+    removal = dataclasses.replace(
+        _removal(), cause="credential_revoked", source_name="drive", changed_at=WRITTEN
+    )
+    return (await rolling_release.drive_revoked(src, [removal]))["r1"]
+
+
+def _ok(at: datetime, **more: Any) -> dict[str, Any]:
+    return {"last_ok_at": at.isoformat(), **more}
+
+
+@pytest.mark.parametrize(
+    ("src", "detail", "verdict"),
+    [
+        # Gone, removed or stopped: the terms' duty to delete outlives the row.
+        (None, _ok(NOW), "remove"),
+        (_drive(active=False, created_at=CREATED), _ok(NOW), "remove"),
+        # Its token passes again and a turn ended ok since: its copies are its own.
+        (_drive(created_at=CREATED), _ok(NOW - timedelta(hours=1)), "cancel"),
+        # Still refused, though an earlier turn ended ok.
+        (_drive(created_at=CREATED), _ok(NOW, revoked_since=WRITTEN.isoformat()), "remove"),
+        # No turn ended ok since the record.
+        (_drive(created_at=CREATED), _ok(WRITTEN - timedelta(hours=1)), "remove"),
+        (_drive(created_at=CREATED), {}, "remove"),
+        # A later registration of the name: the copies were another's.
+        (_drive(created_at=NOW - timedelta(days=1)), _ok(NOW), "remove"),
+        (_drive(created_at=CREATED), RuntimeError("down"), "keep"),
+        # A connected source runs no token clock: judged as every kind's, never active
+        # again once its account stopped.
+        (_drive(created_at=CREATED, credential_mode="connected"), _ok(NOW), "remove"),
+    ],
+)
+async def test_a_released_revoked_drive_copy_goes_unless_its_token_passes_again(
+    monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource | None, detail: Any, verdict: str
+) -> None:
+    assert await _revoked_verdict(monkeypatch, src, detail) == verdict
+
+
+def test_the_release_leg_finds_the_drive_revoked_evaluator_and_removes_a_removed_source_s() -> None:
+    from server.knowledge.app import revocation_purge, rolling_release
+
+    hold_release.load_evaluators()
+    found = hold_release.evaluator_for(_drive(), "credential_revoked")
+    assert found is rolling_release.drive_revoked
+    assert (
+        hold_release.evaluator_for(None, "credential_revoked") is revocation_purge.revoked_verdicts
+    )
+    # A removed source's copies go on release, whatever its kind.
+    assert hold_release.evaluator_for(_drive(), "source_removed") is hold_release._remove_all

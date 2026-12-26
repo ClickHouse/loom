@@ -47,10 +47,14 @@ import {
   hasMiningSwitch,
   isRolling,
   rollingChoice,
+  rollingDaysProblem,
   rollingDaysValid,
   rollingAgeLine,
   rollingLine,
   ROLLING_DAYS_MAX,
+  takesTermsAttestation,
+  termsAttested,
+  termsLine,
   ROLLING_DEFAULT_LINE,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
@@ -188,7 +192,15 @@ describe("syncBadge", () => {
     );
     // An older server answers the status without the times.
     expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
-      "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
+      "The upstream revoked this source's credential. Loom deletes the source's copies; rotate it to read the source again.",
+    );
+    // A rolling Drive source answers when its token was first refused and no deletion time.
+    const drive = sync({
+      status: "credential_revoked",
+      revoked_since: "2026-12-13T10:00:00+00:00",
+    });
+    expect(syncBadge(drive).tip).toBe(
+      "The upstream refused this source's credential since Dec 13, 2026, 10:00 UTC. Loom deletes the source's copies; rotate it to read the source again.",
     );
   });
 
@@ -1269,17 +1281,33 @@ describe("a rolling Drive source", () => {
     expect(rollingChoice({ kind: "slack", kind_options: { rolling_days: 14 } })).toBeNull();
   });
 
-  it("keeps a window of 2 to 30 days", () => {
+  it("keeps a window of 2 to 30 days, or to 365 with a terms attestation", () => {
     expect(ROLLING_DAYS_MAX).toBe(30);
-    expect(["2", " 30 ", "28"].map(rollingDaysValid)).toEqual([true, true, true]);
-    expect(["1", "31", "", "ten", "2.5", "-3"].map(rollingDaysValid)).toEqual([
-      false,
-      false,
-      false,
-      false,
-      false,
-      false,
-    ]);
+    const valid = (attested: boolean) => (t: string) => rollingDaysValid(t, attested);
+    expect(["2", " 30 ", "28"].map(valid(false))).toEqual([true, true, true]);
+    expect(["1", "31", "", "ten", "2.5", "-3"].map(valid(false))).toEqual([false, false, false, false, false, false]);
+    expect(["31", "365"].map(valid(true))).toEqual([true, true]);
+    expect(["1", "366"].map(valid(true))).toEqual([false, false]);
+    expect(rollingDaysProblem(true)).toBe("Rolling window: 2 to 365 days.");
+    expect(termsAttested({ terms_attested_at: "2026-12-01T00:00:00+00:00" })).toBe(true);
+    expect(termsAttested({ terms_attested_at: "" })).toBe(false);
+    expect(termsAttested({})).toBe(false);
+  });
+
+  // Fails when a Drive source's terms line misses the attestation that lifts the limit,
+  // or claims a limit to a caller not shown the source's options.
+  it("says a Drive source's terms and who may record an attestation", () => {
+    const drive = { kind: "gdrive", kind_options: {}, terms_attested_at: "" };
+    expect(termsLine(drive)).toBe("Derived copies kept at most 30 days");
+    expect(termsLine({ ...drive, terms_attested_at: "2026-11-02T09:00:00Z" })).toBe("No limit (attested Nov 2, 2026)");
+    expect(termsLine({ ...drive, kind_options: null })).toBe("");
+    expect(termsLine({ ...drive, kind: "notion" })).toBe("");
+    expect(termsLine({ ...drive, worker_subject: "svc" })).toBe("");
+    const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+    expect(takesTermsAttestation(shared)).toBe(true);
+    expect(takesTermsAttestation({ ...shared, credential_mode: "connected" })).toBe(false);
+    expect(takesTermsAttestation({ ...shared, access: "mirrored" })).toBe(false);
+    expect(takesTermsAttestation({ ...shared, kind: "slack" })).toBe(false);
   });
 
   it("says in its details whether copies are derived again, and a connected source's defaults", () => {
@@ -2291,6 +2319,7 @@ describe("copiesWords", () => {
       "Its copies are withheld after Jan 2, 2030, 00:00 UTC and deleted on Jan 9, 2030, 00:00 UTC unless it is resumed and verified.",
     );
     expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
+    expect(copiesWords({ copies: "purging" })).toBe("Its copies are being deleted for good.");
     expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
     expect(copiesWords({ copies: "" }, "pause")).toBe("");
     expect(copiesWords({})).toBe("");

@@ -58,16 +58,17 @@ import {
   replaceDatabaseRow,
   repositoryProblems,
   rollingChoice,
+  rollingDaysHelp,
+  rollingDaysMax,
+  rollingDaysProblem,
   rollingDaysValid,
-  ROLLING_DAYS_HELP,
   ROLLING_DAYS_LABEL,
-  ROLLING_DAYS_MAX,
   ROLLING_DAYS_MIN,
-  ROLLING_DAYS_PROBLEM,
   ROLLING_NOT_MINED,
   ROLLING_REDERIVE_HELP,
   ROLLING_REDERIVE_LABEL,
   slackChannelsOf,
+  termsAttested,
   slackRefusalLines,
   SOURCE_FIELD_LABELS,
   sourceItemText,
@@ -243,7 +244,9 @@ function EditSourceItems({
   const [storedRolling, setStoredRolling] = useState(() => rollingChoice(source));
   const [rollingText, setRollingText] = useState(storedRolling === null ? "" : String(storedRolling.days));
   const [rederive, setRederive] = useState(storedRolling?.rederive ?? null);
-  const rollingValid = storedRolling === null || rollingDaysValid(rollingText);
+  // A terms attestation lifts the 30-day limit, to 365 days.
+  const termsLifted = termsAttested(source);
+  const rollingValid = storedRolling === null || rollingDaysValid(rollingText, termsLifted);
   const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
   const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
   const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
@@ -477,7 +480,7 @@ function EditSourceItems({
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
-  if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
+  if (!rollingValid) problems.push(rollingDaysProblem(termsLifted));
   if (!unshareValid) problems.push(UNSHARE_BOUND_PROBLEM);
   if (setChanges.some((item) => !(item.include as string[]).length))
     problems.push("Each team or workspace reads at least one data set.");
@@ -1123,14 +1126,14 @@ function EditSourceItems({
                   value={rollingText}
                   onChange={(v: string) => setRollingText(v)}
                   min={ROLLING_DAYS_MIN}
-                  max={ROLLING_DAYS_MAX}
+                  max={rollingDaysMax(termsLifted)}
                   aria-label={ROLLING_DAYS_LABEL}
                   aria-describedby="source-rolling-help"
                 />
               </div>
             </div>
             <p id="source-rolling-help" className="mt-1 text-xs text-text-muted">
-              {ROLLING_DAYS_HELP}
+              {rollingDaysHelp(termsLifted)}
             </p>
           </div>
         )}

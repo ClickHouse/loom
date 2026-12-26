@@ -867,21 +867,21 @@ def contract_for(
 ) -> Contract:
     """The source's contract over `bounds`, the deployment's lag bounds for it, with `caps`,
     its words as `qualified` read them. A native kind's holds one data set with the words
-    its release declares and its kind's terms; a worker source's, the contract stored for
+    its release declares and the terms in force for it (`kinds.ceiling_of`: its kind's,
+    unless an attestation lifts them); a worker source's, the contract stored for
     its assigned digest as `declared_of` reads it, each declared bound only tightening
     `bounds` and a data set declaring no word claiming every word the report claims; a
     worker source with no contract stored for that digest, one data set, `bounds` and
     terms that allow copies. The words are proven only by the report, read fail closed."""
     claimed = frozenset(word for word, state in caps.words.items() if state.declared)
     if not is_worker_source(src):
-        spec = kinds.spec(src.kind)
         return Contract(
             version=2,
             engine="native",
             data_sets=(DataSet(DEFAULT_DATA_SET, claimed),),
             capabilities=caps,
             lag_bounds=bounds,
-            terms=spec.ceiling if spec is not None else Terms("allowed"),
+            terms=kinds.ceiling_of(src),
             credential_mode="connected" if src.credential_mode == "connected" else "service",
             rate_budget=None,
         )

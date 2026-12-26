@@ -25,6 +25,7 @@ from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     CAPABILITY_WORDS,
     FACET_PREFIXES,
+    REMOVE,
     AuthorKind,
     KindLag,
     KindSpec,
@@ -34,7 +35,9 @@ from server.knowledge.domain.kinds.base import (
     Status,
     Support,
     answer_attested,
+    answer_withheld,
 )
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 
 AUTHOR_TAG_PREFIX = "author:"
@@ -54,6 +57,16 @@ PERSON_ONLY: frozenset[str] = frozenset(
 
 def spec(kind: str) -> KindSpec | None:
     return SPECS.get(kind)
+
+
+def ceiling_of(src: KnowledgeSource) -> Terms:
+    """The most the source's terms let Loom keep: its kind's ceiling, lifted to allow any
+    copy by the option its kind is raised by (`KindSpec.raised_by`) once the source holds
+    it; any copy for a kind without a spec."""
+    found = SPECS.get(src.kind)
+    if found is None or (found.raised_by and src.kind_options.get(found.raised_by)):
+        return Terms("allowed")
+    return found.ceiling
 
 
 def created_date_kinds() -> tuple[str, ...]:
@@ -88,9 +101,10 @@ def parse_kind_options(
 ) -> dict[str, Any]:
     """`prior` with each key of `raw` whose value is not None parsed by its option, a key
     `prior` holds that this build does not know kept as stored; a key sent null keeps
-    what is stored. BAD_CONFIG (reason `kind_options`) naming the first key sent with a
-    value that the kind does not take or whose value its option refuses
-    (`OptionSpec.expects`), or what the kind's `check` refuses of the result."""
+    what is stored, and one its parse answers `REMOVE` for is dropped. BAD_CONFIG (reason
+    `kind_options`) naming the first key sent with a value that the kind does not take or
+    whose value its option refuses (`OptionSpec.expects`), or what the kind's `check`
+    refuses of the result."""
     out = dict(prior)
     for key, value in raw.items():
         if value is None:
@@ -101,11 +115,15 @@ def parse_kind_options(
                 f"kind_options.{key}: not an option of a {kind} source", reason="kind_options"
             )
         try:
-            out[key] = found.parse(value)
+            parsed = found.parse(value)
         except ValueError:
             raise BadConfigError(
                 f"kind_options.{key}: {found.expects}", reason="kind_options"
             ) from None
+        if parsed is REMOVE:
+            out.pop(key, None)
+        else:
+            out[key] = parsed
     found_spec = SPECS.get(kind)
     refused = found_spec.check(out) if found_spec and found_spec.check else None
     if refused is not None:
@@ -120,11 +138,6 @@ def option(src: KnowledgeSource, key: str) -> Any:
     if found is None:
         raise KeyError(key)
     return src.kind_options.get(key, found.default)
-
-
-def answer_withheld(stored: Any) -> None:
-    """A write-only option's answer: None whatever is stored."""
-    return None
 
 
 def entry_options(src: KnowledgeSource) -> dict[str, Any] | None:
@@ -208,6 +221,7 @@ __all__ = [
     "CAPABILITY_WORDS",
     "FACET_PREFIXES",
     "PERSON_ONLY",
+    "REMOVE",
     "SPECS",
     "AuthorKind",
     "KindLag",
@@ -224,6 +238,7 @@ __all__ = [
     "author_tags",
     "author_tags_on",
     "author_types",
+    "ceiling_of",
     "created_date_kinds",
     "entry_options",
     "items_take",

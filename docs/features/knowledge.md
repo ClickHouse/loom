@@ -479,6 +479,12 @@ operation.
   and its details show the defaults it keeps; the governance pass's WARNING log line names
   any such source whose copies are overdue
   ([rolling Drive sources](#rolling-drive-sources)).
+- A Drive source's terms attestation (`kind_options.terms_attestation` on
+  `knowledge.source.update`, an org admin's own call): in the dashboard, Library →
+  Sources → the source's row menu → **Record terms attestation**, which an org admin sees;
+  `loom knowledge source update --terms-attestation <reference>`, and
+  `--terms-attestation ''` to withdraw it; `loom call knowledge.source.update`. Over MCP
+  it is refused ([rolling Drive sources](#rolling-drive-sources)).
 - A GitHub source of a repository's issues:
   `loom knowledge source add --kind github --item repository:<owner>/<name>`
   with `--app-id <id> --installation-id <n> --app-key-file <file>`, the three App flags
@@ -738,7 +744,10 @@ check, sync and retire. A caller with it gets the verbs: Add a source, Edit item
 Sync now, Rotate credential and Retire. A writer gets them for the sources they added
 from their own connected account, without Rotate credential, and with Manage connection,
 which opens their connected account: reconnecting it retires the sources that use it. A
-namespace admin can also check, sync and retire those. Add a source takes a name, a kind
+namespace admin can also check, sync and retire those. An org admin's row menu of a shared
+Drive source adds Record terms attestation, or Withdraw terms attestation once one is
+recorded, and the source's details say its terms
+([rolling Drive sources](#rolling-drive-sources)). Add a source takes a name, a kind
 and the account: your connected account, where you can use one, a shared credential for
 an admin, or, for an admin, a worker subject's connection, which takes the assignment's
 fields in place of a kind and content
@@ -5196,7 +5205,8 @@ comments (rule 526).
 
 A Drive source is rolling: the sync worker derives each copy of a file again before it
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
-refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
+refused with `BAD_CONFIG` naming the 30-day limit, unless a terms attestation lifts it,
+below). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
 versions below it; an audio or video file's transcript is handed to transcription again
 instead ([transcribed audio and video](#transcribed-audio-and-video)).
@@ -5227,6 +5237,40 @@ rolling upgrade a call that sends either option answers 503 `OVERLOADED` until e
 process runs the build that keeps the window, and the clock and the removal start then
 (rules 610 and 616). How the clock works:
 [rolling sources](../architecture/source-governance.md#rolling-sources).
+
+**Terms attestation.** An org admin who holds the content owner's written permission
+records it on a shared Drive source:
+`knowledge.source.update` with `kind_options.terms_attestation: {"reference": "..."}`,
+the permission's reference in at most 500 characters. The source row keeps when it was
+recorded and the SHA-256 of the reference, never its text; the update's audit row is the
+one record of the reference. The attestation lifts the 30-day limit: `rolling_days` may
+then be up to 365, and a source that sets none keeps its copies as any source does (its
+card reads `index`), is no longer rolling and may be mined. `terms_attested_at` on
+`knowledge.source.list` and `.inspect` says when; `kind_options.terms_attestation` is
+always null in an answer. `{"reference": ""}` withdraws it and brings the limit back; a
+withdrawal from a source whose `rolling_days` is above 30 is refused with `BAD_CONFIG`
+unless the same call sets `rolling_days` to 30 or less. Only a person records one: an
+org admin's own token (`org_admin_required` with `AUTH_INSUFFICIENT` for a namespace
+admin, or for an org admin's token scoped to namespaces) that also administers the
+namespace; over MCP the call is refused with `OP_NOT_ON_MCP`; an `add` that sends it is
+refused with `BAD_CONFIG` (record it once the source is added); and a source of another
+kind refuses the key as unknown. During a rolling upgrade the call answers 503
+`OVERLOADED` until every Loom process keeps the option (rule 886).
+
+**Removal and a revoked credential.** Removing a rolling source purges every copy it
+wrote within `LOOM_ROLLING_REVOCATION_PURGE_S` of the removal, its terms keeping none
+once it is removed: the answer's `copies` is `purging`, and `removal_purges` on
+`knowledge.source.list` and `.inspect` says beforehand whether a removal does. A shared
+source whose credential's token exchange the folder store refuses starts a clock
+(`sync.revoked_since`); a second refused turn 10 minutes later, or a quarter of
+`LOOM_ROLLING_REVOCATION_PURGE_S` when that is less, ends `credential_revoked` and queues
+the same purge, once per clock, from the first refusal. A token that opens again clears
+the clock. A listing's or a file's refusal is an item's access and starts no clock. Each
+purge files one `knowledge.source.copies_purged` audit row, with cause `source_removed`
+or `credential_revoked`
+([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
+A regression suite cannot pin a rolling source's document (`pin_rolling`,
+[regression suites](regression-suites.md)).
 
 ### Source failures and the worker's health
 

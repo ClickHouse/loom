@@ -1,0 +1,10 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- takes a Drive source's `terms_attestation` option, reads a source as rolling by the
+-- window its sync writes under in the revocation purge, and finishes a purge entry of
+-- cause `source_removed` (`TERMS_ATTESTATION_MIGRATION` in
+-- server/knowledge/domain/sources.py). knowledge.source.update stores the attestation,
+-- knowledge.source.remove queues the purge of a rolling source's copies, and a shared
+-- Drive source's sync queues it for a refused token, only once every live process runs
+-- this version (`machines.fleet_at`): an older build's card keeps the kind's 30-day limit
+-- over an attested source, and its purge leg reads a shared or removed source's card,
+-- which does not compute `rolling`, and ends the entry `not_rolling`.

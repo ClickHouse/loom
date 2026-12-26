@@ -21501,6 +21501,32 @@ in ClickHouse as before.
      `answer_report` in `unknown_kinds`. No gate holds the rollout: the cost is those missed
      counts while N-1 serves. `tests/unit/test_namespace_worklist.py` checks N's bound.
 
+886. **A Drive source's terms attestation and its copies' purge on removal or a refused
+     token** (`452_terms_attestation_gate.sql`, no statement). N takes
+     `kind_options.terms_attestation` on `knowledge.source.update`, which N-1 refuses as an
+     unknown option, and stores it only once `machines.fleet_at` says every live process
+     runs the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1's card keeps the
+     kind's 30-day limit over an attested source, so it would show and decide by a mode the
+     attestation lifted. N's sync and N-1's alike read the stored attestation in the
+     window, and N-1's rewrite of the row keeps the option. N's revocation purge reads a
+     native source under a window as rolling whatever its card computes, where N-1's reads
+     the card, which for a shared Drive source in a team namespace computes `none`; and N
+     queues an entry of cause `source_removed` when a rolling source is removed, which N's
+     leg finishes without reading the retired row's mode. N-1's leg would end either
+     entry `not_rolling`, leaving the copies to their expiry age, so N queues the removal's
+     entry and a refused token's (`source_sync.rolling_revocation`) only past the gate,
+     read through the process's fleet cache by the sync. Below it a removal retires the
+     source as N-1 does, its answer's `copies` is not `purging` and `removal_purges` reads
+     false, and a refused token's turn still ends `credential_revoked` with its clock in
+     the sync state, which N-1's `_write_state` keeps. The answer fields
+     `terms_attested_at` and `removal_purges`, the `copies` word `purging` and the suite
+     refusal `pin_rolling` are additive; N-1 publishes a pin of a rolling document. A
+     rollback leaves the attestations stored, which N-1's window reads, and any purge
+     entry N queued, which N-1's leg ends `not_rolling`.
+     `tests/unit/test_terms_attestation.py`, `tests/unit/test_knowledge_sources.py` and
+     `tests/unit/test_knowledge_source_sync.py` check the gate, and the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

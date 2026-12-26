@@ -1330,6 +1330,10 @@ export function RotateSourceDialog({
   );
 }
 
+/** What retiring a rolling source does: its terms keep no copy once it is removed. */
+export const ROLLING_RETIRE_DESCRIPTION =
+  "Loom stops pulling from the source, clears any credential it stored and deletes every copy it wrote for good: its terms keep no copy once it is removed. This cannot be undone.";
+
 export function RetireSourceDialog({
   open,
   onOpenChange,
@@ -1342,6 +1346,7 @@ export function RetireSourceDialog({
   documentsOnHold,
   retentionDays = 0,
   pendingChanges = [],
+  removalPurges = false,
   onRetired,
 }: DialogProps & {
   name: string;
@@ -1356,6 +1361,9 @@ export function RetireSourceDialog({
    *  as the list answers them: retiring it without its documents ends both. */
   retentionDays?: number;
   pendingChanges?: readonly PendingChange[];
+  /** A rolling source's removal deletes every copy it wrote for good, as its entry says
+   *  (`removal_purges`): its terms keep none once it is removed. */
+  removalPurges?: boolean;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -1366,7 +1374,7 @@ export function RetireSourceDialog({
   const [error, setError] = useState<string | null>(null);
   // A mirrored or worker source's copies go with it either way, restorably without
   // `forGood`; a namespace source's stay unless they are removed for good.
-  const always = access === "mirrored" || worker !== null;
+  const always = access === "mirrored" || worker !== null || removalPurges;
   const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
   // failed read says nothing of them.
@@ -1379,8 +1387,9 @@ export function RetireSourceDialog({
     },
     [open, org, namespace, name],
   );
-  const description =
-    worker === "assigned"
+  const description = removalPurges
+    ? ROLLING_RETIRE_DESCRIPTION
+    : worker === "assigned"
       ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
       : worker === "registered"
         ? "Loom stops reading this source. Its stored copies, which only its owner reads, are removed."
@@ -1433,13 +1442,14 @@ export function RetireSourceDialog({
             disabled={typed.trim() !== name}
             onClick={() => void submit()}
           >
-            Retire source
+            {removalPurges ? "Retire and delete copies" : "Retire source"}
           </Button>
         </>
       }
     >
-      {/* A worker source's copies go with it, as its kind says above. */}
-      {worker === null && (
+      {/* A worker source's copies go with it, as its kind says above, and a rolling
+          source's are deleted for good whatever the request asks. */}
+      {worker === null && !removalPurges && (
         <Checkbox label={REMOVAL_WORDS.forGood} checked={forGood} onCheckedChange={(v) => setForGood(v === true)} />
       )}
       {forGood && (

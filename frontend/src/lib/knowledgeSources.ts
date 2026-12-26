@@ -934,6 +934,12 @@ export interface KnowledgeSource {
   /** The document item types the stored author-tag choice covers; null when
    *  `kind_options` is. */
   author_tag_types?: string[] | null;
+  /** gdrive: when an org admin recorded the content owner's written permission (ISO UTC);
+   *  "" with none and to a caller not shown the items, absent from an older server. */
+  terms_attested_at?: string;
+  /** Whether removing the source deletes every copy it wrote for good: an active rolling
+   *  source once every replica purges a removal's copies. Absent from an older server. */
+  removal_purges?: boolean;
   /** The source's contract: its words, bounds, terms and each data set's mode; null when
    *  the server could not read it, absent from an older server. */
   contract?: ContractView | null;
@@ -1070,6 +1076,9 @@ export interface KnowledgeSourceKindOptions {
   /** github: title patterns whose open boards of the repositories' owners are proposed for
    *  approval, at most BOARD_RULES_MAX; absent from an older server. */
   board_rules?: string[] | null;
+  /** gdrive: an org admin's terms attestation, sent as `{reference}` (`""` withdraws it);
+   *  always null in an answer, which says when in `terms_attested_at`. */
+  terms_attestation?: { reference: string } | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1171,12 +1180,58 @@ export function rollingChoice(
   return { days, rederive: s.kind_options?.rolling_rederive !== false };
 }
 
-/** Whether the days field holds a window a source may set. */
-export function rollingDaysValid(text: string): boolean {
+/** The most days of an attested Drive source's window: the attestation lifts the terms'
+ *  30-day limit (`rolling.MAX_ATTESTED_DAYS`). */
+export const ROLLING_DAYS_ATTESTED_MAX = 365;
+
+/** The most days a source's window may be: `ROLLING_DAYS_MAX`, or with a terms attestation
+ *  `ROLLING_DAYS_ATTESTED_MAX`. */
+export function rollingDaysMax(attested: boolean): number {
+  return attested ? ROLLING_DAYS_ATTESTED_MAX : ROLLING_DAYS_MAX;
+}
+
+/** The days field's help and problem lines for a source with or without an attestation. */
+export function rollingDaysHelp(attested: boolean): string {
+  if (!attested) return ROLLING_DAYS_HELP;
+  return `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_ATTESTED_MAX} days: a terms attestation lifts the ${ROLLING_DAYS_MAX}-day limit. Each copy is derived again before it is this old.`;
+}
+export function rollingDaysProblem(attested: boolean): string {
+  return `Rolling window: ${ROLLING_DAYS_MIN} to ${rollingDaysMax(attested)} days.`;
+}
+
+/** Whether the days field holds a window a source may set; `attested`: the source holds a
+ *  terms attestation. */
+export function rollingDaysValid(text: string, attested = false): boolean {
   const t = text.trim();
   if (!/^\d+$/.test(t)) return false;
   const n = Number(t);
-  return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+  return n >= ROLLING_DAYS_MIN && n <= rollingDaysMax(attested);
+}
+
+/** Whether a source holds a terms attestation, as its entry says. */
+export function termsAttested(s: Pick<KnowledgeSource, "terms_attested_at">): boolean {
+  return !!s.terms_attested_at;
+}
+
+/** A Drive source's terms, as its details say them: the limit on how long a derived copy
+ *  is kept, or no limit since the day an org admin attested the content owner's
+ *  permission. "" for any other source, and to a caller not shown its options, whose
+ *  entry says nothing of an attestation. */
+export function termsLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
+): string {
+  if (!isRolling(s) || s.kind_options == null) return "";
+  return s.terms_attested_at
+    ? `No limit (attested ${utcDate(s.terms_attested_at)})`
+    : `Derived copies kept at most ${ROLLING_DAYS_MAX} days`;
+}
+
+/** Whether `s` is a source a terms attestation may be recorded on: a Drive source read with
+ *  the namespace's shared credential. */
+export function takesTermsAttestation(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "credential_mode" | "access">,
+): boolean {
+  return isRolling(s) && s.credential_mode === "shared" && s.access === "namespace";
 }
 
 /** What sets the smallest unshare bound a source holds: its sync turns, or its rate budget. */
@@ -3341,8 +3396,12 @@ export function syncBadge(
       const purge = listTimeTitle(sync.revoked_purge_at);
       const due = parseChTime(sync.revoked_purge_at);
       // Once the time has passed a rotation no longer saves the copies: it lets Loom read again.
+      // Only a Slack source answers a deletion time; a rolling Drive source's copies are
+      // deleted within the revocation purge's bound of the first refusal.
       const tip = !(since && purge)
-        ? "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies."
+        ? since
+          ? `The upstream refused this source's credential since ${since}. Loom deletes the source's copies; rotate it to read the source again.`
+          : "The upstream revoked this source's credential. Loom deletes the source's copies; rotate it to read the source again."
         : due && due.getTime() <= now
           ? `Slack revoked this source's token on ${since}. Loom has been deleting the source's copies since ${purge}; rotate it to read the source again.`
           : `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`;
@@ -6329,6 +6388,8 @@ export function hintShareText(share: number | null | undefined): string {
 const COPIES_WORDS = new Map([
   ["kept", "Stored copies are kept."],
   ["retiring", "Its stored copies will be removed."],
+  // A removed rolling source's: its terms keep no copy once it is removed.
+  ["purging", "Its copies are being deleted for good."],
   ["none", "Nothing is stored for this source."],
 ]);
 

@@ -35,8 +35,10 @@ STORED_SAMPLES: dict[str, Any] = {
         "repository_ids": [1000],
     },
     "archived": "retire",
+    "board_rules": ["Roadmap*"],
     "private_teams": {"access": "namespace"},
     "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "terms_attestation": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
 }
 
 MINUTE, HOUR = 60, 3600
@@ -154,7 +156,8 @@ def test_the_refusal_names_the_first_option_that_cannot_be_set() -> None:
 
 def test_entry_options_answer_declared_options_alone() -> None:
     src = _source("gdrive", kind_options={"author_tags": False, "later_option": 3})
-    rolling = {"rolling_days": 28, "rolling_rederive": True}
+    # A terms attestation is never answered: the recorded reference is the audit's.
+    rolling = {"rolling_days": 28, "rolling_rederive": True, "terms_attestation": None}
     assert kinds.entry_options(src) == {"author_tags": False, "include_comments": False, **rolling}
     # Unset answers the default: null for the author tags, whose default is per document
     # item type, never one value.

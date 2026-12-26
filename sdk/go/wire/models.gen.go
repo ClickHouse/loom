@@ -14081,6 +14081,8 @@ type KnowledgeSourceEntry struct {
 	Repo                    *string                                `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                     `json:"author_tag_types,omitempty"`
+	TermsAttestedAt         *string                                `json:"terms_attested_at,omitempty"`
+	RemovalPurges           *bool                                  `json:"removal_purges,omitempty"`
 	Worker                  Optional[KnowledgeSourceWorker]        `json:"worker,omitempty"`
 	Excluded                *int64                                 `json:"excluded,omitempty"`
 	Channels                *[]KnowledgeSourceChannel              `json:"channels,omitempty"`
@@ -14335,6 +14337,8 @@ type KnowledgeSourceInspectOutput struct {
 	Repo                    *string                                     `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions]        `json:"kind_options,omitempty"`
 	AuthorTagTypes          Optional[[]string]                          `json:"author_tag_types,omitempty"`
+	TermsAttestedAt         *string                                     `json:"terms_attested_at,omitempty"`
+	RemovalPurges           *bool                                       `json:"removal_purges,omitempty"`
 	Worker                  Optional[KnowledgeSourceWorker]             `json:"worker,omitempty"`
 	Assignment              Optional[KnowledgeSourceAssignment]         `json:"assignment,omitempty"`
 	Exclusions              *[]KnowledgeSourceExclusion                 `json:"exclusions,omitempty"`
@@ -14401,18 +14405,19 @@ type KnowledgeSourceInspectOutput struct {
 
 // KnowledgeSourceKindOptions is a model used by Loom operations.
 type KnowledgeSourceKindOptions struct {
-	AuthorTags                  Optional[bool]                         `json:"author_tags,omitempty"`
-	IncludeComments             Optional[bool]                         `json:"include_comments,omitempty"`
-	RollingDays                 Optional[int64]                        `json:"rolling_days,omitempty"`
-	RollingRederive             Optional[bool]                         `json:"rolling_rederive,omitempty"`
-	PrivateChannels             Optional[KnowledgeSourcePrivateAccess] `json:"private_channels,omitempty"`
-	AudienceAttested            Optional[bool]                         `json:"audience_attested,omitempty"`
-	PrivateRepositoriesAttested Optional[bool]                         `json:"private_repositories_attested,omitempty"`
-	BoardRules                  Optional[[]string]                     `json:"board_rules,omitempty"`
-	UnshareBoundS               Optional[int64]                        `json:"unshare_bound_s,omitempty"`
-	Archived                    Optional[string]                       `json:"archived,omitempty"`
-	PrivateTeams                Optional[KnowledgeSourcePrivateAccess] `json:"private_teams,omitempty"`
-	PrivateTeamsAttested        Optional[bool]                         `json:"private_teams_attested,omitempty"`
+	AuthorTags                  Optional[bool]                            `json:"author_tags,omitempty"`
+	IncludeComments             Optional[bool]                            `json:"include_comments,omitempty"`
+	RollingDays                 Optional[int64]                           `json:"rolling_days,omitempty"`
+	RollingRederive             Optional[bool]                            `json:"rolling_rederive,omitempty"`
+	TermsAttestation            Optional[KnowledgeSourceTermsAttestation] `json:"terms_attestation,omitempty"`
+	PrivateChannels             Optional[KnowledgeSourcePrivateAccess]    `json:"private_channels,omitempty"`
+	AudienceAttested            Optional[bool]                            `json:"audience_attested,omitempty"`
+	PrivateRepositoriesAttested Optional[bool]                            `json:"private_repositories_attested,omitempty"`
+	BoardRules                  Optional[[]string]                        `json:"board_rules,omitempty"`
+	UnshareBoundS               Optional[int64]                           `json:"unshare_bound_s,omitempty"`
+	Archived                    Optional[string]                          `json:"archived,omitempty"`
+	PrivateTeams                Optional[KnowledgeSourcePrivateAccess]    `json:"private_teams,omitempty"`
+	PrivateTeamsAttested        Optional[bool]                            `json:"private_teams_attested,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -15035,6 +15040,11 @@ type KnowledgeSourceTeam struct {
 	Documents    Optional[int64] `json:"documents,omitempty"`
 	ListingState *string         `json:"listing_state,omitempty"`
 	ACLState     *string         `json:"acl_state,omitempty"`
+}
+
+// KnowledgeSourceTermsAttestation is a model used by Loom operations.
+type KnowledgeSourceTermsAttestation struct {
+	Reference string `json:"reference"`
 }
 
 // KnowledgeSourceTranscription is a model used by Loom operations.

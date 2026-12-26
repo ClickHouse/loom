@@ -78,6 +78,8 @@ import {
   retentionLine,
   retentionSummary,
   takesRetention,
+  takesTermsAttestation,
+  termsAttested,
   typedCounts,
   revocationLine,
   revokedSourceLines,
@@ -114,7 +116,7 @@ import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
-import { hasPlatformAdminClaim } from "../lib/role";
+import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
@@ -205,6 +207,9 @@ const WorkerSourceEditDialog = lazy(() =>
 const AssignedSourceEditDialog = lazy(() =>
   import("../flows/AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceEditDialog })),
 );
+const TermsAttestationDialog = lazy(() =>
+  import("../flows/TermsAttestationDialog").then((m) => ({ default: m.TermsAttestationDialog })),
+);
 
 /** How a returned connection ended, said once. A live region announces a change to its
  *  text, not the text it mounts with: it mounts empty and takes its text once it is on the
@@ -285,7 +290,8 @@ type Verb =
   | "hold"
   | "stop-deletion"
   | "privacy"
-  | "held";
+  | "held"
+  | "terms";
 
 function SourceRow({
   s,
@@ -1026,6 +1032,14 @@ function ScopedSourcesList({
       ? [check, ...hold, retire]
       : [check, sync, ...(rotates ? [rotate] : []), ...(manageable ? [rate] : []), ...hold, retire];
     if (edit) items.splice(1, 0, edit);
+    // An org admin records the content owner's permission on a shared Drive source, or
+    // withdraws it; the server also asks that they administer the namespace.
+    if (served && takesTermsAttestation(s) && hasOrgAdminClaim(whoami))
+      items.splice(items.indexOf(retire), 0, {
+        label: termsAttested(s) ? "Withdraw terms attestation" : "Record terms attestation",
+        icon: "document",
+        onSelect: act("terms"),
+      });
     if (!closed && owned)
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
@@ -1601,6 +1615,15 @@ function ScopedSourcesList({
               }}
             />
           )}
+          {acting.verb === "terms" && (
+            <TermsAttestationDialog
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              onClose={() => setActing(null)}
+              onDone={reload}
+            />
+          )}
           {acting.verb === "retire" && (
             <RetireSourceDialog
               open
@@ -1613,6 +1636,7 @@ function ScopedSourcesList({
               documentsOnHold={acting.source.documents_on_hold}
               retentionDays={acting.source.retention_days ?? 0}
               pendingChanges={acting.source.pending_changes ?? []}
+              removalPurges={acting.source.removal_purges === true}
               onOpenChange={close}
               onRetired={reload}
             />

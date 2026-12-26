@@ -153,3 +153,32 @@ describe("Library → Sources by role", () => {
     );
   });
 });
+
+describe("Library → Sources: a Drive source's terms attestation", () => {
+  const drive = {
+    ...ROW,
+    name: "acme-decks",
+    kind: "gdrive",
+    items: [{ type: "folder", id: "f1" }],
+    kind_options: { rolling_days: 20 },
+    terms_attested_at: "",
+  };
+
+  // Fails when the control is offered to a namespace admin, whose call the server refuses,
+  // or not to an org admin; or when the details do not say the source's terms.
+  it("offers Record terms attestation to an org admin alone and says the terms", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [drive] });
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...drive, documents: [], exclusions: [] });
+    await renderAsRoles(library, ["admin", "org_admin", "platform_admin"], async (role) => {
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Actions for acme-decks" }));
+      const menu = await screen.findByRole("menu");
+      expect(!!within(menu).queryByRole("menuitem", { name: "Record terms attestation" }), role).toBe(role !== "admin");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await user.click(screen.getByRole("button", { name: "acme-decks" }));
+      const dialog = await screen.findByRole("dialog", { name: "acme-decks" });
+      expect(await within(dialog).findByText("Derived copies kept at most 30 days")).toBeInTheDocument();
+    });
+  });
+});

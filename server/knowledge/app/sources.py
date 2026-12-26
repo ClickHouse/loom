@@ -249,6 +249,7 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
+from server.knowledge.domain.removals import SOURCE_REMOVED
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_links import (
     document_addresses,
@@ -485,6 +486,27 @@ def options_shown(src: KnowledgeSource, *, shown: bool = True) -> dict[str, Any]
     return {
         "kind_options": KnowledgeSourceKindOptions(**opts),
         "author_tag_types": sorted(kinds.author_types(src)),
+    }
+
+
+async def removals_purge(srcs: Sequence[KnowledgeSource]) -> bool:
+    """Whether a removal of a rolling source among `srcs` purges its copies: once every
+    live process finishes such a purge (TERMS_ATTESTATION_MIGRATION, read from the
+    process's fleet cache); False with none rolling, and no fleet read."""
+    if not any(rolling.rolling_of(s) is not None for s in srcs):
+        return False
+    return await machines.fleet_at_cached(domain.TERMS_ATTESTATION_MIGRATION)
+
+
+def terms_shown(src: KnowledgeSource, *, shown: bool, purges: bool) -> dict[str, Any]:
+    """An entry's `terms_attested_at`, to a caller `shown` the items, and
+    `removal_purges`: whether removing the source deletes every copy it wrote, an active
+    rolling source's once removals purge (`removals_purge`)."""
+    stored = src.kind_options.get(rolling.ATTESTATION_KEY) if shown else None
+    at = stored.get("at") if isinstance(stored, Mapping) else None
+    return {
+        "terms_attested_at": at if isinstance(at, str) else "",
+        "removal_purges": purges and src.active and rolling.rolling_of(src) is not None,
     }
 
 
@@ -1061,6 +1083,44 @@ def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | 
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
         )
     return None
+
+
+_TERMS_AFTER_ADD = (
+    "kind_options.terms_attestation: record a terms attestation on the source once it is added"
+)
+
+
+def _attests_terms(kind: str, sent: Mapping[str, Any]) -> bool:
+    """Whether a call sends a terms attestation, recorded or withdrawn, to a source of a
+    kind that takes one; a kind that takes none refuses the key as unknown
+    (`kinds.parse_kind_options`)."""
+    return rolling.ATTESTATION_KEY in sent and (
+        kinds.option_spec(kind, rolling.ATTESTATION_KEY) is not None
+    )
+
+
+def _require_org_admin(org: str) -> None:
+    """Refuse a terms attestation from a caller who is not an org admin of `org` in its
+    own right (`authz.org_wide_admin`: no namespace-scoped, delegated or impersonated
+    token), who also administers the namespace (the update's own check): the content
+    owner's permission lifts the terms for every reader of the source."""
+    auth = current_auth()
+    if auth is not None and not authz.org_wide_admin(auth, org):
+        raise AuthInsufficientError(
+            "an org admin who administers the namespace records a terms attestation",
+            reason="org_admin_required",
+        )
+
+
+def _update_sent(
+    src: KnowledgeSource, options: KnowledgeSourceKindOptions | None
+) -> dict[str, Any]:
+    """The kind options an update sends, a terms attestation refused first to a caller
+    who is not an org admin, before the config change's probe reaches the upstream."""
+    sent = sent_options(options)
+    if _attests_terms(src.kind, sent):
+        _require_org_admin(src.org)
+    return sent
 
 
 def _update_options(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
@@ -2021,6 +2081,7 @@ async def handle_knowledge_source_list(
         admin_role=viewer.admin,
         op="knowledge.source.list",
     )
+    purges = await removals_purge(found)
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     counted: set[str] = set()  # the sources whose sync counts the caller is shown
@@ -2073,6 +2134,7 @@ async def handle_knowledge_source_list(
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
+                **terms_shown(s, shown=details, purges=purges),
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
@@ -2684,6 +2746,7 @@ async def handle_knowledge_source_inspect(
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
+            **terms_shown(src, shown=details, purges=await removals_purge([src])),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[
@@ -3152,6 +3215,8 @@ async def _add_admitted(
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
+    if _attests_terms(kind, options):
+        raise BadConfigError(_TERMS_AFTER_ADD, reason="kind_options")
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
     if notion_kind.UNSHARE_BOUND.key in options:
@@ -4332,8 +4397,8 @@ async def _update(
         from server.knowledge.app import slack_sources
 
         return await slack_sources.update(src, input)
+    sent = _update_sent(src, input.kind_options)
     config = await _config_change(src, input.config) if input.config is not None else None
-    sent = sent_options(input.kind_options)
     options = _update_options(src, sent)
     if sent:
         await _require_kind_options_settable(src, sent, options)
@@ -5660,7 +5725,7 @@ async def handle_knowledge_source_remove(
                 # Before the retired row: the worker reads the change to remove every copy
                 # for good, and reads none as a restorable retirement.
                 at, change = await _write_removal_change(src, worker, reason, requester, stamp)
-            copies = await _removed_copies(src, queued=pending_delete) if worker else ""
+            copies = await _removal_copies(src, stamp, worker=worker, queued=pending_delete)
             retired = domain.retired(src, pending_delete)
             from server.knowledge.app.source_push import retire
 
@@ -5697,6 +5762,37 @@ async def handle_knowledge_source_remove(
         documents_withheld=withheld and change is not None,
         change_id=change.change_id if change is not None else "",
     )
+
+
+# `copies` of a removal that queued the purge of a rolling source's copies.
+_PURGING = "purging"
+
+
+async def _removal_copies(src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool) -> str:
+    """A removal's `copies`: `purging` once it queued the purge of a rolling source's
+    copies, else a worker source's word ("" for any other source). Called before the row
+    is retired, the last time the source's mode reads as it was."""
+    if await _queue_rolling_purge(src, at):
+        return _PURGING
+    return await _removed_copies(src, queued=queued) if worker else ""
+
+
+async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
+    """Queue the purge of every copy a rolling source wrote, as its terms keep none once it
+    is removed, the bound counting from the removal at `at`; True when queued. Called
+    under the sources lease before the row is retired, so the mode the purge is decided by
+    is read while the source is active, and a crash leaves no removed rolling source
+    without its entry. Nothing for an inactive row, a source that is not rolling, or
+    until every live process finishes such an entry without reading the removed source's
+    mode again (TERMS_ATTESTATION_MIGRATION): the rolling sweep removes the copies of a
+    source removed before that at their expiry age."""
+    if not src.active or rolling.rolling_of(src) is None:
+        return False
+    if not await machines.fleet_at(ch.get_client(), domain.TERMS_ATTESTATION_MIGRATION):
+        return False
+    from server.knowledge.app import revocation_purge  # it imports this module
+
+    return await revocation_purge.queue(src, cause=SOURCE_REMOVED, learned_at=at)
 
 
 async def _source_to_remove(input: KnowledgeSourceRemoveInput, name: str) -> KnowledgeSource:
@@ -6990,6 +7086,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         # emoji name, never a person.
         attested["optout_reaction"] = optout
     options = sent_options(input.kind_options)  # the options the call set, with their values
+    terms = _terms_audit(options.pop(rolling.ATTESTATION_KEY, None))
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -7000,10 +7097,28 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),
         **({"kind_options": options} if options else {}),
+        **terms,
         **_attestation_audit(input.kind_options, response),
         **{k: v for k in ("boards_added", "boards_removed") if (v := response.get(k))},
         **paused,
         **attested,
+    }
+
+
+def _terms_audit(sent: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The one record of a terms attestation a call sent: recorded with its reference and
+    the SHA-256 the source keeps of it (the registry keeps no text), or withdrawn; {} for
+    none."""
+    if sent is None:
+        return {}
+    reference = str(sent.get("reference") or "")
+    recorded = bool(reference.strip())
+    return {
+        "terms_attestation": {
+            "action": "recorded" if recorded else "withdrawn",
+            "reference": reference if recorded else "",
+            "sha256": sha256_text(reference) if recorded else "",
+        }
     }
 
 

@@ -33,7 +33,9 @@
               "documents": 3
             }
           ]
-        }
+        },
+        "terms_attested_at": "",
+        "removal_purges": false
       },
       {
         "name": "wiki",
@@ -79,7 +81,9 @@
             "deferred": 2,
             "missed": 1
           }
-        }
+        },
+        "terms_attested_at": "",
+        "removal_purges": false
       }
     ],
     "applied": [],

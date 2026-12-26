@@ -1318,6 +1318,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceTableContract.access": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceTableContract.kit_check": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceTableContract.kit_detail": "error",
+    "server.knowledge.api.models_sources:KnowledgeSourceTermsAttestation.reference": "not_content:request-only; every answer holds null",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.added": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.author_tag_types": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.boards_added": "id",

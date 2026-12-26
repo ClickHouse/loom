@@ -39,6 +39,7 @@ from server.knowledge.api.models_suites import (
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app import suites as suites_app
 from server.knowledge.domain import suites as domain
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.suite_pins import Current
 from server.knowledge.store import suites as suites_store
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -1518,6 +1519,22 @@ class _Items:
         }
         self.asked: list[tuple[str, list[str]]] = []
         self.sequential: list[bool] = []
+        # Each document's head labels by address, and each source by name; `labelled` and
+        # `sources_read` record each labels read and each source read.
+        self.labels: dict[str, dict[str, Any]] = {}
+        self.sources: dict[str, KnowledgeSource] = {}
+        self.labelled: list[list[str]] = []
+        self.sources_read: list[str] = []
+
+    async def head_labels(
+        self, org: str, namespace: str, uris: list[str], **_kw: Any
+    ) -> dict[str, dict[str, Any]]:
+        self.labelled.append(list(uris))
+        return {uri: self.labels[uri] for uri in uris if uri in self.labels}
+
+    async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.sources_read.append(name)
+        return self.sources.get(name)
 
     def reads(self) -> dict[str, Any]:
         def read(kind: str) -> Any:
@@ -1537,6 +1554,8 @@ class _Items:
 def items(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> _Items:
     found = _Items()
     monkeypatch.setattr(suites_app.suite_pins, "_READS", found.reads())
+    monkeypatch.setattr(suites_app.suite_pins.documents, "head_labels", found.head_labels)
+    monkeypatch.setattr(suites_app.suite_pins.sources_store, "get_source", found.get_source)
     return found
 
 
@@ -1678,6 +1697,134 @@ def test_a_case_with_a_pin_waits_for_the_fleet_and_one_without_does_not(
     assert (stored.rows, items.asked) == ([], [])
     if fleet == "one below":
         assert _publish(0).written
+
+
+_ATTESTED = {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64}
+
+
+def _drive(name: str, **options: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="o",
+        namespace="ns",
+        name=name,
+        kind="gdrive",
+        source_id=name,
+        config={},
+        items=[],
+        kind_options=options,
+    )
+
+
+def _held_document(items: _Items, uri: str, metadata: dict[str, Any] | str) -> dict[str, str]:
+    """A document of the namespace at revision 3, its head labels answering `metadata`;
+    the pin that names it."""
+    items.held.setdefault("document_revision", {})[uri] = Current("3", _CHANGED_SHA)
+    items.labels[uri] = {"title": uri, "tags": [], "metadata": metadata}
+    return _pin(kind="document_revision", key=uri)
+
+
+def test_a_pin_of_a_rolling_document_is_refused(stored: _Suites, items: _Items) -> None:
+    """Fails when a suite pins a copy whose terms keep it a bounded number of days: a
+    suite exists to keep checking its pins, past the copy's window."""
+    items.sources["decks"] = _drive("decks", rolling_days=14)
+    stamped = {"source_name": "decks", "source_kind": "gdrive", "source_terms": "rolling"}
+    pin = _held_document(items, "drive://decks/plan", stamped)
+    with pytest.raises(ValidationError) as refused:
+        _publish(0, [_case(pins=[_pin(), pin])])
+    assert refused.value.extra == {
+        "reason": "pin_rolling",
+        "field": "pins[1].key",
+        "case_id": "refund-window",
+    }
+    assert str(refused.value) == (
+        "case 'refund-window': `pins[1].key` names a document of the rolling source "
+        "'decks', whose terms keep derived copies at most 14 days, so a suite cannot pin it"
+    )
+    assert stored.rows == []
+    # A copy written before copies were stamped is rolling while its source is.
+    legacy = _held_document(
+        items, "drive://decks/notes", {"source_name": "decks", "source_kind": "gdrive"}
+    )
+    with pytest.raises(ValidationError, match="at most 14 days") as again:
+        _publish(0, [_case(pins=[legacy])])
+    assert again.value.extra["reason"] == "pin_rolling"
+    # A copy of an attested source that keeps no window is pinned.
+    items.sources["decks"] = _drive("decks", terms_attestation=_ATTESTED)
+    assert _publish(0, [_case(pins=[legacy])]).written
+    assert stored.rows
+
+
+def test_the_rolling_refusal_reads_text_metadata_as_a_dict(stored: _Suites, items: _Items) -> None:
+    """Fails when the head's metadata is read in one store's form only: the Postgres
+    authority answers a dict, ClickHouse JSON text."""
+    items.sources["decks"] = _drive("decks")
+    stamped = {"source_name": "decks", "source_kind": "gdrive", "source_terms": "rolling"}
+    for metadata in (stamped, json.dumps(stamped)):
+        pin = _held_document(items, "drive://decks/plan", metadata)
+        with pytest.raises(ValidationError, match="at most 28 days") as refused:
+            _publish(0, [_case(pins=[pin])])
+        assert refused.value.extra["reason"] == "pin_rolling"
+
+
+def test_a_missing_document_is_refused_as_missing_before_its_labels_are_read(
+    stored: _Suites, items: _Items
+) -> None:
+    with pytest.raises(ValidationError) as missing:
+        _publish(0, [_case(pins=[_pin(kind="document_revision", key="drive://decks/gone")])])
+    assert missing.value.extra["reason"] == "pin_not_found"
+    assert (items.labelled, items.sources_read) == ([], [])
+
+
+def test_a_pin_kept_from_the_head_is_not_read_again_and_addresses_stay_allowed(
+    stored: _Suites, items: _Items
+) -> None:
+    """A pin taken before its source began rolling holds a digest, no copy: a publish
+    that keeps it reads nothing for it. A suite's covered addresses are not pins."""
+    items.sources["decks"] = _drive("decks", terms_attestation=_ATTESTED)
+    pin = _held_document(
+        items, "drive://decks/plan", {"source_name": "decks", "source_kind": "gdrive"}
+    )
+    _publish(0, [_case(pins=[pin])])
+    items.sources["decks"] = _drive("decks")
+    items.labelled.clear()
+    again = _publish(1, [*_served(_get()), _case("b", "decline")])
+    assert again.revision == 2
+    assert items.labelled == []
+    assert _publish(2, _served(_get()), addresses=("drive://decks/plan",)).revision == 3
+
+
+def _cases_of(pins: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """`pins` over cases of at most eight pins each."""
+    return [_case(f"case-{i}", pins=pins[i : i + 8]) for i in range(0, len(pins), 8)]
+
+
+def test_a_publish_reads_the_labels_once_and_each_rolling_source_once(
+    stored: _Suites, items: _Items
+) -> None:
+    """Fails when the refusal reads a document or a source per pin: a revision's pins
+    hold up to 1,600 items, read inside the write's gate."""
+    for n in range(2):
+        items.sources[f"drive-{n}"] = _drive(f"drive-{n}", terms_attestation=_ATTESTED)
+    drive = [
+        _held_document(
+            items,
+            f"drive://drive-{n % 2}/{n}",
+            {"source_name": f"drive-{n % 2}", "source_kind": "gdrive"},
+        )
+        for n in range(50)
+    ]
+    assert _publish(0, _cases_of(drive)).written
+    assert len(items.labelled) == 1 and len(items.labelled[0]) == 50
+    assert sorted(items.sources_read) == ["drive-0", "drive-1"]
+    items.labelled.clear()
+    items.sources_read.clear()
+    pages = [
+        _held_document(items, f"wiki://pages/{n}", {"source_name": "wiki", "source_kind": "web"})
+        for n in range(50)
+    ]
+    assert _publish(1, _cases_of(pages)).written
+    assert len(items.labelled) == 1
+    assert items.sources_read == []
 
 
 def test_the_pins_gate_constant_names_the_migration_file() -> None:

@@ -360,6 +360,7 @@ def test_the_row_holds_the_options_and_keeps_a_key_this_build_does_not_know() ->
         "include_comments": False,
         "rolling_days": 28,
         "rolling_rederive": True,
+        "terms_attestation": None,
     }
     plain = dataclasses.replace(src, kind_options={})
     assert json.loads(store._raw_columns(plain)["options_json"]) == {}

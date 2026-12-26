@@ -1,6 +1,8 @@
-"""A chat source whose token stays revoked: the clock of its refused turns, its status,
-and the purge of its copies once the admin-set period has run
-(docs/architecture/document-sources.md, "A revoked token").
+"""A source whose token stays revoked: the clock of its refused turns, its status, and for
+a chat source the purge of its copies once the admin-set period has run
+(docs/architecture/document-sources.md, "A revoked token"). A rolling Drive source's
+copies are purged by the revocation purge instead, queued by its turn once the clock
+reads revoked (`source_sync.rolling_revocation`).
 
 A turn whose token check is refused with one of `REVOKED_CODES` starts the clock
 (`revoked_since`), or keeps it running; a turn whose token passes, or is refused with any
@@ -41,11 +43,19 @@ from server.observability import audit
 log = logging.getLogger(__name__)
 
 # Slack's error words for a token whose app was removed, whose bot user or workspace was
-# deleted, or that its workspace no longer lets in. Any other refusal never starts the
-# clock: `invalid_auth` among them, which a call from outside the workspace's allowed IP
-# ranges also gets.
-REVOKED_CODES: Final = frozenset({"token_revoked", "account_inactive", "team_access_not_granted"})
+# deleted, or that its workspace no longer lets in, and `TOKEN_REFUSED`, the folder store's
+# token endpoint refusing a shared credential. Any other refusal never starts the clock:
+# `invalid_auth` among them, which a call from outside the workspace's allowed IP ranges
+# also gets.
+TOKEN_REFUSED: Final = "token_refused"
+REVOKED_CODES: Final = frozenset(
+    {"token_revoked", "account_inactive", "team_access_not_granted", TOKEN_REFUSED}
+)
 REVOKED_AFTER: Final = timedelta(hours=24)  # not a setting: refusals before the status says so
+# not a setting: a rolling source's second refused turn this far past its first reads
+# revoked, so one refused exchange queues no purge; a quarter of the purge bound at most
+# (`rolling_after`)
+ROLLING_REVOKED_AFTER: Final = timedelta(minutes=10)
 PURGE_SLICE: Final = 200  # not a setting: addresses one removal call names under the lease
 CAUSE: Final = "credential_revoked"
 STATUS: Final = "credential_revoked"
@@ -67,11 +77,18 @@ def note_turn(
     return {"revoked_since": since}
 
 
-def status_of(keys: Mapping[str, Any], now: datetime) -> str:
-    """`credential_revoked` once the clock in `keys` has run `REVOKED_AFTER`, else
+def status_of(keys: Mapping[str, Any], now: datetime, *, after: timedelta = REVOKED_AFTER) -> str:
+    """`credential_revoked` once the clock in `keys` has run `after`, else
     `credential_invalid`."""
     since = parse_iso_aware(keys.get("revoked_since"))
-    return STATUS if since is not None and now - since >= REVOKED_AFTER else "credential_invalid"
+    return STATUS if since is not None and now - since >= after else "credential_invalid"
+
+
+def rolling_after(purge_s: int) -> timedelta:
+    """How long a rolling source's token stays refused before it reads revoked:
+    `ROLLING_REVOKED_AFTER`, or a quarter of the purge bound `purge_s` when that is less,
+    so the purge it queues is still done within the bound of the first refusal."""
+    return min(ROLLING_REVOKED_AFTER, timedelta(seconds=purge_s) / 4)
 
 
 async def purge_if_due(
@@ -237,9 +254,12 @@ __all__ = [
     "PURGE_SLICE",
     "REVOKED_AFTER",
     "REVOKED_CODES",
+    "ROLLING_REVOKED_AFTER",
     "STATUS",
+    "TOKEN_REFUSED",
     "note_turn",
     "purge_if_due",
+    "rolling_after",
     "status_of",
     "write_receipt",
 ]

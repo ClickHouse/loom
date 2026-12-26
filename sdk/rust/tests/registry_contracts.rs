@@ -7094,6 +7094,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:author_tag_types"
     );
     assert_eq!(
+        encoded["terms_attested_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:terms_attested_at"
+    );
+    assert_eq!(
+        encoded["removal_purges"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:removal_purges"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"

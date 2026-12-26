@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.hashing import sha256_text
@@ -60,13 +60,18 @@ def _all_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
     return "all"
 
 
+# A parse's answer that drops the option's stored value, as a withdrawal does.
+REMOVE: Final = object()
+
+
 @dataclass(frozen=True, slots=True)
 class OptionSpec:
     """One option of a kind, kept in a source's `kind_options`."""
 
     key: str
     default: Any
-    # The value sent, as stored; ValueError for any other.
+    # The value sent, as stored (`REMOVE`: the stored value dropped); ValueError for any
+    # other.
     parse: Callable[[Any], Any]
     # What the option takes, as the refusal of any other value names it.
     expects: str
@@ -163,6 +168,9 @@ class KindSpec:
     # How its addresses name numbered items, which a tracker binding on Loom's store reads
     # as its items; None for a kind whose item addresses carry no number.
     numbered: NumberedItems | None = None
+    # The option whose stored value lifts a source's terms past `ceiling` (the content
+    # owner's written permission, `kinds.ceiling_of`); '' for a kind none lifts.
+    raised_by: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +221,11 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     """`synced_at` of a kind without a finer clock: the end of the source's last turn that
     completed with no error (`last_complete_at`), whatever the address."""
     return parse_iso_aware(detail.get("last_complete_at"))
+
+
+def answer_withheld(stored: Any) -> None:
+    """A write-only option's answer: None whatever is stored."""
+    return None
 
 
 def answer_attested(stored: Any) -> bool | None:
@@ -272,10 +285,12 @@ __all__ = [
     "NumberedItems",
     "OptionSpec",
     "PRIVATE_ACCESS",
+    "REMOVE",
     "Stage",
     "Status",
     "Support",
     "answer_attested",
+    "answer_withheld",
     "attestation_parser",
     "by_item_id",
     "capabilities",

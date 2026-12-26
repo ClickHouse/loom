@@ -36,12 +36,21 @@ LISTED: Final = 100  # not a setting: the pending entries of one namespace a sou
 # ended without an error) before its copies were walked, so the copies are its own again.
 State = Literal["pending", "done", "not_rolling", "cancelled"]
 # What told Loom of the revocation: a connected account stopped (a disconnect, a refused
-# refresh), or a worker reported its access withdrawn.
-Cause = Literal["credential_revoked", "access_revoked"]
+# refresh) or a shared credential's token refused on turns far enough apart, a worker
+# reported its access withdrawn, or the source was removed while rolling, whose terms keep
+# no copy once it is gone.
+Cause = Literal["credential_revoked", "access_revoked", "source_removed"]
 CAUSES: Final[tuple[Cause, ...]] = get_args(Cause)
 _STATES: Final[tuple[State, ...]] = get_args(State)
-# The cause of every entry's removal records and of its receipt, whatever its `cause`.
-REMOVAL_CAUSE: Final = "credential_revoked"
+# The cause of a revocation's removal records and of its receipt, `access_revoked`
+# included: a queue cause, never a removal cause.
+REVOKED_CAUSE: Final = "credential_revoked"
+
+
+def removal_cause(entry: Revocation) -> str:
+    """The cause of the entry's removal records and of its receipt: `source_removed` for
+    a removed source's, else `REVOKED_CAUSE`."""
+    return "source_removed" if entry.cause == "source_removed" else REVOKED_CAUSE
 
 
 @dataclass(frozen=True, slots=True)

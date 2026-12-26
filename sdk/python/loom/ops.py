@@ -28056,6 +28056,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     include_comments: NotRequired[Optional[bool]]
     rolling_days: NotRequired[Optional[int]]
     rolling_rederive: NotRequired[Optional[bool]]
+    terms_attestation: NotRequired[Optional["KnowledgeSourceTermsAttestation"]]
     private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
@@ -28064,6 +28065,12 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     archived: NotRequired[Optional[Literal["keep", "retire"]]]
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
+
+
+class KnowledgeSourceTermsAttestation(TypedDict, total=False):
+    "The content owner's written permission to keep a Drive source's derived copies with"
+
+    reference: Required[str]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -28949,6 +28956,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
+    terms_attested_at: NotRequired[str]
+    removal_purges: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
@@ -29673,6 +29682,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
+    terms_attested_at: NotRequired[str]
+    removal_purges: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]

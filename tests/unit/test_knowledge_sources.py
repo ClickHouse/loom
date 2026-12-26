@@ -4656,9 +4656,12 @@ class _Governed:
         self.versions: list[int] = []
         self.held = False
         self.fleet = True
+        self.below: set[int] = set()  # migrations the fleet has not reached
         self.admin = True
         self.fail_reads = False
         self.checks: dict[str, Any] = {}  # a recording source's store check row
+        # Each revocation purge queued: the source, the cause, the time, the lease held.
+        self.purges: list[tuple[str, str, datetime, bool]] = []
 
     def log(self, statement: str) -> None:
         self.sent.append((statement, self.held))
@@ -4737,7 +4740,7 @@ class _Governed:
 @pytest.fixture
 def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
     from server.auth import machines
-    from server.knowledge.app import document_removals, source_controls
+    from server.knowledge.app import document_removals, revocation_purge, source_controls
     from server.knowledge.domain.source_controls import apply_state_delta
     from server.knowledge.store import source_controls as controls_store
     from server.knowledge.store import source_governance as gov_store
@@ -4813,10 +4816,14 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         g.rules.update(((r["source_name"], r["rule_id"]), dict(r)) for r in rows)
 
     async def fleet_at(client: Any, migration: int) -> bool:
-        return g.fleet
+        return g.fleet and migration not in g.below
 
     async def is_admin(org: str, ns: str) -> bool:
         return g.admin
+
+    async def queue_purge(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        g.purges.append((src.name, cause, learned_at, g.held))
+        return True
 
     async def cancel_candidates(org: str, ns: str, change_id: str) -> int:
         g.cancelled.append((change_id, g.held))
@@ -4855,6 +4862,7 @@ def governed(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _Governed:
         (check_store, "read_checks", read_checks),
         (check_store, "write_checks", write_checks),
         (fake, "insert_source", insert_source),
+        (revocation_purge, "queue", queue_purge),
     ]:
         monkeypatch.setattr(target, name, fn)
     return g
@@ -5072,6 +5080,50 @@ def test_removing_a_source_cancels_its_changes_and_resets_its_rows(
     assert governed.cancelled == [("pc_1", False)]
     assert {"insert changes", "insert controls", "insert states"} <= set(governed.under_lease())
     assert governed.count_of("read checks") == 0  # a gdrive source has no store check
+
+
+def _remove(name: str = "design-decks") -> Any:
+    body = KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=name, confirm=name)
+    return asyncio.run(app.handle_knowledge_source_remove(body))
+
+
+def test_removing_a_rolling_source_queues_the_purge_of_its_copies(
+    fake: _Store, governed: _Governed
+) -> None:
+    """Fails when a removed rolling source's copies wait for their expiry age, which its
+    terms do not allow once it is removed, or when the purge is queued outside the lease
+    or after the row is retired, when its mode no longer reads."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    before = datetime.now(UTC)
+    out = _remove()
+    [(name, cause, at, held)] = governed.purges
+    assert (name, cause, held) == ("design-decks", "source_removed", True)
+    assert before - timedelta(seconds=1) <= at <= datetime.now(UTC)
+    assert out.copies == "purging"
+    # The retirement entry is written as for any source.
+    assert not fake.rows[(ORG, NS, "design-decks")].active
+
+
+@pytest.mark.parametrize("shape", ["attested", "notion", "below the gate"])
+def test_removing_a_source_that_keeps_its_copies_queues_no_purge(
+    fake: _Store, governed: _Governed, shape: str
+) -> None:
+    """An attested source that sets no window and a source of another kind keep their
+    copies as any source; until every replica finishes a removal's entry, the rolling
+    sweep removes a removed source's copies at their expiry age."""
+    if shape == "notion":
+        config = {"page_ids": ["0123456789abcdef0123456789abcdef"]}
+        asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    else:
+        asyncio.run(app.handle_knowledge_source_add(_add()))
+    if shape == "attested":
+        key = (ORG, NS, "design-decks")
+        fake.rows[key] = dataclasses.replace(fake.rows[key], kind_options=ATTESTED)
+    if shape == "below the gate":
+        governed.below.add(domain.TERMS_ATTESTATION_MIGRATION)
+    out = _remove()
+    assert governed.purges == []
+    assert out.copies != "purging"
 
 
 def test_removing_a_following_recording_source_leaves_its_store_ids_to_settle(

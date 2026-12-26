@@ -866,6 +866,11 @@ _PERSON_FIELD_INSTEAD = {
         "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
         f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
     ),
+    "terms_attestation": (
+        "An org admin records a terms attestation, in the dashboard (Library → Sources → the "
+        "source → Record terms attestation) or with `loom knowledge source update --namespace "
+        f"<ns> --name <source> --terms-attestation <reference>`. {_NO_WORKAROUND}"
+    ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"

@@ -132,8 +132,9 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "remove",
         help="Retire a source: its row goes inactive and its credential is cleared. The "
         "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live "
-        "(knowledge.source.remove).",
+        "for an assigned source the answer's documents_pending counts those still live. "
+        "Removing a rolling Drive source deletes every copy it wrote for good, whatever "
+        "--delete-documents says (knowledge.source.remove).",
     )
     _common(p_remove)
     p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -820,8 +821,17 @@ def _register_update(ssub: Any) -> None:
         type=int,
         default=None,
         metavar="N",
-        help="gdrive: the rolling window, 2 to 30 days: each copy is derived again before it "
-        "is N days old (kind_options.rolling_days)",
+        help="gdrive: the rolling window, 2 to 30 days, or to 365 with a terms attestation: "
+        "each copy is derived again before it is N days old (kind_options.rolling_days)",
+    )
+    p_update.add_argument(
+        "--terms-attestation",
+        default=None,
+        metavar="REFERENCE",
+        help="gdrive, an org admin: record the content owner's written permission, named by "
+        "where it is kept, which lifts the source's 30-day limit on keeping copies; '' "
+        "withdraws it, with --rolling-days 30 or less when the window is longer "
+        "(kind_options.terms_attestation)",
     )
     _rating(p_update, clears=True)
     p_update.add_argument(
@@ -3375,9 +3385,9 @@ class _AppliedCheck:
 
 
 # What an answer's `copies` word says of a source's stored copies: a worker source's
-# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`, and
+# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`,
 # `withheld_after_acl_bound` after the pause of a mirrored source Loom syncs itself
-# (shared, connected or crawl).
+# (shared, connected or crawl), and `purging` after the removal of a rolling source.
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
@@ -3385,6 +3395,7 @@ _COPIES = {
     "withheld_after_acl_bound": (
         "Its copies are withheld once its last listing is older than the permission bound."
     ),
+    "purging": "Its copies are being deleted for good.",
 }
 _NOT_CHANGED = (
     "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."
@@ -3716,7 +3727,7 @@ def _widening_refused(line: str, refusal: Mapping[str, Any], reasons: list[str])
 
 def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
-    # carries `documents_pending` and, for a worker source, `copies`.
+    # carries `documents_pending` and, for a worker or rolling source, `copies`.
     body = {
         "name": args.name,
         "confirm": args.confirm,
@@ -3741,7 +3752,7 @@ def _cmd_exclude(args: argparse.Namespace) -> int:
 
 def _show_removed(out: dict[str, Any]) -> None:
     """A removal's answer as JSON on standard output, which a script parses, and what
-    becomes of a worker source's stored copies on standard error."""
+    becomes of a worker or rolling source's stored copies on standard error."""
     print(json.dumps(out, indent=2, sort_keys=True))
     if sentence := _copies_sentence(out):
         print(sentence, file=sys.stderr)
@@ -3789,6 +3800,7 @@ _UPDATE_CHANGES = (
     "private_repositories_attested",
     "kind_option",
     "rolling_days",
+    "terms_attestation",
     "config",
     "participants_notified",
     "recheck_after_s",
@@ -4227,6 +4239,9 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.rolling_days is not None:
         # The server checks the bound: an update names no kind to check it by here.
         body["kind_options"] = {**body.get("kind_options", {}), "rolling_days": args.rolling_days}
+    if args.terms_attestation is not None:
+        attestation = {"reference": args.terms_attestation}
+        body["kind_options"] = {**body.get("kind_options", {}), "terms_attestation": attestation}
     if args.config is not None or args.participants_notified:
         config = _update_config(args)
         if config is None:
