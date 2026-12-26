@@ -168,9 +168,9 @@ without the word it ends on, which may run on past the cut: `Closes #12` cut fro
 `Closes #12345` closes nothing. The pass tells a cut text by its size, 2,000 bytes or
 more: where no description can be read again, a whole text of many-byte characters keeps
 its links as a cut one does, and where one can, its stored row shows it whole and it takes
-none of the 50 reads. Where an entry's name is not the one its remote has, each stored text
-is read again and closes something only when the remote's pull request of that number states
-it. Until an entry's catch-up completes, an older PR may be missing from
+none of the 50 reads. Where an entry's name is not the one its remote has, every description
+is read again, and a PR the remote does not have closes nothing. Until an entry's catch-up
+completes, an older PR may be missing from
 closure. A pass after which the ledger is unchanged costs one aggregate read of it, and
 one whose new rows the sync already derived under the current rule costs a second, over
 the PRs' derivation records; otherwise, as for an entry that keeps cut PRs derived under

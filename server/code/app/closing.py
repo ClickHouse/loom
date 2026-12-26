@@ -102,14 +102,12 @@ def _reread(cfg: Any, row: Mapping[str, Any]) -> bool:
 
 
 def _read_again(cfg: Any, row: Mapping[str, Any], body: str | None) -> str:
-    """The text a row's links are derived from once its description was read again (`body`,
-    None when the source holds no such merged change): the excerpt stands in for one that
-    is gone, but where the entry has another name than its remote only a description the
-    row's excerpt begins counts."""
-    text = None if body is None else strip_block(body)
-    if cfg.remote_repo == cfg.repo:
-        return _excerpt(row) if text is None else text
-    return text if text and text[:BODY_EXCERPT_CHARS] == str(row["body_excerpt"]) else ""
+    """The text a row's links are derived from once its description was read again: `body`,
+    or its excerpt where the source holds no such merged change (None), but nothing then
+    where the entry has another name than its remote."""
+    if body is not None:
+        return strip_block(body)
+    return _excerpt(row) if cfg.remote_repo == cfg.repo else ""
 
 
 def _excerpt(row: Mapping[str, Any]) -> str:
@@ -248,8 +246,8 @@ async def catch_up(
     cut one whose description cannot be read again. An excerpt cut at BODY_EXCERPT_CHARS
     is read in full again through `refetch`, at most REFETCH_PER_PASS a pass and while
     `stop()` holds off, the rest waiting for the next; with no `refetch` the excerpt is all
-    the text there is. An entry with another name than its remote derives only what a second
-    read confirms (`_read_again`), so nothing with no `refetch`. Once nothing is left the
+    the text there is. An entry with another name than its remote derives only from what a
+    second read answers (`_read_again`), so nothing with no `refetch`. Once nothing is left the
     ledger's generation is kept: an unchanged ledger costs one aggregate read a pass, and
     one whose every row `record` derived under this rules digest costs a second over the
     records. How many changes it derived."""
