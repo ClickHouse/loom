@@ -976,7 +976,9 @@ def test_a_withheld_copy_is_named_only_at_an_address_its_entry_gives(stores: Sto
     bound, is not found by its stored link: a link names only what a read serves. Named by
     its address it answers `withheld`; once its worker verified the source, its link finds
     it. A retired copy found by its link answers `retired` whatever the bound, and reads no
-    stamp, so unread stamps leave it answered while the live copy's link answers 503."""
+    stamp, so unread stamps leave it answered while the live copy's link answers 503. A
+    link the live copy's head no longer stores does not stand, so unread stamps judge
+    nothing there: it names nothing."""
     stores.sources = [WIKI, TASKS]
     copy_a, copy_b = assigned_uri(TASKS_ID, "doc-a"), assigned_uri(TASKS_ID, "doc-b")
     gone = "https://example.com/page/2"
@@ -1000,9 +1002,15 @@ def test_a_withheld_copy_is_named_only_at_an_address_its_entry_gives(stores: Sto
         retired,
     )
     stores.fail = "stamps"
+    stores.reads.clear()
     assert states(locate(gone)[0]) == retired
+    assert "stamps" not in stores.reads
     with pytest.raises(BackendUnavailableError):
         locate(LINK)
+    moved = "https://example.com/page/3"
+    stores.by_link.append((copy_a, moved))  # an earlier row of the copy stored this link
+    [by_moved] = locate(moved)
+    assert by_moved["matches"] == [] and by_moved["unrecognised"]["message"] == UNRECOGNISED_WORDS
 
 
 def test_copy_stamps_that_cannot_be_read_answer_503(stores: Stores) -> None:
@@ -1434,12 +1442,15 @@ def test_a_document_withheld_under_its_deletion_clock_answers_withheld(
 ) -> None:
     """A native source whose admin chose withhold, its deletion clock past its bound:
     reads leave its live documents out, so they answer `withheld` with the clock's name,
-    read by the test search and fetch apply. Withhold cards or clocks that were not read
-    answer 503, never `indexed`."""
+    read by the test search and fetch apply, once a call for a document its link and its
+    address both name. Withhold cards or clocks that were not read answer 503, never
+    `indexed`."""
     stores.heads = {
-        (NS, "notion:live"): head(tags=("source:wiki",)),
+        (NS, "notion:live"): head(link=LINK, tags=("source:wiki",)),
         (NS, "notion:gone"): head(deleted=True, tags=("source:wiki",)),
     }
+    stores.by_link = [("notion:live", LINK)]
+    tags_read: list[list[str]] = []
 
     def withholding(native: Withheld) -> None:
         """The native part of what reads leave out now, as the withhold cards give it."""
@@ -1450,6 +1461,7 @@ def test_a_document_withheld_under_its_deletion_clock_answers_withheld(
         monkeypatch.setattr(app.copy_freshness, "_native", answer)
 
     async def tags_of(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, list[str]]:
+        tags_read.append(sorted(uris))
         return {u: list(h.tags) for (ns, u), h in stores.heads.items() if ns == namespace}
 
     monkeypatch.setattr(app.copy_freshness.documents, "tags_of", tags_of)
@@ -1457,6 +1469,10 @@ def test_a_document_withheld_under_its_deletion_clock_answers_withheld(
     live, gone = locate("notion:live", "notion:gone")
     assert states(live) == [("withheld", "wiki", "notion:live", "deletion")]
     assert states(gone) == [("retired", "wiki", "notion:gone", "")]
+    tags_read.clear()
+    by_link, by_address = locate(LINK, "notion:live")
+    assert by_link["matches"] == [] and states(by_address) == states(live)
+    assert tags_read == [["notion:live"]]
     unread = frozenset({NS})
     for held in (Withheld(org=ORG, unread_native=unread), Withheld(org=ORG, unread_clocks=unread)):
         withholding(held)
