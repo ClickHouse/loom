@@ -9432,7 +9432,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "extraction_policy.get": {"reply_offset": ""},
     "facts.path": {"reply_offset": "", "audience": "audience"},
     "governance.declassify": {"audience": "audience"},
-    "governance.labelled_list": {"audience": "audience"},
+    "governance.labelled_list": {"reply_offset": "", "audience": "audience"},
     "grants.list": {"reply_offset": ""},
     "grants.pending_for_me": {"reply_offset": ""},
     "help.get": {"reply_offset": ""},
@@ -21590,6 +21590,10 @@ class GovernanceLabelledListInput(TypedDict, total=False):
     "The labelled outputs a caller reviews: the label namespaces whose declassify role it"
 
     audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     view: Required[
@@ -21614,6 +21618,10 @@ class GovernanceLabelledListBody(TypedDict, total=False):
     "The labelled outputs a caller reviews: the label namespaces whose declassify role it"
 
     audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     view: Required[
