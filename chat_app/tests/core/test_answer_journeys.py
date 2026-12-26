@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import READY, T0
+from conftest import READY, T0, eventually
 from fake_loom import FakeLoom
 from loom_chat_app import audience, progress
 from loom_chat_app.adapters.base import ConversationInfo, MessageRef, PlatformEvent, Target
@@ -30,7 +30,7 @@ from loom_chat_app.adapters.testing import (
 )
 from loom_chat_app.feedback import Feedback
 from loom_chat_app.lifecycle import Runner
-from loom_chat_app.loom_client import AnswerResult, AskRequest, Final, LoomEvent
+from loom_chat_app.loom_client import AnswerResult, AskRequest, Final, LoomEvent, Step
 from loom_chat_app.store.base import Store
 
 from core.turns import QUESTION, TTL, both_passes, put, turn
@@ -158,13 +158,21 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
 
     monkeypatch.setattr(platform, "mark", mark)
     finals: list[AnswerResult] = []  # each answer the app read, whole
+    paced = True  # the first question's steps each show before the next event comes
     streamed = runner.loom.answer
+
+    def showing(text: str) -> Callable[[], bool]:
+        return lambda: [u.text for u in platform.updates[-1:]] == [text]
 
     async def answer_of(req: AskRequest) -> AsyncIterator[LoomEvent]:
         async for event in streamed(req):
             if isinstance(event, Final):
                 finals.append(event.answer)
             yield event
+            if paced and isinstance(event, Step):
+                # As from a stream slower than one update: a label still waiting when
+                # the answer ends is dropped.
+                await eventually(showing(progress.label_text(progress.label_of(event))))
 
     monkeypatch.setattr(runner.loom, "answer", answer_of)
 
@@ -180,6 +188,7 @@ async def test_a_member_asks_in_a_conversation_and_gets_a_cited_dated_answer(
     labels = {"Searching documents", "Searching team-wiki", "Writing the answer"}
     shown_steps = [u.text for u in platform.updates][1:]
     assert set(shown_steps) <= labels and shown_steps[-1] == "Writing the answer"
+    paced = False
 
     # The answer posts whole in the thread, its source numbered with its month and year,
     # with the feedback buttons.

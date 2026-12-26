@@ -817,17 +817,19 @@ the answer went, in the order Loom sent them (`charts.post_charts`):
    whitelist (`frontend/src/views/assistant/AnswerChart.tsx`): one mark of `bar`,
    `line`, `point` or `arc`, inline values only, no data URL, named dataset or
    transform, at most 10,000 values, and a `y` that is a number or a number written as
-   text. The app also refuses more than 8 series (an arc's categories), the slots of
-   its own palette, so no two series share a colour. The dashboard cycles its colours
-   instead, and Loom allows up to `assistant_chart_max_series` (at most 20), so a chart
-   over 9 to 20 series draws in the dashboard and posts as rows in chat.
+   text, as is an `x` on a number scale. An `x` or `color` value that is a list or an
+   object (an array, map or tuple column's) is drawn as its JSON text. The app also
+   refuses more than 8 series (an arc's categories), the slots of its own palette, so
+   no two series share a colour. The dashboard cycles its colours instead, and Loom
+   allows up to `assistant_chart_max_series` (at most 20), so a chart over 9 to 20
+   series draws in the dashboard and posts as rows in chat.
 2. `layout` places one point per value row, in data order, with nothing aggregated,
-   sorted or folded: bars side by side within a band, a line per series broken at a gap,
-   a pie clockwise from the top. Each title, axis label and legend name is drawn on one
-   line, its white space folded to single spaces. `render_png` draws it with Pillow, in
-   process, with no network or file access, in a worker thread; the wait for the image
-   is bounded at 5 seconds, and a drawing past it finishes in its thread and is
-   dropped. Series 1 to 3 draw circles and series 4 to 8 a square, triangle, diamond,
+   sorted or folded: bars side by side within a band, a line per series from left to
+   right broken at a gap, a pie clockwise from the top. Each title, axis label and
+   legend name is drawn on one line, its white space folded to single spaces.
+   `render_png` draws it with Pillow, in process, with no network or file access, in a
+   worker thread; the wait for the image is bounded at 5 seconds, and a drawing past it
+   finishes in its thread and is dropped. Series 1 to 3 draw circles and series 4 to 8 a square, triangle, diamond,
    cross and ring, the dashboard's markers, so colour is never the only cue.
 3. The adapter uploads the image as a file shared with no conversation, its alt text
    the dashboard's accessible name of the chart (`chart_alt`, at most 1,000

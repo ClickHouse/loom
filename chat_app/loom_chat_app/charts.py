@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from loom.assistant import AssistantChart
 from PIL import Image, ImageDraw, ImageFont
 
-from loom_chat_app import feedback, inventory, logs, metrics, sources
+from loom_chat_app import audience, feedback, inventory, logs, metrics, sources
 from loom_chat_app.adapters.base import PlatformError, Target
 from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import ir
@@ -85,6 +85,7 @@ _MARK_KEYS: Final = frozenset({"type"})
 _DATA_KEYS: Final = frozenset({"values", "format"})
 _FORMAT_KEYS: Final = frozenset({"parse"})
 _PARSE_KEYS: Final = frozenset({"y"})
+_PARSE_X_KEYS: Final = frozenset({"x", "y"})  # an x on a number scale may be parsed too
 _ENCODING_KEYS: Final = frozenset({"x", "y", "color", "xOffset", "theta"})
 _CHANNEL_KEYS: Final = frozenset({"field", "type", "title", "sort"})
 _OFFSET_KEYS: Final = frozenset({"field"})
@@ -243,6 +244,24 @@ def _scalar(value: object) -> Scalar:
     raise ChartError("spec")
 
 
+def _label(value: object) -> Scalar:
+    """An x or colour value as it is drawn: a scalar as it is, a list or an object (an
+    array, map or tuple column's value) as its JSON text, as the dashboard draws it."""
+    if isinstance(value, list | dict):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return _scalar(value)
+
+
+def _number_fields(fmt: object, x_type: XType) -> Mapping[str, Any]:
+    """The fields a spec's `format` parses as numbers, as Loom writes it: y, x on a number
+    scale, or both."""
+    keys = _PARSE_X_KEYS if x_type == "quantitative" else _PARSE_KEYS
+    rule = _only(_only(fmt, _FORMAT_KEYS).get("parse"), keys)
+    if not rule or any(kind != "number" for kind in rule.values()):
+        raise ChartError("spec")
+    return rule
+
+
 def text_of(value: Scalar) -> str:
     """A value as the data table shows it."""
     if value is None:
@@ -287,21 +306,17 @@ def check_spec(chart: AssistantChart) -> _Model:
     values = data.get("values")
     if not isinstance(values, list) or len(values) > MAX_VALUES:
         raise ChartError("spec")
-    parse = "format" in data
-    if parse:
-        rule = _only(_only(data["format"], _FORMAT_KEYS).get("parse"), _PARSE_KEYS)
-        if rule != {"y": "number"}:
-            raise ChartError("spec")
     x_title, y_title, color_title, x_type = _axes(_only(spec.get("encoding"), _ENCODING_KEYS), mark)
+    parse = "format" in data and "y" in _number_fields(data["format"], x_type)
     points: list[PlotPoint] = []
     texts: list[str] = []
     for value in values:
         row = _only(value, _ROW_KEYS)
-        x, written = _scalar(row.get("x")), _scalar(row.get("y"))
+        x, written = _label(row.get("x")), _scalar(row.get("y"))
         y = _y_value(written, parse)
         if mark == "arc" and y is not None and y < 0:
             raise ChartError("values")
-        name = "" if color_title is None else text_of(_scalar(row.get("color")))
+        name = "" if color_title is None else text_of(_label(row.get("color")))
         points.append(PlotPoint(x, y, name))
         texts.append(text_of(written))
     # A pie's slices take the colours, its categories in first-seen order.
@@ -447,9 +462,9 @@ def _marks(model: _Model, x: _XAxis, y: Callable[[float], float], base: float) -
         return drawn
     placed = [(p, at) for p, at in zip(model.points, x.at, strict=True) if at is not None]
     for k, name in enumerate(model.series):
-        run = [(p, at) for p, at in placed if p.series == name]
-        if model.x_type != "ordinal":
-            run.sort(key=lambda item: item[1])
+        # From left to right, over categories too when a series lists them in another
+        # order than the bands; the sort is stable, so points at one x keep data order.
+        run = sorted(((p, at) for p, at in placed if p.series == name), key=lambda item: item[1])
         color = PALETTE[k]
         if model.mark == "line":
             # A gap breaks the line: each run of points between gaps is one line.
@@ -664,7 +679,7 @@ async def post_charts(
     image, or as its rows while `enabled` is off or when it cannot be drawn or posted. A
     chart never fails the answer: rows the platform refused are logged and the turn goes
     on. A chart whose answer was deleted before it posted ends the charts."""
-    place = runner.progress_place(turn)
+    place = audience.answer_place(turn.delivery)
     for chart in answer.charts:
         result, reason = await _post_chart(
             runner, turn, answer, chart, target, place, enabled=enabled

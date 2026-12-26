@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import io
+import itertools
 import json
 import socket
 import threading
@@ -223,6 +224,49 @@ def test_a_y_written_as_text_draws_under_the_spec_s_parse_rule() -> None:
     assert [p.y for p in drawn.points] == [12.5, None]
     table, more = charts.rows_table(chart(spec=parsed))
     assert (table.header, table.rows, more) == (("month", "count"), (("a", "12.5"), ("b", "")), 0)
+
+
+def test_an_x_on_a_number_scale_may_be_parsed_too_and_only_there() -> None:
+    values = [{"x": "2.5", "y": 4}, {"x": "1", "y": 2}]
+    numeric = {"x": {"field": "x", "type": "quantitative", "title": "size"}}
+    for rule in ({"x": "number"}, {"x": "number", "y": "number"}):
+        parsed = spec("line", values, **numeric) | {
+            "data": {"values": values, "format": {"parse": rule}}
+        }
+        drawn = charts.layout(chart(mark="line", spec=parsed))
+        assert [p.x for p in drawn.points] == ["2.5", "1"]
+    # Over categories, or with a rule that is not a number's, the spec is not Loom's.
+    for encoding, rule in (({}, {"x": "number"}), (numeric, {"x": "date"}), (numeric, {})):
+        refused = spec("line", values, **encoding) | {
+            "data": {"values": values, "format": {"parse": rule}}
+        }
+        with pytest.raises(charts.ChartError, match="spec"):
+            charts.check_spec(chart(mark="line", spec=refused))
+
+
+def test_a_list_or_an_object_value_draws_as_its_json_text() -> None:
+    values = [
+        {"x": ["a", "b"], "y": 1, "color": {"k": "é"}},
+        {"x": ["a", "b"], "y": 2, "color": "plain"},
+    ]
+    drawn = charts.layout(of("bar", values, **COLOR))
+    assert [(p.x, p.series) for p in drawn.points] == [
+        ('["a","b"]', '{"k":"é"}'),
+        ('["a","b"]', "plain"),
+    ]
+
+
+def test_a_line_over_categories_joins_its_points_from_left_to_right() -> None:
+    values = [
+        {"x": "jan", "y": 1, "color": "a"},
+        {"x": "feb", "y": 2, "color": "a"},
+        {"x": "feb", "y": 3, "color": "b"},
+        {"x": "jan", "y": 4, "color": "b"},
+    ]
+    drawn = charts.layout(of("line", values, **COLOR))
+    lines = [d for d in drawn.drawn if isinstance(d, charts.Path) and d.width == 2]
+    assert len(lines) == 2
+    assert all(a[0] < b[0] for line in lines for a, b in itertools.pairwise(line.points))
 
 
 def test_the_rows_show_at_most_twenty_and_count_the_rest() -> None:
