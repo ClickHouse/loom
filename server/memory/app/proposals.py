@@ -56,8 +56,10 @@ from server.memory.app.provenance import hold_mark
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import VALUE_STATUSES
 from server.memory.domain.trust import hash_is_set, is_valid_actor, subject_of
+from server.memory.store import protection_gate
 from server.observability import degradations
 from server.settings import settings
 
@@ -1033,13 +1035,23 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
     def _retired(peer: Any) -> bool:
         return str(peer.status) not in VALUE_STATUSES
 
+    async def _mark(row: Any, peers: list[str]) -> None:
+        await protection_gate.rejudged_apart(
+            lambda held: memory_repo.write_versions_by_ids(
+                org,
+                peers,
+                _flag(str(row.memory_id)),
+                namespace=row.namespace,
+                skip=lambda peer: _retired(peer) or (holds_fact(peer) and held(peer)),
+                strong=True,  # a pass after a refused one reads what its commit judged
+            )
+        )
+
     for row, peers in landed:
         if not peers:
             continue
         try:
-            await memory_repo.write_versions_by_ids(
-                org, peers, _flag(str(row.memory_id)), namespace=row.namespace, skip=_retired
-            )
+            await _mark(row, peers)
         except Exception as e:  # noqa: BLE001 — the decision already landed
             log.warning("proposals: conflict surfacing failed for %s: %s", row.memory_key, e)
 

@@ -1421,8 +1421,11 @@ namespace still names the target; a write that sends `replaces` is refused 422, 
 write the review would hold as a draft is refused 403 `review_required`, since no reviewer
 of the target reads a draft stored apart. A labelled `memory.set` the review rule would
 hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
-same reason. A document at the address the caller is not served is written over as none,
-and the reply's `chunks_superseded` counts none of its chunks.
+same reason, and every other labelled write the rule covers is refused so at its commit: a
+shadow has no rules of its own, and its rows answer to the target's review rule and
+[memory protection](security.md#memory-protection). A document at the address the caller is
+not served is written over as none, and the reply's `chunks_superseded` counts none of its
+chunks.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
 `write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
 shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or
@@ -1931,7 +1934,13 @@ tombstoned one included.
   is served), `memory.record.write`'s `if_record_version`, the row's version, expiry,
   `created_at`, entities and the reply all read `served` alone. A hidden version is never
   compared, inherited, counted or named: the answer over a key whose only version is
-  hidden is the answer over a key with none.
+  hidden is the answer over a key with none, but for a pinned and a protected one, whose
+  refusal says that the key is held and whether by a pin or by a person's verification, and
+  nothing else of it.
+- **Protect.** Where only people change what a person pinned or verified, a write is judged
+  against the protected version of its key under either name, hidden or served, since it
+  would serve in its place: an agent's is refused 423 `memory_protected`, which names
+  nothing of a hidden one ([memory protection](security.md#memory-protection)).
 - **Union.** A keyed write stores its own label with the served version's entries and
   removals added (`labels.stored_label`), so a revision reaches no reader the text it
   replaces did not; a write that computes no label (a server-internal one) stores the
@@ -1983,6 +1992,8 @@ tombstoned one included.
   When the version under the other name cannot be tombstoned, the summaries are judged
   all the same, and the delete fails only when that version is one the caller is served,
   which reads serve next; one it is not served is logged and stays for the next delete.
+  A version only a person may delete refuses an agent's delete when the agent is served it,
+  and otherwise stays, in no removal's record.
   The summaries that cite the key, read under both names, are judged once, after every
   version of the key is tombstoned, on every live version of their sources under either
   name, whoever deletes, so what a delete removes never depends on what its caller
