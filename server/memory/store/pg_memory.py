@@ -278,6 +278,16 @@ _PAYLOAD_ROW = "(payload->'row')"
 _POINTED = (
     "(j.org, j.namespace, j.seq, j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at)"
 )
+# A delivery, on alias `d`, owing only its search document with no vectors staged: a
+# memory.set that answered before its embed inserts that document itself
+# (`set_after_answer`), or a crash lost the stage and the lanes send a stub. A peer check
+# measures its row out of reach until then, as a check reading ClickHouse alone does, so
+# waiting for it gains no vector.
+_VECTORS_FOLLOW = (
+    f"(d.targets & {SEARCHED} = {SEARCH_DOC} AND NOT EXISTS (SELECT 1 FROM "
+    "loom.memory_journal j JOIN loom.memory_vector_stage s "
+    f"USING (org, namespace, memory_id, version) WHERE {_POINTED}))"
+)
 
 
 def _floor(org: str, namespace: str) -> str:
@@ -622,10 +632,11 @@ def policy_scopes(org: str) -> list[tuple[str, str]]:
 async def capture(org: str, namespace: str) -> tuple[dict[tuple[str, str], int], int]:
     """The generations an admission in (org, namespace) is judged at, and the
     namespace's current generation from the same read. The generations are the policy
-    scopes' current ones and the namespace's published watermark, the last seq below
-    which every revision's memory row and search document are in ClickHouse, a parked
-    revision's left out and a stub's document counted as in. What committed after it is
-    the gap the commit checks (`pg_admission`)."""
+    scopes' current ones and the namespace's published watermark, the last seq below which
+    every revision's memory row and search document are in ClickHouse, a parked revision's
+    left out, a stub's document counted as in and a document whose vectors follow
+    (`_VECTORS_FOLLOW`) not waited for. What committed after it is the gap the commit checks
+    (`pg_admission`)."""
     if pg.unstorable([org, namespace]):
         # Refused as the commit's `encode_row` would refuse it, before Postgres does.
         raise ValidationError(
@@ -637,7 +648,7 @@ async def capture(org: str, namespace: str) -> tuple[dict[tuple[str, str], int],
         "SELECT g.org, g.scope, g.generation, "
         "(SELECT min(d.seq) - 1 FROM loom.memory_deliveries d "
         " WHERE d.org = g.org AND d.namespace = g.scope "
-        f" AND {_OWED_DELIVERY} AND d.targets & {SEARCHED} <> 0) "
+        f" AND {_OWED_DELIVERY} AND d.targets & {SEARCHED} <> 0 AND NOT {_VECTORS_FOLLOW}) "
         "AS published "
         "FROM loom.scope_generations g "
         "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
@@ -691,11 +702,14 @@ async def search_backlog(
     *,
     seqs: Sequence[int] | None = None,
     include_parked_history: bool = False,
+    for_peers: bool = False,
 ) -> bool:
     """Whether a revision at or below `through` (of `seqs` alone when given) owes
     ClickHouse one of the `owed` targets: its memory row (MEMORY_ROW), its search document
     (SEARCH_DOC) or either (SEARCHED), what a check reading ClickHouse would miss. With
-    `include_parked_history`, check parked deliveries that still owe history too."""
+    `include_parked_history`, check parked deliveries that still owe history too. With
+    `for_peers`, for a check that measures peers by their vectors, a document whose vectors
+    follow (`_VECTORS_FOLLOW`) is not owed."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, namespace, through, owed]
@@ -703,7 +717,7 @@ async def search_backlog(
     if seqs is not None:
         args.append(list(seqs))
         of_seqs = f" AND d.seq = ANY(${len(args)}::bigint[])"
-    due = _OWED_DELIVERY
+    due = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}" if for_peers else _OWED_DELIVERY
     if include_parked_history:
         due = f"(({due}) OR ({_PARKED_DELIVERY} AND d.last_error <> '{PAYLOAD_CLEARED}'))"
     return bool(

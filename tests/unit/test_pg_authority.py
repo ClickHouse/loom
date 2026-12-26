@@ -338,8 +338,16 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
         return gap
 
     async def _searchable(
-        org: str, ns: str, through: int, *, owed: int, seqs: list[int], deadline: float | None
+        org: str,
+        ns: str,
+        through: int,
+        *,
+        owed: int,
+        seqs: list[int],
+        deadline: float | None,
+        for_peers: bool,
     ) -> None:
+        assert for_peers
         waited.append((through, owed, seqs, deadline))
 
     async def _vectors(org: str, ns: str, revisions: Any, *, model: str) -> list[Any]:
@@ -1569,8 +1577,8 @@ async def test_a_watermark_far_behind_is_brought_up_to_date_before_the_check(
     async def _capture(org: str, ns: str) -> Any:
         return next(reads)
 
-    async def _wait_searchable(org: str, ns: str, through: int) -> None:
-        waited.append((org, ns, through))
+    async def _wait_searchable(org: str, ns: str, through: int, *, for_peers: bool) -> None:
+        waited.append((org, ns, through, for_peers))
 
     monkeypatch.setattr(settings, "pg_admission_gap_rows", 5)
     monkeypatch.setattr(pg_memory, "capture", _capture)
@@ -1581,7 +1589,7 @@ async def test_a_watermark_far_behind_is_brought_up_to_date_before_the_check(
     # Current 50 is 40 past it: only the namespace's watermark moves; the policy stays
     # the one first captured.
     assert await pg_admission.capture("o", "n") == {("o", "*"): 3, ("o", "n"): 50}
-    assert waited == [("o", "n", 50)]
+    assert waited == [("o", "n", 50, True)]
 
 
 @pytest.mark.asyncio
@@ -1604,7 +1612,8 @@ async def test_a_postgres_batch_catches_up_to_the_generation_after_its_lookups(
     async def capture(org: str, namespace: str) -> Any:
         return {("o", "*"): 4, ("o", "n"): 50}, 9
 
-    async def wait_searchable(org: str, namespace: str, through: int) -> None:
+    async def wait_searchable(org: str, namespace: str, through: int, *, for_peers: bool) -> None:
+        assert for_peers
         waited.append(through)
 
     async def verdicts(*a: Any, **kw: Any) -> dict[int, Any]:
@@ -1781,7 +1790,8 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
         looked_up.append((*args, except_version))
         return [4, 6]
 
-    async def _backlog(*_: object, seqs: list[int] | None) -> bool:
+    async def _backlog(*_: object, seqs: list[int] | None, for_peers: bool) -> bool:
+        assert not for_peers  # the key's own revisions, its search documents included
         checked.append(seqs)
         return next(backlog)
 
@@ -10539,9 +10549,17 @@ def _gap_publication(
         written = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | pg_memory.SEARCH_DOC
         return (owes or {}).get(seq, written)
 
-    async def _backlog(org: str, ns: str, through: int, owed: int, *, seqs: Any = None) -> bool:
+    def _owing(s: int, owed: int, for_peers: bool) -> bool:
+        # Nothing is staged, so a peer check waits for no revision owing only its document.
+        follows = for_peers and _targets(s) & pg_memory.SEARCHED == pg_memory.SEARCH_DOC
+        return bool(_targets(s) & owed) and not follows
+
+    async def _backlog(
+        org: str, ns: str, through: int, owed: int, *, seqs: Any = None, for_peers: bool = False
+    ) -> bool:
         return any(
-            s <= through and (seqs is None or s in seqs) and _targets(s) & owed for s in unpublished
+            s <= through and (seqs is None or s in seqs) and _owing(s, owed, for_peers)
+            for s in unpublished
         )
 
     async def _deliver(org: str, ns: str, seqs: Any = None, **_: Any) -> int:
@@ -10586,6 +10604,30 @@ async def _absorb_gap(deadline: float) -> Any:
 def _gap_peer(key: str, **kw: object) -> dict[str, object]:
     """A gap row committed by another process (no vector on this one), so it is measured."""
     return _row(key, value="Prefers aisle seats", run_id="-", valid_at=None, tags=[], **kw)
+
+
+async def test_an_absorb_measures_a_row_whose_vectors_follow_out_of_reach_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gap row owing only its search document with no vectors staged, as a memory.set that
+    answered before its embed leaves it: ClickHouse holds no vector of it, and waiting would
+    bring none sooner, so the absorb clears it with no wait and no help pass."""
+    from server.settings import settings
+
+    near = _gap_peer("near", seq=12)
+    helped = _gap_publication(
+        monkeypatch,
+        [near],
+        {12},
+        lands_on_help=None,
+        vector=list,
+        owes={12: pg_memory.SEARCH_DOC},
+    )
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 0)
+
+    out = await _absorb_gap(time.monotonic() + 2)
+    assert out == ({("o", "n"): 12}, [])
+    assert helped == []
 
 
 async def test_an_absorb_waits_for_the_keys_it_measures_alone_until_the_writes_deadline(

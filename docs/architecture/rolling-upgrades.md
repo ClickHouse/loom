@@ -22440,10 +22440,13 @@ in ClickHouse as before.
      before it answers, as it does every write under Postgres. While both serve, a near
      duplicate or a close write against a pinned row is stored and flagged when it reaches
      N, and answered or refused when it reaches N-1, and a keyed call has the same request
-     hash on both builds (rule 865). A row N committed whose step had not run when N stopped
-     gets the stub either build's lanes send for its document 2 s after its commit, which
-     either build's embedding worker fills, with no verdict of its own, and a rollback needs
-     no step. `tests/unit/test_memory_set_after_answer.py` and
+     hash on both builds (rule 865). N's peer checks wait for no document a step owes;
+     N-1's, those of a waiting write and of `memory.update_by_id`, wait for it, at most
+     until the stub 2 s after its commit, and can answer 503 `PROJECTION_BEHIND` while N
+     writes new keys to the namespace without pause. A row N committed whose step had not
+     run when N stopped gets the stub either build's lanes send for its document 2 s after
+     its commit, which either build's embedding worker fills, with no verdict of its own,
+     and a rollback needs no step. `tests/unit/test_memory_set_after_answer.py` and
      `tests/integration/test_memory_set_after_answer.py`, which runs under Postgres too,
      check N's side; the mixed-version gate does not check this rule.
 
