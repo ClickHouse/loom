@@ -40,22 +40,13 @@ import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
-import { isLoomTool, resultObjects } from "./mentor-hint.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
-import {
-  PROTECTION_ENV,
-  SHELL_ROOT_ENV,
-  envProtected,
-  flagRoot,
-  flagSession,
-  protectionHost,
-  sessionProtection,
-} from "./session-protection.mjs";
+import { armProtection, envProtected, keepFlag } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1411,10 +1402,14 @@ export async function requestJson(
       /* an error body may not be JSON */
     }
     // An answer that served per-item content flags the session before its caller
-    // reads it; one whose flag could not be kept is withheld, as an answer whose
-    // outcome is unknown: the server did the work.
-    if (automatic && parsed?.mirrored === true && !keepFlag(_hookCall.payload))
-      return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
+    // reads it, and holds this process's sends; one whose flag could not be kept is
+    // withheld, as an answer whose outcome is unknown: the server did the work.
+    if (automatic && parsed?.mirrored === true) {
+      const kept = keepFlag(_hookCall.payload);
+      holdProtected();
+      if (!kept)
+        return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
+    }
     return { status: res.status, body: parsed };
   } catch (e) {
     // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
@@ -1423,62 +1418,11 @@ export async function requestJson(
   }
 }
 
-// The root PROTECTION_ENV named in the host's environment, read before
-// armProtection names this session's own there: that of the session from whose
-// shell the host was started, which reads what this session answers, also where
-// this session keeps a root of its own (`claude -p --resume`). A process a hook
-// starts reads it from SHELL_ROOT_ENV.
-const _shellRoot = String(process.env[SHELL_ROOT_ENV] || process.env[PROTECTION_ENV] || "").trim();
-
-/** Flag the root of the session whose shell started this one (_shellRoot), where
- *  there is one. False when that flag could not be kept. */
-const flagShell = () => !_shellRoot || flagRoot(_shellRoot);
-
-/** Flag the session of `payload` (the hook's, else the one PROTECTION_ENV names)
- *  under the session rule, and the session whose shell started it, and hold this
- *  process's sends from now on. False when a flag could not be kept. */
-function keepFlag(payload) {
-  const root = flagSession(protectionHost(payload ?? {}), String(payload?.session_id ?? ""));
-  if (root) process.env[PROTECTION_ENV] = root.id;
-  holdProtected();
-  return Boolean(root) && flagShell();
-}
-
-/** The session rule's state for a hook of `payload`'s session: a Loom tool's
- *  answer that carries the flag flags the session before anything is sent, and so
- *  does a root the host's environment names that is flagged or cannot be read.
- *  A session that is flagged, or reads flagged, flags the root of the session whose
- *  shell started it as well. The session's root then goes in PROTECTION_ENV, and the
- *  shell's in SHELL_ROOT_ENV, for the processes the hook starts. True when the
- *  session's flag could not be kept, so the hook's sends are held anyway. */
-function armProtection(payload) {
-  const host = protectionHost(payload);
-  const sid = String(payload.session_id ?? "");
-  // A host's process serves many sessions: a root another session's hook named is not this one's.
-  if (_hostProcess) delete process.env[PROTECTION_ENV];
-  // A host started from a flagged session's shell carries what that session read,
-  // also where its session has a root of its own (`claude -p --resume`). The server
-  // puts `mirrored: true` in a flagged answer's JSON, which a text block may lead
-  // with the lines resultObjects reads past.
-  const flagged =
-    envProtected() ||
-    (payload.tool_response !== undefined &&
-      isLoomTool(payload.tool_name) &&
-      resultObjects(payload.tool_response).some((o) => o.mirrored === true));
-  const state = flagged ? null : sessionProtection(host, sid);
-  const root = flagged ? flagSession(host, sid) : state.root;
-  if (root) process.env[PROTECTION_ENV] = root.id;
-  if (_shellRoot) process.env[SHELL_ROOT_ENV] = _shellRoot;
-  // Its answer is not needed: this session reads flagged, so the gate holds its sends either way.
-  if (flagged || state.protected) flagShell();
-  return flagged && !root;
-}
-
-/** armProtection for a hook that reads its payload without attributeHook (the
- *  launcher of hooks/loom-record.mjs), holding this process's sends where a flag
- *  could not be kept. */
+/** The session rule (armProtection in lib/session-protection.mjs) for a hook that
+ *  reads its payload without attributeHook (the launcher of hooks/loom-record.mjs),
+ *  holding this process's sends where a flag could not be kept. */
 export function applySessionRule(payload) {
-  if (armProtection(payload)) holdProtected();
+  if (armProtection(payload, { hostProcess: _hostProcess })) holdProtected();
 }
 
 /** The op's URL on `serverUrl`, else on the hooks' server. Under Claude Code's
@@ -2061,7 +2005,7 @@ export function attributeHook(payload) {
     payload,
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
-  const unkept = armProtection(payload);
+  const unkept = armProtection(payload, { hostProcess: _hostProcess });
   armSendGate(payload);
   if (unkept) holdProtected();
   // The status check compares Codex's tool hold with the Loom tool calls that

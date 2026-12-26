@@ -31,6 +31,7 @@ import {
   UNKEPT_ROOT,
   bindProtectionAlias,
   createProtectionRoot,
+  findProtectionAlias,
   protectSession,
   protectionKept,
   sessionIsProtected,
@@ -124,6 +125,8 @@ test("an automatic read carries the setting and the mark, a rendered block the m
     assert.deepEqual(automaticRead(op, { a: 1 }, true), { body: { a: 1 }, headers: { ...AUTOMATIC_READ_HEADERS } });
   }
   for (const op of NO_FIELD) assert.deepEqual(automaticRead(op, { a: 1 }, true), { body: { a: 1 }, headers: {} });
+  // SessionStart's round-trip probe, a GET with no body, calls no op.
+  assert.deepEqual(automaticRead("health", undefined, true), { body: undefined, headers: {} });
   // Not an op: the token exchange.
   assert.equal(opOfUrl("http://h/oauth/token"), "");
   assert.deepEqual(automaticRead(opOfUrl("http://h/oauth/token"), { a: 1 }, true), { body: { a: 1 }, headers: {} });
@@ -249,7 +252,8 @@ test("a hook's requests carry the setting and the mark beside the toolset", asyn
       await requestJson("http://h/v1/memory.get", { body: { key: "k" }, fetchImpl });
       await requestJson("http://h/v1/decision.pr_block", { body: { pr_number: 3 }, fetchImpl });
       await requestJson("http://h/v1/run.progress", { body: { run_id: "r" }, fetchImpl });
-      const [pack, get, block, progress] = sent;
+      await requestJson("http://h/v1/health", { method: "GET", fetchImpl });
+      const [pack, get, block, progress, health] = sent;
       assert.equal(pack.body.include_per_item, value);
       assert.equal(get.body.include_per_item, value);
       assert.equal(pack.headers["x-loom-read"], "automatic");
@@ -258,6 +262,7 @@ test("a hook's requests carry the setting and the mark beside the toolset", asyn
       assert.equal(block.headers["x-loom-read"], "automatic");
       assert.deepEqual(progress.body, { run_id: "r" });
       assert.equal(progress.headers["x-loom-read"], undefined);
+      assert.equal(health.headers["x-loom-read"], undefined);
     });
   }
 });
@@ -311,57 +316,84 @@ test("another process of a flagged session holds its sends from its next request
   assert.equal(sent.length, 1);
 });
 
-test("a hook whose host's environment names a flagged or unreadable root flags its session's own", POSIX, () => {
+const CLIENT = new URL("../lib/loom-client.mjs", import.meta.url).href;
+
+/** Run a hook of `payload`'s session in a process of its own, whose environment holds
+ *  `roots` alone of the session rule's variables: attributeHook, then, where `answer`
+ *  is given, an automatic read answered with it. `host` runs it as a host's process
+ *  does (markHostProcess); `platform` stands in for the process's. Resolves to what
+ *  the processes it starts get: {shell, root, gate}, SHELL_ROOT_ENV, PROTECTION_ENV and
+ *  LOOM_GATE_OFF. */
+function hookProcess(payload, roots, { answer = null, host = false, platform = "" } = {}) {
+  // os.tmpdir() reads TEMP where the platform reads as Windows.
+  const env = { ...process.env, ...(platform === "win32" && { TEMP: os.tmpdir() }) };
+  for (const name of [PROTECTION_ENV, SHELL_ROOT_ENV, "LOOM_GATE_OFF"]) delete env[name];
+  // Imported after the platform is set: the session rule reads it at each call.
+  const script = `
+    const [payload, answer, host, platform] = JSON.parse(process.argv[1]);
+    if (platform) Object.defineProperty(process, "platform", { value: platform });
+    const { attributeHook, markHostProcess, requestJson } = await import(${JSON.stringify(CLIENT)});
+    if (host) markHostProcess();
+    attributeHook(payload);
+    const fetchImpl = async () => ({ status: 200, json: async () => answer });
+    if (answer) await requestJson("http://h/v1/context.pack", { body: {}, fetchImpl });
+    const { ${SHELL_ROOT_ENV}: shell, ${PROTECTION_ENV}: root, LOOM_GATE_OFF: gate } = process.env;
+    process.stdout.write(JSON.stringify({ shell, root, gate }));
+  `;
+  const argv = ["--input-type=module", "-e", script, JSON.stringify([payload, answer, host, platform])];
+  return new Promise((resolve, reject) =>
+    execFile(process.execPath, argv, { env: { ...env, ...roots }, timeout: 20000 }, (e, out) =>
+      e ? reject(e) : resolve(JSON.parse(out)),
+    ),
+  );
+}
+
+test("a hook whose host's environment names a flagged or unreadable root flags its session's own", POSIX, async () => {
   const payload = hookPayload();
   const own = createProtectionRoot({ base: base() });
   bindProtectionAlias(own, "claude-code", payload.session_id);
   const shell = createProtectionRoot({ base: base() });
   // A host started from a session's shell, its session resumed with a root of its own.
-  const arm = (name) => {
-    process.env[PROTECTION_ENV] = name;
-    delete process.env.LOOM_GATE_OFF;
-    attributeHook(payload);
-    assert.equal(process.env[PROTECTION_ENV], own.id);
-    return sessionProtection("claude-code", payload.session_id).protected;
-  };
-  assert.equal(arm(shell.id), false);
-  assert.equal(process.env.LOOM_GATE_OFF, undefined);
+  const clean = await hookProcess(payload, { [PROTECTION_ENV]: shell.id });
+  assert.deepEqual(clean, { shell: shell.id, root: own.id });
+  assert.equal(sessionIsProtected(own), false);
   protectSession(shell);
-  assert.equal(arm(shell.id), true);
-  assert.equal(process.env.LOOM_GATE_OFF, "protected");
+  const flagged = await hookProcess(payload, { [PROTECTION_ENV]: shell.id });
+  assert.deepEqual(flagged, { shell: shell.id, root: own.id, gate: "protected" });
+  assert.equal(sessionIsProtected(own), true);
   // A shell whose state could not be kept.
   const other = hookPayload();
   const theirs = createProtectionRoot({ base: base() });
   bindProtectionAlias(theirs, "claude-code", other.session_id);
-  process.env[PROTECTION_ENV] = UNKEPT_ROOT;
-  attributeHook(other);
-  assert.equal(sessionProtection("claude-code", other.session_id).protected, true);
+  await hookProcess(other, { [PROTECTION_ENV]: UNKEPT_ROOT });
+  assert.equal(sessionIsProtected(theirs), true);
 });
 
-const CLIENT = new URL("../lib/loom-client.mjs", import.meta.url).href;
+test("a host's process started from a flagged session's shell flags each session it serves", POSIX, async () => {
+  const payload = hookPayload();
+  const own = createProtectionRoot({ base: base() });
+  bindProtectionAlias(own, "claude-code", payload.session_id);
+  const shell = createProtectionRoot({ base: base() });
+  protectSession(shell);
+  const served = await hookProcess(payload, { [PROTECTION_ENV]: shell.id }, { host: true });
+  assert.deepEqual(served, { shell: shell.id, root: own.id, gate: "protected" });
+  assert.equal(sessionIsProtected(own), true);
+});
 
-/** Run a hook of `payload`'s session in a process of its own, whose environment holds
- *  `roots` alone of the session rule's variables: attributeHook, then, where `answer`
- *  is given, an automatic read answered with it. Resolves to what the processes it
- *  starts get in SHELL_ROOT_ENV. */
-function hookProcess(payload, roots, answer = null) {
-  const env = { ...process.env };
-  for (const name of [PROTECTION_ENV, SHELL_ROOT_ENV, "LOOM_GATE_OFF"]) delete env[name];
-  const script = `
-    import { attributeHook, requestJson } from ${JSON.stringify(CLIENT)};
-    const [payload, answer] = JSON.parse(process.argv[1]);
-    attributeHook(payload);
-    const fetchImpl = async () => ({ status: 200, json: async () => answer });
-    if (answer) await requestJson("http://h/v1/context.pack", { body: {}, fetchImpl });
-    process.stdout.write(process.env.${SHELL_ROOT_ENV} ?? "");
-  `;
-  const argv = ["--input-type=module", "-e", script, JSON.stringify([payload, answer])];
-  return new Promise((resolve, reject) =>
-    execFile(process.execPath, argv, { env: { ...env, ...roots }, timeout: 20000 }, (e, out) =>
-      e ? reject(e) : resolve(out),
-    ),
-  );
-}
+test("where no root is kept, a Loom tool's answer holds the session's next hook process", async () => {
+  const payload = hookPayload({
+    hook_event_name: "PostToolUse",
+    tool_name: "mcp__loom__loom_search",
+    tool_response: '{"mirrored": true, "items": []}',
+  });
+  const windows = { platform: "win32" };
+  assert.equal((await hookProcess(payload, {}, windows)).gate, "protected");
+  // The session's Stop, in a process of its own, reads the hold the first one wrote.
+  const stop = { session_id: payload.session_id, cwd: payload.cwd, hook_event_name: "Stop" };
+  assert.equal((await hookProcess(stop, {}, windows)).gate, "protected");
+  // No root was bound to it.
+  assert.equal(findProtectionAlias("claude-code", payload.session_id, { base: base() }), undefined);
+});
 
 test("a session resumed from another session's shell flags that session whenever it is flagged", POSIX, async () => {
   /** A session with a root of its own, resumed from the shell of a session whose root is `shell`. */
@@ -373,7 +405,7 @@ test("a session resumed from another session's shell flags that session whenever
   };
   // Unflagged, it leaves the shell's session alone, and hands the shell's root on.
   const clean = resumed();
-  assert.equal(await hookProcess(clean.payload, { [PROTECTION_ENV]: clean.shell.id }), clean.shell.id);
+  assert.equal((await hookProcess(clean.payload, { [PROTECTION_ENV]: clean.shell.id })).shell, clean.shell.id);
   assert.equal(sessionIsProtected(clean.shell), false);
   // Flagged in an earlier life.
   const earlier = resumed();
@@ -395,7 +427,7 @@ test("a session resumed from another session's shell flags that session whenever
     (r) => ({ [PROTECTION_ENV]: r.own.id, [SHELL_ROOT_ENV]: r.shell.id }),
   ]) {
     const read = resumed();
-    await hookProcess(read.payload, named(read), { mirrored: true, sections: [] });
+    await hookProcess(read.payload, named(read), { answer: { mirrored: true, sections: [] } });
     assert.deepEqual([sessionIsProtected(read.own), sessionIsProtected(read.shell)], [true, true]);
   }
 });
@@ -557,6 +589,58 @@ test("a resume started from a flagged session's shell sends only the ledger mark
     assert.ok(session.startText.includes(PROTECTED_LINE), `${label}: ${session.startText}`);
   }
 });
+
+test("a Loom tool's mirrored answer stops the session's sends, and its next prompt says so once", POSIX, async () => {
+  const loomCall = {
+    tool: "mcp__loom__loom_search",
+    input: { query: "f1" },
+    response: [{ type: "text", text: '{"mirrored": true, "items": []}' }],
+  };
+  for (const [label, run] of [
+    ["claude-code", {}],
+    ["codex", { codex: true, owned: false }],
+  ]) {
+    const session = await runSession({ ...run, helper: false, loomCall, prompts: ["Fix f1.", "Now f2."] });
+    // A prompt with no switch: under Codex the switch hook says the line.
+    assert.ok(session.promptContexts[1].includes(PROTECTED_LINE), `${label}: ${session.promptContexts[1]}`);
+    onlyMarks(session.rounds[1], label);
+    const told = session.outputs.filter((o) => o.stdout.includes(PROTECTED_LINE));
+    assert.equal(told.length, 1, `${label}: ${JSON.stringify(told)}`);
+  }
+});
+
+/** A seed for a session whose state was bound long ago and never flagged, and no
+ *  sweep since: the day's first start resumes it, and its sweep is due. */
+function boundLongAgo(host) {
+  return ({ home, sid }) => {
+    const v1 = path.join(home, ".loom", "session-protection", "v1");
+    const root = createProtectionRoot({ base: v1 });
+    bindProtectionAlias(root, host, sid.toLowerCase());
+    const old = new Date(Date.now() - 100 * 24 * 60 * 60 * 1000);
+    const [alias] = fs.readdirSync(path.join(v1, "aliases"));
+    for (const file of [path.join(v1, "aliases", alias), path.join(v1, root.id, "state")])
+      fs.utimesSync(file, old, old);
+  };
+}
+
+test(
+  "the day's first start resumes a session bound long ago unflagged, and its sweep keeps the state",
+  POSIX,
+  async () => {
+    for (const [label, run, host] of [
+      ["claude-code", {}, "claude-code"],
+      ["codex", { codex: true, owned: false }, "codex"],
+    ]) {
+      const session = await runSession({ ...run, helper: false, source: "resume", seed: boundLongAgo(host) });
+      assert.equal(session.startText.includes(PROTECTED_LINE), false, `${label}: ${session.startText}`);
+      const sent = session.rounds.flat().filter(({ op }) => op !== "/oauth/token");
+      assert.ok(
+        sent.some(({ op, raw }) => !offAllows(op, JSON.parse(raw || "{}"))),
+        `${label}: ${sent.map((r) => r.op).join(" ")}`,
+      );
+    }
+  },
+);
 
 test("a fork of a session its start cannot name is flagged before any read", POSIX, async () => {
   // Codex names a fork's source; a transcript that names no other session leaves its parent unknown.

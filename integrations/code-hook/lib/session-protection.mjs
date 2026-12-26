@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { hookClient } from "./hook-client.mjs";
+import { isLoomTool, resultObjects } from "./mentor-hint.mjs";
 import { OFF_RECORD_KEEP_MS, readPrivateFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 const ROOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -237,7 +238,8 @@ export function findProtectionAlias(host, identity, { base = defaultBase() } = {
 // whose root could not be bound or flagged is held by a file in the temp directory
 // instead (protectionHoldPath), which its later hook processes read: the host starts
 // them, so they see no environment its start sets. A platform that keeps no root
-// (Windows) flags nothing: a mirrored answer to a hook is then withheld instead.
+// (Windows) holds a flagged session that way alone, and a mirrored answer to a hook
+// is withheld there, since no root carries the flag to the children of its shell.
 
 /** The variable naming a session's root to the processes its hooks start and to
  *  the children started from its shell. Not LOOM_SESSION_PROTECTION, the CLI's
@@ -343,9 +345,14 @@ function holdSession(session, { tmp, transcript = "", now = Date.now() }) {
 /** The protection of `session` under `host`: {root, protected}. The root is its
  *  alias's, else the one the environment names (a child of a session's shell); a
  *  session with neither has no state, since its start kept none, and is not
- *  flagged unless it is held. A damaged alias or root reads flagged. */
-export function sessionProtection(host, session, { env = process.env, base = defaultBase(), tmp = os.tmpdir() } = {}) {
-  if (!protectionKept()) return { root: null, protected: false };
+ *  flagged unless it is held. A damaged alias or root reads flagged. A platform
+ *  that keeps no root reads the hold alone. */
+export function sessionProtection(
+  host,
+  session,
+  { env = process.env, base = defaultBase(), tmp = os.tmpdir(), platform = process.platform } = {},
+) {
+  if (!protectionKept(platform)) return { root: null, protected: protectionHeld(session, tmp) };
   let root;
   try {
     root = session ? findProtectionAlias(host, identityOf(session), { base }) : undefined;
@@ -358,12 +365,12 @@ export function sessionProtection(host, session, { env = process.env, base = def
 
 /** The roots of the sessions a starting one descends from: the one `env` names (a
  *  child of a session's shell), then those of `parents` (the session a fork was
- *  made from, then its lineage). `flagged` when one of them reads flagged, cannot
- *  be read or is held: a held session may have no root at all. */
-function ancestorRoots(host, parents, env, base, tmp) {
+ *  made from, then its lineage). `flagged` when one of them reads flagged or
+ *  cannot be read. */
+function ancestorRoots(host, parents, env, base) {
   const finds = [() => envRoot(env, base), ...parents.map((p) => () => findProtectionAlias(host, p, { base }))];
   const roots = [];
-  let flagged = parents.some((p) => protectionHeld(p, tmp));
+  let flagged = false;
   for (const find of finds) {
     try {
       const root = find();
@@ -383,14 +390,15 @@ function ancestorRoots(host, parents, env, base, tmp) {
  *  has one (a resume, a compaction, which dates the alias again), else to the first
  *  of ancestorRoots, else to a new root. A held session's hold is dated again, as an
  *  alias is, and its own root is flagged then, so the forks and children that bind
- *  it read it flagged. A new binding is flagged when the session is held, when an
- *  ancestor is flagged (ancestorRoots), and for a fork (`forked`) of an unknown
- *  session (`parents` names no other): what the session carries may be a flagged
- *  one's. The root goes in `env` as PROTECTION_ENV (protectionName), for this
- *  process's requests and the processes it starts. {root, protected}; root null
- *  where none is kept. A start whose state could not be kept holds the session
- *  (`transcript` names it for the sweep) and is flagged, with `unkept`, the notice
- *  it shows. */
+ *  it read it flagged. A new binding is flagged when the session or a parent is
+ *  held (a held session may have no root at all), when an ancestor is flagged
+ *  (ancestorRoots), and for a fork (`forked`) of an unknown session (`parents`
+ *  names no other): what the session carries may be a flagged one's. A platform
+ *  that keeps no root holds such a session alone. The root goes in `env` as
+ *  PROTECTION_ENV (protectionName), for this process's requests and the processes
+ *  it starts. {root, protected}; root null where none is kept. A start whose state
+ *  could not be kept holds the session (`transcript` names it for the sweep) and is
+ *  flagged, with `unkept`, the notice it shows. */
 export function startProtection(
   host,
   session,
@@ -402,19 +410,26 @@ export function startProtection(
     base = defaultBase(),
     tmp = os.tmpdir(),
     now = Date.now(),
+    platform = process.platform,
   } = {},
 ) {
-  if (!protectionKept() || !session) return { root: null, protected: false };
+  if (!session) return { root: null, protected: false };
+  const id = identityOf(session);
   const held = protectionHeld(session, tmp);
   if (held) redate(protectionHoldPath(session, { tmp }), now);
   const hold = () => held || holdSession(session, { tmp, transcript, now });
-  const protection = bindStart(host, identityOf(session), { parents, forked, env, base, tmp, held, hold, now });
+  const named = [...new Set(parents.map(identityOf))].filter((p) => p && p !== id);
+  const carried = held || named.some((p) => protectionHeld(p, tmp)) || (forked && !named.length);
+  let protection = { root: null, protected: carried };
+  if (protectionKept(platform)) protection = bindStart(host, id, { named, carried, env, base, held, hold, now });
+  else if (carried) hold();
   env[PROTECTION_ENV] = protectionName(protection);
   return protection;
 }
 
-/** startProtection's binding of `session`, an identity. */
-function bindStart(host, session, { parents, forked, env, base, tmp, held, hold, now }) {
+/** startProtection's binding of `session`, an identity, where `carried` says a new
+ *  binding is flagged whatever its ancestors' roots hold. */
+function bindStart(host, session, { named, carried, env, base, held, hold, now }) {
   try {
     const own = findProtectionAlias(host, session, { base });
     if (own) {
@@ -422,9 +437,8 @@ function bindStart(host, session, { parents, forked, env, base, tmp, held, hold,
       if (held && !sessionIsProtected(own)) protectSession(own);
       return { root: own, protected: sessionIsProtected(own) };
     }
-    const named = [...new Set(parents.map(identityOf))].filter((p) => p && p !== session);
-    const { roots, flagged: inherited } = ancestorRoots(host, named, env, base, tmp);
-    const flagged = held || inherited || (forked && !named.length);
+    const { roots, flagged: inherited } = ancestorRoots(host, named, env, base);
+    const flagged = carried || inherited;
     // Held before the first write, so a start stopped part way still reads flagged.
     if (flagged) hold();
     const root = roots[0] ?? createProtectionRoot({ base });
@@ -455,12 +469,16 @@ export const protectionName = ({ root, protected: flagged }) => root?.id ?? (fla
 /** Flag `session` under `host`: its root (sessionProtection's), else, for a
  *  session with no state at all, a new root bound to it. The root, durably
  *  flagged before the caller shows a mirrored answer; null when it could not be
- *  kept, and the session is then held, so its later hooks read it flagged all the
- *  same. A session whose state cannot be read, or that is held already, gets no
- *  second root: its alias could not name one. */
-export function flagSession(host, session, { env = process.env, base = defaultBase(), tmp = os.tmpdir() } = {}) {
-  if (!protectionKept()) return null;
+ *  kept, as on a platform that keeps no root, and the session is then held, so
+ *  its later hooks read it flagged all the same. A session whose state cannot be
+ *  read, or that is held already, gets no second root: its alias could not name one. */
+export function flagSession(
+  host,
+  session,
+  { env = process.env, base = defaultBase(), tmp = os.tmpdir(), platform = process.platform } = {},
+) {
   try {
+    if (!protectionKept(platform)) throw new SessionProtectionUnavailable();
     const state = sessionProtection(host, session, { env, base, tmp });
     let { root } = state;
     if (!root) {
@@ -477,10 +495,13 @@ export function flagSession(host, session, { env = process.env, base = defaultBa
   }
 }
 
+/** Whether the root `name` (a value PROTECTION_ENV held) names is flagged: a name
+ *  that is no root, or a root that cannot be read, is. False for no name. */
+const nameProtected = (name, base) => Boolean(name) && sessionIsProtected(Object.freeze({ base, id: name }));
+
 /** Whether the root `env` names is flagged; false where it names none. */
 export function envProtected(env = process.env, { base = defaultBase() } = {}) {
-  const root = envRoot(env, base);
-  return Boolean(root) && sessionIsProtected(root);
+  return nameProtected(String(env?.[PROTECTION_ENV] ?? "").trim(), base);
 }
 
 /** Flag the root that `name`, a value PROTECTION_ENV held, names. True once it reads
@@ -495,6 +516,63 @@ export function flagRoot(name, { base = defaultBase() } = {}) {
   } catch {
     return false;
   }
+}
+
+// --- one hook process -------------------------------------------------------------
+// lib/loom-client.mjs applies the rule where a hook reads its payload (armProtection)
+// and where an automatic read's answer carries the flag (keepFlag), and holds the
+// process's sends where either says so.
+
+// The root PROTECTION_ENV named in the host's environment as this process loaded,
+// before armProtection names its session's own there: that of the session from whose
+// shell the host was started, which reads what this session answers, also where this
+// session keeps a root of its own (`claude -p --resume`). A process a hook starts
+// reads it from SHELL_ROOT_ENV.
+const shellRoot = String(process.env[SHELL_ROOT_ENV] || process.env[PROTECTION_ENV] || "").trim();
+
+/** Flag the root of the session whose shell started this process (shellRoot), where
+ *  there is one. False when that flag could not be kept. */
+const flagShell = () => !shellRoot || flagRoot(shellRoot);
+
+/** Whether `payload` (a PostToolUse's) holds a Loom tool's answer that served
+ *  per-item content: the server puts `mirrored: true` in the answer's JSON, which a
+ *  text block may lead with the lines resultObjects reads past. */
+const mirroredToolAnswer = (payload) =>
+  payload.tool_response !== undefined &&
+  isLoomTool(payload.tool_name) &&
+  resultObjects(payload.tool_response).some((o) => o.mirrored === true);
+
+/** The rule for a hook of `payload`'s session as it reads the payload: a Loom tool's
+ *  answer that carries the flag flags the session before anything is sent, and so
+ *  does a shell root (shellRoot) that is flagged or cannot be read, since a host
+ *  started from a flagged session's shell carries what that session read. A session
+ *  that is flagged, or reads flagged, flags the shell's root as well. The session's
+ *  root then goes in PROTECTION_ENV, and the shell's in SHELL_ROOT_ENV, for the
+ *  processes the hook starts. In a host's process (`hostProcess`), which serves many
+ *  sessions, a root another session's hook named there is dropped first. True when
+ *  the session's flag could not be kept: the caller holds its sends. */
+export function armProtection(payload, { hostProcess = false } = {}) {
+  const host = protectionHost(payload);
+  const sid = String(payload.session_id ?? "");
+  if (hostProcess) delete process.env[PROTECTION_ENV];
+  const flagged = nameProtected(shellRoot, defaultBase()) || mirroredToolAnswer(payload);
+  const state = flagged ? null : sessionProtection(host, sid);
+  const root = flagged ? flagSession(host, sid) : state.root;
+  if (root) process.env[PROTECTION_ENV] = root.id;
+  if (shellRoot) process.env[SHELL_ROOT_ENV] = shellRoot;
+  // Its answer is not needed: this session reads flagged, so its sends are held either way.
+  if (flagged || state.protected) flagShell();
+  return flagged && !root;
+}
+
+/** Flag the session of `payload` (the hook's, else the one PROTECTION_ENV names) and
+ *  the session whose shell started it, as an automatic read's answer that carries
+ *  the flag reaches it. False when a flag could not be kept: the caller withholds
+ *  that answer. The caller holds its sends from now on either way. */
+export function keepFlag(payload) {
+  const root = flagSession(protectionHost(payload ?? {}), String(payload?.session_id ?? ""));
+  if (root) process.env[PROTECTION_ENV] = root.id;
+  return Boolean(root) && flagShell();
 }
 
 const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;

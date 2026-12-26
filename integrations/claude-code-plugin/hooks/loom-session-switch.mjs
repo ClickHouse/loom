@@ -30,7 +30,7 @@ import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/l
 import { derivationNotice } from "../lib/run-citation.mjs";
 import { relayContext, switchContext } from "../lib/run-hook.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
-import { applyPromptSwitch, protectedPromptNotice } from "../lib/session-switches.mjs";
+import { applyPromptSwitch, offView, protectedPromptNotice } from "../lib/session-switches.mjs";
 
 async function main() {
   if (!planeEnabled("ledger")) return scheduleExit(0);
@@ -52,10 +52,11 @@ async function main() {
   // notice waits for the next.
   const refused = switched.block ? "" : derivationNotice(payload.session_id, { systemMessage: false })?.line;
   // A session the session rule flagged says so once (lib/session-protection.mjs),
-  // unless the switch answered with that line.
+  // unless the switch answered with that line. offView folds the rule in, which the
+  // view of a prompt with no switch does not.
   const kept = switched.block
     ? ""
-    : protectedPromptNotice(switched.view, payload.session_id, switched.person, { systemMessage: false })?.line;
+    : protectedPromptNotice(offView(payload), payload.session_id, switched.person, { systemMessage: false })?.line;
   const context = [relayContext({ ...switched, ...lines }, client), refused, kept].filter(Boolean).join("\n");
   return context
     ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } }

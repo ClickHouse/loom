@@ -68,6 +68,17 @@ if (process.platform === "win32") {
     assert.equal(fs.readFileSync(path.join(dir, "state"), "utf8"), "0\n");
     assert.deepEqual(fs.readdirSync(base), [root.id]);
   });
+
+  test("native Windows holds a flagged session in the temp directory alone", () => {
+    const base = directory();
+    const tmp = directory();
+    assert.equal(flagSession("codex", "native-thread", { base, env: {}, tmp }), null);
+    assert.deepEqual(sessionProtection("codex", "native-thread", { base, env: {}, tmp }), {
+      root: null,
+      protected: true,
+    });
+    assert.deepEqual(fs.readdirSync(base), []);
+  });
 } else {
   test("new state is private, content-free and clean", () => {
     const { root, dir } = fixture();
@@ -432,6 +443,25 @@ if (process.platform === "win32") {
     assert.equal(startProtection("codex", "orphan", { forked: true, base, env: {} }).protected, true);
     assert.equal(fs.existsSync(protectionHoldPath("orphan")), true);
     assert.equal(fs.existsSync(protectionHoldPath("shell")), false);
+  });
+
+  test("where no root is kept, a flag holds the session alone, and its resume and forks start flagged", () => {
+    const base = directory();
+    const windows = (extra = {}) => ({ base, env: {}, platform: "win32", ...extra });
+    assert.deepEqual(sessionProtection("codex", "W", windows()), { root: null, protected: false });
+    assert.equal(flagSession("codex", "W", windows()), null);
+    // The session's next hook process reads the hold.
+    assert.deepEqual(sessionProtection("codex", "w", windows()), { root: null, protected: true });
+    const env = {};
+    assert.deepEqual(startProtection("codex", "w", windows({ env })), { root: null, protected: true });
+    assert.equal(env[PROTECTION_ENV], UNKEPT_ROOT);
+    const fork = startProtection("codex", "fork", windows({ parents: ["w"], forked: true }));
+    assert.deepEqual(fork, { root: null, protected: true });
+    assert.equal(fs.existsSync(protectionHoldPath("fork")), true);
+    // A fork of a session never held starts unflagged, and nothing is kept for it.
+    const clean = startProtection("codex", "of-clean", windows({ parents: ["clean"], forked: true }));
+    assert.deepEqual(clean, { root: null, protected: false });
+    assert.deepEqual(fs.readdirSync(base), []);
   });
 
   test("a flag that cannot be kept holds the session", () => {
