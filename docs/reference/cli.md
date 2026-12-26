@@ -142,12 +142,12 @@ Commands fall into three kinds:
     exits 1; `knowledge source sync-now` does the same for `qualify`, `profile_digest` and
     `retry`, and `knowledge vector-search status` and `set` for the `vector_class` and
     `scope` they sent.
-    The `knowledge source` commands but `import-archive`, and the `knowledge vector-search`
-    and `knowledge query-history` commands, answered 404 `UNKNOWN_OP`, or 404 or 405 with no Loom refusal, by a server
-    that does not serve their op, print
-    `this server does not serve <op>; try again after the upgrade` after the refusal line
-    and exit 1, except `knowledge source assign --dry-run`, which prints
-    `This server cannot preview; nothing was written.` alone and exits 2.
+    Every `knowledge source` command other than `import-archive`, and the
+    `knowledge vector-search` and `knowledge query-history` commands, answered 404
+    `UNKNOWN_OP`, or 404 or 405 with no Loom refusal, by a server that does not serve
+    their op, print `this server does not serve <op>; try again after the upgrade` after
+    the refusal line and exit 1; `knowledge source assign --dry-run` prints
+    `This server cannot preview; nothing was written.` alone instead and exits 2.
     `ingest-transcript`, `import-native-memory`,
     `export`, `import` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error

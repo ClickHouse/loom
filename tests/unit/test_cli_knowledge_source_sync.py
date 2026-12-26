@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.cli import _client
 from server.cli import knowledge_source_sync as sync
 from server.cli._client import NOT_APPLIED_LINE
 from server.cli.knowledge_source import UNSERVED_LINE
@@ -125,7 +126,8 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The words print in the contract's order, whatever order the answer holds, and an
-    undeclared word prints nothing."""
+    undeclared word prints nothing. A run that lost a word an earlier run proved asks for
+    another."""
     _clock(monkeypatch)
     words = {
         "list_changes": _word(reason="failed:cursor_gap"),
@@ -140,7 +142,13 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
         {
             INSPECT: [
                 _inspected(_contract("2026-11-01T00:00:00Z")),
-                _inspected(_contract("2026-12-01T09:30:00Z", words=words)),
+                _inspected(
+                    _contract(
+                        "2026-12-01T09:30:00Z",
+                        words=words,
+                        qualification=_report("2026-12-01T09:30:00Z", requalify=True),
+                    )
+                ),
             ],
             SYNC: [(200, RECORDED)],
         },
@@ -151,6 +159,7 @@ def test_qualify_prints_each_claimed_word_with_its_date_or_reason(
     assert capsys.readouterr().out.splitlines() == [
         *RECORDED_LINES,
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
+        "requalify: a run lost a word an earlier run proved; qualify again",
         "listing: proven 2026-12-01 (partial)",
         "removal_evidence: proven 2026-12-01",
         "list_changes: failed: cursor_gap",
@@ -189,6 +198,29 @@ def test_qualify_times_out_with_exit_1(
     assert "waiting" not in captured.out
 
 
+def test_qualify_reads_within_the_time_left(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each read of the wait is given the time left to its end, from 5 s, at the read
+    that ends it, up to 90 s, and the last one comes at the end of the wait."""
+    clock = _clock(monkeypatch)
+    same = _inspected(_contract("2026-11-01T00:00:00Z"))
+    seen = _serve(monkeypatch, {INSPECT: [same], SYNC: [(200, RECORDED)]})
+    timeouts: list[float] = []
+    answer = _client._send_once
+
+    def send(req: Any, timeout: float) -> Reply:
+        timeouts.append(timeout)
+        return answer(req, timeout)
+
+    monkeypatch.setattr(_client, "_send_once", send)
+    assert run_source([*QUALIFY, "--wait", "105"]) == 1
+    assert _ops(seen) == ["inspect", "sync_now"] + ["inspect"] * 11
+    assert clock.sleeps == [10] * 10 + [5]
+    assert timeouts[2:] == [90, 85, 75, 65, 55, 45, 35, 25, 15, 5, 5]
+    assert "did not finish within 1 min 45 s" in capsys.readouterr().err
+
+
 def test_qualify_ctrl_c_stops_waiting_with_exit_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -205,21 +237,45 @@ def test_qualify_ctrl_c_stops_waiting_with_exit_1(
     )
 
 
+def test_qualify_keeps_waiting_through_reads_that_may_pass(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A read with no answer, a 429 or a 5xx, as while the server restarts, prints its line
+    once and the wait goes on to the report."""
+    _clock(monkeypatch)
+    unavailable = (503, {"detail": {"code": "UNAVAILABLE", "message": "restarting"}})
+    unanswered = (0, {"detail": "URLError: connection refused"})
+    shed = (429, {"detail": {"code": "RATE_LIMITED", "message": "busy"}})
+    done = _inspected(_contract("2026-12-01T09:30:00Z"))
+    replies = [_inspected(_contract()), unavailable, unanswered, shed, unavailable, done]
+    seen = _serve(monkeypatch, {INSPECT: replies, SYNC: [(200, RECORDED)]})
+    assert run_source(QUALIFY) == 0
+    assert _ops(seen) == ["inspect", "sync_now"] + ["inspect"] * 5
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        WAITING,
+        "knowledge.source.inspect → HTTP 503 UNAVAILABLE: restarting",
+        sync.READ_AGAIN,
+    ]
+    assert captured.out.splitlines()[-1] == "listing: proven 2026-11-30"
+
+
 @pytest.mark.parametrize("as_json", [False, True])
-def test_qualify_a_failed_read_stops_waiting_and_keeps_the_request(
+def test_qualify_a_refused_read_stops_waiting_and_keeps_the_request(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
-    """A read the server refuses mid-wait, such as a 503 while it restarts, ends the wait
-    as Ctrl-C does: its line, then the command that shows the report later."""
+    """A read the server refuses for good mid-wait, such as a source removed meanwhile,
+    ends the wait as Ctrl-C does: its line, then the command that shows the report
+    later."""
     _clock(monkeypatch)
     held = _inspected(_contract("2026-11-01T00:00:00Z"))
-    unavailable = {"detail": {"code": "UNAVAILABLE", "message": "restarting"}}
-    seen = _serve(monkeypatch, {INSPECT: [held, held, (503, unavailable)], SYNC: [(200, RECORDED)]})
+    missing = {"detail": {"code": "NOT_FOUND", "message": "no source decks"}}
+    seen = _serve(monkeypatch, {INSPECT: [held, held, (404, missing)], SYNC: [(200, RECORDED)]})
     assert run_source([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now", "inspect", "inspect"]
     captured = capsys.readouterr()
     assert captured.err.splitlines()[-2:] == [
-        "knowledge.source.inspect → HTTP 503 UNAVAILABLE: restarting",
+        "knowledge.source.inspect → HTTP 404 NOT_FOUND: no source decks",
         f"stopped waiting; the request stays recorded; {INSPECT_COMMAND} shows the report "
         "when it lands",
     ]
@@ -319,25 +375,46 @@ def test_qualify_native_kind_sends_nothing(
     ]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
 def test_qualify_source_without_contract_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
-    seen = _serve(monkeypatch, {INSPECT: [_inspected(None)]})
-    assert run_source(QUALIFY) == 1
+    """A contract the server could not read ends the run before anything is asked, with
+    the notes that say why, or with `--json` the answer that holds them."""
+    unread = (200, {**_inspected(None)[1], **NOTED})
+    seen = _serve(monkeypatch, {INSPECT: [unread]})
+    assert run_source([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
     assert _ops(seen) == ["inspect"]
-    assert "nothing was requested" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    line = (
+        "knowledge.source.inspect answered no contract for decks: its card could not be "
+        "read; nothing was requested\n"
+    )
+    if as_json:
+        assert json.loads(captured.out) == {"knowledge.source.inspect": unread[1]}
+        assert captured.err == line
+    else:
+        assert captured.out == "" and captured.err == line + NOTES
 
 
+@pytest.mark.parametrize("as_json", [False, True])
 def test_qualify_refused_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
+    """A refused request prints the server's line; with `--json`, the inspect answer the
+    run did receive."""
     refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "namespace admins only"}}
-    seen = _serve(monkeypatch, {INSPECT: [_inspected(_contract())], SYNC: [(403, refusal)]})
-    assert run_source(QUALIFY) == 1
+    inspected = _inspected(_contract())
+    seen = _serve(monkeypatch, {INSPECT: [inspected], SYNC: [(403, refusal)]})
+    assert run_source([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
     assert _ops(seen) == ["inspect", "sync_now"]
-    assert capsys.readouterr().err.splitlines() == [
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
         "knowledge.source.sync_now → HTTP 403 AUTH_INSUFFICIENT: namespace admins only"
     ]
+    assert (json.loads(captured.out) if as_json else captured.out) == (
+        {"knowledge.source.inspect": inspected[1]} if as_json else ""
+    )
 
 
 def test_qualify_on_an_unassigned_source_prints_the_refusal(
@@ -715,6 +792,15 @@ def test_list_prints_contract_and_health_lines_only_when_served(
             revision=_revision(None),
         )
     ).model_dump(mode="json")
+    # No declared word, a run that lost a word, and a revision ready for approval.
+    lost = ContractView.model_validate(
+        _contract(
+            "2026-12-01T09:30:00Z",
+            words={},
+            qualification=_report("2026-12-01T09:30:00Z", requalify=True),
+            revision=_revision("2026-12-01T09:40:00Z"),
+        )
+    ).model_dump(mode="json")
     paused = KnowledgeSourceRate(state="paused", paused_until="2026-12-13T16:00:00Z")
     served = {
         "sources": [
@@ -725,6 +811,7 @@ def test_list_prints_contract_and_health_lines_only_when_served(
                 rate=KnowledgeSourceRate().model_dump(mode="json"),
             ),
             _entry("drive", sync=_health(), rate=paused.model_dump(mode="json")),
+            _entry("tracker", contract=lost),
             # An older server's entry: no contract and no health.
             _entry("notes"),
         ]
@@ -738,6 +825,8 @@ def test_list_prints_contract_and_health_lines_only_when_served(
         "removal_evidence (cursor_gap); declared live_ops; link pattern failed: "
         "link_pattern:no_match (fixture page-2.json); revision bbbbbbbbbbbb not approvable "
         "(revision_unqualified)",
+        "tracker: contract: no capability word declared; requalify; revision bbbbbbbbbbbb "
+        "approvable",
         "wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min "
         "(bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued",
         "drive: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min "
