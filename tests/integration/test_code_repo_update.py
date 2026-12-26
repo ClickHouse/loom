@@ -108,10 +108,10 @@ async def test_an_update_turns_org_readable_on_only_once_the_whole_fleet_has_the
     change of another field, and turning it off, ask nothing of the fleet."""
     from unittest.mock import AsyncMock
 
-    from server.auth import machines
     from server.code.api.models_repos import CodeRepoAddInput, CodeRepoUpdateInput
     from server.code.app import repo_admin
     from server.code.store.index import CodeRepo
+    from server.core import instances
     from server.core.errors import OverloadedError
 
     org = admin_of
@@ -120,7 +120,7 @@ async def test_an_update_turns_org_readable_on_only_once_the_whole_fleet_has_the
     )
     call = {"org": org, "namespace": added.namespace}
     with monkeypatch.context() as rollout:
-        rollout.setattr(machines, "fleet_state", AsyncMock(return_value=False))
+        rollout.setattr(instances, "fleet_state", AsyncMock(return_value=False))
         with pytest.raises(OverloadedError) as refused:
             await repo_admin.handle_code_repo_update(
                 CodeRepoUpdateInput(**call, forge="git", org_readable=True)
