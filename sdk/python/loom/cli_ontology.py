@@ -2642,8 +2642,11 @@ async def _apply_file(args: argparse.Namespace, agent: Any) -> int:
             print(f"Could not read the applied version of {_line(args.source)}.", file=sys.stderr)
         cli_output.print_notes(plan)
         return 1 if blocked else 0
+    applying = {**body, "expect": plan["expect"]}
+    if args.starter:  # a bare NAME resolves to the latest on each call, maybe on another build
+        applying["starter"] = plan["version"]
     try:
-        answer = await _file_call(agent, APPLY_OP, {**body, "expect": plan["expect"]})
+        answer = await _file_call(agent, APPLY_OP, applying)
     except ValidationError as e:
         if (e.detail or {}).get("reason") == "plan_refused":
             raise _plan_refused(e) from e
@@ -2871,6 +2874,10 @@ async def _accept(args: argparse.Namespace, agent: Any) -> int:
 async def _accept_source(args: argparse.Namespace, agent: Any) -> int:
     """`accept --source LABEL`: one apply of every pending term an apply recorded as
     LABEL, as accepted. A starter's label names its version, as each term records it."""
+    if args.kind:
+        raise _Stop(
+            2, f"--source accepts every pending term from {_line(args.source)}; leave out --kind"
+        )
     if args.source.startswith(_STARTER_SOURCE) and "@" not in args.source:
         label = _line(args.source)
         raise _Stop(

@@ -64,11 +64,11 @@ function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number>
 }
 
 /** "engineering@2 is available: 3 new terms" for each starter whose latest version is newer
- *  than the one the listed terms record and adds terms no listed term holds: what its
- *  create-only plan adds. */
+ *  than the one the listed terms record and adds terms the namespace stores no row of: what
+ *  its create-only plan adds, a `follow: seed` entry over a listed seed relation included. */
 export function newerLines(starters: readonly OntologyStarter[], entries: readonly OntologyEntry[]): string[] {
   const applied = appliedVersions(entries);
-  const held = new Set(entries.map(termKey));
+  const held = new Set(entries.filter((e) => e.sha256 !== "absent").map(termKey));
   return starters.flatMap((s) => {
     if (s.version !== s.latest || (applied.get(s.name) ?? s.latest) >= s.latest) return [];
     const n = s.terms.filter((t) => !held.has(termKey(t))).length;
@@ -100,10 +100,11 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
  * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
  * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
- * pending term changes nothing until it is accepted, and leaves the focus on its radio;
- * only the answer to the latest plan is shown. Above the picker, a starter whose newer
- * version adds terms the namespace does not hold says so, from the listed terms' sources,
- * with no call. A viewer previews: Add is unavailable with the apply op's role reason.
+ * pending term changes nothing until it is accepted. A pick and Add as leave the focus on
+ * their radio, and only the answer to the latest plan is shown. Above the picker, a starter
+ * whose newer version adds terms the namespace does not store says so, from the listed
+ * terms' sources, with no call. A viewer previews: Add is unavailable with the apply op's
+ * role reason.
  */
 export function StarterDialog({
   scope,
@@ -154,8 +155,9 @@ export function StarterDialog({
     void load();
   }, []);
 
-  // `focus`: the summary takes the focus once the plan is shown, after a pick or a Retry,
-  // whose button the plan removes; Add as keeps it on its radio.
+  // `focus`: after a Retry, whose button the plan removes, the summary takes the focus once
+  // the plan is shown. A pick or Add as keeps it on its radio, where an arrow key checks
+  // the next option; the summary, a status region, says the plan.
   const replan = async (starter: OntologyStarter, as: Status, focus: boolean) => {
     const asked = ++latestPlan.current;
     setPlanError(null);
@@ -230,7 +232,7 @@ export function StarterDialog({
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
     const s = fileBusySeconds(err);
-    if (s !== null) return docsText("ui.structure.review.changes_busy", { namespace, s: fmtInt(s) });
+    if (s !== null) return docsText("ui.structure.review.file_busy", { namespace, s: fmtInt(s) });
     if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace });
     return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
   };
@@ -277,7 +279,7 @@ export function StarterDialog({
                 setPlan(null);
                 setOff(new Set());
                 setFilter(null);
-                if (next) void replan(next, addAs, true);
+                if (next) void replan(next, addAs, false);
               }}
               options={options}
             />
