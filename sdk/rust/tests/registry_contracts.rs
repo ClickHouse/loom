@@ -12477,6 +12477,11 @@ fn assistant_ask() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:live"
     );
+    assert_eq!(
+        encoded["screen_withheld"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "assistant.ask:screen_withheld"
+    );
 }
 #[test]
 fn assistant_feedback_submit() {
@@ -26355,6 +26360,31 @@ fn knowledge_suites_decision_sample() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.suites.decision_sample:next_cursor"
     );
+    assert_eq!(
+        encoded["figures"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.decision_sample:figures"
+    );
+    assert_eq!(
+        encoded["by_source"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.decision_sample:by_source"
+    );
+    assert_eq!(
+        encoded["below_gate"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_sample:below_gate"
+    );
+    assert_eq!(
+        encoded["reported_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.decision_sample:reported_at"
+    );
+    assert_eq!(
+        encoded["public_default_origins"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_sample:public_default_origins"
+    );
 }
 #[test]
 fn knowledge_suites_decision_label() {
@@ -26510,6 +26540,72 @@ fn knowledge_draft_decide() {
         encoded["outdated_drafts"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.draft_decide:outdated_drafts"
+    );
+}
+#[test]
+fn content_screen() {
+    let value: clickhouse_loom::ContentScreenInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"text\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ContentScreenOutput =
+        serde_json::from_str("{\"verdict\":\"pass\",\"screened\":false,\"enabled\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["spans"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "content.screen:spans"
+    );
+    assert_eq!(
+        encoded["redacted"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "content.screen:redacted"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "content.screen:revision"
+    );
+}
+#[test]
+fn content_screen_terms_set() {
+    let value: clickhouse_loom::ContentScreenTermsSetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ContentScreenTermsSetOutput =
+        serde_json::from_str("{\"added\":1,\"removed\":1,\"count\":1,\"revision\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn content_screen_terms_list() {
+    let value: clickhouse_loom::ContentScreenTermsListInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ContentScreenTermsListOutput =
+        serde_json::from_str("{\"count\":1,\"revision\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["terms"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "content.screen_terms.list:terms"
+    );
+    assert_eq!(
+        encoded["detectors"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "content.screen_terms.list:detectors"
+    );
+    assert_eq!(
+        encoded["next_after"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "content.screen_terms.list:next_after"
     );
 }
 #[test]

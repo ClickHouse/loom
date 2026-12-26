@@ -129,8 +129,9 @@ _PAIR = (
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
-    "a target `live_revisions` served no row for (`stewardship._unserved`), and the note of "
-    "an assign's or a review's target (`stewardship._label_rows`)"
+    "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
+    "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
+    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
@@ -356,6 +357,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
@@ -807,9 +809,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.event_refs:first_written",
             "server.memory.store.event_refs:first_written_in",
             "server.memory.store.names_replaced:replaced_rows",
+            "server.memory.store.pg_memory:live_ids_by_keys",
             "server.memory.store.profile_sources:profile_head_hold",
             "server.memory.store.profile_sources:user_facts",
             "server.memory.store.profile_sources:users_behind",
+            "server.memory.store.reads:live_ids_by_identity_keys",
+            "server.memory.store.records:key_records",
+            "server.memory.store.records:next_maker_org",
+            "server.memory.store.records:records_with_maker",
         ),
         _BACKGROUND,
     ),

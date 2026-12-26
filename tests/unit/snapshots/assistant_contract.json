@@ -853,7 +853,7 @@
           "description": "A chart an answer declared and left out, with why.",
           "properties": {
             "reason": {
-              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts or rows_cut.",
+              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound screen masked something in it, for an audience wider than the asker).",
               "enum": [
                 "unknown_receipt",
                 "missing_column",
@@ -861,7 +861,8 @@
                 "too_many_points",
                 "too_many_series",
                 "too_many_charts",
-                "rows_cut"
+                "rows_cut",
+                "screened"
               ],
               "title": "Reason",
               "type": "string"
@@ -1413,7 +1414,8 @@
                   "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
-                  "recheck_unavailable"
+                  "recheck_unavailable",
+                  "screen"
                 ]
               },
               "title": "Withheld",
@@ -2153,6 +2155,17 @@
         "run_id": {
           "default": "",
           "title": "Run Id",
+          "type": "string"
+        },
+        "screen_withheld": {
+          "default": "",
+          "description": "Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. A withheld answer has no text, citation or chart.",
+          "enum": [
+            "",
+            "block",
+            "unavailable"
+          ],
+          "title": "Screen Withheld",
           "type": "string"
         },
         "searched": {

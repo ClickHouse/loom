@@ -492,10 +492,11 @@ async def test_a_hidden_pinned_peer_is_no_peer(
         ("u2", "deploy_freeze", LABELLED),
         ("u1", "deploy_owner", None),
     ):
-        ids[str(uuid.uuid4())] = key
+        memory_id = str(uuid.uuid4())
+        ids[memory_id] = key
         seed = {
             "org": org,
-            "id": [*ids][-1],
+            "id": memory_id,
             "ns": SHADOW if label else NS,
             "user": user,
             "key": key,
@@ -523,8 +524,9 @@ async def test_a_hidden_pinned_peer_is_no_peer(
         )
 
     async def peers(tag: str, label_set_id: int) -> tuple[list[str], list[str]]:
-        """The keys the check of a write of the label set is reached on, and the statements
-        over the rows and their vectors that read them, as ClickHouse logged them."""
+        """The keys of the rows the verdict on a write of the label set was reached on, and
+        the statements over the rows and their vectors that read them, as ClickHouse logged
+        them."""
         set_query_tag(tag)
         try:
             checked = await conflicts.check_on_commit(

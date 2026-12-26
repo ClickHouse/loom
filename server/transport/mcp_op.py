@@ -538,8 +538,8 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation, the namespace and the action",
     ),
     "knowledge.suites.decision_sample": operator_read(
-        "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
-        "sample of the namespace",
+        "over HTTP or an SDK, where a namespace admin draws, reads, reports on and closes a "
+        "decision sample of the namespace",
         "the CLI's `loom call` with this operation, the namespace and the action",
     ),
     "cost.summary": operator_read(
@@ -678,6 +678,14 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
         "the CLI's `loom call` with this operation",
+    ),
+    "content.screen_terms.set": person_decision(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms set --file` (the SDK CLI)",
+    ),
+    "content.screen_terms.list": operator_read(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms list` (the SDK CLI)",
     ),
     "admin.users": (
         f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "

@@ -269,7 +269,10 @@ These tables stay committed:
 - **`entity_canonical_map`, `user_state`, `namespace_visits`** (partitioned by `org`) and
   **`working_memory`** (by `org` and `namespace`): a shared flush still makes a part per
   partition, and one that spans more than `max_partitions_per_insert_block` partitions would
-  fail every insert waiting on it.
+  fail every insert waiting on it. So would one of the vector index tables
+  (`chunk_vectors`, `memory_vectors`, the [class graph tables](#the-class-graph-tables)),
+  partitioned by namespace and model: each of their committed inserts spans at most 100
+  partitions.
 - **`memory_ask_precedents`**: a precedent's answer quotes memory content, and it is written
   after the request returns, where no erasure waits for it. A batch wait would widen the
   window in which a precedent lands after an erasure removed its sources.
@@ -1054,20 +1057,21 @@ status ops read and write are in [vector index methods](vector-index-methods.md)
 
 ### Where there is a vector index, and why not elsewhere
 
-Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for
-document vectors, and `memory_vectors`, the one for memory search documents
-([the memory vector index](#the-memory-vector-index)). This section describes
-`chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
-identity columns, its `created_at` and retention stamps, and a copy of its vector from
-`chunks`. A write inserts a chunk's row
+`chunk_vectors`, the index table for document vectors, declares a `vector_similarity`
+index, and so do `memory_vectors`, the one for memory search documents
+([the memory vector index](#the-memory-vector-index)), and each class's `<class>_hnsw`
+([the class graph tables](#the-class-graph-tables)). This section describes
+`chunk_vectors`; the others follow its layout. A row is a chunk's key, its identity
+columns, its `created_at` and retention stamps, and a copy of its vector from `chunks`.
+A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
 ([the index row is written first](#the-index-row-is-written-first)), and the index
 build copies the chunks that were there before.
 No namespace has that method unless a row of `chunk_vector_state` says so. A document
 search reads the table only for the keys of its nearest chunks
 ([a search through the index](#a-search-through-the-index)): every row a search returns
-is read from `chunks`. `memory_embeddings`, the code and the conversation tables have no
-vector index, for the four measured reasons that follow the layout.
+is read from `chunks`. `memory_embeddings`, the code and the conversation tables declare
+no vector index of their own, for the four measured reasons that follow the layout.
 
 **A table of its own.** A part of `chunks` holds many namespaces, so a namespace read
 there is a primary-key filter that removes rows of the part, and ClickHouse then scans
@@ -2599,6 +2603,121 @@ cluster that still holds a row of the saga's scope written before it. It runs on
 namespace at a time under that namespace's clusters lease and takes no slot of
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`: the slots are counted from the builds' state rows
 within an index worker's pass, and a command writes none.
+
+### The class graph tables
+
+The classes `code`, `conversations`, `entities`, `tracker` and `other` each have one
+graph table, `<class>_hnsw`, its staging table `<class>_hnsw_staging` and a state table
+`<class>_vector_state`, created by migration 454 (`server/core/vectors/index/classes.py`).
+One graph table holds the copies of every base table of its class, and a class's worker
+`<class>_vector_index` builds them with the document index's build, state slots and
+checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/class_store.py`).
+
+| Base table (column)                       | Class           | Key                                             | Rows held                            | Scope           |
+| ----------------------------------------- | --------------- | ----------------------------------------------- | ------------------------------------ | --------------- |
+| `code_chunks` (`embedding`)               | `code`          | `path`, `chunk_id`                              | every live row of `loom.code_chunks` | `''`            |
+| `code_summaries` (`embedding`)            | `code`          | `scope_path`                                    | file cards with a summary            | `''`            |
+| `conversation_embeddings` (`embedding`)   | `conversations` | `thread_id`, `msg_id`                           | user and assistant turns             | `agent:<agent>` |
+| `session_summaries` (`summary_embedding`) | `conversations` | `agent`, `user_id`, `session_id`                | every live digest                    | `agent:<agent>` |
+| `entity_vectors` (`entity_embedding`)     | `entities`      | `agent`, `user_id`, `entity_text`, `memory_key` | every live edge                      | `''`            |
+| `qa_item_embeddings` (`embedding`)        | `tracker`       | `kind`, `number`                                | every live item                      | `''`            |
+| `categories` (`embedding`)                | `other`         | `name`                                          | every live category                  | `''`            |
+
+A label's own chunk table (`LOOM_CODE_VECTOR_TABLES`), `code_chunks_prefix`,
+`code_answers` (the answer cache), `entity_summaries` (read only for the entities a query
+names) and `query_nodes` stay on their scan (`classes.UNINDEXED` says why). An answer
+cached in one code namespace that quoted the memories of another is deleted with that
+other namespace, and a copy in the asking namespace's graph would stay behind it.
+
+**One partition per `(org, namespace, embedding_model, base, scope)`.** `base` names the
+base table, so a read of one base table searches graphs of its rows alone. A
+conversation's rows go to their agent's scope, `agent:<agent>`; every other row goes to
+the namespace-wide scope `''`. One build of a namespace fills every base table and scope
+of the class, under the namespace's `build` row. Its fill copies a batch of a base table
+in one `INSERT … SELECT`, which may span at most 100 partitions, so a batch of the
+conversation tables ends before the first key of its 101st agent's scope
+(`class_store.batch_end_sql`).
+
+**A key that sorts as its base row does.** A row carries `item_key`, the base row's key
+columns after `(org, namespace, embedding_model)`, each written as hexadecimal and joined
+by `.`: a `String` as the hex of its bytes, a `UInt64` as 16 hex digits, a `UUID` in the
+order ClickHouse sorts UUIDs in. So `item_key` sorts as the base table's sort key does:
+the build walks each base table by primary-key ranges and finds the range of the graph
+table that holds the same rows. A row also carries the base row's version (its
+`version`, or the milliseconds or seconds of its time column), its identity columns
+(`'-'` for those the base table lacks) and a copy of its vector, `Array(BFloat16)`.
+
+**The index row is written first.** A writer of a base table sends the index rows of
+its batch before the batch, once the namespace's method for the class is `hnsw` and its
+`build` row names a model and a width (`class_index.write_rows`,
+`tests/unit/test_class_index_insert_sites.py`); a failed index insert fails the write.
+The insert is committed and builds no graph, as the document index's is, in blocks of at
+most 100 partitions: a shared [batched insert](#batched-inserts) flush could join more
+partitions than one insert may span, and fail every insert waiting on it. A merge of a
+partition's parts builds the graph of the part it writes. A version row that copies a
+stored row (a saved-message mark, a turn handed to another agent's copy) and a tombstone
+send none: the next audit counts the copy that names a row no longer live.
+
+**A search proposes keys, and the base row decides.** A read of a scope whose method is
+`hnsw` asks the graph for candidates, as a document search does, and runs its own
+statement, with every filter and `FINAL`, over the base rows of those keys
+(`class_index.nearest`). A page shorter than asked, while the graph had more to give,
+asks for four times as many candidates, up to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`,
+while the share of the candidates the page kept says the ceiling's would fill it; else
+it scans. A read that narrows the scope with filters of its own (a path prefix, a kind,
+a wall, a set of sessions, a thread, a role, a writer list, a label), that spans scopes
+(every agent of a conversation, several namespaces of an entity boost), or that asks for
+more rows than the ceiling scans, as does a read of a graph that is not built, not
+loaded on every replica, or failed a read in the last 30 seconds.
+
+A read of one user's rows reads the graph: the session-digest leg (one agent's
+partition) and the entity boost (the namespace's) keep the asking user's rows alone,
+which is every row of a personal namespace. In a scope many users share, the first page
+keeps a small share of the candidates, so the read sends one candidate read and one
+keyed read before its scan. A read of named sessions alone (`conversation.search`)
+counts as the whole scope: it leaves out only turns appended under the thread id `''`
+or `-`.
+
+**The recall check stays within a partition.** The build samples staged rows and
+scores the graph's neighbours of each against an exact scan of the same base table and
+scope, in the staging table.
+
+**Dead rows and their bound.** A copy whose base row is no longer live at its version is
+dead, and a key held twice counts as dead once. The audit counts them; the index is
+built again when they pass a share of its rows, or once any has been there for a build
+ready for seven days.
+
+**How content leaves.** A namespace erasure drops every partition of the five graph
+tables, their staging tables and the state rows in the step `class_vectors.drop`. A user
+erasure drops the entity index of every namespace that holds an entity row or a memory
+row of the user (`class_vectors.drop_entities`, before `memory.retire`, since an entity
+row of another user can name a memory key of the user) and the conversation index of
+every namespace that holds a turn or a digest of the user
+(`class_vectors.drop_conversations`, after `conversations.tombstone`). A save writes no
+index row, so the copy of a turn written unowned and saved by the user names no user:
+`class_vectors.mark_conversations`, before `conversations.tombstone`, asks for the index
+of each namespace where a turn names the user, or where the user saved a message and the
+state holds a `method` or `build` row, to be dropped, and the drop step reads those
+requests. A session erasure drops the conversation index of the session's namespace when
+it holds a turn of the session (`class_vectors.drop_conversations`, after
+`conversations.tombstone`), and the namespace's conversation reads scan until the build
+has filled it again. A user or session erasure deletes the `build` row of each namespace
+whose index it drops with the partitions: the row's cursor and recall sample are keys of
+base rows, which encode key columns such as a user id or an entity's text, and the build
+begins again with no row. The code, tracker and other indexes copy no row of a person,
+and no row that the erasure of another namespace deletes. At the publication of an
+embedding rebuild the tables are emptied and declared for the new width.
+
+**Which namespaces get an index.** One whose `method` row in the class's state table
+says `hnsw`, which a namespace admin writes with `knowledge.vector_search_set` after a
+dry run priced the graph by the rows its build copies
+([upgrades](../operations/upgrades.md#class-graph-indexes)); a class default of `hnsw`
+builds no graph. An agent's conversations scope takes a scan alone, since one build
+fills every agent's partition of the namespace. The builds take build slots and count
+against the vector index memory budget beside the document and memory indexes, and a
+budget of `0` turns them off and drops every partition. No class build begins, and no
+set queues one, while a process below migration 454 is live
+([rolling upgrades rule 913](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 
@@ -4183,7 +4302,9 @@ and `insert_quorum_parallel = 0`, which ClickHouse refuses for async inserts (an
 serializes every insert into a table), so a read on one replica can still miss a row
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
-idempotency key (a retry finds the task the first call stored), the single
+idempotency key (a retry finds the task the first call stored), the retirement of a
+deleted memory's vector by whichever of the deletion and the vector's insert lands last
+([lifecycle](memory-architecture.md#lifecycle)), the single
 `code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
 compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
 gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
@@ -4402,7 +4523,9 @@ every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
-the source retirement listing, a document source's reads of its stored copies, every read
+the source retirement listing, the reads that decide which namespaces' vector indexes a
+user or session erasure drops and the listing of the partitions it drops, a document
+source's reads of its stored copies, every read
 of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
