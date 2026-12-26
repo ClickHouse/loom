@@ -136,13 +136,14 @@ async def fleet_at(ch: Any, migration: int) -> bool:
     return await instances.fleet_state(ch, migration) is True
 
 
-def rollout_refusal(*, retryable: bool | None = None) -> OverloadedError:
+def rollout_refusal(*, stored_nothing: bool = False) -> OverloadedError:
     """The refusal of a call that waits for every live replica to run a migration: 503
-    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds. A caller
-    that asks before it writes anything names `retryable`, which says the call stored
-    nothing."""
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds.
+    `stored_nothing`: the caller asks before it writes anything, so the refusal names
+    `retryable: true`; any other names no `retryable`, and the transport decides it."""
+    named = {"retryable": True} if stored_nothing else {}
     return OverloadedError(
-        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", retryable=retryable
+        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", **named
     )
 
 

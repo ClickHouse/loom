@@ -822,8 +822,9 @@ async def update_card(
         document_rules.require_person("mailbox_attestation")
     await _require_card_admin(input.org, input.namespace)
     if mail:
-        # First: the mail migration is the latest of the three, so a fleet behind the card
-        # table's is behind it too, and this refusal says the call stored nothing.
+        # First: the mail migration is later than both migrations the card gate waits for,
+        # so a fleet behind either is behind it too, and this refusal says the call stored
+        # nothing.
         await mail_guard.require_fleet()
     await require_cards_fleet(sent)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
