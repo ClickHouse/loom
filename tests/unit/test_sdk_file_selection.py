@@ -53,12 +53,22 @@ async def test_one_exact_name_finishes_before_search(query: str) -> None:
             "namespace": "code-lib",
             "name": query,
             "include_body": False,
+            "include_relationships": False,
             "include_examples": False,
             "include_lessons": False,
             "include_history": False,
             "lead": False,
         },
     )
+
+
+async def test_server_ignoring_relationship_option_keeps_the_complete_reply() -> None:
+    reply = _answer(ignored_args=["include_relationships"], documented_in=[{"path": "guide.md"}])
+    agent = _agent(reply)
+    decision = await CodeClient(agent).file_selection("Reader", namespace="code-lib")
+    assert decision.path == "pkg/reader.py"
+    assert decision.definition is reply
+    agent.transport.post.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

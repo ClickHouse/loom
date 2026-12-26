@@ -30,6 +30,7 @@ def definition_request(name: str) -> dict[str, Any]:
         "name": name,
         "include_body": False,
         "include_history": False,
+        "include_relationships": False,
         "include_examples": False,
         "include_lessons": False,
         "lead": False,
