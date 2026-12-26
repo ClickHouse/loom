@@ -555,7 +555,7 @@ def test_the_journal_files() -> None:
         "448_vector_index_retention.sql",
         "449_decision_revision_gate.sql",
         "450_memory_vector_key_leg.sql",
-        "450_memory_actor_subject_index.sql",
+        "451_memory_actor_subject_index.sql",
     ]
 
 
