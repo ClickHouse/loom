@@ -304,6 +304,7 @@ _TRUNK = type(
     "Cfg",
     (),
     {
+        "pr_source": "git",
         "org": ORG,
         "namespace": "code-acme",
         "repo": "acme/widgets",

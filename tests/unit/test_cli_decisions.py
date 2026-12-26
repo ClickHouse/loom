@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -161,6 +162,22 @@ def test_extract_pr_branch_namespace_exits_1(
     """A branch's code namespace is not where read-back writes: the command refuses before
     it reads the forge."""
     stub = _Cli(monkeypatch, trunk="code-shop-trunk")
+    assert cli._cmd_extract_pr(_args("--apply")) == 1
+    assert "is not a repository's trunk code namespace" in capsys.readouterr().err
+    assert stub.forge_reads == 0 and stub.extracted == []
+
+
+@pytest.mark.parametrize("original", ["code-a", "code-z"])
+def test_extract_pr_of_a_fork_beside_its_original_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], original: str
+) -> None:
+    """GitHub answers the original's PR 7 for a fork's entry under the original's name.
+    Fails when the command reads it into the fork's decisions."""
+    stub = _Cli(monkeypatch, remote="https://github.com/fork/shop.git")
+    fork = repos.repo_for_namespace(ORG, TRUNK)
+    assert fork is not None
+    acme = replace(fork, namespace=original, git_remote="https://github.com/acme/shop.git")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [fork, acme])
     assert cli._cmd_extract_pr(_args("--apply")) == 1
     assert "is not a repository's trunk code namespace" in capsys.readouterr().err
     assert stub.forge_reads == 0 and stub.extracted == []

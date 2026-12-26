@@ -21883,10 +21883,13 @@ in ClickHouse as before.
      remote's memories, whose `inputs_hash` holds the host, are made again by the build
      that leads the link pass; a link the other build made is not served. PR decisions are
      read back at such a host only for the merges N's PR history pass syncs, so turn
-     read-back on there after the rollout. After a rollback N-1's pass retires the
-     documents of such a host, and N brings them over again. `tests/unit/test_repo_documents.py`
-     checks the gate, `tests/integration/test_repo_documents.py` both orders of the two
-     namespaces; the mixed-version gate does not check this rule.
+     read-back on there after the rollout. N reads none back at a host whose pull requests
+     GitHub answers for another repository's name (`repos.reads_prs_of_another`), such as a
+     fork's beside its original. After a rollback N-1's pass retires the documents of a
+     host it does not know, and N brings them over again.
+     `tests/unit/test_repo_documents.py` checks the gate,
+     `tests/integration/test_repo_documents.py` both orders of the two namespaces; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

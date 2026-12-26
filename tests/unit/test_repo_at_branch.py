@@ -301,6 +301,38 @@ def test_a_fork_and_its_original_under_one_name_each_host_their_own(
     assert len(source._repositories(ORG, [c.namespace for c in entries])) == 1
 
 
+GH, HOSTED = "https://github.com", "git.example.com/team/loom"
+
+
+@pytest.mark.parametrize(
+    ("repo", "remotes", "of_another"),
+    [
+        # A fork beside its original, the fork's namespace last and first.
+        ("Acme/w", [f"{GH}/Acme/w.git", f"{GH}/SomeFork/w"], [False, True]),
+        ("Acme/w", [f"{GH}/SomeFork/w", f"{GH}/acme/W"], [True, False]),
+        # Two forks and no original: the first is read by the name, as one alone is.
+        ("Acme/w", [f"{GH}/ForkA/w", f"{GH}/ForkB/w"], [False, True]),
+        ("Acme/w", [f"{GH}/SomeFork/w"], [False]),
+        ("Acme/w", [f"{GH}/SomeFork/w", f"{GH}/SomeFork/w"], [False, True]),
+        # The original's own mirror on disk, and a fork of no GitHub pull requests.
+        ("Acme/w", ["/srv/w.git", f"{GH}/SomeFork/w"], [False, True]),
+        ("Acme/w", [f"{GH}/Acme/w", "https://git.example.com/SomeFork/w"], [False, False]),
+        # A name that carries its host names no GitHub repository.
+        (HOSTED, [f"https://{HOSTED}", f"{GH}/Acme/loom"], [False, False]),
+        (HOSTED, [f"{GH}/Acme/loom", f"{GH}/SomeFork/loom"], [False, False]),
+        ("github.com/Acme/w", [f"{GH}/Acme/w", f"{GH}/SomeFork/w"], [False, False]),
+    ],
+)
+def test_whose_pull_requests_an_entry_reads(
+    monkeypatch: pytest.MonkeyPatch, repo: str, remotes: list[str], of_another: list[bool]
+) -> None:
+    """Fails when a fork's entry on GitHub under its original's name passes for one whose
+    own pull requests are read, or any other entry for one whose are not."""
+    entries = [_entry(f"code-{i}", repo, "main", git_remote=r) for i, r in enumerate(remotes)]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(entries))
+    assert [repos.reads_prs_of_another(c) for c in entries] == of_another
+
+
 def test_the_gate_of_a_host_per_remote_names_its_migration_file() -> None:
     """Fails when the number the documents pass waits for is another migration's."""
     from server.code.domain.index.repo_documents import HOST_PER_REMOTE_MIGRATION as number
