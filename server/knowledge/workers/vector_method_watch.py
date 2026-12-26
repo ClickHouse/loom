@@ -16,15 +16,16 @@ carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_
 would refuse the graph: every index turned off, a process below the migration a set of
 it waits for, a ClickHouse release below the floor or unread, or a graph past the memory
 budget or the org's share of it beside the graphs already held. The slot names the
-refusal in `graph_refused` instead. `ivf` is named only where the set would take it:
-never while the namespace's partitions may still hold a graph
-(`methods.graph_in_place_from`), with every index off, or below the set's migration. A
-set weighs a namespace's document graph by its live chunks of the serving model and a
-memory graph, which one build fills for both the `private` and the `shared` scope, by
-the rows its build copies; the pass weighs them so, and reads them only for a namespace
-it would tell `hnsw`. A scope whose own `method` row set a graph that serves nothing yet
-names the build's phase in `pending_build`: a set changes nothing then, but for a failed
-build, which a set starts again.
+refusal in `graph_refused` instead. `ivf` is never named with every index off or below
+the set's migration, and while the namespace's partitions may still hold a graph
+(`methods.graph_in_place_from`), which the set refuses it for, the slot names the step it
+waits for in `ivf_refused` instead: a set of the scan, which drops the graph, or the drop
+itself. A set weighs a namespace's document graph by its live chunks of the serving
+model and a memory graph, which one build fills for both the `private` and the `shared`
+scope, by the rows its build copies; the pass weighs them so, and reads them only for a
+namespace it would tell `hnsw`. A scope whose own `method` row set a graph that serves
+nothing yet names the build's phase in `pending_build`: a set changes nothing then, but
+for a failed build, which a set starts again.
 
 A scope's slots are written while they say something a reader acts on
 (`Judgement.kept`): it is listed, or a dry run of `hnsw` warns that it is rarely served.
@@ -397,9 +398,9 @@ def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
     """Whether the scope's slots are written this pass: what they say changed (its state,
     its graph's help, whether it is rarely served), or the scope is kept
     (`Judgement.kept`) and its advice (the methods recommended, the phase of a graph
-    still to serve, the refusal of a graph withheld) changed, so a set shows at the next
-    pass, or its slots are `report.REWRITE_S` old. A scope with nothing to report writes
-    none, and the slots it holds expire."""
+    still to serve, the refusal of a graph or of `ivf` withheld) changed, so a set shows
+    at the next pass, or its slots are `report.REWRITE_S` old. A scope with nothing to
+    report writes none, and the slots it holds expire."""
     s, verdict, prev = j.scope, j.judgement, j.prev
     if (verdict.state, verdict.not_helping, verdict.rarely_served) != (
         prev.state,
@@ -418,6 +419,7 @@ def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
         "recommended": list(verdict.recommended),
         "pending_build": j.facts.pending_build,
         "graph_refused": verdict.graph_refused,
+        "ivf_refused": verdict.ivf_refused,
     }
     return any(
         (now - r.written_at).total_seconds() >= report.REWRITE_S
@@ -486,7 +488,6 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         ivf_settable = (
             "ivf" in methods.SERVED[s.cls]
             and at.kind == "namespace"
-            and not v.graph_in_place
             and no_graph.get(s.cls) not in _IVF_REFUSALS
         )
         f = report.ScopeFacts(
@@ -504,6 +505,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             graph_built=v.serving == "hnsw",
             pending_build=v.pending,
             ivf_settable=ivf_settable,
+            graph_in_place=v.graph_in_place,
             reads=n,
             filtered=filtered,
             conflict_p95_ms=conflicts.get((s.org, s.namespace)) if s.scope == "private" else None,
@@ -681,6 +683,7 @@ def _detail(judged: _Judged, scan_share: float, now: datetime) -> dict[str, Any]
         "serving": f.serving,
         "pending_build": f.pending_build,
         "graph_refused": j.graph_refused,
+        "ivf_refused": j.ivf_refused,
         "share": j.share,
         "binding": j.binding,
         "recommended": list(j.recommended),

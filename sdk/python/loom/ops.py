@@ -33288,6 +33288,7 @@ class VectorSearchReportEntry(TypedDict, total=False):
     graph_refused: NotRequired[
         Optional[Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]]
     ]
+    ivf_refused: NotRequired[Optional[Literal["graph_in_place", "graph_dropping"]]]
     threshold_state: Required[Literal["clear", "report", "over"]]
     not_helping: Required[bool]
     share: Required[float]
@@ -33483,6 +33484,7 @@ class ScopeThreshold(TypedDict, total=False):
     graph_refused: NotRequired[
         Optional[Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]]
     ]
+    ivf_refused: NotRequired[Optional[Literal["graph_in_place", "graph_dropping"]]]
     share: Required[float]
     binding: NotRequired[
         Optional[

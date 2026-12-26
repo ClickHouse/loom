@@ -266,6 +266,10 @@ class OpsIncidentsInput(ReplyResume):
     org: str = ""
 
 
+# How bad an incident is: `OpsIncident.severity`.
+IncidentSeverity = Literal["warn", "error"]
+
+
 class OpsIncident(BaseModel):
     # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
     # also listed when this server's own `SELECT 1` fails),
@@ -306,7 +310,7 @@ class OpsIncident(BaseModel):
     # threshold; `warn` when answers are thinner or staler than normal, the org nears its
     # limit, the limiter's errors refused calls, or a vector scope nears its threshold or
     # its graph is not helping.
-    severity: Literal["warn", "error"]
+    severity: IncidentSeverity
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
     # calls, the share of the limit the org holds, the source's reason and its bound, the

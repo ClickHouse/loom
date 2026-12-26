@@ -92415,6 +92415,15 @@ pub enum VectorSearchReportEntryGraphRefused {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchReportEntryIvfRefused {
+    #[serde(rename = "graph_in_place")]
+    GraphInPlace,
+    #[serde(rename = "graph_dropping")]
+    GraphDropping,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchReportEntryThresholdState {
     #[serde(rename = "clear")]
     Clear,
@@ -92500,6 +92509,8 @@ pub struct VectorSearchReportEntry {
     pub pending_build: Option<VectorSearchReportEntryPendingBuild>,
     #[serde(default = "default_vector_search_report_entry_graph_refused")]
     pub graph_refused: Option<VectorSearchReportEntryGraphRefused>,
+    #[serde(default = "default_vector_search_report_entry_ivf_refused")]
+    pub ivf_refused: Option<VectorSearchReportEntryIvfRefused>,
     pub threshold_state: VectorSearchReportEntryThresholdState,
     pub not_helping: bool,
     pub share: f64,
@@ -92882,6 +92893,15 @@ pub enum ScopeThresholdGraphRefused {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ScopeThresholdIvfRefused {
+    #[serde(rename = "graph_in_place")]
+    GraphInPlace,
+    #[serde(rename = "graph_dropping")]
+    GraphDropping,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ScopeThresholdBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
@@ -92941,6 +92961,8 @@ pub struct ScopeThreshold {
     pub pending_build: Option<ScopeThresholdPendingBuild>,
     #[serde(default = "default_scope_threshold_graph_refused")]
     pub graph_refused: Option<ScopeThresholdGraphRefused>,
+    #[serde(default = "default_scope_threshold_ivf_refused")]
+    pub ivf_refused: Option<ScopeThresholdIvfRefused>,
     pub share: f64,
     #[serde(default = "default_scope_threshold_binding")]
     pub binding: Option<ScopeThresholdBinding>,
@@ -177704,6 +177726,9 @@ fn default_vector_search_report_entry_graph_refused() -> Option<VectorSearchRepo
 {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_vector_search_report_entry_ivf_refused() -> Option<VectorSearchReportEntryIvfRefused> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_report_entry_filtered_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -177849,6 +177874,9 @@ fn default_scope_threshold_pending_build() -> Option<ScopeThresholdPendingBuild>
     serde_json::from_str("null").expect("schema default")
 }
 fn default_scope_threshold_graph_refused() -> Option<ScopeThresholdGraphRefused> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_threshold_ivf_refused() -> Option<ScopeThresholdIvfRefused> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_scope_threshold_binding() -> Option<ScopeThresholdBinding> {

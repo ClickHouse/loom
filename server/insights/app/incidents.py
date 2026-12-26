@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
@@ -46,6 +45,7 @@ from server.core.datetimes import utc_now
 from server.core.errors import LoomServerError, caller_text, error_kind
 from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
+    IncidentSeverity,
     OpsFailingSource,
     OpsHeldCatalogue,
     OpsIncident,
@@ -64,9 +64,6 @@ from server.settings import settings
 
 # not a setting: the bound the output model documents
 MAX_INCIDENTS = 20
-# The kinds and severities of a listed vector scope's incident (`OpsIncident`).
-_VectorKind = Literal["vector_method_threshold", "vector_method_not_helping"]
-_Severity = Literal["warn", "error"]
 # not a setting: the bound the output model documents
 MAX_SOURCE_SAMPLE = 5
 # A failure streak whose last pass is older is no current incident (the worker stopped,
@@ -267,6 +264,10 @@ async def _vector_methods(org: str) -> list[VectorSearchReportEntry]:
     return await vector_search_report.rows(org, None)
 
 
+# The kinds of a listed vector scope's incident (`OpsIncident.kind`).
+_VectorKind = Literal["vector_method_threshold", "vector_method_not_helping"]
+
+
 def _vector_incidents(entries: Sequence[VectorSearchReportEntry]) -> list[OpsIncident]:
     """At most one incident per kind and severity of the listed vector scopes: their
     threshold while past the report share (`error` past the check share), else their
@@ -275,15 +276,15 @@ def _vector_incidents(entries: Sequence[VectorSearchReportEntry]) -> list[OpsInc
     it."""
     from server.knowledge.app import vector_search_report
 
-    groups: dict[tuple[_VectorKind, _Severity], list[VectorSearchReportEntry]] = defaultdict(list)
+    groups: dict[tuple[_VectorKind, IncidentSeverity], list[VectorSearchReportEntry]] = {}
     for e in entries:
         kind: _VectorKind = (
             "vector_method_threshold"
             if e.threshold_state != "clear"
             else "vector_method_not_helping"
         )
-        severity: _Severity = "error" if e.threshold_state == "over" else "warn"
-        groups[kind, severity].append(e)
+        severity: IncidentSeverity = "error" if e.threshold_state == "over" else "warn"
+        groups.setdefault((kind, severity), []).append(e)
     out: list[OpsIncident] = []
     for (kind, severity), listed in groups.items():
         top = min(listed, key=vector_search_report.rank_key)

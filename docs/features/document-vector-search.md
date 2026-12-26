@@ -550,9 +550,13 @@ cheapest first (the scan, `hnsw`, then `ivf`), with the estimate of the first. `
 recommended past the scan threshold, where a build of the scope's rows trains clusters,
 when those clusters, read at `LOOM_VECTOR_IVF_PROBES`, would bring it under the report
 share, where the class serves `ivf` (documents), and where the set would take it: never
-while a graph may be in place (its `method` row names another method and its build has
-not dropped the graph yet, a failed graph build included), with every vector index
-turned off, or while a process is below the migration the set waits for. The scan an
+with every vector index turned off or while a process is below the migration the set
+waits for. While a graph may be in place (its `method` row names another method and its
+build has not dropped the graph yet, a failed graph build included) the set refuses
+`ivf`, so the entry names the step it waits for in `ivf_refused` instead:
+`graph_in_place` where the `method` row names the graph (set `brute_force`, which drops
+it, then `ivf`) and `graph_dropping` where it names the scan already (set `ivf` once the
+index worker has dropped the graph). The scan an
 entry recommends is the class's, the one `brute_force` reads as: `codes_first`, or
 `exact` on a table whose vector column carries no codec. A graph that is not helping and whose threshold is clear
 is told that scan, since most of its reads scan already. A namespace whose `hnsw` is the
@@ -584,9 +588,9 @@ Where to read it:
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which
-  fails while a scope reads `over`, while the watch's state cannot be read, or when the
-  watch has not completed a pass in 15 minutes, and warns while one is past its report
-  share;
+  fails while a scope reads `over`, while the watch's state cannot be read or its stores
+  are not the deployment's (checked as the capacity read checks them), or when the watch
+  has not completed a pass in 15 minutes, and warns while one is past its report share;
 - `knowledge.vector_search_status`, whose scopes each carry what the watch found of them
   in `threshold` for an admin of the namespace; the memory class's namespace-wide scope
   carries the most pressing of the `private`, `shared` and `chunks` scopes whose method it

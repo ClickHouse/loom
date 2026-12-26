@@ -47,4 +47,11 @@ describe("vector threshold report words", () => {
     expect(noRecommendationText("", null, "memory_budget")).toBe(NO_RECOMMENDATION.memory_budget);
     expect(noRecommendationText("", null, "indexes_off")).toBe(NO_RECOMMENDATION.indexes_off);
   });
+
+  it("say what step an ivf a graph in place holds back waits for, before a graph's refusal", () => {
+    expect(noRecommendationText("", null, null, "graph_in_place")).toBe(NO_RECOMMENDATION.graph_in_place);
+    expect(noRecommendationText("", null, "memory_budget", "graph_in_place")).toBe(NO_RECOMMENDATION.graph_in_place);
+    expect(noRecommendationText("", null, null, "graph_dropping")).toBe(NO_RECOMMENDATION.graph_dropping);
+    expect(noRecommendationText("mirror", null, null, "graph_in_place")).toBe(NO_RECOMMENDATION.mirror);
+  });
 });

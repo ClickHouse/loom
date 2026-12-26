@@ -1728,9 +1728,9 @@ async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold(
 
 
 async def test_the_status_carries_the_watchs_report_of_the_namespace(world: World) -> None:
-    """Each scope carries what the watch found of it for an admin, from one read of each
-    class's slots: the documents whole-namespace scope its own, and the memory one none
-    while the watch holds none of the memory scopes."""
+    """Each scope carries what the watch found of it for an admin, from one read of the
+    listed classes' slots: the documents whole-namespace scope its own, and the memory
+    one none while the watch holds none of the memory scopes."""
     world.present = frozenset({"documents", "memory"})
     at = datetime.now(UTC).replace(microsecond=0)
     world.threshold = _report_slots(at)
@@ -1746,7 +1746,7 @@ async def test_the_status_carries_the_watchs_report_of_the_namespace(world: Worl
     assert (held.filtered_share, held.rate_source, held.evaluated_at) == (0.1, "ledger", at)
     assert held.flags == ["method_threshold_passed"]
     assert _scope(answer, "memory").threshold is None
-    assert sorted(world.threshold_read) == ["documents", "memory"]
+    assert world.threshold_read == [("documents", "memory")]
 
 
 async def test_the_memory_scope_carries_the_most_pressing_of_the_scopes_it_sets(
@@ -1785,6 +1785,8 @@ async def test_a_graph_over_mostly_filtered_searches_warns_it_is_rarely_served(
     world.threshold = slots
     answer = await _set(dry_run=True)
     assert answer.dry_run is not None
+    # One read serves the dry run and the status of the asked class after it.
+    assert world.threshold_read == [("documents",)]
     found = [w for w in answer.dry_run.warnings if w.code == "rarely_served"]
     if not warned:
         assert found == []

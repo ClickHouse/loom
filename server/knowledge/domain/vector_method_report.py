@@ -38,7 +38,10 @@ judgement names the refusal (`GraphRefusal`). Whether a new graph would help wei
 own modelled bytes against the org's share of the memory budget; the budget's refusal,
 which also counts the graphs already held, is the watch's to name. Whether `ivf` would
 help weighs the clusters a build of the scope's rows trains, read at the settings'
-probes; below the scan threshold a build trains none, so `ivf` is not named there.
+probes; below the scan threshold a build trains none, so `ivf` is not named there. An
+`ivf` that would help while the scope's graph is in place is withheld too, since a set
+refuses it until the graph is dropped, and the judgement names the step it waits for
+(`IvfRefusal`).
 
 A scope whose searches are mostly filtered, key-range or version-resolved and that no
 graph serves is `rarely_served`: a graph would serve few of its searches, which a dry
@@ -82,6 +85,11 @@ PendingBuild = Literal["queued", "building", "held"]
 # waits for, the oldest ClickHouse replica below Loom's floor or its version unread, or
 # the memory budget or the org's share of it.
 GraphRefusal = Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]
+# Why `ivf` is refused for a scope now, on the fact `knowledge.vector_search_set` refuses
+# it on, a graph in place: its method row names a graph, which a set of the scan drops
+# (`graph_in_place`), or names the scan and the index worker has still to drop the graph
+# (`graph_dropping`).
+IvfRefusal = Literal["graph_in_place", "graph_dropping"]
 ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
 # The words of a scope's threshold and not-helping slots.
 CLEAR: Final = "clear"
@@ -142,8 +150,11 @@ class ScopeFacts:
     # yet; None otherwise, and on a failed build, which a set starts again.
     pending_build: PendingBuild | None = None
     # A set of `ivf` would serve the scope: its class serves `ivf`, the scope is a
-    # namespace's whole one with no graph in place, and the deployment takes the set.
+    # namespace's whole one, and the deployment takes the set.
     ivf_settable: bool = False
+    # The scope's partitions of its graph table may still hold a graph's rows, which
+    # refuses a set of `ivf` until the graph is dropped (`methods.graph_in_place_from`).
+    graph_in_place: bool = False
     # Vector legs over the scope in the window, and those that were filtered, key-range
     # or version-resolved.
     reads: int = 0
@@ -210,6 +221,9 @@ class Judgement:
     # The refusal that kept a graph that would help out of `recommended`; None when none
     # was kept out.
     graph_refused: GraphRefusal | None
+    # The refusal that kept an `ivf` that would help out of `recommended`; None when none
+    # was kept out.
+    ivf_refused: IvfRefusal | None = None
     # The scope's searches are mostly filtered and no graph serves it (`rarely_served`).
     rarely_served: bool = False
 
@@ -355,10 +369,11 @@ def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: boo
     cheapest first: the class's scan (`ScopeFacts.scan`) where its share at the scope's
     rows is below the report share, then `hnsw` where a new graph would help
     (`_graph_helps`), refused or not: `judge` withholds a refused one, then `ivf` where
-    its clusters would (`_ivf_helps`). A not-helping scope whose threshold is clear lists
-    the scan whatever its share, since most of its reads scan already, and a clear scope
-    lists nothing otherwise. The serving method changes nothing. A mirror's method is
-    fixed: it lists none."""
+    its clusters would (`_ivf_helps`), a graph in place or not: `judge` withholds it while
+    one is. A not-helping scope whose threshold is clear lists the scan whatever its
+    share, since most of its reads scan already, and a clear scope lists nothing
+    otherwise. The serving method changes nothing. A mirror's method is fixed: it lists
+    none."""
     if f.kind == "mirror":
         return []
     scan = [f.scan] if f.scan != f.serving else []
@@ -405,6 +420,15 @@ def _ivf_helps(f: ScopeFacts, t: Thresholds) -> bool:
     )
 
 
+def _ivf_refusal(f: ScopeFacts) -> IvfRefusal | None:
+    """Why a set of `ivf` is refused for the scope now: its graph is in place under a
+    method row that names a graph, or names the scan while the graph waits to be dropped;
+    None while no graph is in place."""
+    if not f.graph_in_place:
+        return None
+    return "graph_in_place" if f.configured == "hnsw" else "graph_dropping"
+
+
 def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
     """The scope's report for this pass after `prev`."""
     share, binding = threshold_share(f, t)
@@ -416,6 +440,8 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
     target = TARGETS[f.cls]
     would = recommend(f, t, state, not_helping)
     refused = f.graph_refused if "hnsw" in would else None
+    ivf_refused = _ivf_refusal(f) if "ivf" in would else None
+    withheld = {m for m, why in (("hnsw", refused), ("ivf", ivf_refused)) if why is not None}
     return Judgement(
         state=state,
         not_helping=not_helping,
@@ -424,8 +450,9 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
         projected_p95_ms=round(share * target.p95_ms, 1),
         cpu_ms_per_search=round(share * target.cpu_s * 1000.0, 1),
         filtered_share=None if (fs := filtered_share(f)) is None else round(fs, 4),
-        recommended=tuple(m for m in would if m != "hnsw" or refused is None),
+        recommended=tuple(m for m in would if m not in withheld),
         graph_refused=refused,
+        ivf_refused=ivf_refused,
         rarely_served=rarely_served(f, t),
     )
 

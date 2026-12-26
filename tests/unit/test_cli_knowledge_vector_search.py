@@ -691,7 +691,7 @@ def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
         "      recommended hnsw (hnsw: 1.2 GiB loaded, about 40 min to build)",
     ]
     assert lines[3].startswith(" 2  documents  acme/handbook  mirrored sources")
-    assert lines[5] == f"      {cli.no_recommendation('mirror', None, None)}"
+    assert lines[5] == f"      {cli.no_recommendation('mirror', None, None, None)}"
 
 
 def test_report_text_names_the_command_that_reads_the_next_page(
@@ -774,6 +774,7 @@ THRESHOLD: dict[str, Any] = {
     "evaluated_method": "codes_first",
     "pending_build": None,
     "graph_refused": None,
+    "ivf_refused": None,
     "share": 0.844,
     "binding": "vector_rows",
     "recommended": ["hnsw"],
@@ -805,7 +806,7 @@ def test_the_threshold_line_ends_with_why_nothing_is_recommended() -> None:
     held = THRESHOLD | {"recommended": [], "share": 0.92, "projected_p95_ms": 230.0}
     assert cli.threshold_line(_scope(threshold=held | {"cpu_ms_per_search": 460.0})) == [
         "threshold report: 92% of the codes_first row threshold; projected p95 230 ms, 460 ms "
-        f"CPU per search. {cli.no_recommendation('', None, None)}"
+        f"CPU per search. {cli.no_recommendation('', None, None, None)}"
     ]
     helping = THRESHOLD | {
         "threshold_state": "clear",
@@ -827,7 +828,7 @@ def test_the_threshold_line_ends_with_why_nothing_is_recommended() -> None:
 def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
     held = THRESHOLD | {"pending_build": "held", "recommended": []}
     (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
-    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held', None)}")
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held', None, None)}")
     waiting = ENTRY | {
         "vector_class": "documents",
         "scope": "",
@@ -836,14 +837,16 @@ def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
         "recommended": [],
         "cost": None,
     }
-    assert cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held', None)}"
+    assert (
+        cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held', None, None)}"
+    )
     mirror = cli._report_rows(1, MIRROR_ENTRY)
     assert mirror[0].startswith(" 1  documents  acme/handbook  mirrored sources  ")
-    assert mirror[2] == f"      {cli.no_recommendation('mirror', None, None)}"
+    assert mirror[2] == f"      {cli.no_recommendation('mirror', None, None, None)}"
 
 
 def test_a_scope_whose_graph_is_refused_names_the_refusal() -> None:
-    sentence = cli.no_recommendation("", None, "memory_budget")
+    sentence = cli.no_recommendation("", None, "memory_budget", None)
     assert "vector index memory budget" in sentence
     held = THRESHOLD | {"graph_refused": "memory_budget", "recommended": []}
     (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
@@ -853,6 +856,31 @@ def test_a_scope_whose_graph_is_refused_names_the_refusal() -> None:
         "scope": "",
         "configured": "hnsw",
         "graph_refused": "memory_budget",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, refused)[2] == f"      {sentence}"
+
+
+def test_a_scope_whose_ivf_waits_for_its_graph_to_be_dropped_names_the_step() -> None:
+    """The step `ivf` waits for, which the admin can take, is worded in place of a graph's
+    refusal, in the status line and the report row alike."""
+    sentence = cli.no_recommendation("", None, "memory_budget", "graph_in_place")
+    assert "brute_force" in sentence and "memory budget" not in sentence
+    held = THRESHOLD | {
+        "graph_refused": "memory_budget",
+        "ivf_refused": "graph_in_place",
+        "recommended": [],
+    }
+    (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
+    assert line.endswith(f"CPU per search. {sentence}")
+    refused = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "serving": "hnsw",
+        "graph_refused": "memory_budget",
+        "ivf_refused": "graph_in_place",
         "recommended": [],
         "cost": None,
     }

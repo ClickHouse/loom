@@ -14,10 +14,11 @@ this one (its rows are gone, or its org takes no work), or has found nothing to 
 it since.
 
 What the watch advises is an admin's to read: the methods recommended, why none are (a
-graph the deployment refuses among them) and the scope's share of the deployment's scan
-CPU. The report and its incidents (`advice_text`) answer an org admin or a platform
-admin alone, as only they read an org whole (`ops.incidents`' `org_whole_read`), and a
-scope's status carries them for an admin of its namespace (`scope_threshold`).
+graph the deployment refuses, or an `ivf` a graph in place holds back, among them) and
+the scope's share of the deployment's scan CPU. The report and its incidents
+(`advice_text`) answer an org admin or a platform admin alone, as only they read an org
+whole (`ops.incidents`' `org_whole_read`), and a scope's status carries them for an
+admin of its namespace (`scope_threshold`).
 """
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ _ENTRY_DETAIL: Final = (
     "serving",
     "pending_build",
     "graph_refused",
+    "ivf_refused",
     "share",
     "binding",
     "scan_cpu_share",
@@ -84,6 +86,7 @@ _ENTRY_DETAIL: Final = (
 _STATUS_DETAIL: Final = (
     "pending_build",
     "graph_refused",
+    "ivf_refused",
     "share",
     "binding",
     "scope_vectors",
@@ -198,6 +201,7 @@ def advice_text(e: VectorSearchReportEntry) -> str:
         scope=e.scope,
         pending_build=e.pending_build,
         graph_refused=e.graph_refused,
+        ivf_refused=e.ivf_refused,
     )
 
 

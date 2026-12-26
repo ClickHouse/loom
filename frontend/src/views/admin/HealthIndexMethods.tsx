@@ -61,7 +61,7 @@ function row(e: VectorSearchReportEntry, everyOrg: boolean) {
       label: e.recommended.length ? (
         <span className="font-mono text-xs">{e.recommended.join(", ")}</span>
       ) : (
-        noRecommendationText(e.scope, e.pending_build, e.graph_refused)
+        noRecommendationText(e.scope, e.pending_build, e.graph_refused, e.ivf_refused)
       ),
     },
     { label: cost(e) },

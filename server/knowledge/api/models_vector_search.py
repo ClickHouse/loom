@@ -46,6 +46,7 @@ from server.knowledge.domain.vector_method_report import (
     BuildEstimate,
     Flag,
     GraphRefusal,
+    IvfRefusal,
     PendingBuild,
     RateSource,
     ReportState,
@@ -218,6 +219,11 @@ class ScopeThreshold(BaseModel):
     # replica below Loom's floor, or its version unread) or `memory_budget` (past the
     # vector index memory budget or the org's share of it).
     graph_refused: GraphRefusal | None = None
+    # Why an `ivf` that would bring the scope back under the report share is withheld,
+    # so `recommended` leaves it out: `graph_in_place` (the scope's graph is in place, and
+    # a set of `brute_force` drops it before `ivf` can be set) or `graph_dropping` (the
+    # scan is set, and `ivf` can be set once the index worker has dropped the graph).
+    ivf_refused: IvfRefusal | None = None
     # The share of the bound `binding` names: 1.0 is at it.
     share: float
     # What `share` is a share of: `vector_rows` (the serving method's row threshold),
@@ -422,6 +428,11 @@ class VectorSearchReportEntry(BaseModel):
     # replica below Loom's floor, or its version unread) or `memory_budget` (past the
     # vector index memory budget or the org's share of it).
     graph_refused: GraphRefusal | None = None
+    # Why an `ivf` that would bring the scope back under the report share is withheld,
+    # so `recommended` leaves it out: `graph_in_place` (the scope's graph is in place, and
+    # a set of `brute_force` drops it before `ivf` can be set) or `graph_dropping` (the
+    # scan is set, and `ivf` can be set once the index worker has dropped the graph).
+    ivf_refused: IvfRefusal | None = None
     # `clear`, `report` or `over`.
     threshold_state: ReportState
     not_helping: bool

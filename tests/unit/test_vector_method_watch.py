@@ -493,7 +493,9 @@ def test_a_memory_scope_names_the_graph_its_class_set_until_it_serves(world: Wor
     assert (row.detail["pending_build"], row.detail["graph_refused"]) == ("held", None)
     world.slots = world.slot_rows()
     (entry,) = asyncio.run(report_app.rows("acme", None))
-    why = no_recommendation(entry.scope, entry.pending_build, entry.graph_refused)
+    why = no_recommendation(
+        entry.scope, entry.pending_build, entry.graph_refused, entry.ivf_refused
+    )
     assert why == NO_RECOMMENDATION["held"]
     world.written = []
     world.values[True] = SlotValues({("support", "method"): "hnsw", ("support", "build"): "failed"})
@@ -660,26 +662,64 @@ def test_a_documents_namespace_past_its_scan_threshold_is_told_ivf_where_a_graph
     assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "fleet_upgrading")
 
 
-@pytest.mark.parametrize("held", [("hnsw", "failed"), ("brute_force", "queued")])
-def test_a_namespace_that_may_still_hold_a_graph_is_not_told_ivf(
-    world: World, held: tuple[str, str]
+@pytest.mark.parametrize(
+    ("method", "build", "why"),
+    [("hnsw", "failed", "graph_in_place"), ("brute_force", "queued", "graph_dropping")],
+)
+def test_a_namespace_that_may_still_hold_a_graph_is_told_the_step_ivf_waits_for(
+    world: World, method: str, build: str, why: str
 ) -> None:
     """A set of `ivf` is refused while the namespace's partitions may still hold a graph:
     its `method` row names another method and its `build` row is not `off`, as after a
     failed graph build or before a scan's build has dropped the graph. Past its scan
-    threshold such a namespace is told `hnsw` alone where the graph fits, and nothing
-    where the budget refuses it."""
-    method, build = held
+    threshold such a namespace is told `hnsw` where the graph fits, and its `ivf` is
+    withheld with the step it waits for: a set of the scan, which drops a failed build's
+    graph, or the drop a scan's build has still to make. Where the budget refuses the
+    graph too, its entry words that step, which the admin can take."""
     world.values[False] = SlotValues({("big", "method"): method, ("big", "build"): build})
     world.sizes = [store.Sized("documents", "acme", "big", "", 3_000_000, graphed=True)]
     run(world)
     row = written(world)["big", "threshold/documents/"]
-    assert (row.value, row.detail["recommended"]) == ("over", ["hnsw"])
+    assert (row.value, row.detail["recommended"], row.detail["ivf_refused"]) == (
+        "over",
+        ["hnsw"],
+        why,
+    )
     world.slots, world.written = world.slot_rows(), []
     world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
     run(world)
     row = written(world)["big", "threshold/documents/"]
-    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "memory_budget")
+    assert (row.detail["recommended"], row.detail["graph_refused"], row.detail["ivf_refused"]) == (
+        [],
+        "memory_budget",
+        why,
+    )
+    world.slots = world.slot_rows()
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    assert entry.ivf_refused == why
+    assert report_app.advice_text(entry).endswith(NO_RECOMMENDATION[why])
+
+
+def test_a_graph_past_its_memory_share_is_told_ivf_after_a_scan_set(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace whose graph serves past the org's share of the index memory, with rows
+    past the scan threshold, would read below its threshold on `ivf`, which a set refuses
+    while the graph is in place: no method is recommended, and its entry says to set
+    brute_force, which drops the graph, then ivf, never that no method would help."""
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 8 * 1024**3)
+    world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
+    world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000, graphed=True)]
+    world.graphs = {("documents", "acme", "big", ""): store.Graph(5_000_000, 5)}
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.value, row.detail["binding"]) == ("report", "graph_memory")
+    assert (row.detail["recommended"], row.detail["ivf_refused"]) == ([], "graph_in_place")
+    world.slots = world.slot_rows()
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    advice = report_app.advice_text(entry)
+    assert advice.endswith(NO_RECOMMENDATION["graph_in_place"])
+    assert NO_RECOMMENDATION["other"] not in advice
 
 
 def test_the_gauge_levels_lapse_once_no_pass_completes(

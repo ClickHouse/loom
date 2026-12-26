@@ -249,8 +249,9 @@ BINDING_TEXT: Final[dict[str, str]] = {
     "below_minimum": "fewer rows than the graph minimum",
 }
 # What a report with no recommended method says in its place: a mirror's, else the phase
-# of the graph set for the scope that serves nothing yet, else why a graph that would help
-# is refused now, else the last.
+# of the graph set for the scope that serves nothing yet, else the step an `ivf` that would
+# help waits for while a graph is in place, else why a graph that would help is refused
+# now, else the last.
 NO_RECOMMENDATION: Final[dict[str, str]] = {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
     "queued": (
@@ -283,6 +284,16 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
         "No method to change now: a graph would bring this scope below its threshold, but "
         "it would pass the vector index memory budget or the organization's share of it."
     ),
+    "graph_in_place": (
+        "No method to change in one step: ivf would bring this scope below its threshold, "
+        "but it cannot be set while the scope's graph is in place. Set brute_force, which "
+        "drops the graph, then ivf a few minutes later."
+    ),
+    "graph_dropping": (
+        "No method to change yet: ivf would bring this scope below its threshold, and it "
+        "can be set once the index worker has dropped the scope's graph, a few minutes "
+        "after the scan method was set."
+    ),
     "other": "No method this release serves would bring this scope below its threshold.",
 }
 
@@ -299,13 +310,16 @@ def binding_text(binding: str, share: float, method: str, filtered: float | None
     )
 
 
-def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
+def no_recommendation(
+    scope: str, pending_build: str | None, graph_refused: str | None, ivf_refused: str | None
+) -> str:
     """The sentence a report of `scope` with no recommended method ends with, whose graph
-    set and still to serve is in phase `pending_build`, and whose graph that would help is
-    refused for `graph_refused` (None for none)."""
+    set and still to serve is in phase `pending_build`, and whose graph or `ivf` that
+    would help is refused for `graph_refused` or `ivf_refused` (None for none). The step
+    `ivf` waits for comes before a graph's refusal: the admin can take it."""
     if scope == "mirror":
         return NO_RECOMMENDATION["mirror"]
-    key = pending_build or graph_refused or "other"
+    key = pending_build or ivf_refused or graph_refused or "other"
     return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
 
 
@@ -319,13 +333,14 @@ def report_detail(
     scope: str,
     pending_build: str | None,
     graph_refused: str | None,
+    ivf_refused: str | None,
 ) -> str:
     """One report as a line: its binding text, then the methods recommended, or the
     sentence that says why there are none."""
     text = binding_text(binding, share, method, filtered)
     if recommended:
         return f"{text}; recommended: {', '.join(recommended)}"
-    return f"{text}. {no_recommendation(scope, pending_build, graph_refused)}"
+    return f"{text}. {no_recommendation(scope, pending_build, graph_refused, ivf_refused)}"
 
 
 # A held build whose row names no setting: one the release before this one wrote as

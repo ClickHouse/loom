@@ -94,9 +94,9 @@ class World:
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
         # The threshold watch's rows of the namespace, of every class, and the classes
-        # whose rows were read.
+        # each read of them asked for.
         self.threshold: list[watch_store.SlotRow] | Exception = []
-        self.threshold_read: list[str] = []
+        self.threshold_read: list[tuple[str, ...]] = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -284,12 +284,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
 
-    async def class_slots(org: str, namespace: str, cls: str) -> Any:
+    async def namespace_slots(org: str, namespace: str, classes: Any) -> Any:
         assert (org, namespace) == (ORG, NS)
-        w.threshold_read.append(cls)
+        w.threshold_read.append(tuple(classes))
         rows = await _value(w.threshold)
-        return [r for r in rows if r.slot.split("/")[1] == cls]
+        return {cls: [r for r in rows if r.slot.split("/")[1] == cls] for cls in classes}
 
-    monkeypatch.setattr(option.watch_store, "class_slots", class_slots)
+    monkeypatch.setattr(option.watch_store, "namespace_slots", namespace_slots)
     vector_index_read.reset_skips()
     return w

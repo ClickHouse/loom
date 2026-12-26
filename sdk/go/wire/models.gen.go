@@ -28106,6 +28106,7 @@ type ScopeThreshold struct {
 	EvaluatedMethod string            `json:"evaluated_method"`
 	PendingBuild    Optional[string]  `json:"pending_build,omitempty"`
 	GraphRefused    Optional[string]  `json:"graph_refused,omitempty"`
+	IvfRefused      Optional[string]  `json:"ivf_refused,omitempty"`
 	Share           float64           `json:"share"`
 	Binding         Optional[string]  `json:"binding,omitempty"`
 	Recommended     *[]string         `json:"recommended,omitempty"`
@@ -32280,6 +32281,7 @@ type VectorSearchReportEntry struct {
 	Serving        string                  `json:"serving"`
 	PendingBuild   Optional[string]        `json:"pending_build,omitempty"`
 	GraphRefused   Optional[string]        `json:"graph_refused,omitempty"`
+	IvfRefused     Optional[string]        `json:"ivf_refused,omitempty"`
 	ThresholdState string                  `json:"threshold_state"`
 	NotHelping     bool                    `json:"not_helping"`
 	Share          float64                 `json:"share"`

@@ -1294,7 +1294,11 @@ but is withheld names why (`graph_refused`): every vector index turned off
 (`vector_index_memory_budget_bytes` is 0), a server below this release, a ClickHouse
 replica below the floor or unread, or the graph past the memory budget or the org's share
 of it beside the graphs already held. The graph is recommended again once the refusal
-clears. A scope with no recommendation otherwise needs fewer rows.
+clears. A scope that `ivf` would bring back under the share while its graph is in place
+names that step (`ivf_refused`), since a set refuses `ivf` until the graph is dropped:
+`graph_in_place`, set `brute_force`, which drops the graph, then `ivf` a few minutes
+later; `graph_dropping`, the scan is set and `ivf` can be set once the index worker has
+dropped the graph. A scope with no recommendation otherwise needs fewer rows.
 
 ## LoomVectorMethodNotHelping
 

@@ -13,7 +13,7 @@ watch, under its lease, through core's state module (`write_report_slots`).
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
@@ -73,9 +73,10 @@ def _graph_sql(table: str, scope: str) -> str:
     )
 
 
-# The ledger rows of the window that noted a vector leg, of one stream.
+# The leg notes of each ledger row of the window that noted a vector leg, of one stream:
+# only the key the count reads, never the whole args map.
 _LEGS_OF: Final = (
-    "SELECT org, args FROM {table} "
+    "SELECT org, args['out_vector_legs'] AS legs FROM {table} "
     "WHERE ts >= now64(3) - toIntervalSecond({{window:UInt32}}) "
     "AND mapContains(args, 'out_vector_legs')"
 )
@@ -86,7 +87,7 @@ LEDGER_LEGS_SQL: Final = (
     + " UNION ALL ".join(
         _LEGS_OF.format(table=t) for t in ("loom.agent_events", "loom.agent_events_private")
     )
-    + ") ARRAY JOIN JSONExtract(args['out_vector_legs'], 'Array(String)') AS leg "
+    + ") ARRAY JOIN JSONExtract(legs, 'Array(String)') AS leg "
     "GROUP BY org, leg"
 )
 # The write-time conflict check's p95 wall time of each namespace in the window, from the
@@ -234,30 +235,38 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
     return rows
 
 
-async def class_slots(
-    org: str, namespace: str, cls: VectorClass, *, ch: _CHClient | None = None
+async def namespace_slots(
+    org: str,
+    namespace: str,
+    classes: Collection[VectorClass],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[VectorClass, list[SlotRow]]:
+    """The threshold and not-helping rows of every scope of each of `classes` in one
+    namespace, by class: one read of each state table that holds their slots."""
+    by_class: dict[str, list[SlotRow]] = {cls: [] for cls in classes}
+    for table in dict.fromkeys(state_table(cls) for cls in classes):
+        for r in await _namespace_rows(table, org, namespace, ch):
+            # `<kind>/<class>/<scope>`: a class holds no `/`.
+            if (held := by_class.get(r.slot.split("/", 2)[1])) is not None:
+                held.append(r)
+    return {cls: by_class[cls] for cls in classes}
+
+
+async def _namespace_rows(
+    table: str, org: str, namespace: str, ch: _CHClient | None
 ) -> list[SlotRow]:
-    """The threshold and not-helping rows of every scope of `cls` in one namespace."""
-    prefixes = [slot(THRESHOLD, cls, ""), slot(NOT_HELPING, cls, "")]
-    table = state_table(cls)
+    """Every threshold and not-helping row of one namespace in one state table."""
     if table == CHUNK_STATE and index_state.in_postgres(DOCUMENT_INDEX):
         if pg.unstorable([org, namespace]):
             return []
-        found = await pg.fetch(
-            "SELECT org, namespace, slot, value, detail, written_at FROM loom.chunk_vector_state "
-            "WHERE org = $1 AND namespace = $2 "
-            "AND (starts_with(slot, $3) OR starts_with(slot, $4))",
-            org,
-            namespace,
-            *prefixes,
-        )
+        found = await pg.fetch(_PG_SLOTS + " AND org = $1 AND namespace = $2", org, namespace)
         return [_slot_row(r) for r in found]
     sql = (
         f"SELECT org, namespace, slot, value, detail, written_at FROM {table} FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (startsWith(slot, {held:String}) OR startsWith(slot, {hurt:String}))"
+        f"WHERE {_SLOT_TERM} AND org = {{org:String}} AND namespace = {{ns:String}}"
     )
-    params = {"org": org, "ns": namespace, "held": prefixes[0], "hurt": prefixes[1]}
+    params = {"org": org, "ns": namespace}
     return [_slot_row(r) for r in await (ch or _default_client()).query_all(sql, params)]
 
 

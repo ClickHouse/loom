@@ -260,7 +260,10 @@ def threshold_line(scope: dict[str, Any]) -> list[str]:
     if recommended:
         return [f"{head} (recommended {', '.join(recommended)})"]
     why = no_recommendation(
-        scope.get("scope") or "", held.get("pending_build"), held.get("graph_refused")
+        scope.get("scope") or "",
+        held.get("pending_build"),
+        held.get("graph_refused"),
+        held.get("ivf_refused"),
     )
     return [f"{head}. {why}"]
 
@@ -487,7 +490,9 @@ def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
     )
     recommended = e.get("recommended") or []
     if not recommended:
-        why = no_recommendation(e["scope"], e.get("pending_build"), e.get("graph_refused"))
+        why = no_recommendation(
+            e["scope"], e.get("pending_build"), e.get("graph_refused"), e.get("ivf_refused")
+        )
         return [head, figures, f"      {why}"]
     advice = f"      recommended {', '.join(recommended)}"
     if cost := e.get("cost"):

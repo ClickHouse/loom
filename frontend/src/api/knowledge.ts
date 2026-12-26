@@ -1958,6 +1958,10 @@ export type VectorPendingBuild = "queued" | "building" | "held";
  *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
  *  replica below the floor or unread, or the memory budget. */
 export type VectorGraphRefusal = "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "memory_budget";
+/** Why an `ivf` that would help a scope is withheld, as `knowledge.vector_search_set`
+ *  refuses it while a graph is in place: the scope's method still names the graph, which a
+ *  set of brute_force drops, or names the scan while the graph waits to be dropped. */
+export type VectorIvfRefusal = "graph_in_place" | "graph_dropping";
 
 /** What the threshold watch last found of a scope. */
 export interface VectorScopeThreshold {
@@ -1967,6 +1971,8 @@ export interface VectorScopeThreshold {
   pending_build?: VectorPendingBuild | null;
   /** Why a graph that would bring the scope under the report share is refused now. */
   graph_refused?: VectorGraphRefusal | null;
+  /** Why an `ivf` that would bring the scope under the report share is refused now. */
+  ivf_refused?: VectorIvfRefusal | null;
   share: number;
   binding?: VectorBinding | null;
   recommended: VectorSearchMethod[];
@@ -1997,6 +2003,8 @@ export interface VectorSearchReportEntry {
   pending_build?: VectorPendingBuild | null;
   /** Why a graph that would bring the scope under the report share is refused now. */
   graph_refused?: VectorGraphRefusal | null;
+  /** Why an `ivf` that would bring the scope under the report share is refused now. */
+  ivf_refused?: VectorIvfRefusal | null;
   threshold_state: VectorThresholdState;
   not_helping: boolean;
   share: number;

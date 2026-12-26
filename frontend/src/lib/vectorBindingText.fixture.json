@@ -18,6 +18,8 @@
     "fleet_upgrading": "No method to change now: a graph would bring this scope below its threshold, but graphs are refused until every server runs this release.",
     "clickhouse_release": "No method to change now: a graph would bring this scope below its threshold, but graphs are refused while a ClickHouse replica is below Loom's floor or its version cannot be read.",
     "memory_budget": "No method to change now: a graph would bring this scope below its threshold, but it would pass the vector index memory budget or the organization's share of it.",
+    "graph_in_place": "No method to change in one step: ivf would bring this scope below its threshold, but it cannot be set while the scope's graph is in place. Set brute_force, which drops the graph, then ivf a few minutes later.",
+    "graph_dropping": "No method to change yet: ivf would bring this scope below its threshold, and it can be set once the index worker has dropped the scope's graph, a few minutes after the scan method was set.",
     "other": "No method this release serves would bring this scope below its threshold."
   }
 }

@@ -2046,7 +2046,76 @@ def test_check_fails_closed_on_unread_stores_and_a_watch_with_no_pass(
     vector_report["at"], vector_report["read"] = datetime.now(UTC), False
     assert vector_method_checks("acme")[0][2] == "the vector method watch could not be read"
     vector_report["entries"] = RuntimeError("store down")
-    assert vector_method_checks("acme")[0][2] == "the stores could not be read"
+    assert vector_method_checks("acme")[0][2] == "the stores or deployment could not be verified"
+
+
+def test_check_reads_the_watch_only_from_the_deployments_own_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check opens the declared stores as the capacity read does: it refuses another
+    deployment's, then compares them with the deployment and its cell before Postgres is
+    read. A CLI whose ClickHouse and Postgres belong to different deployments, that runs
+    before the first boot, or whose stores are not its cell's fails closed and reads no
+    slot."""
+    from datetime import UTC, datetime
+
+    from server.cli import doctor_capacity
+    from server.cli.doctor import FAIL, PASS
+    from server.core.pg import AuthorityMismatch
+    from server.knowledge.app import vector_search_report
+    from server.settings import settings
+
+    connected: list[dict[str, Any]] = []
+    read: list[str | None] = []
+    world: dict[str, Any] = {"refused": None, "booted": "", "gate": ""}
+
+    async def connect(ch: Any, **kw: Any) -> None:
+        connected.append(kw)
+        if world["refused"] is not None:
+            raise world["refused"]
+
+    async def deployment(ch: Any) -> str:
+        return world["booted"]
+
+    async def rows(org: str | None, cls: Any, *, ch: Any = None) -> list[Any]:
+        read.append(org)
+        return []
+
+    async def last_pass() -> tuple[datetime, bool]:
+        return datetime.now(UTC), True
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def deployment_id() -> str:
+        return "d-1"
+
+    monkeypatch.setattr(doctor_capacity, "get_client", lambda: object())
+    monkeypatch.setattr(doctor_capacity, "connect_declared", connect)
+    monkeypatch.setattr(doctor_capacity, "disconnect", nothing)
+    monkeypatch.setattr(doctor_capacity.doctor_cell, "_deployment_check", deployment)
+    monkeypatch.setattr(doctor_capacity.pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_capacity.pg_profile, "deployment_id", deployment_id)
+    monkeypatch.setattr(doctor_capacity.cell, "set_deployment_id", lambda _id: None)
+    monkeypatch.setattr(doctor_capacity.cell, "refresh", nothing)
+    monkeypatch.setattr(doctor_capacity.cell, "cli_gate_reason", lambda: world["gate"])
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(vector_search_report, "rows", rows)
+    monkeypatch.setattr(vector_search_report, "last_pass", last_pass)
+
+    assert doctor_capacity.vector_method_checks("acme")[0][1] == PASS
+    assert connected[-1]["check_authority"] is True and read == ["acme"]
+    unverified = [
+        ("vector_method_thresholds", FAIL, "the stores or deployment could not be verified")
+    ]
+    world["refused"] = AuthorityMismatch("this Postgres belongs to another deployment")
+    assert doctor_capacity.vector_method_checks("acme") == unverified
+    world["refused"], world["booted"] = None, "before the first boot"
+    assert doctor_capacity.vector_method_checks("acme") == unverified
+    world["booted"], world["gate"] = "", "this CLI's stores match neither value of its cell's row"
+    monkeypatch.setattr(settings, "cell", "cell-a")
+    assert doctor_capacity.vector_method_checks("acme") == unverified
+    assert read == ["acme"]
 
 
 def test_check_needs_capacity_and_runs_with_it(

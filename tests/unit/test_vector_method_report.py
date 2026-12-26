@@ -331,6 +331,47 @@ def test_recommend_names_ivf_where_its_clusters_would_bring_the_scope_under() ->
     assert "ivf" not in r.judge(served, T, r.Prev()).recommended
 
 
+def test_an_ivf_a_graph_in_place_holds_back_is_withheld_and_named() -> None:
+    """A set refuses `ivf` while the scope's graph is in place: an `ivf` that would help is
+    withheld, and the judgement names the step it waits for, a set of the scan where the
+    method row names the graph, the graph's drop where it names the scan already."""
+    # 5,000,000 rows serving a graph at 7 GiB of the org's 8 GiB: the scan's share is
+    # 2.27, and 64 probes of the 500 clusters a build trains read 640,000 rows, 0.29.
+    served = facts(
+        cls="documents",
+        scope="",
+        kind="namespace",
+        configured="hnsw",
+        serving="hnsw",
+        graph_built=True,
+        rows=5_000_000,
+        loaded_bytes=7 * GiB,
+        parts=5,
+        model_bytes=10 * GiB,
+        ivf_settable=True,
+        ivf_build_clusters=500,
+        graph_in_place=True,
+    )
+    j = r.judge(served, T, r.Prev())
+    assert (j.state, j.binding, j.recommended, j.ivf_refused) == (
+        "report",
+        "graph_memory",
+        (),
+        "graph_in_place",
+    )
+    assert r.judge(replace(served, graph_in_place=False), T, r.Prev()).recommended == ("ivf",)
+    # A scan override whose graph the index worker has still to drop waits for the drop.
+    dropping = replace(served, configured="codes_first", serving="codes_first", graph_built=False)
+    j = r.judge(dropping, T, r.Prev())
+    assert (j.state, j.recommended, j.ivf_refused) == ("over", (), "graph_dropping")
+    # A failed graph build is told the graph where it fits, and `ivf` is still withheld.
+    failed = replace(dropping, configured="hnsw", model_bytes=GiB)
+    j = r.judge(failed, T, r.Prev())
+    assert (j.recommended, j.graph_refused, j.ivf_refused) == (("hnsw",), None, "graph_in_place")
+    # An `ivf` that would not help names no refusal.
+    assert r.judge(replace(served, ivf_build_clusters=0), T, r.Prev()).ivf_refused is None
+
+
 def test_a_scope_whose_searches_are_mostly_filtered_is_rarely_served() -> None:
     """No graph serves it, a graph could, and the not-helping cut or more of its reads
     from 100 are filtered: a dry run of `hnsw` warns, so its slots are kept though it is
@@ -393,6 +434,7 @@ def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> 
         scope: str,
         pending: str | None = None,
         refused: str | None = None,
+        ivf_refused: str | None = None,
     ) -> str:
         return report_detail(
             "vector_rows",
@@ -403,6 +445,7 @@ def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> 
             scope=scope,
             pending_build=pending,
             graph_refused=refused,
+            ivf_refused=ivf_refused,
         )
 
     assert detail(0.844, ["hnsw"], "shared") == (
@@ -416,6 +459,13 @@ def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> 
     assert detail(0.9, [], "", "building").endswith(NO_RECOMMENDATION["building"])
     refused = detail(0.9, [], "", refused="fleet_upgrading")
     assert refused.endswith(NO_RECOMMENDATION["fleet_upgrading"])
+    # The step `ivf` waits for, which the admin can take, comes before a graph's refusal.
+    after_scan = detail(2.3, [], "", refused="memory_budget", ivf_refused="graph_in_place")
+    assert after_scan.endswith(NO_RECOMMENDATION["graph_in_place"])
+    assert "brute_force" in NO_RECOMMENDATION["graph_in_place"]
+    assert detail(2.3, [], "", ivf_refused="graph_dropping").endswith(
+        NO_RECOMMENDATION["graph_dropping"]
+    )
 
 
 def test_scan_cpu_shares_sum_to_at_most_one() -> None:

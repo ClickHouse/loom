@@ -7,7 +7,12 @@ import json
 from pathlib import Path
 from typing import get_args
 
-from server.knowledge.domain.vector_method_report import Binding, GraphRefusal, PendingBuild
+from server.knowledge.domain.vector_method_report import (
+    Binding,
+    GraphRefusal,
+    IvfRefusal,
+    PendingBuild,
+)
 from server.knowledge.domain.vector_search_option import (
     BINDING_TEXT,
     NO_RECOMMENDATION,
@@ -29,8 +34,9 @@ def test_every_binding_has_a_template() -> None:
 
 
 def test_every_phase_of_a_graph_still_to_serve_and_every_refusal_has_a_sentence() -> None:
-    keys = {"mirror", "other", *get_args(PendingBuild), *get_args(GraphRefusal)}
-    assert set(NO_RECOMMENDATION) == keys
+    reasons = [*get_args(PendingBuild), *get_args(GraphRefusal), *get_args(IvfRefusal)]
+    assert len(set(reasons)) == len(reasons), "a reason names one sentence"
+    assert set(NO_RECOMMENDATION) == {"mirror", "other", *reasons}
 
 
 def test_a_conflict_check_reads_its_template() -> None:
@@ -46,6 +52,7 @@ def test_a_conflict_check_reads_its_template() -> None:
         scope="private",
         pending_build=None,
         graph_refused=None,
+        ivf_refused=None,
     )
     assert told == ("write-time conflict check p95 at 112% of its 200 ms target; recommended: hnsw")
 
