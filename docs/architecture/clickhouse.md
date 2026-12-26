@@ -4047,8 +4047,8 @@ statements a purge or a hold release picks its rows by where the statement reads
 holds itself (the documents the retired-version purge may purge, a page of the
 old-tombstone purge, a page of the deferred removal records and the waiting erasure rows no
 active hold covers), each a decision statement at sequential consistency in the store
-function that sends it (the two purge statements also when no hold is active and the
-statement reads none), and the head tags a document purge reads for its hold check, the
+function that sends it (the two purge statements also when the statement reads none, with
+no active hold to read), and the head tags a document purge reads for its hold check, the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
 revocation reads, the grant load, the namespace rules that decide a shared write
 (`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of

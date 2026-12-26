@@ -1084,6 +1084,23 @@ def _sequential(
     return driven
 
 
+async def _retired_purge_candidates(client: _SettingsRecorder) -> None:
+    """The documents a retired-version purge may purge, with hold parameters and
+    without: one statement each at sequential consistency."""
+    for holds in (held_params("org-a", ["a"], owners={}), None):
+        await retired_purge.purgeable_documents(
+            client,  # type: ignore[arg-type]
+            "org-a",
+            "a",
+            ["doc://made-up/one"],
+            deleted_before=datetime(2026, 1, 1),
+            written_before=1,
+            holds=holds,
+        )
+    assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
 async def _tombstone_purge_page(client: _SettingsRecorder) -> None:
     """A page of the old-tombstone purge, with hold parameters and without: one
     statement each at sequential consistency, and the purge of the page's keys is
@@ -2141,17 +2158,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
-    "retired version purge candidates": _sequential(
-        lambda c: retired_purge.purgeable_documents(
-            c,  # type: ignore[arg-type]
-            "org-a",
-            "a",
-            ["doc://made-up/one"],
-            deleted_before=datetime(2026, 1, 1),
-            written_before=1,
-            holds=held_params("org-a", ["a"], owners={}),
-        )
-    ),
+    "retired version purge candidates": _retired_purge_candidates,
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,
     "hold release free records": _sequential(
