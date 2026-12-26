@@ -3,15 +3,16 @@ against a real ClickHouse. A keyed write reads the key under both names, compare
 the version its caller is served and tombstones the version under the other name; a
 version the caller is not served answers as no version, byte for byte; a write's pinned
 conflict peers are the namespace's own rows and, for a labelled write whose caller is
-served them, the shadow rows of its own label set; the writer of a row it no longer reads still revises and deletes it; a consolidation over
-both names stores the union of its rows' labels and retires each under its own name; a
-write whose label state cannot be read changes nothing; a labelled row is never promoted;
-two conditional writes under the two names take one lock; a reply names the target. A
-document address is read and deleted the same way across the two names.
+served them, the shadow rows of its own label set; the writer of a row it no longer reads
+still revises and deletes it; a consolidation over both names stores the union of its
+rows' labels and retires each under its own name; a write whose label state cannot be
+read changes nothing; a labelled row is never promoted; two conditional writes under the
+two names take one lock; a reply names the target. A document address is read and deleted
+the same way across the two names.
 
 The handlers run in-process. The test installs the request's label scope (a reader who
-holds the shadow's label set, or one who does not) and gives each write its label as the
-server computes one. Skips without LOOM_CH_HOST, and under the Postgres authority, whose
+holds every label set of the shadow, some of them or none) and gives each write its label
+as the server computes one. Skips without LOOM_CH_HOST, and under the Postgres authority, whose
 heads the pair read does not reach.
 """
 
@@ -289,9 +290,9 @@ async def test_a_consolidation_over_both_names_stores_the_union_of_their_labels(
     """Fails when memory.consolidate over a plain row and two rows of other labels stores
     its summary without a merged row's label or under the target, where a reader the
     label excludes would read text built from the labelled rows; when memory.get serves
-    the summary to a reader of no label, or of one merged row's label alone; or when a merged row stays live under the name it is stored
-    under. The summary takes the plain row's key, whose version under the target goes with
-    the merge."""
+    the summary to a reader of no label, or of one merged row's label alone; or when a
+    merged row stays live under the name it is stored under. The summary takes the plain
+    row's key, whose version under the target goes with the merge."""
     _reader(monkeypatch, holds=True)
     await _set(org, "k1", VALUES["k1"])
     await _set(org, "k2", VALUES["k2"], label=LABELLED)
@@ -564,7 +565,8 @@ async def test_a_hidden_pinned_peer_is_no_peer(
     own, other = LABELLED.label_set_id, SECOND.label_set_id
     for written, holds in ((s, h) for s in (own, other, 0) for h in (True, False)):
         case = f"set {written}, holds {holds}"
-        # The write's label set and whether its caller holds the labels decide the shadow's.
+        # The write's label set and whether its caller holds the labels decide whether it
+        # meets the shadow's rows.
         labelled = ["deploy_freeze", "deploy_window"] if (written, holds) == (own, True) else []
         expected = sorted([*labelled, "deploy_owner"])
         _reader(monkeypatch, holds=holds)
