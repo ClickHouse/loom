@@ -136,6 +136,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "delegation.admin_consent.revoke",
         # A person labels an answer: an agent's own label would count as a person's.
         "assistant.feedback.submit",
+        # A namespace admin who reads the note settles an answer report: an agent's close
+        # would settle a note no person read.
+        "assistant.feedback.close",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -367,6 +370,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A measurement sample of mined decisions grades the miner an agent reads through:
         # its owner draws and reads it outside the chat.
         "knowledge.suites.decision_sample",
+        # A person labels the sample with their own judgement, never an agent.
+        "knowledge.suites.decision_label",
     }
 )
 

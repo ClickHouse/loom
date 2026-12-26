@@ -61,7 +61,13 @@ from tests.integration import (
     _proven,
 )
 from tests.integration import test_proposal_checks_requirement as memory_suites
-from tests.integration._answer_fixtures import finished_answer, rows_of, seed_answer
+from tests.integration._answer_fixtures import (
+    finished_answer,
+    label_of,
+    rows_of,
+    seed_answer,
+    seed_rows,
+)
 from tests.integration._audience_world import person_token
 from tests.integration._eventually import (
     ACL_OPS,
@@ -3761,6 +3767,36 @@ def test_assistant_feedback_submit_on_another_namespaces_or_orgs_answer_answers_
             answers.append((r.status_code, detail.get("code"), message))
         assert answers[0] == answers[1] and answers[0][0] == 404, (who, answers)
     assert [r["kind"] for r in rows_of(ch_client, seed.org, answer.run_id)] == ["answer"]
+
+
+def test_assistant_feedback_close_out_of_reach_answers_as_missing(
+    control_plane_url, seed, tokens, ch_client
+) -> None:
+    """assistant.feedback.close names a label by its answer's org-wide run id. An admin of
+    B naming a waiting label on an answer asked in A, and another org's admin naming it in
+    its own org, are answered exactly as for a run nobody recorded, and the label stays
+    open."""
+    labeler = "alice@example.com"
+    answer = finished_answer(seed.org, seed.ns_a)
+    row = seed_answer(ch_client, answer, asker=labeler)
+    seed_rows(ch_client, [label_of(row, labeler, "wrong", note="The window is 14 days.")])
+    absent = f"assistant-{uuid.uuid4().hex}"
+    for who, org in (("b_admin", seed.org), ("other_org", f"{seed.org}-other")):
+        answers = []
+        for run_id in (answer.run_id, absent):
+            r = _post(
+                control_plane_url,
+                tokens[who],
+                "assistant.feedback.close",
+                {"org": org, "run_id": run_id, "labeler": labeler},
+            )
+            assert not seed.leaked(r.text)
+            detail = r.json().get("detail") or {}
+            message = str(detail.get("message", "")).replace(run_id, "<run>")
+            answers.append((r.status_code, detail.get("code"), message))
+        assert answers[0] == answers[1] and answers[0][0] == 404, (who, answers)
+    stored = rows_of(ch_client, seed.org, answer.run_id)
+    assert [(r["kind"], r["closed_ms"]) for r in stored] == [("answer", 0), ("label", 0)]
 
 
 def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(

@@ -2668,6 +2668,11 @@ those that mark nothing (`idempotency.delete`, a user erasure's
 `namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`), so each of
 those runs in that run; a record that cannot be written or a ledger row that cannot be read
 ends the run before any other write.
+`loom reconcile` clears an abandonment likewise, after the checkpoint of each erasure it
+leaves to the recovery worker: after a ClickHouse restore those include one abandoned since
+the point when it was requested in the last 88 days, the last five for a session erasure (a
+day inside the days the recovery worker resumes), and an older one is printed for a new
+request ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
@@ -2813,12 +2818,12 @@ The blacklist sweep waits until ClickHouse holds the memory rows committed in th
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
 read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. It judges each head the authority
-holds with the same RE2 match before it tombstones it, and a head that moves after that
-read refuses the commit. Its `matched` counts what ClickHouse matched and the parked heads
-it tombstoned. A failed match query is answered in `error`. A failure while tombstoning
-is the call's error until a row may have landed, and after that the sweep answers what
-landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
+backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
+authority and judges it with the same RE2 match, and a head that moves after this read
+refuses the commit. Its `matched` counts what ClickHouse matched and the parked heads it
+tombstoned. A failed match query is answered in `error`. A failure while tombstoning is the
+call's error until a row may have landed, and after that the sweep answers what landed,
+with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
 kept. A commit whose answer was lost may have landed: its tombstones are in the
 authority, each with its audit row, and the answer does not count them; their
 `memory.tombstoned` events and `memory_drops` count are not sent.

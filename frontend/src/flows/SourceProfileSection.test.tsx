@@ -6,9 +6,10 @@ import { ROLLOUT_LINE } from "../lib/errorWords";
 import type { SourceCaller } from "../lib/knowledgeSources";
 import type { ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import { axeViolations } from "../test/axe";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import {
   PROFILE_PREVIEWING,
+  PROFILE_READ_AGAIN,
   PROFILE_UNREAD,
   PROFILE_UNSERVED,
   type ProfileDetail,
@@ -113,6 +114,41 @@ const DECLARING: SourceProfile = { ...STORED, unresolvable_schemes: ["legacy"] }
 const refusal = (status: number, code: string, message: string, detail: Record<string, unknown> = {}) =>
   new ApiError({ status, code, message, requestId: "req-7", detail: { code, message, ...detail } });
 
+/** Each apply's read pending until the test settles it by index; an update answers a
+ *  preview on a dry run and the apply answer `applyDraft` is given otherwise. */
+function applyRereads() {
+  const calls: Call[] = [];
+  const reads: { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }[] = [];
+  const answers: Record<string, unknown>[] = [];
+  vi.mocked(post).mockImplementation(async (path: string, body: unknown) => {
+    calls.push({ path, body: body as Record<string, unknown> });
+    if (path === "/v1/knowledge.source.inspect")
+      return new Promise<Record<string, unknown>>((resolve, reject) => reads.push({ resolve, reject }));
+    if ((body as { dry_run?: boolean }).dry_run) return { name: "tickets", preview: PREVIEW };
+    return { name: "tickets", profile: answers.shift() };
+  });
+  return {
+    calls,
+    /** Dry-runs the draft and applies it, the server answering `answer`. */
+    applyDraft: async (answer: Record<string, unknown>, line: string) => {
+      answers.push(answer);
+      await userEvent.click(dryRun());
+      await waitFor(() => expect(apply()).toBeEnabled());
+      await userEvent.click(apply());
+      expect(await screen.findByText(line)).toBeInTheDocument();
+    },
+    fail: (i: number, e: Error) => reads[i].reject(e),
+    land: (i: number, profile: SourceProfile) => reads[i].resolve({ name: "tickets", profile }),
+  };
+}
+
+/** Runs `step`, then lets every promise it settled resolve and the section render. */
+const settle = (step: () => void) =>
+  act(async () => {
+    step();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
 // Braced: a function the hook returns is run as its teardown.
 beforeEach(() => {
   vi.mocked(post).mockReset();
@@ -179,6 +215,99 @@ describe("SourceProfileSection", () => {
     // profile it answers is the one now edited, so nothing differs.
     await waitFor(() => expect(inspects(calls)).toHaveLength(1));
     await waitFor(() => expect(dryRun()).toBeDisabled());
+  });
+
+  it("offers no dry run until the apply's read lands, nor after it fails, and reads it again on request", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { calls, applyDraft, fail, land } = applyRereads();
+    await open();
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    // The editor still holds the stored profile as read before the apply.
+    expect(dryRun()).toBeDisabled();
+    fail(0, refusal(503, "BACKEND_UNAVAILABLE", "the store is down"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByText("Applied: profile version 2.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Link profile" })).toBeInTheDocument();
+    // Against the profile read before the apply, a change that reverts it would send nothing.
+    expect(dryRun()).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: PROFILE_READ_AGAIN }));
+    await waitFor(() => expect(inspects(calls)).toHaveLength(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(dryRun()).toBeDisabled();
+    await settle(() => land(1, { ...STORED, person_edges: true }));
+    expect(personEdges()).toBeChecked();
+    expect(dryRun()).toBeDisabled();
+    // Reverting the applied change is now a change to send.
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(apply()).toBeEnabled());
+    expect(updates(calls).at(-1)).toEqual({
+      org: "acme",
+      namespace: "eng",
+      name: "tickets",
+      profile: { person_edges: false },
+      dry_run: true,
+    });
+  });
+
+  it("edits the dialog's answer after the apply's own read fails, and offers a dry run of it", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { applyDraft, fail } = applyRereads();
+    const view = await open();
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    fail(0, refusal(503, "BACKEND_UNAVAILABLE", "the store is down"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    view.rerender(section({ name: "tickets", profile: { ...STORED, person_edges: true } }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(personEdges()).toBeChecked();
+    expect(dryRun()).toBeDisabled();
+    await userEvent.click(personEdges());
+    expect(dryRun()).toBeEnabled();
+  });
+
+  it("offers a dry run of the dialog's answer while the apply's own read is pending", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { applyDraft, land } = applyRereads();
+    const view = await open();
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    const applied = { ...STORED, person_edges: true };
+    view.rerender(section({ name: "tickets", profile: applied }));
+    await waitFor(() => expect(personEdges()).toBeChecked());
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    expect(await screen.findByText("Previewed 200 items")).toBeInTheDocument();
+    // The section's read answers the profile edited: the edit and its preview stay.
+    await settle(() => land(0, applied));
+    expect(personEdges()).not.toBeChecked();
+    expect(screen.getByText("Previewed 200 items")).toBeInTheDocument();
+    expect(dryRun()).toBeEnabled();
+    expect(apply()).toBeEnabled();
+  });
+
+  it("replaces the profile edited when the apply's read answers another", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { applyDraft, land } = applyRereads();
+    await open();
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    await settle(() => land(0, { ...STORED, person_edges: true, link_edges: false }));
+    expect(personEdges()).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Write links" })).not.toBeChecked();
+    expect(dryRun()).toBeDisabled();
+  });
+
+  it("edits a later answer of the dialog whose profile differs", async () => {
+    server(STORED);
+    const view = await open();
+    expect(personEdges()).not.toBeChecked();
+    view.rerender(section({ name: "tickets", profile: { ...STORED } }));
+    expect(personEdges()).not.toBeChecked();
+    view.rerender(section({ name: "tickets", profile: { ...STORED, person_edges: true } }));
+    await waitFor(() => expect(personEdges()).toBeChecked());
+    expect(dryRun()).toBeDisabled();
   });
 
   it("renders the preview's rule changes, totals and links", async () => {

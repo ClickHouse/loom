@@ -351,10 +351,11 @@ def init_domain_metrics(meter: Any) -> None:
         _init_live_instruments(meter)
         _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
-        from server.observability import pg_pipeline, roots
+        from server.observability import inflight, pg_pipeline, roots
 
         pg_pipeline.register(meter)
         roots.register(meter)
+        inflight.register(meter)
         _initialized = True
         log.info("loom domain metrics initialized")
     except Exception as e:  # noqa: BLE001 — metrics init must not stop startup

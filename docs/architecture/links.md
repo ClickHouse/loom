@@ -1220,7 +1220,9 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   `DeriveInput`, so the contributor reads no cache; a profile check compiles in a
   worker thread too, so no compile holds the event loop. Nothing else keeps a compiled
   rule once its wave or dry run ends, so the cache's bound of 64 rules holds every rule
-  a replica keeps compiled, whatever the dry runs its writers send. Past 64 distinct
+  a replica keeps compiled, whatever the dry runs its writers send. Container rules are
+  kept apart, in `container_of`'s own cache of 64 programs, each within RE2's 8 MiB
+  bound, which a writer's dry runs fill with distinct patterns too. Past 64 distinct
   rules between a replica's sources, the cache can miss every rule a wave runs, and the
   wave compiles each again: 0.2 to 3.5 ms a rule for a ticket key rule and the shipped
   rules, in that worker thread. A default this build does not ship and a stored rule it
@@ -1703,9 +1705,14 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   and the leg is `unavailable` with no hit expanded; past the budget the leg is
   `cut_off` (`deadline`). A node's state is read over every link the read gathered to
   it, as the fetch's page holds them.
-- **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
-  namespace added. `with_keys` reads the owned aliases of every hit in one statement
-  per form field's worth of hits, and `node_links` reads the ends of every hit in one
+- **One read for the page.** The scope is the one `knowledge.get` addressed to the
+  search's namespace reads, with the namespace of each hit it expands added, so a hit
+  can carry a link an item of another such namespace asserts, which `knowledge.get`
+  addressed to the hit's own namespace does not read. A hit shown in a namespace that
+  lacks one of the relations is neither placed nor added to the scope; when no hit's
+  namespace registers them, no scope is built and the leg is `searched` with no hit.
+  `with_keys` reads the owned aliases of every hit in one statement per form field's
+  worth of hits, and `node_links` reads the ends of every hit in one
   paged end read, a hit's own rows trusted because its item passed the reader's check.
   Two items of one address share their keys, and the read gives each row to one seed,
   so items that share a key, or whose namespaces read other relation pairs, read in
@@ -1732,10 +1739,14 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   the linked items up before the transport drops or clips any hit, a step at a time
   from the last hit: first `linked`, the hit keeping a `linked_cut` with reason
   `reply_budget` and the fetch that reads them, then that cut, which leaves the hit as a
-  search without `expand` serves it. The fit does not rewrite the leg, whose `hits`
-  counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
-  `truncated` and `cut` of the same reply without it, and a hit left with neither field
-  is still counted.
+  search without `expand` serves it. The fetch is built from the call's own `expand`, so
+  a page of a `search.query` listing by date names its next page with the first call's
+  `expand` (`parked._listing_next`), as it names `fields`. Each page checks that
+  `expand`'s relations again, so a page whose caller no longer reads a namespace that
+  registers one refuses with 422 `relation_unknown`. The fit does not rewrite the leg,
+  whose `hits` counts the hits as expanded: a budgeted reply with `expand` keeps the
+  hits, `truncated` and `cut` of the same reply without it, and a hit left with neither
+  field is still counted.
 
 ### Derived rules
 
@@ -1867,7 +1878,11 @@ parked refs of the namespaces' own documents it reads, and compiles nothing when
 none: `linked_to` as the search compiles it, and `not_linked` over the documents of those
 refs alone, in their namespaces whatever the source filter selects now, with no candidate
 read and no bound, since the page's first answer kept those documents under the bounds.
-A source gone since the first answer refuses no page.
+A source gone since the first answer refuses no page. A later page of a `search.query`
+listing by date also plans its knowledge section from the call's arguments
+(`_listed_on`), for the documents past its cursor, its facet counts and `set_changed`:
+that compiles both filters over the scope under their bounds, as the first page does,
+so a filter past a bound by then refuses the page, its parked refs included.
 
 The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
 of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and
@@ -2872,6 +2887,14 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
 A build that predates the search filters names `linked_to` and `not_linked` in
 `ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
 crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
+
+A build that does not expand a later page of a `search.query` listing by date serves
+that page without `linked` and without a `links_expand` leg. The page's `next` that
+this build names carries the first call's `expand`, which the older build accepts on a
+page and does not use. The `next` that the older build names carries no `expand`: this
+build still expands the page under the stored call's `expand`, but a reply budget that
+sheds a hit's linked items there names a `knowledge.get` with every relation at the
+default authority. The page after it carries `expand` again. Nothing is stored.
 
 The extractors' serving state is computed at each read and never stored, so builds that
 compute it differently answer differently while both serve. A build that predates

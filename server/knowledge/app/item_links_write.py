@@ -57,7 +57,7 @@ from server.knowledge.domain.addresses import canonical, endpoint_token, key
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
 from server.knowledge.domain.document_access import source_id
-from server.knowledge.domain.extraction import NO_CONTAINER, READ_IN_PART, ContainerSpec
+from server.knowledge.domain.extraction import READ_IN_PART
 from server.knowledge.domain.facets import (
     COUNT_PREFIX,
     DictionaryFacet,
@@ -161,7 +161,7 @@ from server.settings.catalog import links_per_item_cap
 if TYPE_CHECKING:
     from server.knowledge.app.boilerplate import Restrips
     from server.knowledge.app.document_effects import WriteContext
-    from server.knowledge.domain.extraction import CompiledExtractor, MatchNote
+    from server.knowledge.domain.extraction import MatchNote
 
 log = logging.getLogger("loom.knowledge.item_links_write")
 
@@ -320,6 +320,20 @@ def tally_into(tally: LinkTally) -> Iterator[None]:
     finally:
         _REGISTRY.reset(registry)
         _TALLY.reset(token)
+
+
+@contextlib.contextmanager
+def registry_kept() -> Iterator[None]:
+    """The block's mirrored-source registry reads (`_registered`) kept in the bound memo
+    (`tally_into`), or in a fresh one when none is bound."""
+    if _REGISTRY.get() is not None:
+        yield
+        return
+    token = _REGISTRY.set({})
+    try:
+        yield
+    finally:
+        _REGISTRY.reset(token)
 
 
 @contextlib.contextmanager
@@ -1274,8 +1288,8 @@ async def _registries(org: str, rows: Sequence[DocumentRow]) -> dict[str, tuple[
 async def _registered(org: str, ids: Mapping[str, str]) -> dict[str, tuple[str, str]]:
     """Each mirrored source id of `ids` (id -> the mirror its copy is in) ->
     (registration namespace, source name): a mirror's namespace, then its active mirrored
-    registrations, read once a sync turn (`tally_into`) and outside a turn at each call.
-    An id no active registration holds is absent."""
+    registrations, read once a sync turn (`tally_into`) or a block (`registry_kept`) and
+    otherwise at each call. An id no active registration holds is absent."""
     memo = _REGISTRY.get()
     found = memo if memo is not None else {}
     if missing := {sid: ns for sid, ns in ids.items() if sid not in found}:
@@ -1493,15 +1507,13 @@ def _merged(parts: Sequence[Contribution]) -> Contribution:
 @dataclass(frozen=True, slots=True)
 class Extracting:
     """What a derive of one source's items in one namespace reads before its
-    contributors run, for its extractors and facet rules: the compiled extractors, the
-    highest number known under each container prefix of the items, the ids of the
-    extractors the profile names that this build does not run, the compiled container
-    rule, and the facet rules' compiled patterns and map lookups."""
+    contributors run, for its extractors and facet rules: the profile's extractors as
+    this build runs them (`source_profile.Loaded`: the compiled ones, those it does not
+    run and the container rule), the highest number known under each container prefix
+    of the items, and the facet rules' compiled patterns and map lookups."""
 
-    extractors: tuple[CompiledExtractor, ...] = ()
+    loaded: source_profile.Loaded = source_profile.NOT_LOADED
     known: Mapping[str, int] = field(default_factory=dict)
-    unloaded: tuple[str, ...] = ()
-    container: ContainerSpec = NO_CONTAINER
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -1532,7 +1544,7 @@ async def _extracting(
     if not (run.compiled or run.unloaded):
         return Extracting(facet_compiled=compiled)
     known = await source_profile.known_numbers(org, namespace, p, run, owners)
-    return Extracting(run.compiled, known, run.unloaded_ids, run.container, compiled)
+    return Extracting(run, known, compiled)
 
 
 _NOT_EXTRACTING: Final = Extracting()
@@ -1609,9 +1621,9 @@ def _derive_inputs(
         profile=profile,
         writer_is_sync=d.actor == SYNC_WORKER_ACTOR,
         known_numbers=ext.known,
-        extractors=ext.extractors,
-        container=ext.container,
-        unloaded=ext.unloaded,
+        extractors=ext.loaded.compiled,
+        container=ext.loaded.container,
+        unloaded=ext.loaded.unloaded_ids,
         notes=notes,
         facet_compiled=ext.facet_compiled,
         facet_limit=settings.knowledge_facets_per_item_max,
@@ -1754,7 +1766,7 @@ async def _derive(
         }
         if tally is not None:
             for e in ext.values():
-                tally.ran(c.spec.label for c in e.extractors)
+                tally.ran(c.spec.label for c in e.loaded.compiled)
         with_profiles = [(d, profiles[d.source]) for d in derived]
         # a discussion's map names who wrote each of its machine blocks
         maps = await read_turn_maps(org, [d.row for d, p in with_profiles if p.profile.blocks])

@@ -96,13 +96,13 @@ GOVERNANCE_SITES = {
     "server/cli/journal_widening.py::_key": f"{_KEYS}, which a record's entry names",
     "server/cli/journal_widening.py::_readable": f"{_KEYS}, whether the head is read by it (head_store)",
     "server/core/backup_groups.py::group_of": "mention: the backup groups' table lists",
+    "server/core/backup_groups.py::listed": "mention: the backup groups' table lists, by which a restore cuts the retention ledgers' entries",
     "server/core/governance_journal.py::refuse_keyed_apart": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
     "server/core/governance_replay.py::_field_updates": _RULES,
     "server/core/governance_replay.py::_new_row": _RULES,
     "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
     "server/core/governance_replay.py::key_of": _KEYS,
     "server/core/governance_replay.py::pg_unwritable": f"{_KEYS}, whether its Postgres head takes a replayed version",
-    "server/storage/retention_state.py::reset_after_restore": "mention: the backup groups' table lists, bound to the retention ledgers' reset",
     "server/workers/governance_journal_drainer.py::coverage_steps": "mention: the governed fields a coverage record lists",
 }
 # The governance journal's read and write of a head with the ClickHouse table's key

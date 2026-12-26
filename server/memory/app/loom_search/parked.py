@@ -53,7 +53,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -70,6 +70,7 @@ from server.code.api.models_history import (
     CodeBisectCandidatesOutput,
 )
 from server.core.ch import get_client, query_step_tag
+from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, LoomServerError, error_code
 from server.core.read_envelope import (
     SERVED_STATES,
@@ -83,6 +84,7 @@ from server.core.read_envelope import (
     current_budget,
     finish_coverage,
 )
+from server.core.request_work import mirror_marked
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_conversations import (
@@ -93,7 +95,7 @@ from server.knowledge.api.models_conversations import (
 from server.knowledge.api.models_docset import shaping_arguments
 from server.knowledge.api.models_facets import FacetFieldCounts
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
-from server.knowledge.app import hit_copies
+from server.knowledge.app import hit_copies, links_expand
 from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.facet_reads import Counted
 from server.knowledge.app.session_search import excerpt_needles
@@ -637,8 +639,21 @@ async def continue_listing(call: SearchInput, knowledge: dict[str, Any], note: R
     if note.cursor is None:
         return
     handle = await _store(current_auth(), call, _recent_blob(note, [], 0))
-    next_call = _next("search.query", call, handle)
+    next_call = _listing_next(call, handle, note)
     knowledge["cut"] = Cut(reason="limit", next=next_call).model_dump(exclude_none=True)
+
+
+def _listing_next(call: SearchInput, handle: str, note: RecentNote) -> NextCall:
+    """The call that reads the page `handle` of the listing `note` continues (`_next`),
+    with the `expand` its first call sent. The page expands the documents it lists past
+    its cursor under the stored `expand`, and a reply budget builds the fetch of a hit's
+    shed linked items from the call's own arguments (`links_expand.shed_linked`), so the
+    call carries it as it carries `fields`."""
+    next_call = _next("search.query", call, handle)
+    expand = note.args.get("expand")
+    if expand is None:
+        return next_call
+    return next_call.model_copy(update={"arguments": {**next_call.arguments, "expand": expand}})
 
 
 def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
@@ -664,7 +679,7 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
             if refs is None or (not refs and note.cursor is None):
                 return None
             blob = _recent_blob(note, refs, kept)
-            return _next("search.query", input, await _store(auth, input, blob))
+            return _listing_next(input, await _store(auth, input, blob), note)
 
         return park_dropped
 
@@ -1221,7 +1236,9 @@ async def search_query_recent_page(
     if listed.section is not None:
         sections["knowledge"] = _joined(sections["knowledge"], listed.section)
     applied = [*answer.applied, *(a for a in listed.applied if a not in answer.applied)]
-    coverage = _listing_coverage(answer, listed.coverage, listed.counted, view=input.coverage)
+    coverage = _listing_coverage(
+        answer, listed.coverage, listed.counted, listed.expanded, view=input.coverage
+    )
     metrics.record_coverage("search.query", coverage)
     if listed.note.cursor is not None:
         await continue_listing(input, sections["knowledge"], listed.note)
@@ -1276,6 +1293,7 @@ class _ListedOn(NamedTuple):
     changed: bool | None = None
     applied: tuple[Applied, ...] = ()
     counted: Counted = Counted()
+    expanded: LegCoverage | None = None
 
 
 async def _listed_on(
@@ -1286,16 +1304,18 @@ async def _listed_on(
     knowledge section runs from the cursor under the first call's arguments `asked`, its
     `recheck_permissions` included, over the scope the caller reads now (a named set's
     readable names, `named`, checked once for the page), and its cursor is the next
-    page's. When it does not run the listing keeps its cursor, and the facet counts the
-    first call asked for are read alone (`_counted_alone`), a `facet_values` past its
-    ceiling named in `applied` as on the first page. When it fails the listing
-    ends there, its coverage naming the leg that failed: a next page from the same cursor
-    would repeat the failure, and the caller searches again. A source the first call
-    named that is gone selects nothing (`build_plan`'s `continued`) and changes the
-    scope's digest. Nothing is read for a first call that searched no documents, whose
-    note holds neither a cursor nor a scope."""
+    page's. With `expand`, the documents it lists carry their linked items as on the
+    first page (`_expanded_on`); the parked refs carry none. When it does not run the
+    listing keeps its cursor, and the facet counts the first call asked for are read
+    alone (`_counted_alone`), a `facet_values` past its ceiling named in `applied` as on
+    the first page. When it fails the listing ends there, its coverage naming the leg that
+    failed: a next page from the same cursor would repeat the failure, and the caller
+    searches again. A source the first call named that is gone selects nothing
+    (`build_plan`'s `continued`) and changes the scope's digest. Nothing is read for a
+    first call that searched no documents, whose note holds neither a cursor nor a scope."""
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.memory.app.loom_search.fanout import SERVED_APPLIED, search_sections
+    from server.memory.app.loom_search.handler import expanding_for
     from server.memory.app.loom_search.plan import build_plan
     from server.memory.app.loom_search.sections import BudgetDeadline
 
@@ -1310,7 +1330,9 @@ async def _listed_on(
     coverage: Coverage | None = None
     applied: tuple[Applied, ...] = ()
     counted = Counted()
+    expanded: LegCoverage | None = None
     if note.cursor is not None and room > 0:
+        expanding = await expanding_for(leg, plan)
         payload, coverage = await search_sections(plan, BudgetDeadline())
         section = payload["knowledge"]
         # A page in date order sets `next_cursor`, None at the listing's end; a failed
@@ -1320,6 +1342,8 @@ async def _listed_on(
         # `coverage`.
         counted = Counted(_FACET_COUNTS.validate_python(section.pop("facet_counts", None)))
         applied = tuple(payload.get(SERVED_APPLIED, []))
+        expanded = await _expanded_on(asked, expanding, section)
+        applied += tuple(expanding.applied) if expanding is not None else ()
     elif asked.facet_counts and plan.knowledge is not None:
         prepared, read = plan.knowledge
         counted = await _counted_alone(prepared, read)
@@ -1328,7 +1352,22 @@ async def _listed_on(
     changed = None
     if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
         changed = await _changed(plan.knowledge[0].base, plan.knowledge[1], note)
-    return _ListedOn(note, section, coverage, changed, applied, counted)
+    return _ListedOn(note, section, coverage, changed, applied, counted, expanded)
+
+
+async def _expanded_on(
+    asked: SearchInput, expanding: links_expand.Expanding | None, section: dict[str, Any]
+) -> LegCoverage | None:
+    """The linked items of the hits a listing's page lists past its cursor, added last
+    as the first page adds them, so none moves, adds or drops a hit, and their leg."""
+    with private_work() if mirror_marked() else nullcontext():
+        return await links_expand.decorate(
+            asked.org,
+            asked.namespace,
+            expanding,
+            section.get("results") or [],
+            op="search.query",
+        )
 
 
 async def _counted_alone(prepared: RepoSearchRequest | Exception, read: ReadPlan) -> Counted:
@@ -1386,13 +1425,19 @@ async def _changed(request: SearchRequest, read: ReadPlan, note: RecentNote) -> 
 
 
 def _listing_coverage(
-    answer: PageAnswer, fresh: Coverage | None, counted: Counted, *, view: Any
+    answer: PageAnswer,
+    fresh: Coverage | None,
+    counted: Counted,
+    expanded: LegCoverage | None = None,
+    *,
+    view: Any,
 ) -> Coverage:
     """The coverage of a listing's page: that of the knowledge section's run past the
     cursor (`fresh`, None when it did not run), its knowledge leg counting the refs'
     hits too, and a leg per other section whose refs it read, as a version 3 page names
     them (`page_coverage`); then the leg of its facet counts, the run's or that of those
-    read alone (`counted`), when they left something out. A run that served keeps its
+    read alone (`counted`), when they left something out, and the run's `links_expand`
+    leg (`expanded`) when it expanded its hits. A run that served keeps its
     leg when the read of the knowledge refs raised, `partial` for the refs it left
     unread. When the page answers counts, `facet_counts_scope` says they cover the
     filters."""
@@ -1416,6 +1461,8 @@ def _listing_coverage(
             coverage_add_leg(cov, LegCoverage(leg=section, state="searched", hits=hits))
     if counting is not None:
         coverage_add_leg(cov, counting)
+    if expanded is not None:
+        coverage_add_leg(cov, expanded)
     coverage_withhold(cov, "changed_since_page", answer.failed)
     empty = not any(leg.hits for leg in cov.legs)
     out = finish_coverage(cov, empty=empty, view=view)
