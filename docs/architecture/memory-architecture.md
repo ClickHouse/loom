@@ -1265,7 +1265,7 @@ records a namespace's link format once, before its first key link or row link
 (`graph_support.claim`): the current format when the namespace holds no key link or row
 link yet, legacy when it does. Every link this build writes carries its row's key, and
 no build that writes one without it serves beside this one
-([rolling upgrades](rolling-upgrades.md), rule 904), so a namespace recorded at the
+([rolling upgrades](rolling-upgrades.md), rule 905), so a namespace recorded at the
 current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
 and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`

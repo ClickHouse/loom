@@ -4192,7 +4192,7 @@ record, then its facet values, which a derive writes before the record;
 namespace's graph link format kept beside its links, by a graph read or a first graph
 write that finds none recorded (its insert is a quorum insert, one at a time, so this one
 holds on a self-hosted replicated cluster too: a replica that lacks the row refuses the
-read; [rolling upgrades](rolling-upgrades.md), rule 904) and, under the
+read; [rolling upgrades](rolling-upgrades.md), rule 905) and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which

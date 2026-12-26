@@ -25,10 +25,16 @@ def _state() -> dict[str, Any]:
     return rows
 
 
-def test_the_stamp_keys_are_the_head_the_tier_watermarks_and_the_name_table():
+def test_the_stamp_keys_are_the_head_the_tier_watermarks_the_name_table_and_the_repairs():
     assert STAMP_KEYS[0] == "git_head"
     assert set(WATERMARK_KEYS) <= set(STAMP_KEYS)
-    assert STAMP_KEYS[-1] == "name_table"
+    # a dependent repair drained at the same commit moves the stamp, as a name-table one does
+    assert STAMP_KEYS[-4:] == (
+        "name_table",
+        "dependents_owed",
+        "dependents_pending",
+        "dependents_scans",
+    )
     assert len(set(STAMP_KEYS)) == len(STAMP_KEYS)
 
 
