@@ -32,6 +32,7 @@ from server.core.datetimes import to_naive_utc as _naive
 from server.core.webhook_secrets import webhook_secret_org_prefix
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.settings import settings
+from server.tasks.app import per_item
 from server.tasks.domain import cursors as task_cursors
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import TaskEventRow, WebhookCursorRow, WebhookInboxRow
@@ -166,15 +167,29 @@ async def _deliver_inbox(
     secret = _secret_for(inbox_row, env)
     if secret is None:
         return "skipped"
-    rows = await repo.events_since(
+    rows, read_to = await repo.events_since(
         org,
         since_seq=last_seq,
         lag_s=task_cursors.LAG_SECONDS,
         warning_scope=WHOLE_NAMESPACE,
         inbox=inbox,
         limit=settings.task_webhook_batch_limit,
+        # A receiver is checked against no item's list, so no labelled line reaches it.
+        keep=per_item.unlabelled,
     )
     if not rows:
+        if read_to > last_seq:
+            # Only events no notice carries: the cursor moves past them, nothing is sent.
+            await repo.insert_webhook_cursor(
+                _cursor_row(
+                    org,
+                    inbox,
+                    last_seq=read_to,
+                    attempts=0,
+                    next_try_at=now,
+                    last_status=int(cursor["last_status"]) if cursor else 0,
+                )
+            )
         return "skipped"
     body = notice_body(org, inbox, last_seq, rows)
     msg_id = str(int(rows[-1]["seq"]))
@@ -193,7 +208,7 @@ async def _deliver_inbox(
             _cursor_row(
                 org,
                 inbox,
-                last_seq=int(msg_id),
+                last_seq=read_to,
                 attempts=0,
                 next_try_at=now,
                 last_status=delivery.status,

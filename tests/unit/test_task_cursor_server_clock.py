@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.tasks.app import per_item
 from server.tasks.domain import cursors
 from server.tasks.store import repo
 from tests.unit.test_task_inbox import _post, _register, fake  # noqa: F401 — fixture
@@ -54,6 +55,7 @@ async def test_the_cursor_read_is_sequential_and_lags_the_server_clock() -> None
         lag_s=cursors.LAG_SECONDS,
         warning_scope=WHOLE_NAMESPACE,
         inbox="bot",
+        keep=per_item.unlabelled,
         ch=ch,  # type: ignore[arg-type]
     )
     sql, params = ch.sql[-1]

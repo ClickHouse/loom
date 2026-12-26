@@ -44,6 +44,8 @@ def _intent(run_id: str, path: str, symbol: str = "", kind: str = "path", **over
         "source_class": "observed",
         "branch": "main",
         "summary": "",
+        "item_set_id": 0,
+        "kept_person": "",
         "subagent": "",
         "first_seen": now,
         "last_seen": now,
@@ -298,6 +300,38 @@ async def test_a_keys_summary_is_the_one_written_last(tmp_path: Path, later_firs
         await store.insert(ch, [row])
     (row,), _ = await _hits(ch)
     assert (row["o_summary"], row["seen_last"]) == ("plan B", late)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later_first", [True, False])
+async def test_a_keys_summary_is_read_with_the_line_it_was_written_with(
+    tmp_path: Path, later_first: bool
+) -> None:
+    """The summary and its line come from one row: the later day's labelled summary is
+    read with its item set, never with the earlier day's kept line, nor the other way."""
+    ch = await _kept(tmp_path, _state("live"))
+    late = naive_utc_now_ms().replace(microsecond=0) - timedelta(hours=1)
+    early = late - timedelta(days=1)
+    rows = [
+        _intent(
+            "live",
+            "src/a.py",
+            source="declared",
+            summary=text,
+            item_set_id=set_id,
+            kept_person=kept,
+            first_seen=at,
+            last_seen=at,
+        )
+        for text, set_id, kept, at in (
+            ("plan B", 9, "", late),
+            ("plan A", 7, "ana@example.com", early),
+        )
+    ]
+    for row in rows if later_first else rows[::-1]:
+        await store.insert(ch, [row])
+    (row,), _ = await _hits(ch)
+    assert (row["o_summary"], row["o_item_set_id"], row["o_kept_person"]) == ("plan B", 9, "")
 
 
 @pytest.mark.asyncio

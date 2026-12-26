@@ -57,6 +57,10 @@ MODEL_NAMES = {
     "_MemorySearchHit": "MemorySearchHit",
     "_SearchHit": "KnowledgeSearchHit",
 }
+# Shared request models no struct is named after: each op that takes one has a struct
+# named after the op. A struct's `send` calls one op, so a name that sent another op is
+# never reused: code that still names it fails to compile instead of calling a new op.
+RETIRED_REQUEST_NAMES = frozenset({"TaskReasonInput"})
 
 # These numeric types and string labels are part of the crate's public API.
 FIELD_TYPES = {
@@ -864,11 +868,12 @@ def operation_type(op: Any, *, request: bool) -> str:
     from server.operations.registry import ALL_OPERATIONS
 
     model = op.input_model if request else op.output_model
+    name = type_name(model.__name__)
     if request:
         owner = next(item for item in ALL_OPERATIONS if item.input_model is model)
-        if owner.name != op.name:
+        if owner.name != op.name or name in RETIRED_REQUEST_NAMES:
             return pascal(op.name.replace(".", "_")) + "Input"
-    return type_name(model.__name__)
+    return name
 
 
 def build(selected: tuple[str, ...] | None = None) -> str:

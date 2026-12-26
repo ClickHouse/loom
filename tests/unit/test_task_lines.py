@@ -1,0 +1,1029 @@
+"""Task outcomes and run board lines drawn from per-item reads: the line a write stores
+(`labels.line_label`, over the faked world of `test_per_item_write`), who reads a kept
+line's text (`labels.holds_line`), and how the task plane serves, lists, pulls and counts
+lines for a reader (`server.tasks.app.per_item`, `rows.per_item_candidates`)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+
+from server.auth import context as auth_context
+from server.auth import namespace_labels
+from server.core import instances, label_scope
+from server.core.errors import (
+    DerivationPendingError,
+    OverloadedError,
+    PerItemLabelOverLimitError,
+    PreconditionFailedError,
+)
+from server.core.label_scope import KEPT_PRIVATE_TEXT, LINE_PER_ITEM_MIGRATION
+from server.knowledge.app import item_check
+from server.memory.app import labels
+from server.memory.app.labels import NO_LINE, Line
+from server.settings import settings
+from server.tasks.api import models_task as wire
+from server.tasks.api.models_run import RunCompleteInput, RunGetInput, RunReflection, RunSummary
+from server.tasks.app import common, per_item, run, run_intent, run_progress, transitions
+from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.store import repo, rows
+from server.tasks.store.rows import LeftOut
+from tests.unit import clickhouse_local
+from tests.unit import test_per_item_write as written
+from tests.unit import test_run_ledger as run_ledger
+from tests.unit import test_run_writers_carry_columns as run_writers
+from tests.unit import test_task_inbox as inbox_tests
+from tests.unit.test_per_item_write import BOT, P1, PERSON, World, _ctx, _item
+
+# The faked world, records and readers of the write tests.
+world = written.world
+person_read = written.person_read
+bot_read = written.bot_read
+# The task plane's faked repository.
+fake = inbox_tests.fake
+
+ORG = "acme"
+
+
+async def _line(auth: Any = PERSON, op: str = "task.complete", **kw: Any) -> Line:
+    stored = kw.pop("stored", NO_LINE)
+    return await labels.line_label(_ctx(auth, op, **kw), stored=stored)
+
+
+# --- the line a write stores ----------------------------------------------------------------
+
+
+async def test_a_write_that_read_no_item_stores_no_line(world: World) -> None:
+    assert await _line() == NO_LINE
+    assert world.stored_sets == []
+
+
+async def test_a_persons_outcome_is_kept_for_its_person(world: World, person_read: Any) -> None:
+    person_read(1, 2)
+    world.admitted = frozenset({P1})
+    got = await _line()
+    assert (got.kept_person, got.item_set_id) == (P1, label_scope.item_set_id([_item(1), _item(2)]))
+    assert world.stored_sets == [(got.item_set_id, (_item(1), _item(2)))]
+    held = labels.per_item_fields(got.label)["withheld"]
+    assert held is not None and held.kept_in is not None
+
+
+async def test_a_line_every_reader_may_open_is_labelled(world: World, person_read: Any) -> None:
+    person_read(1)
+    got = await _line(op="run.progress")
+    assert got.item_set_id and got.kept_person == ""
+
+
+async def test_a_bots_line_is_labelled_for_the_items_readers(world: World, bot_read: Any) -> None:
+    bot_read(1)
+    got = await _line(BOT, op="task.progress")
+    assert got.item_set_id and got.kept_person == ""
+
+
+async def test_no_line_carries_an_item_before_every_build_serves_lines(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration != LINE_PER_ITEM_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    person_read(1)
+    with pytest.raises(OverloadedError) as e:
+        await _line()
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    assert world.stored_sets == []
+
+
+def _stored_sets(monkeypatch: pytest.MonkeyPatch, sets: dict[int, tuple[Any, ...]]) -> None:
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[Any, ...]]:
+        return {i: sets.get(i, ()) for i in ids}
+
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+
+
+async def test_a_write_that_read_no_item_keeps_the_stored_line(world: World) -> None:
+    stored = Line(7, "x@example.com")
+    assert await _line(stored=stored) == stored
+
+
+async def test_a_line_joins_the_stored_line_and_stays_kept(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The write alone would be labelled; joined to the person's kept line it is kept, and
+    # its answer says so.
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    assert (await _line(dry_run=True)).kept_person == ""
+    got = await _line(stored=Line(7, P1))
+    assert got.kept_person == P1
+    assert got.item_set_id == label_scope.item_set_id([_item(1), _item(5)])
+    answer = labels.per_item_fields(got.label)
+    held = answer["withheld"]
+    assert answer["withheld_from_readers"] is None and held is not None
+    assert held.kept_in is not None and (held.kept_in.namespace, held.kept_in.user_id) == (
+        "team",
+        P1,
+    )
+
+
+async def test_a_labelled_join_past_the_labelled_width_is_kept_for_its_person(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    got = await _line(stored=Line(7, ""))
+    assert got.kept_person == P1
+    held = labels.per_item_fields(got.label)["withheld"]
+    assert held is not None and held.reason == "per_item_label_too_wide"
+    assert held.kept_in is not None and held.kept_in.user_id == P1
+
+
+async def test_a_bots_labelled_join_past_the_labelled_width_is_withheld(
+    world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    bot_read(1)
+    got = await _line(BOT, op="task.progress", stored=Line(7, ""))
+    assert label_scope.is_writer_entry(label_scope.kept_entry(got.kept_person))
+    held = labels.per_item_fields(got.label)["withheld"]
+    assert held is not None and held.reason == "per_item_label_too_wide"
+
+
+async def test_a_join_past_the_most_one_line_carries_is_refused(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "kept_label_max_items", 1)
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    with pytest.raises(PerItemLabelOverLimitError):
+        await _line(stored=Line(7, P1))
+    assert world.stored_sets == []
+
+
+async def test_a_labelled_line_joining_a_labelled_one_carries_both_sets(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    got = await _line(stored=Line(7, ""))
+    assert (got.item_set_id, got.kept_person) == (
+        label_scope.item_set_id([_item(1), _item(5)]),
+        "",
+    )
+
+
+async def test_a_join_is_settled_again_over_both_item_sets(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write alone is labelled, since every reader may open its item; the stored line's
+    item leaves a reader out, so the joined line is kept for the person, as a memory write
+    over both items would be."""
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+
+    async def check_for_readers(org: str, items: Any, people: Any, **kw: Any) -> frozenset[str]:
+        return frozenset(people) - ({"p2@example.com"} if _item(5) in items else set())
+
+    monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
+    person_read(1)
+    assert (await _line(dry_run=True)).kept_person == ""
+    got = await _line(stored=Line(7, ""))
+    assert got.kept_person == P1
+    assert got.item_set_id == label_scope.item_set_id([_item(1), _item(5)])
+    held = labels.per_item_fields(got.label)["withheld"]
+    assert held is not None and held.kept_in is not None and held.kept_in.user_id == P1
+
+
+async def test_a_holder_that_asks_for_labelled_has_its_kept_line_labelled(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a person's labelled revision of its own kept row is."""
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    assert (await _line(stored=Line(7, P1))).kept_person == P1
+    got = await _line(stored=Line(7, P1), requested="labelled")
+    assert (got.item_set_id, got.kept_person) == (
+        label_scope.item_set_id([_item(1), _item(5)]),
+        "",
+    )
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "labelled"])
+async def test_a_line_kept_for_another_holder_is_not_joined(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, kept: bool
+) -> None:
+    # Whether the write itself is kept or labelled: its writer cannot read the stored text.
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    if kept:
+        world.admitted = frozenset({P1})
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _line(stored=Line(7, "other@example.com"))
+    assert refused.value.extra["reason"] == "kept_for_another"
+    assert refused.value.message == labels.LINE_KEPT_FOR_ANOTHER_TEXT
+    assert world.stored_sets == []
+
+
+async def test_a_join_a_write_cannot_replace_answers_the_writes_own_refusal(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stored_sets(monkeypatch, {7: (_item(5),)})
+    person_read(1)
+    text = transitions.OUTCOME_KEPT_FOR_ANOTHER_TEXT
+    with pytest.raises(PreconditionFailedError) as refused:
+        await labels.line_label(
+            _ctx(PERSON, "task.wont_do"), stored=Line(7, "other@example.com"), kept_for_another=text
+        )
+    assert (refused.value.extra["reason"], refused.value.message) == ("kept_for_another", text)
+
+
+@pytest.mark.parametrize(
+    "items",
+    [(), (label_scope.RETIRED_ITEM, _item(5))],
+    ids=["erased", "purged"],
+)
+async def test_a_stored_line_whose_items_are_gone_is_not_joined(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, items: tuple[Any, ...]
+) -> None:
+    # A set no row holds, or one a whole purge retired: no set holds both lines' items.
+    _stored_sets(monkeypatch, {7: items})
+    person_read(1)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _line(stored=Line(7, ""))
+    assert refused.value.extra["reason"] == "items_gone"
+    assert refused.value.message == labels.LINE_ITEMS_GONE_TEXT
+    assert world.stored_sets == []
+
+
+async def test_a_stored_line_whose_items_cannot_be_read_is_not_joined(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[Any, ...]]:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+    person_read(1)
+    with pytest.raises(DerivationPendingError):
+        await _line(stored=Line(7, ""))
+    assert world.stored_sets == []
+
+
+# --- who reads a kept line ------------------------------------------------------------------
+
+
+def test_a_kept_line_is_read_by_its_person_and_its_writer_identity_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: PERSON)
+    assert labels.holds_line("")
+    assert labels.holds_line(P1)
+    assert labels.holds_line("ses:sid-1")
+    assert not labels.holds_line("other@example.com")
+    assert not labels.holds_line("bot:helper")
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
+    assert not labels.holds_line(P1)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    assert labels.holds_line(P1)
+
+
+# --- serving, listing and counting lines ----------------------------------------------------
+
+
+@pytest.fixture
+def checked(monkeypatch: pytest.MonkeyPatch) -> dict[int, tuple[Any, ...]]:
+    """Item sets 1 (admitted), 2 (refused) and 3 (retired: no item)."""
+    sets: dict[int, tuple[Any, ...]] = {1: (_item(1),), 2: (_item(2),), 3: ()}
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    _stored_sets(monkeypatch, sets)
+
+    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+        return frozenset(i for i in items if i == _item(1))
+
+    monkeypatch.setattr(per_item.namespace_labels, "items_admitted", items_admitted)
+    return sets
+
+
+def _row(set_id: int = 0, kept: str = "", **more: Any) -> dict[str, Any]:
+    return {"item_set_id": set_id, "kept_person": kept, **more}
+
+
+async def test_a_labelled_line_is_served_only_when_every_item_admits(checked: Any) -> None:
+    rows_in = [_row(), _row(1), _row(2), _row(3), _row(2, "x@example.com")]
+    assert await per_item.refused_sets(ORG, rows_in) == {2, 3}
+    assert await per_item.served(ORG, rows_in) == [_row(), _row(1), _row(2, "x@example.com")]
+    assert await per_item.left_out(ORG, _row(2))
+    assert not await per_item.left_out(ORG, _row(2, "x@example.com"))
+    assert await per_item.unlabelled(rows_in) == [_row(), _row(2, "x@example.com")]
+
+
+async def test_an_unreadable_set_refuses_its_lines(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def failing(org: str, ids: Any) -> Any:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(per_item.namespace_labels, "item_sets", failing)
+    assert await per_item.refused_sets(ORG, [_row(1)]) == {1}
+
+
+async def test_a_list_is_read_again_without_its_refused_lines(checked: Any) -> None:
+    reads: list[LeftOut] = []
+    pages = {(): [_row(1), _row(2)], (2,): [_row(1), _row(0)]}
+
+    async def read(left: LeftOut) -> list[dict[str, Any]]:
+        reads.append(left)
+        return pages[left.sets]
+
+    assert await per_item.listed(ORG, read) == [_row(1), _row(0)]
+    assert reads == [LeftOut(), LeftOut((2,))]
+
+
+async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked: Any) -> None:
+    reads: list[LeftOut] = []
+
+    async def read(left: LeftOut) -> list[dict[str, Any]]:
+        reads.append(left)
+        return [] if left.every else [_row(2)]
+
+    assert await per_item.listed(ORG, read) == []
+    assert reads[-1] == LeftOut(every=True) and len(reads) == per_item.LIST_ROUNDS + 1
+
+
+def _count(status: str, n: int, *, set_id: int = 0, for_me: int = 1) -> dict[str, Any]:
+    return {
+        "inbox": "ops",
+        "status": status,
+        "blocked_on": "",
+        "for_me": for_me,
+        "n": n,
+        "item_set_id": set_id,
+        "oldest": datetime(2026, 1, 1),
+    }
+
+
+async def test_a_count_leaves_out_the_refused_labelled_lines(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The labelled lines are read beside the count, not after it; with auth off the count
+    is read alone."""
+    reading = asyncio.Event()
+    labelled_reads: list[str] = []
+
+    async def inbox_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.wait_for(reading.wait(), 5)
+        return [_count("done", 9), _count("failed", 1), _count("todo", 4)]
+
+    async def labelled_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
+        labelled_reads.append(org)
+        reading.set()
+        return [
+            _count("done", 2, set_id=1),
+            _count("done", 3, set_id=2),
+            _count("failed", 1, set_id=2),
+        ]
+
+    monkeypatch.setattr(repo, "inbox_counts", inbox_counts)
+    monkeypatch.setattr(repo, "labelled_counts", labelled_counts)
+    got = await per_item.counts(ORG, inbox="ops")
+    assert [(c["status"], c["n"]) for c in got] == [("done", 6), ("todo", 4)]
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    assert [c["n"] for c in await per_item.counts(ORG, inbox="ops")] == [9, 1, 4]
+    assert labelled_reads == [ORG]
+
+
+async def test_past_the_bound_every_labelled_line_of_a_group_is_left_out(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 1)
+    asked: list[bool] = []
+
+    async def labelled_counts(org: str, *, per_set: bool = True, **kw: Any) -> list[Any]:
+        asked.append(per_set)
+        if per_set:
+            return [_count("done", 1, set_id=1), _count("done", 1, set_id=2)]
+        return [_count("done", 2)]
+
+    async def inbox_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
+        return [_count("done", 5)]
+
+    monkeypatch.setattr(repo, "inbox_counts", inbox_counts)
+    monkeypatch.setattr(repo, "labelled_counts", labelled_counts)
+    got = await per_item.counts(ORG)
+    assert [c["n"] for c in got] == [3] and asked == [True, False]
+
+
+async def test_a_postgres_pull_claims_only_the_sets_its_check_admits(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sets = [1, 2, 3]
+
+    async def todo_line_sets(org: str, inbox: str) -> list[int]:
+        return sets
+
+    monkeypatch.setattr(per_item.pg_tasks, "todo_line_sets", todo_line_sets)
+    assert await per_item.pull_admitted(ORG, "ops") == (1,)
+    # Past the bound no labelled line is claimed.
+    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 2)
+    assert await per_item.pull_admitted(ORG, "ops") == ()
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    assert await per_item.pull_admitted(ORG, "ops") is None
+
+
+def test_a_kept_line_reads_as_the_placeholder_to_every_other_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(labels, "holds_line", lambda kept: kept == "me@example.com")
+    task = {
+        "task_id": "00000000-0000-0000-0000-000000000001",
+        "org": ORG,
+        "inbox": "ops",
+        "namespace": "team",
+        "kind": "task",
+        "priority": 3,
+        "disclosure": "internal",
+        "status": "done",
+        "reason": "drawn from a restricted page",
+        "title": "Summarize",
+        "from_agent": "planner",
+        "outcome": '{"summary": "restricted"}',
+        "created_at": datetime(2026, 1, 1),
+        "updated_at": datetime(2026, 1, 1),
+        "version": 1,
+        "item_set_id": 5,
+        "kept_person": "other@example.com",
+    }
+    hidden = common._payload(task)  # type: ignore[arg-type]
+    assert (hidden.reason, hidden.outcome) == (KEPT_PRIVATE_TEXT, {"text": KEPT_PRIVATE_TEXT})
+    assert hidden.title == "Summarize" and hidden.status == "done"
+    shown = common._payload({**task, "kept_person": "me@example.com"})  # type: ignore[arg-type]
+    assert shown.outcome == {"summary": "restricted"}
+    # A field with nothing in it stays empty: the placeholder never adds text.
+    bare = common._payload({**task, "reason": "", "outcome": "{}"})  # type: ignore[arg-type]
+    assert (bare.reason, bare.outcome) == ("", {})
+    event = {
+        "seq": 1,
+        "task_id": task["task_id"],
+        "inbox": "ops",
+        "event": "done",
+        "reason": "r",
+        "note": "n",
+        "patch": '{"outcome_keys": ["summary"]}',
+        "ts": datetime(2026, 1, 1),
+        "item_set_id": 5,
+        "kept_person": "other@example.com",
+    }
+    got = common._event_payload(event)  # type: ignore[arg-type]
+    assert (got.reason, got.note, got.patch) == (KEPT_PRIVATE_TEXT, KEPT_PRIVATE_TEXT, {})
+    bare_event = common._event_payload({**event, "reason": ""})  # type: ignore[arg-type]
+    assert (bare_event.reason, bare_event.note) == ("", KEPT_PRIVATE_TEXT)
+    board = {"doing": "reading", "last_action": "", "item_set_id": 5, "kept_person": "x"}
+    assert per_item.board_row(board, frozenset()) == {**board, "doing": KEPT_PRIVATE_TEXT}
+    labelled_board = {**board, "kept_person": ""}
+    assert per_item.board_row(labelled_board, frozenset({5}))["doing"] == ""
+    assert per_item.board_row(labelled_board, frozenset())["doing"] == "reading"
+
+
+async def test_a_create_retry_answers_a_refused_labelled_line_with_its_text_blank(
+    checked: Any, fake: inbox_tests.FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The poster's own task whose labelled line its check refuses: its state, with no
+    reason or outcome, and no placeholder that says an author kept them."""
+    task_id = await _posted(
+        fake, monkeypatch, reason="drawn from page 2", outcome='{"pr": 7}', item_set_id=2
+    )
+    got = await transitions._prior_task(fake.tasks[task_id], backfill=False)
+    assert (got.task.reason, got.task.outcome) == ("", {})
+    assert got.task.status == fake.tasks[task_id]["status"] and not got.created
+
+
+def test_an_event_carries_its_line_only_when_it_has_items() -> None:
+    task = {"org": ORG, "inbox": "ops", "namespace": "team", "task_id": "t", "status": "done"}
+    plain = common._event_row(
+        task, 1, from_status="in_progress", event="done", actor="a", agent="b"
+    )  # type: ignore[arg-type]
+    assert "item_set_id" not in plain and "kept_person" not in plain
+    lined = common._event_row(  # type: ignore[arg-type]
+        task, 1, from_status="in_progress", event="done", actor="a", agent="b", line=Line(9, "x")
+    )
+    assert (lined["item_set_id"], lined["kept_person"]) == (9, "x")
+
+
+# --- the candidate filter -------------------------------------------------------------------
+
+
+def test_the_candidate_filter_leaves_out_labelled_lines_only() -> None:
+    params: dict[str, Any] = {}
+    assert rows.per_item_candidates(LeftOut(), params) == "" and params == {}
+    assert rows.per_item_candidates(LeftOut((3, 2**63)), params, alias="t") == (
+        "(t.item_set_id = 0 OR t.kept_person != '' "
+        "OR NOT has({left_out_sets:Array(UInt64)}, t.item_set_id))"
+    )
+    assert params == {"left_out_sets": [3, 2**63]}
+    assert rows.per_item_candidates(LeftOut(every=True), {}) == (
+        "(item_set_id = 0 OR kept_person != '')"
+    )
+    args: list[Any] = ["acme"]
+    assert rows.per_item_candidates_pg(LeftOut((3, 2**63)), args) == (
+        "(item_set_id = 0 OR kept_person <> '' OR NOT (item_set_id = ANY($2::bigint[])))"
+    )
+    assert args == ["acme", [3, -(2**63)]]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+@pytest.mark.parametrize("per_set", [True, False])
+async def test_the_labelled_counts_read_each_groups_labelled_lines_on_clickhouse(
+    per_set: bool,
+) -> None:
+    """Run on clickhouse-local over the tasks DDL: per group and item set, or per group
+    alone, with neither a kept line nor a line with no items counted."""
+    lines = [(5, ""), (5, ""), (6, ""), (7, ANA), (0, "")]
+    setup = [
+        clickhouse_local.ddl("tasks"),
+        "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, title,"
+        " from_agent, version, item_set_id, kept_person) VALUES "
+        + ", ".join(
+            f"('o', 'ops', 'ns', generateUUIDv4(), 'k', 'todo', 't', 'a', 1, {s}, '{k}')"
+            for s, k in lines
+        ),
+    ]
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return clickhouse_local.run(setup, sql, params)
+
+    got = await repo.labelled_counts("o", inbox="ops", per_set=per_set, ch=_Local())
+    assert sorted((r["item_set_id"], r["n"]) for r in got) == (
+        [(5, 2), (6, 1)] if per_set else [(0, 3)]
+    )
+    assert {(r["inbox"], r["status"], r["for_me"]) for r in got} == {("ops", "todo", 1)}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_past_the_bound_every_groups_labelled_lines_are_subtracted_on_clickhouse(
+    checked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local over the tasks DDL, with the bound at 1: three groups hold a
+    labelled line each, so the per-set read is cut and the per-group read, which no bound
+    cuts, subtracts every one of them."""
+    monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 1)
+    monkeypatch.setattr(repo, "TASK_COUNT_SETS_MAX", 1)
+    setup = [
+        clickhouse_local.ddl("tasks"),
+        "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, title,"
+        " from_agent, version, item_set_id) VALUES "
+        + ", ".join(
+            f"('{ORG}', 'ops', 'ns', generateUUIDv4(), 'k', '{status}', 't', 'a', 1, {s})"
+            for status in ("todo", "done", "failed")
+            for s in (0, 1)
+        ),
+    ]
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return clickhouse_local.run(setup, sql, params)
+
+    monkeypatch.setattr(repo, "_default_client", _Local)
+    got = await per_item.counts(ORG, inbox="ops")
+    assert sorted((c["status"], c["n"]) for c in got) == [("done", 1), ("failed", 1), ("todo", 1)]
+
+
+# --- the run board line ---------------------------------------------------------------------
+
+
+async def test_the_run_board_line_follows_the_text_a_report_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    joined: list[Line] = []
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE) -> Line:
+        joined.append(stored)
+        return Line(11, "", None)
+
+    monkeypatch.setattr(labels, "line_label", line_label)
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **k: None))
+    report = run_progress.RunProgressInput(org=ORG, namespace="team", run_id="r1", doing="x")
+    base = {"doing": "old", "last_action": "ran tests", "item_set_id": 7, "kept_person": ""}
+    assert await run_progress._board_line(report, base, {"turn_open": True}) is None
+    assert await run_progress._board_line(report, base, {"doing": "x"}) == Line(11, "", None)
+    assert joined == [Line(7, "")]
+    whole = {"doing": "x", "last_action": "y"}
+    await run_progress._board_line(report, base, whole)
+    assert joined[-1] == NO_LINE
+    assert await run_progress._board_line(report, base, {"doing": "", "last_action": ""}) == NO_LINE
+    assert await run_progress._board_line(report, base, {"doing": ""}) == Line(7, "")
+
+
+# --- the line each task write stores --------------------------------------------------------
+
+ANA = "ana@example.com"
+
+
+@pytest.fixture
+def joined(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Line]]:
+    """Each write's text is kept for Ana under item set 9; records each write's op and the
+    stored line it joins."""
+    seen: list[tuple[str, Line]] = []
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> Any:
+        return op
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE, **refusals: str) -> Line:
+        seen.append((ctx, stored))
+        return Line(9, ANA, None)
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(labels, "line_label", line_label)
+    return seen
+
+
+async def _claimed(fake: inbox_tests.FakeRepo) -> str:
+    """A task of `private-bot` its owner posted, claimed by bot-a at fence 1."""
+    owner = inbox_tests._caller("private", "private-bot")
+    key = f"k{len(fake.tasks)}"
+    t = (await inbox_tests._post(fake, **owner, from_subject="", idempotency_key=key)).task
+    await transitions.handle_task_claim(
+        wire.TaskClaimInput(**inbox_tests._caller("private", "bot-a"), task_id=t.task_id)
+    )
+    return str(t.task_id)
+
+
+def _lines_of(fake: inbox_tests.FakeRepo, task_id: str) -> tuple[Any, Any]:
+    row, event = fake.tasks[task_id], fake.events[-1]
+    assert event["task_id"] == task_id
+    return (row["item_set_id"], row["kept_person"]), (event["item_set_id"], event["kept_person"])
+
+
+async def test_a_complete_and_a_fail_store_their_line_on_the_row_and_the_event(
+    fake: inbox_tests.FakeRepo, joined: list[tuple[str, Line]]
+) -> None:
+    await inbox_tests._register(fake)
+    bot = inbox_tests._caller("private", "bot-a")
+    done = await _claimed(fake)
+    out = await transitions.handle_task_complete(
+        wire.TaskCompleteInput(**bot, task_id=done, fence=1, outcome={"pr": 7})
+    )
+    assert _lines_of(fake, done) == ((9, ANA), (9, ANA))
+    assert out.withheld is None and out.applied is None  # a line with no label: no answer
+    failed = await _claimed(fake)
+    await transitions.handle_task_fail(
+        wire.TaskFailInput(**bot, task_id=failed, fence=1, reason="no repro")
+    )
+    assert _lines_of(fake, failed) == ((9, ANA), (9, ANA))
+    # Each replaces the row's texts, so neither joins the row's line.
+    assert joined == [("task.complete", NO_LINE), ("task.fail", NO_LINE)]
+
+
+async def test_a_complete_that_stores_no_text_stores_no_line(
+    fake: inbox_tests.FakeRepo, joined: list[tuple[str, Line]]
+) -> None:
+    """Whatever its run read: a line covers text, and this write stores none."""
+    await inbox_tests._register(fake)
+    done = await _claimed(fake)
+    out = await transitions.handle_task_complete(
+        wire.TaskCompleteInput(**inbox_tests._caller("private", "bot-a"), task_id=done, fence=1)
+    )
+    row, event = fake.tasks[done], fake.events[-1]
+    assert (row["item_set_id"], row["kept_person"]) == (0, "")
+    assert event["task_id"] == done and "item_set_id" not in event
+    assert joined == [] and out.withheld is None
+
+
+async def test_a_completion_with_only_a_note_puts_its_line_on_the_event_alone(
+    fake: inbox_tests.FakeRepo, joined: list[tuple[str, Line]]
+) -> None:
+    """The row's texts stay empty, so a reader the line refuses still sees the task."""
+    await inbox_tests._register(fake)
+    done = await _claimed(fake)
+    await transitions.handle_task_complete(
+        wire.TaskCompleteInput(
+            **inbox_tests._caller("private", "bot-a"), task_id=done, fence=1, note="read it"
+        )
+    )
+    assert _lines_of(fake, done) == ((0, ""), (9, ANA))
+
+
+def _wont_do(task_id: str) -> wire.TaskWontDoInput:
+    caller = inbox_tests._caller("private", "alice")
+    return wire.TaskWontDoInput(**caller, task_id=task_id, reason="not a bug")
+
+
+@pytest.mark.parametrize("outcome", ['{"pr": 7}', ""])
+async def test_a_wont_do_joins_the_line_of_the_outcome_it_leaves(
+    fake: inbox_tests.FakeRepo, joined: list[tuple[str, Line]], outcome: str
+) -> None:
+    await inbox_tests._register(fake)
+    task_id = str((await inbox_tests._post(fake)).task.task_id)
+    fake.tasks[task_id].update(outcome=outcome, item_set_id=7, kept_person=ANA)
+    await transitions.handle_task_wont_do(_wont_do(task_id))
+    assert _lines_of(fake, task_id) == ((9, ANA), (9, ANA))
+    assert joined == [("task.wont_do", Line(7, ANA) if outcome else NO_LINE)]
+
+
+@pytest.fixture
+def person_writes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owner-side task writes whose line the real `line_label` settles over PERSON's reads,
+    as a dry run when the write asks for one."""
+
+    async def owner_side(org: str, namespace: str) -> tuple[bool, bool]:
+        return True, False
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> labels.WriteContext:
+        return _ctx(PERSON, op, requested=kw["requested"], dry_run=kw.get("dry_run", False))
+
+    monkeypatch.setattr(transitions, "_owner_check", owner_side)
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+
+
+async def _posted(
+    fake: inbox_tests.FakeRepo, monkeypatch: pytest.MonkeyPatch, **stored: Any
+) -> str:
+    """A task posted with auth off, then holding `stored`; auth is on again after."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    await inbox_tests._register(fake)
+    task_id = str((await inbox_tests._post(fake)).task.task_id)
+    fake.tasks[task_id].update(stored)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    return task_id
+
+
+@pytest.mark.parametrize(
+    ("holder", "items", "reason", "text"),
+    [
+        (ANA, (_item(5),), "kept_for_another", transitions.OUTCOME_KEPT_FOR_ANOTHER_TEXT),
+        (
+            P1,
+            (label_scope.RETIRED_ITEM, _item(5)),
+            "items_gone",
+            transitions.OUTCOME_ITEMS_GONE_TEXT,
+        ),
+    ],
+    ids=["kept_for_another", "purged"],
+)
+@pytest.mark.usefixtures("person_writes")
+async def test_a_wont_do_over_an_outcome_it_cannot_join_is_refused(
+    fake: inbox_tests.FakeRepo,
+    world: World,
+    person_read: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    holder: str,
+    items: tuple[Any, ...],
+    reason: str,
+    text: str,
+) -> None:
+    """With the real `line_label`: the person read an item, and the outcome the write
+    leaves is kept for another author, or kept for the writer and drawn on a purged
+    document, so nothing is stored and the refusal says who may write the reason. A kept
+    line is loaded whatever its set holds: no item check reads it."""
+    task_id = await _posted(
+        fake, monkeypatch, outcome='{"pr": 7}', item_set_id=7, kept_person=holder
+    )
+    before, events = dict(fake.tasks[task_id]), len(fake.events)
+    _stored_sets(monkeypatch, {7: items})
+    person_read(1)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await transitions.handle_task_wont_do(_wont_do(task_id))
+    assert (refused.value.extra["reason"], refused.value.message) == (reason, text)
+    assert fake.tasks[task_id] == before and len(fake.events) == events
+    assert world.stored_sets == []
+
+
+@pytest.mark.usefixtures("person_writes")
+async def test_a_wont_do_on_a_question_whose_reason_drew_on_an_item_stores_nothing(
+    fake: inbox_tests.FakeRepo,
+    world: World,
+    person_read: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A question's rows carry no line: the reason's line is settled as a dry run, so the
+    422 leaves no item set behind either."""
+    task_id = await _posted(fake, monkeypatch, kind=QUESTION_KIND, status="blocked")
+    before, events = dict(fake.tasks[task_id]), len(fake.events)
+    person_read(1)
+    with pytest.raises(HTTPException) as refused:
+        await transitions.handle_task_wont_do(_wont_do(task_id))
+    assert (refused.value.status_code, refused.value.detail["message"]) == (
+        422,
+        transitions._QUESTION_ONLY,
+    )
+    assert world.stored_sets == []
+    assert fake.tasks[task_id] == before and len(fake.events) == events
+
+
+async def test_a_reassigned_task_is_posted_with_no_line(
+    fake: inbox_tests.FakeRepo, joined: list[tuple[str, Line]]
+) -> None:
+    """The replacement carries none of the texts a line covers, so it carries no line."""
+    await inbox_tests._register(fake)
+    await inbox_tests._register(fake, inbox="public-bot", owner_ns="public")
+    task_id = str((await inbox_tests._post(fake)).task.task_id)
+    fake.tasks[task_id].update(item_set_id=7, kept_person=ANA)
+    out = await transitions.handle_task_reassign(
+        wire.TaskReassignInput(
+            **inbox_tests._caller("private", "alice"),
+            task_id=task_id,
+            to_inbox="public-bot",
+            reason="upstream",
+        )
+    )
+    assert out.replacement is not None
+    child = fake.tasks[str(out.replacement.task_id)]
+    assert (child["item_set_id"], child["kept_person"]) == (0, "")
+
+
+async def test_each_pass_of_a_long_pull_checks_the_items_lists_anew(
+    fake: inbox_tests.FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull that waits reads again on a wake, each read with an item memo of its own, so
+    a reader taken off a list meanwhile is not served a line on what an earlier read
+    found."""
+    await inbox_tests._register(fake)
+    memos: list[Any] = []
+    woken: list[str] = []
+
+    async def listed(org: str, read: Any) -> list[Any]:
+        memos.append(namespace_labels.items_memo.get())
+        return []
+
+    async def wait(key: str, seconds: float) -> float:
+        woken.append(key)
+        return 0.0
+
+    monkeypatch.setattr(per_item, "listed", listed)
+    monkeypatch.setattr(transitions.task_wakeups, "wait", wait)
+    monkeypatch.setattr(transitions.readiness, "draining", lambda: bool(woken))
+    first = (object(), namespace_labels.ItemMemo())
+    bound = namespace_labels.items_memo.set(first)
+    try:
+        out = await transitions.handle_task_pull(
+            wire.TaskPullInput(
+                **inbox_tests._caller("private", "bot-a"), inbox="private-bot", wait_seconds=30
+            )
+        )
+    finally:
+        namespace_labels.items_memo.reset(bound)
+    assert out.tasks == [] and len(woken) == 1 and len(memos) == 2
+    # Each read keeps the principal the memo is bound to, with a memo of its own.
+    assert all(m[0] is first[0] and m[1] is not first[1] for m in memos)
+    assert memos[0][1] is not memos[1][1]
+
+
+# --- the run's texts ------------------------------------------------------------------------
+
+
+def _run(**over: Any) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": "team",
+        "run_id": "r1",
+        "status": "active",
+        "metadata": "{}",
+        "final_response": "",
+        "summary": '{"done": "read the plan", "dropped": []}',
+        "item_set_id": 7,
+        "kept_person": ANA,
+        **over,
+    }
+
+
+def _close(**over: Any) -> RunCompleteInput:
+    return RunCompleteInput(org=ORG, namespace="team", run_id="r1", status="completed", **over)
+
+
+async def test_a_close_stores_the_line_of_the_texts_it_writes(
+    joined: list[tuple[str, Line]],
+) -> None:
+    # A first close writes the final response; the summary it leaves keeps its line.
+    assert await run._close_line(_close(final_response="done"), _run()) == Line(9, ANA, None)
+    assert joined == [("run.complete", Line(7, ANA))]
+    # A summary sent replaces the stored one: nothing is left to join.
+    summary = RunSummary(done="shipped")
+    assert await run._close_line(_close(final_response="x", summary=summary), _run())
+    assert joined[-1] == ("run.complete", NO_LINE)
+    # A later close that sends neither text leaves the row's line alone.
+    assert await run._close_line(_close(), _run(status="completed")) is None
+    # A first close that clears the only text stores no line.
+    assert await run._close_line(_close(), _run(summary="")) == NO_LINE
+    assert len(joined) == 2
+
+
+OTHER = written._auth("p2@example.com", "jti-o", session_id="sid-2")
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_brief_fills_a_runs_summary_under_the_line_of_its_reads(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A brief saved after the person read an item one of the namespace's readers may not
+    open fills the run's summary kept for the person, as a close would store it, joined
+    with the row's line: `run.get` then serves another reader the placeholder, and the
+    person the summary."""
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> labels.WriteContext:
+        assert op == "session.brief_save"
+        return _ctx(PERSON, op)
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    stored = Line(4, P1)
+    _stored_sets(monkeypatch, {4: (_item(2),)})
+    ch = run_writers._store(
+        monkeypatch, run_ledger._run_row(item_set_id=4, kept_person=P1, version=7)
+    )
+    person_read(1)
+    world.admitted = frozenset({P1})
+    assert await run.fill_summary_from_brief("o", "n", "r1", ["read the plan"], [])
+    (filled,) = ch.inserted("agent_runs")
+    joined = label_scope.item_set_id([_item(1), _item(2)])
+    assert (filled["item_set_id"], filled["kept_person"]) == (joined, stored.kept_person)
+    assert world.stored_sets == [(joined, (_item(1), _item(2)))]
+
+    run_writers._store(monkeypatch, filled)
+    got: dict[Any, str] = {}
+    for reader in (OTHER, PERSON):
+        monkeypatch.setattr(auth_context, "current_auth", lambda reader=reader: reader)
+        out = await run.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1"))
+        assert out.summary is not None
+        got[reader] = out.summary.done
+    assert got == {OTHER: KEPT_PRIVATE_TEXT, PERSON: "read the plan"}
+
+
+@pytest.mark.parametrize("asked", ["auto", "labelled"])
+async def test_a_reflection_after_a_per_item_read_is_stored_with_its_label(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """A close's lesson is a memory drawn from the run's reads: after the person read an
+    item one of the namespace's readers may not open, it is stored kept for the person,
+    or labelled when the close asks for it, as a memory.set is."""
+    from server.memory.app import write as write_mod
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> labels.WriteContext:
+        assert op == "memory.set"
+        return _ctx(PERSON, op, **kw)
+
+    stored: list[Any] = []
+
+    async def handle_memory_set(body: Any, *, labelled: bool = False) -> None:
+        # The wire's path: the label first, as `handle_memory_set` computes it.
+        assert labelled
+        body._label = await write_mod._write_label(body, write_mod.MEMORY_SET)
+        stored.append(body)
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(write_mod, "handle_memory_set", handle_memory_set)
+    person_read(1)
+    world.admitted = frozenset({P1})
+    lesson = RunReflection(what_worked=["batching"])
+    close = _close(reflection=lesson, per_item_outcome=asked)
+    assert await run._write_reflection(_run(), close) == "reflection:r1"
+    (body,) = stored
+    assert body._label is not None and body._label.items == (_item(1),)
+    if asked == "auto":
+        assert (body._label.resolved.outcome, body.user_id) == ("kept", P1)
+    else:
+        assert (body._label.resolved.outcome, body.user_id) == ("labelled", "-")
+
+
+async def test_a_runs_texts_read_as_its_line_allows(checked: Any) -> None:
+    kept = _run(final_response="the answer", kept_person="other@example.com")
+    refused_row = _run(final_response="the answer", item_set_id=2, kept_person="")
+    admitted = _run(final_response="the answer", item_set_id=1, kept_person="")
+    hidden, refused, shown = await per_item.runs_as_read(ORG, [kept, refused_row, admitted])
+    assert hidden["final_response"] == KEPT_PRIVATE_TEXT
+    assert json.loads(hidden["summary"])["done"] == KEPT_PRIVATE_TEXT
+    assert (refused["final_response"], refused["summary"]) == ("", "")
+    assert shown == admitted
+    # A text with nothing in it stays empty.
+    (empty,) = await per_item.runs_as_read(ORG, [{**kept, "final_response": ""}])
+    assert empty["final_response"] == ""
+
+
+async def test_an_intents_declared_summary_reads_as_its_line_allows(checked: Any) -> None:
+    seen = datetime(2026, 1, 1)
+    rows = [
+        {"namespace": "team", "run_id": "a", "seen_last": seen, "o_summary": "plan A"},
+        {
+            "namespace": "team",
+            "run_id": "b",
+            "seen_last": seen,
+            "o_summary": "plan B",
+            "o_item_set_id": 2,
+            "o_kept_person": "",
+        },
+        {
+            "namespace": "team",
+            "run_id": "c",
+            "seen_last": seen,
+            "o_summary": "plan C",
+            "o_item_set_id": 7,
+            "o_kept_person": "other@example.com",
+        },
+    ]
+    got = await run_intent._summaries_as_read(ORG, rows)
+    assert [r["o_summary"] for r in got] == ["plan A", "", KEPT_PRIVATE_TEXT]
+    assert run_intent._summaries(got) == {("team", "a"): "plan A", ("team", "c"): KEPT_PRIVATE_TEXT}

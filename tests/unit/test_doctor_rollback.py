@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,7 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
+    LINE_PER_ITEM_MIGRATION,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
@@ -34,6 +38,7 @@ from server.core.label_scope import (
 )
 from server.identity.app import account_admin
 from server.settings import settings
+from server.tasks.store import pg_task_outbox
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -58,6 +63,7 @@ class FakeCH:
         per_item: int = 0,
         item_sets: bool = False,
         item_reads: bool = False,
+        line_table: str = "",
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -67,7 +73,9 @@ class FakeCH:
         # Rows of label set 7, which carries items, in each table's shadows; label set 9
         # carries none, and 8 carries items no row names any more.
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
-        self.item_reads = item_reads
+        # The one table of `doctor_rollback._LINE_TABLES` that holds a line with items.
+        self.item_reads, self.line_table = item_reads, line_table
+        self.line_reads: list[str] = []
         self.tables: list[str] = []
         self.derived_tables: list[str] = []
         self.sent: list[str] = []
@@ -81,6 +89,10 @@ class FakeCH:
             return [{"1": 1}] if self.item_reads else []
         if "FROM loom.label_sets" in sql:
             return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
+        if "WHERE item_set_id != 0" in sql:
+            table = sql.split("FROM ", 1)[1].split()[0]
+            self.line_reads.append(table)
+            return [{"1": 1}] if table == self.line_table else []
         if "GROUP BY label_set_id" in sql:
             self.by_set.append(sql.split("FROM ", 1)[1].split()[0])
             assert params["suffix"] == "~derived"
@@ -125,9 +137,9 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_whose_writes_keep_items_checks_nothing_more() -> None:
-    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True)
-    lines = _lines(PER_ITEM_WRITE_MIGRATION, ch)
+def test_a_target_that_serves_lines_checks_nothing_more() -> None:
+    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True, line_table="loom.tasks")
+    lines = _lines(LINE_PER_ITEM_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
 
@@ -141,6 +153,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -156,6 +169,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -253,12 +267,58 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     assert ch.sent == []  # the ClickHouse copy is never read
 
 
+@pytest.mark.parametrize("target", [PER_ITEM_WRITE_MIGRATION, LINE_PER_ITEM_MIGRATION - 1])
+@pytest.mark.parametrize("table", doctor_rollback._LINE_TABLES)
+def test_below_the_line_release_a_line_that_carries_items_fails(target: int, table: str) -> None:
+    """A build that reads no task or run line serves a kept or labelled line's text to
+    every reader of its inbox, run board or run."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, line_table=table)
+    lines = _lines(target, ch)
+    assert list(lines) == ["rollback_target", "rollback_task_lines"]
+    grade, detail = lines["rollback_task_lines"]
+    assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
+    none = FakeCH()
+    assert _lines(target, none)["rollback_task_lines"][0] == PASS
+    assert none.line_reads == list(doctor_rollback._LINE_TABLES)  # each table, one row at most
+    unread = _lines(target, FakeCH(broken="FROM loom.run_state"))["rollback_task_lines"]
+    assert unread[0] == FAIL and unread[1].startswith("could not read")
+
+
+@pytest.mark.parametrize("held", doctor_rollback._PG_TASK_LINES)
+def test_under_postgres_a_task_line_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """ClickHouse may not yet hold a task Postgres committed, or an event its outbox has
+    not sent, so the twin is read too."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"?column?": 1}] if sql == held else []
+
+    out = doctor_rollback.rollback_checks(PER_ITEM_WRITE_MIGRATION, query=FakeCH(), pg_query=twin)
+    assert {n: g for n, g, _ in out}["rollback_task_lines"] == FAIL
+
+
+@pytest.mark.parametrize(("item_set_id", "found"), [(0, False), (7, True), (2**63 + 5, True)])
+def test_the_outbox_read_matches_an_unsent_event_whose_line_carries_items(
+    item_set_id: int, found: bool
+) -> None:
+    """The outbox's statement matches the event's JSON text as `pg_task_outbox.encode`
+    writes it, whatever its note quotes; a cast to jsonb would refuse the escaped NUL."""
+    (pattern,) = re.findall(r"row ~ '([^']+)'", doctor_rollback._PG_TASK_LINES[1])
+    note = 'quotes "item_set_id": 9 and a NUL \x00'
+    event = {"task_id": uuid.UUID(int=1), "ts": datetime.now(UTC), "note": note}
+    text = pg_task_outbox.encode({**event, "item_set_id": item_set_id})
+    assert "\\u0000" in text
+    assert bool(re.search(pattern, text)) is found
+
+
 @pytest.mark.parametrize("target", [PER_ITEM_MIGRATION, PER_ITEM_WRITE_MIGRATION - 1])
 def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int) -> None:
     """A build that reads such rows but writes over them without their items would store a
     revision, consolidation, declassification or copy for every reader of the target."""
     lines = _lines(target, FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True))
-    assert list(lines) == ["rollback_target", "rollback_per_item_rows"]
+    assert list(lines) == ["rollback_target", "rollback_per_item_rows", "rollback_task_lines"]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
     assert "carry per-item entries; an older build drops those entries when it writes" in detail
@@ -274,6 +334,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -287,6 +348,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 
@@ -377,6 +439,8 @@ def test_under_postgres_any_label_set_that_carries_items_fails(
         doctor_rollback._PG_ITEM_LABEL_SET,
         doctor_rollback._PG_ITEM_READS,
         doctor_rollback._PG_ISOLATING_BOTS,
+        # The task lines' reads stop at the first that finds one.
+        *doctor_rollback._PG_TASK_LINES[: 1 if held else None],
     ]
     assert ch.by_set == []
     if held:
@@ -651,6 +715,18 @@ def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) 
     drops, would pass the check. A bulk entry written alone for its label is audited as
     its call's op."""
     assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("table", doctor_rollback._LINE_TABLES)
+def test_the_line_read_finds_a_line_with_items_in_each_table(table: str) -> None:
+    """Run on clickhouse-local over each table's DDL: a row whose line carries items is
+    found, and a row with none is not."""
+    name = table.removeprefix("loom.")
+    sql = doctor_rollback._TASK_LINE.format(table=table)
+    assert run([ddl(name)], sql, {}) == []
+    held = run([ddl(name), f"INSERT INTO {table} (item_set_id) VALUES (0), (7)"], sql, {})
+    assert len(held) == 1
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -29,6 +29,7 @@ from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.domain.states import TERMINAL
 from server.tasks.store import pg_tasks
+from server.tasks.store.rows import NONE_LEFT_OUT
 from tests.integration._pg_database import own_database
 
 pytestmark = pytest.mark.asyncio
@@ -188,7 +189,14 @@ async def test_concurrent_pulls_take_each_task_once_with_distinct_stamps(dsn: st
     async def pull() -> list[Any]:
         async with pg_tasks.writing() as w:
             return await pg_tasks.pull(
-                w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+                w,
+                ORG,
+                "work",
+                limit=5,
+                owner="bot",
+                lease_seconds=60,
+                actor="process:bot",
+                admitted=None,
             )
 
     pulls = await asyncio.gather(*(pull() for _ in range(8)))
@@ -212,7 +220,14 @@ async def test_a_pull_claims_and_locks_only_its_limit(dsn: str, ages: range) -> 
     oldest = sorted(tasks, key=lambda t: t["created_at"])[:5]
     async with pg_tasks.writing() as w:
         got = await pg_tasks.pull(
-            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="process:bot",
+            admitted=None,
         )
         free = await pg.fetchval(
             "SELECT count(*) FROM (SELECT 1 FROM loom.tasks FOR UPDATE SKIP LOCKED) f"
@@ -306,7 +321,14 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
     await _create(namespace="other", created_at=datetime.now(UTC) - timedelta(days=10))
     [count] = await pg_tasks.inbox_counts(ORG, namespace="team")
     assert (count["n"], count["oldest"]) == (1, team["created_at"])
-    assert len(await pg_tasks.list_tasks(ORG, inbox="work", kinds=["fix", "x\x00"])) == 2
+    assert (
+        len(
+            await pg_tasks.list_tasks(
+                ORG, inbox="work", kinds=["fix", "x\x00"], left_out=NONE_LEFT_OUT
+            )
+        )
+        == 2
+    )
     held = await _claim(team)
     async with pg_tasks.writing() as w:
         beaten = await pg_tasks.heartbeat(
@@ -319,7 +341,14 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
             actor="process:bot",
         )
         pulled = await pg_tasks.pull(
-            w, ORG, "work\x00", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+            w,
+            ORG,
+            "work\x00",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="process:bot",
+            admitted=None,
         )
     assert beaten is None and pulled == []
 
@@ -521,15 +550,24 @@ async def test_reads_stay_in_their_index_ranges_over_a_long_history(
     await pg.execute("ANALYZE loom.task_counts")
     limit = 51
 
-    [plan] = await _plans(monkeypatch, lambda: pg_tasks.list_tasks(ORG, inbox="work", limit=limit))
+    [plan] = await _plans(
+        monkeypatch,
+        lambda: pg_tasks.list_tasks(ORG, inbox="work", limit=limit, left_out=NONE_LEFT_OUT),
+    )
     assert _rows_read(plan) <= 9 * limit
     [plan] = await _plans(
-        monkeypatch, lambda: pg_tasks.list_tasks(ORG, inbox="work", limit=limit, newest_first=True)
+        monkeypatch,
+        lambda: pg_tasks.list_tasks(
+            ORG, inbox="work", limit=limit, newest_first=True, left_out=NONE_LEFT_OUT
+        ),
     )
     assert _rows_read(plan) <= 9 * 4 * limit
     # The dashboard's list for an opened triage task: its poster, every status, 500.
     [plan] = await _plans(
-        monkeypatch, lambda: pg_tasks.list_tasks(ORG, inbox="work", posted_by="carol", limit=501)
+        monkeypatch,
+        lambda: pg_tasks.list_tasks(
+            ORG, inbox="work", posted_by="carol", limit=501, left_out=NONE_LEFT_OUT
+        ),
     )
     assert _rows_read(plan) <= 2 * 4
     assert {"tasks_inbox_subject", "tasks_inbox_agent"} <= _indexes(plan)
@@ -544,12 +582,15 @@ async def test_reads_stay_in_their_index_ranges_over_a_long_history(
             from_subject=REMINDER_SUBJECT,
             limit=1,
             newest_first=True,
+            left_out=NONE_LEFT_OUT,
         ),
     )
     assert _rows_read(plan) <= 2
     [plan] = await _plans(
         monkeypatch,
-        lambda: pg_tasks.list_tasks(ORG, from_subject="carol@example.com", limit=limit),
+        lambda: pg_tasks.list_tasks(
+            ORG, from_subject="carol@example.com", limit=limit, left_out=NONE_LEFT_OUT
+        ),
     )
     assert _rows_read(plan) <= 3
     assert "tasks_poster" in _indexes(plan)

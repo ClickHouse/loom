@@ -22,6 +22,7 @@ from server.tasks.api import models_task as wire
 from server.tasks.app import reads, transitions, watch_routes
 from server.tasks.domain import reminders
 from server.tasks.store import repo
+from server.tasks.store.rows import NONE_LEFT_OUT
 from tests.unit import clickhouse_local
 from tests.unit.test_task_inbox import (  # noqa: F401 — fixture
     ORG,
@@ -169,8 +170,8 @@ async def test_cancel_wont_do_and_unblock_work(fake: FakeRepo) -> None:  # noqa:
     task_id = await _reminder(fake)
     who = _caller("private", "alice")
 
-    def reason() -> wire.TaskReasonInput:
-        return wire.TaskReasonInput(**who, task_id=task_id, reason="seen")
+    def reason() -> wire.TaskWontDoInput:
+        return wire.TaskWontDoInput(**who, task_id=task_id, reason="seen")
 
     out = await transitions.handle_task_unblock(wire.TaskUnblockInput(**who, task_id=task_id))
     assert out.task.status == "todo"
@@ -244,7 +245,7 @@ async def test_a_narrowed_writer_gets_no_reminder_from_a_write(
         version = fake.tasks[task_id]["version"]
         return [
             transitions.handle_task_cancel(wire.TaskReasonInput(**by_id, reason="seen")),
-            transitions.handle_task_wont_do(wire.TaskReasonInput(**by_id, reason="seen")),
+            transitions.handle_task_wont_do(wire.TaskWontDoInput(**by_id, reason="seen")),
             transitions.handle_task_reopen(wire.TaskReasonInput(**by_id, reason="seen")),
             transitions.handle_task_unblock(wire.TaskUnblockInput(**by_id)),
             transitions.handle_task_resume(wire.TaskResumeInput(**by_id)),
@@ -325,7 +326,7 @@ async def test_a_token_named_as_the_process_is_not_the_poster(
     assert [t["task_id"] for t in mine.tasks] == [str(own.task_id)]
     for handler in (transitions.handle_task_cancel, transitions.handle_task_wont_do):
         with pytest.raises(HTTPException) as refused:
-            await handler(wire.TaskReasonInput(**who, task_id=task_id, reason="mine"))
+            await handler(wire.TaskWontDoInput(**who, task_id=task_id, reason="mine"))
         assert refused.value.status_code == 404
     with pytest.raises(HTTPException) as refused:
         await transitions.handle_task_update(
@@ -377,9 +378,13 @@ async def test_the_list_leaves_the_excluded_kinds_out_on_clickhouse() -> None:
         " ('o', 'ops', 'ns', generateUUIDv4(), 'review', 'todo', 't', 'a', 2, 1)",
     )
     kinds = [reminders.REMINDER_KIND]
-    every = await repo.list_tasks("o", inbox="ops", ch=ch)
+    every = await repo.list_tasks("o", inbox="ops", ch=ch, left_out=NONE_LEFT_OUT)
     assert sorted(r["kind"] for r in every) == ["namespace_reminder", "review"]
-    rest = await repo.list_tasks("o", inbox="ops", exclude_kinds=kinds, limit=1, ch=ch)
+    rest = await repo.list_tasks(
+        "o", inbox="ops", exclude_kinds=kinds, limit=1, ch=ch, left_out=NONE_LEFT_OUT
+    )
     assert [r["kind"] for r in rest] == ["review"]
-    asked = await repo.list_tasks("o", inbox="ops", kinds=kinds, exclude_kinds=kinds, ch=ch)
+    asked = await repo.list_tasks(
+        "o", inbox="ops", kinds=kinds, exclude_kinds=kinds, ch=ch, left_out=NONE_LEFT_OUT
+    )
     assert asked == []

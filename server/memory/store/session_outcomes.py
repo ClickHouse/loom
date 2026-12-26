@@ -18,9 +18,10 @@ OUTCOMES_TABLE = "loom.session_outcomes_by_user"
 RunIdentity = tuple[str, str, str, str, str, str]
 _IDENTITY = ("org", "namespace", "agent", "user_id", "session_id", "run_id")
 
-# `pending`: still active and begun within the wait, so its ending may still come.
+# `pending`: still active and begun within the wait, so its ending may still come;
+# `item_set_id`: the line of its final response, which a judge then never reads.
 _RECORDED_RUNS_SQL = """
-    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response,
+    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response, item_set_id,
            status = 'active' AND started_at > now64(3) - INTERVAL {wait:UInt32} HOUR AS pending
     FROM loom.agent_runs FINAL
     WHERE (org, namespace, agent, user_id, session_id, run_id)
@@ -28,7 +29,7 @@ _RECORDED_RUNS_SQL = """
 """
 
 _NEWEST_RUNS_SQL = """
-    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response,
+    SELECT org, namespace, agent, user_id, session_id, run_id, goal, final_response, item_set_id,
            status = 'active' AND started_at > now64(3) - INTERVAL {wait:UInt32} HOUR AS pending
     FROM loom.agent_runs FINAL
     WHERE (org, namespace, agent, user_id, session_id)

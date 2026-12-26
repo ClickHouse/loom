@@ -1,7 +1,7 @@
-"""The ops that carry a write's per-item outcome: every op that stores content takes
-`per_item_outcome` at the top of its input, answers `withheld` and
-`withheld_from_readers` on each row it stores and `applied` once, and proves the option by
-`ignored_args` alone; no entry model takes it."""
+"""The ops that carry a write's per-item outcome: every op that stores content, or a task
+or run line (`stores_lines`), takes `per_item_outcome` at the top of its input,
+answers `withheld` and `withheld_from_readers` on each row it stores and `applied` once,
+and proves the option by `ignored_args` alone; no entry model takes it."""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 PER_ITEM_EXEMPT: dict[str, str] = {}
 
 CARRIER_OPS = sorted(
-    op.name for op in ALL_OPERATIONS if op.stores_content and op.name not in PER_ITEM_EXEMPT
+    op.name
+    for op in ALL_OPERATIONS
+    if (op.stores_content or op.stores_lines) and op.name not in PER_ITEM_EXEMPT
 )
 
 # The answer of each multi-row carrier: the list field whose rows carry the outcome.
@@ -43,7 +45,7 @@ def _row_model(annotation: Any) -> type[BaseModel] | None:
     return found if isinstance(found, type) and issubclass(found, BaseModel) else None
 
 
-def test_the_carrier_set_is_every_op_that_stores_content() -> None:
+def test_the_carrier_set_is_every_op_that_stores_content_or_a_line() -> None:
     assert CARRIER_OPS == [
         "knowledge.bulk_add",
         "knowledge.upsert",
@@ -51,12 +53,27 @@ def test_the_carrier_set_is_every_op_that_stores_content() -> None:
         "memory.import",
         "memory.pin",
         "memory.set",
+        "run.complete",
+        "run.intent",
+        "run.progress",
+        "task.complete",
+        "task.fail",
+        "task.progress",
+        "task.wont_do",
         "working_memory.append",
         "working_memory.replace",
         "working_memory.set",
     ]
     for name in PER_ITEM_EXEMPT:
         assert OPERATIONS_BY_NAME[name].stores_content
+    # An op stores content or a line, never both: the line is not a memory row.
+    assert [op.name for op in ALL_OPERATIONS if op.stores_content and op.stores_lines] == []
+
+
+def test_task_cancel_and_reopen_take_no_option() -> None:
+    """`task.wont_do` has an input of its own; the ops that shared it store no line."""
+    for name in ("task.cancel", "task.reopen"):
+        assert "per_item_outcome" not in OPERATIONS_BY_NAME[name].input_model.model_fields
 
 
 def carrier_faults(op: Any) -> list[str]:

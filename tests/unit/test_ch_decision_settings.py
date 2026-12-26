@@ -281,6 +281,7 @@ from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
+from server.tasks.store import repo as task_repo
 from server.tracker.app import github_feed as tracker_feed
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
@@ -3611,6 +3612,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         cap=11,
     ),
     "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
+    # The labelled task lines a count leaves out for a reader whose check refuses them.
+    "labelled task lines of a count": lambda c: task_repo.labelled_counts(
+        "acme",
+        inbox="ops",
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

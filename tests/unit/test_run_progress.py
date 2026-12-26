@@ -181,6 +181,25 @@ async def test_the_servers_own_runs_get_no_live_state_row(
 
 
 @pytest.mark.asyncio
+async def test_a_begin_carries_the_line_with_the_texts_it_covers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-begin by the run's person carries the reported texts, and their line with
+    them: a begin that dropped it would serve a kept text to every reader of the run. A
+    first begin writes no line."""
+    texts = {"doing": "reading the plan", "last_action": "ran tests"}
+    stored = _state(**texts, item_set_id=7, kept_person="ana@x.io")
+    ch = _install(monkeypatch, ledger=_ledger(), state=stored)
+    begin = RunBeginInput(org="o", namespace="n", agent="claude", run_id="r1", goal="x")
+    await run_progress.write_begin_state(ch, begin, _ledger(), _ledger())
+    await run_progress.write_begin_state(ch, begin, _ledger(), None)
+    again, first = ch.inserted("run_state")
+    assert {k: again[k] for k in texts} == texts and again["actor"] == ANA
+    assert (again["item_set_id"], again["kept_person"]) == (7, "ana@x.io")
+    assert (first["doing"], first["item_set_id"], first["kept_person"]) == ("", 0, "")
+
+
+@pytest.mark.asyncio
 async def test_a_run_out_of_reach_answers_as_missing_after_both_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

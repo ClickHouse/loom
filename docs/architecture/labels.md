@@ -2068,6 +2068,122 @@ set is stored, before the checks that follow it (a precondition, a quota, a conf
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
 refused, unless the write is a dry run (`loom.write.derived_from_mirror`).
 
+## Tasks and the run board
+
+A task outcome and a run's texts are not memory rows, and the task plane does not read
+through the label condition, so a write that stores one keeps its outcome on the row
+itself: the ops that store a line (`stores_lines`: `task.complete`, `task.fail`,
+`task.wont_do`, `task.progress`, `run.progress`, `run.complete` and `run.intent`) take
+`per_item_outcome` and answer `withheld`, `withheld_from_readers` and `applied` as an op
+that stores content does.
+`labels.line_label` settles the write over the item reads that attribute it, as a memory
+write is settled, and the line is stored as two columns: `item_set_id`, the line's item
+set (0 for none), and `kept_person`, the one identity that reads its text: the person for
+a kept line, the writer identity for a withheld one, '' for a labelled one.
+
+A task's line covers its reason and outcome: `task.complete` and `task.fail` replace both
+and store their own line, and `task.wont_do`, which replaces the reason and keeps the
+outcome, joins the stored outcome's line. A task event carries the line of the note,
+reason and patch it records (`task.progress` sets the event's line and leaves the row's,
+and a `task.complete` that sends a note and no outcome sets the event's line and stores
+none on the row, whose texts it leaves empty).
+A run board row's line covers `doing` and `last_action`: a report that leaves one of them
+in place joins that text's line, and a report that writes neither keeps the row's; a
+begin carries the stored line with the texts it keeps. A run row's line covers its
+`final_response` and `summary` (`run.complete`, which joins the line of a text it leaves
+in place; a begin keeps it with the summary; a `session.brief_save` that adds its done
+items and dead ends to the summary joins the row's line, as a close that leaves both texts
+in place would, and one whose line cannot be settled leaves the summary as it was), and a
+run intent's line its declared `summary`, which overlaps serve to other runs' callers. A
+run's checks and commits carry no line: a check's command and one-line result are what a
+tool ran and printed, which the coding plugins read from the shell call, and a commit's
+subject is the one the run's repository holds for its own readers; both are masked as the
+run's other texts are, and text a client sends there is not held to this rule. A write
+that drew on no item keeps the stored line. A joined line carries both item sets and is
+settled again over them as a memory write that revises a row carrying the stored line's
+items is (`labels.with_revised_items`), for the writer's person: a kept side stays kept
+for its holder unless the holder asks for `labelled`, and the holder must be the writer
+(409 `PRECONDITION_FAILED`, `reason: "kept_for_another"`, otherwise: a write never joins
+text it cannot read; on `task.wont_do`, which keeps the outcome, only the author who kept
+it, or a writer that read no restricted item, can write the reason); a join past
+`write_label_max_items` is kept for its writer or withheld, and a join whose items leave
+out a reader of the namespace is kept for the writer's person, though each line alone
+would be labelled; the answer says how the joined line was stored. A stored set that no
+row holds, or that holds the retired row, lost its items to an erasure or a whole purge,
+and no set holds them beside the write's: the write is refused 409
+`reason: "items_gone"`, and a stored set that cannot be read refuses it 503. A question's rows carry no line: a write that would store one on a
+question is refused 422, and a reassign posts its replacement with no line.
+
+The other task texts are stored with no line of their own: the title and brief of
+`task.create` and `task.update`, the constraints of `task.accept`, the notes of
+`task.accept`, `task.unblock`, `task.resume` and `task.update`, and the reasons of
+`task.cancel`, `task.defer`, `task.block`, `task.reopen` and `task.reassign`. Those ops
+take no `per_item_outcome`, and their events carry no line; a reason one of them stores on
+a row that has a line is read under the row's line.
+
+A `run.complete` that sends a reflection stores it as a memory row, labelled as a
+`memory.set` over the same reads is, with the close's `per_item_outcome`: a lesson drawn
+from restricted items is kept or labelled, and one whose label is refused is not written,
+while the close stands.
+
+The brief a `session.brief_save` stores carries no line and no label: the op is not one
+that stores content (`stores_content`), so it settles no outcome for the brief row and
+takes no `per_item_outcome`, and `session.brief_get` and `session.brief_list` serve a
+brief with no item check to every reader of its key, which for a token not narrowed to a
+user is every brief of its namespace. The done items and dead ends a save adds to a run's
+summary are stored kept or labelled on the run row, and the same text stays readable in
+the brief: the summary fill does not cover the brief.
+
+- kept or withheld: the line's text is served to its holder alone; every other reader
+  sees the row's state, times and owner, and `kept private by its author` in place of
+  each text field that holds text (`label_scope.KEPT_PRIVATE_TEXT`), and the row is
+  counted.
+- labelled: a request whose check refuses an item of the line
+  (`namespace_labels.items_admitted`, over the item sets `namespace_labels.item_sets`
+  reads) is not served the task or event and does not count it; a run's texts read as ''
+  on `run.get`, `run.list`, `run.active`, a linked run and an overlap. A set whose items
+  cannot be read refuses.
+
+The reads take the rule in `server/tasks/app/per_item.py`, which passes the store the
+sets to leave out (`rows.per_item_candidates`): a list or a pull reads its candidates with
+`item_set_id` and `kept_person`, checks the distinct sets of the labelled lines, and reads
+again with the refused sets left out until a read holds none, so a page is never short;
+past three reads or `TASK_COUNT_SETS_MAX` (1,000) sets it leaves out every labelled line.
+A pull under the Postgres memory authority claims in one statement, so it checks the
+inbox's labelled todo lines first and claims only the labelled lines whose sets the check
+admitted: a line that reaches todo after the check (a reopen, the resume sweep) is left
+out, not claimed unchecked. `task.counts` keeps its statement and subtracts, per
+group, the labelled lines the caller's check refuses, read beside the count by one
+statement of at most `TASK_COUNT_SETS_MAX` + 1 (group, item set) pairs; past the bound a
+second statement, which reads every group as the count does, subtracts every labelled line
+of each group.
+`task.updates`, `task.watch` and `task.history` drop the events whose labelled line the
+reader's check refuses, and a webhook notice, whose receiver is checked against no list,
+drops every labelled event. The cursors of `task.updates`, `task.watch` and the webhook
+delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
+delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
+no data past them, so a reconnect's `Last-Event-ID` resumes there. One cursor read takes
+at most `repo.EVENT_PAGES_MAX` (5) pages past such events: a long poll or a stream whose
+read moved past only such events reads on at once rather than wait for a wake, and the
+next delivery pass goes on from where the last stopped. Each read of a long poll
+(`task.updates`, `task.pull`) or a stream checks the items' lists anew
+(`namespace_labels.renew_items_memo`), so a reader taken off a list is not served the
+line's events on what an earlier read of the request found. A
+create retry answers the poster its own task whose labelled line its check refuses with
+its reason and outcome blank. The session judge reads no final response whose run
+carries a line with items. Each statement that reads `loom.tasks` or `loom.task_events`
+takes the filter or has an exemption with its reason
+(`tests/unit/test_task_per_item_reads.py`).
+
+A user erasure takes a line as it takes the same text stored with no line: the rows each
+table's user predicate names (`server/erasure/store/census.py`) go with the user, and the
+rest of a namespace's task and run board text goes with the namespace. `kept_person`
+decides who reads a line's text and is not one of the people a row names, since the text
+belongs to the inbox or run board it was written to, as every other task outcome and note
+does. The erasure of the person a line is kept for therefore leaves the line: that person
+reads its text while a request can authenticate as them, and every other reader gets the
+placeholder.
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -2661,6 +2777,15 @@ marks of separate migrations (`labels.per_item_ready`): until all three hold, it
 refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build
 before this one names `per_item_outcome` in `ignored_args`, on the bulk ops too, where it
 is a top-level field.
+
+A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 458) reads a task row, a
+task event, a run, a run intent and a run board row without their line, so it would serve
+a kept line's text and copy a row forward without its line: a task write, a run board
+write, a `run.complete` or a `run.intent` whose line carries an item is refused 503
+`OVERLOADED`, reason `rollout_incomplete`, until every live process runs it, and nothing
+is stored. `loom doctor --rollback-to` refuses a rollback below it while a task, task
+event, run, run intent or run board row carries a line with items
+(`rollback_task_lines`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

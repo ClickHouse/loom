@@ -390,7 +390,9 @@ async def label_sessions(
                 str(r.get("summary_text") or ""),
                 list(r.get("key_facts") or []),
                 str(run.get("goal") or ""),
-                str(run.get("final_response") or ""),
+                # A final response drawn from per-item reads reaches no judge, whose
+                # outcome and reason every reader of the session reads.
+                "" if run.get("item_set_id") else str(run.get("final_response") or ""),
             )
             with (
                 llm_stage("session_judge"),

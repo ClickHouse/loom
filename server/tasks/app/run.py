@@ -52,6 +52,7 @@ from server.memory.app import (
     run_reads,
     run_retention,
 )
+from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label
 from server.memory.domain import labels
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
@@ -85,7 +86,7 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
-from server.tasks.app import run_as_served, run_text
+from server.tasks.app import per_item, run_as_served, run_text
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
@@ -396,7 +397,15 @@ async def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRo
         requirements = requirements_json(
             {"id": r.id, "text": text} for r, text in zip(input.requirements, texts, strict=True)
         )
-    return {"summary": str(prior.get("summary") or ""), "requirements": requirements}
+    # The summary carries its line; a begin clears the final response it also covers.
+    summary = str(prior.get("summary") or "")
+    line = per_item.stored_line(prior) if summary else NO_LINE
+    return {
+        "summary": summary,
+        "requirements": requirements,
+        "item_set_id": line.item_set_id,
+        "kept_person": line.kept_person,
+    }
 
 
 async def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
@@ -1314,21 +1323,50 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
         for name, keys in _naming(input, set(whose.team)).items():
             setattr(input, name, keys)
     await _cut_close(input, existing)
+    report = _is_report(existing)
+    # Before any write: a line that cannot be settled closes nothing. A report stores no
+    # text, so it keeps the row's line.
+    line = None if report else await _close_line(input, existing)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
     recorded = await run_progress.record_close_checks(ch, existing, input.checks)
     linked = await run_progress.record_close_links(ch, existing, input.commits, input.pr_number)
-    if _is_report(existing):
+    if report:
         out = await _add_report(ch, input, existing)
     else:
         existing.pop("version", None)  # a close takes the clock's
-        out = await _complete(ch, input, existing)
+        out = await _complete(ch, input, existing, line=line)
+    out = out.model_copy(update=per_item.line_answer(line))
     out.checks_recorded = recorded
     out.commits_recorded = linked
     if own is not None:
         await _credit_private(ch, own, existing, out)
     return out
+
+
+async def _close_line(input: RunCompleteInput, existing: RunLedgerRow) -> Line | None:
+    """The line a client's close stores `final_response` and `summary` with
+    (`per_item.text_line`), None when it writes neither: the row keeps its line. A first
+    close replaces the final response, empty or not; a later one only with one it sends.
+    A summary is replaced when one is sent."""
+    written: dict[str, bool] = {}
+    if input.final_response or not _closed_by_client(existing):
+        written["final_response"] = bool(input.final_response)
+    if input.summary is not None:
+        written["summary"] = bool(input.summary.done or input.summary.dropped)
+    return await per_item.text_line(
+        lambda: WriteContext.current(
+            input.org,
+            input.namespace,
+            "run.complete",
+            user_id=input.user_id,
+            requested=input.per_item_outcome,
+        ),
+        existing,
+        written,
+        left=any(existing.get(f) for f in per_item.RUN_TEXT if f not in written),
+    )
 
 
 def _used_columns(existing: RunLedgerRow, credit: _UsageCredit) -> RunLedgerRow:
@@ -1481,6 +1519,7 @@ async def _complete(
     version: int | None = None,
     idle_since: datetime | None = None,
     closed_by: str = "",
+    line: Line | None = None,
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `closed_by` names a close the server makes (`CLOSED_BY`), "" a client's. A close after
@@ -1492,7 +1531,8 @@ async def _complete(
     `scope` bounds what it counts as written (default: the request's read scope);
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
-    written since stays open (`write_close_state`)."""
+    written since stays open (`write_close_state`); `line`, a client's close's, the line
+    its texts are stored with (None keeps the row's, as a server close does)."""
     now = _now()
     started = existing.get("started_at")
     later = _closed_by_client(existing)
@@ -1538,6 +1578,8 @@ async def _complete(
     row.update(_used_columns(existing, credit))
     if version is not None:
         row["version"] = version
+    if line is not None:
+        row["item_set_id"], row["kept_person"] = line.item_set_id, line.kept_person
     from server.tasks.app import run_progress  # run_progress imports this module
 
     await asyncio.gather(
@@ -1743,9 +1785,11 @@ _REFLECTION_ITEM_LIMIT = 500
 
 async def _write_reflection(existing: RunLedgerRow, input: RunCompleteInput) -> str:
     """One `reflection` memory per run, through the normal memory.set path
-    (blacklist, embedding, provenance) under the run's own identity. Excluded
-    from unfiltered recall by memory_types.HIDDEN_FROM_UNFILTERED_SEARCH.
-    Best-effort: a failed write never fails the close."""
+    (blacklist, embedding, provenance, its label) under the run's own identity: a lesson
+    drawn from restricted items is kept or labelled as the close's `per_item_outcome`
+    asks, as a memory.set is. Excluded from unfiltered recall by
+    memory_types.HIDDEN_FROM_UNFILTERED_SEARCH. Best-effort: a failed write, or one its
+    label refuses, never fails the close."""
     assert input.reflection is not None
     r = input.reflection
 
@@ -1793,6 +1837,7 @@ async def _write_reflection(existing: RunLedgerRow, input: RunCompleteInput) -> 
             # Unvalidated lessons fade: memory.verify or a positive outcome renews; 0 means
             # no expiry.
             ttl_seconds=int(r.expires_in_days) * 86400 if r.expires_in_days > 0 else None,
+            per_item_outcome=input.per_item_outcome,
         )
     except Exception as e:  # noqa: BLE001 — the close must not fail on a lesson
         log.warning("run.complete: reflection write failed for %s: %s", input.run_id, e)
@@ -1919,7 +1964,10 @@ async def fill_summary_from_brief(
     `run.complete` sent is kept. Another user's run is left as a missing one is, and a
     run under an id the server reserves (an MCP session's or a curator's row) is not
     read. The row is written one version above the one read, never at the clock, so a
-    close that landed meanwhile stands with the summary it wrote or kept."""
+    close that landed meanwhile stands with the summary it wrote or kept. The filled
+    summary is stored with the save's line joined to the row's (`labels.line_label`), as
+    a close's is: a line that cannot be settled raises its refusal before anything is
+    written."""
     if not (any(done) or any(dropped)) or is_reserved_run_id(run_id):
         return False
     ch = get_client()
@@ -1933,8 +1981,20 @@ async def fill_summary_from_brief(
     summary = brief_summary(str(row.get("summary") or ""), texts[: len(done)], texts[len(done) :])
     if not summary:
         return False
+    # The fill leaves the final response and the items earlier saves filled in place.
+    line = await line_label(
+        WriteContext.current(org, namespace, "session.brief_save"),
+        stored=per_item.stored_line(row),
+    )
     filled = RunLedgerRow(**row)
-    filled.update({"summary": summary, "version": int(row["version"]) + 1})
+    filled.update(
+        {
+            "summary": summary,
+            "item_set_id": line.item_set_id,
+            "kept_person": line.kept_person,
+            "version": int(row["version"]) + 1,
+        }
+    )
     await runs_store.insert_runs(ch, [filled])
     return True
 
@@ -2162,6 +2222,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         return RunGetOutput(found=False)
     from server.tasks.app import run_progress  # run_progress imports this module
 
+    # Its closing texts as the caller reads their line.
+    (existing,) = await per_item.runs_as_read(input.org, [existing])
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
@@ -2452,7 +2514,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         elif len(rows) < limit:
             total = offset + len(rows)
 
-    runs = [_row_to_model(r) for r in rows]
+    runs = [_row_to_model(r) for r in await per_item.runs_as_read(input.org, rows)]
     await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
     out = RunListOutput(runs=runs, total=total, coverage=coverage)

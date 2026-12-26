@@ -41,6 +41,9 @@ RUN_INTENT_COLUMNS: tuple[str, ...] = (
     "source_class",
     "branch",
     "summary",
+    # The line `summary` was stored with (migration 458).
+    "item_set_id",
+    "kept_person",
     "subagent",
     "first_seen",
     "last_seen",
@@ -58,10 +61,13 @@ RUN_INTENTS_LIMIT = 500  # not a setting: run.get's bound
 # the repository that run works in. `namespace` and `run_id` are the same in every
 # version, so they sit in PREWHERE under FINAL; `status` and `last_activity_at` change.
 # A key's `summary` is that of its row seen last, not `anyLast`: a key reported on two days
-# sits in two partitions that never merge, and unmerged rows come in no fixed order.
+# sits in two partitions that never merge, and unmerged rows come in no fixed order. Its
+# line is that row's too: one aggregate over the three, so they never come from two rows.
 _OVERLAP_SQL = """
+WITH argMax((summary, item_set_id, kept_person), last_seen) AS o_line
 SELECT repo_id, path, symbol, namespace, run_id, kind, source,
-       argMax(summary, last_seen) AS o_summary, max(last_seen) AS seen_last
+       o_line.1 AS o_summary, o_line.2 AS o_item_set_id, o_line.3 AS o_kept_person,
+       max(last_seen) AS seen_last
 FROM loom.run_intents
 PREWHERE {arm}
 WHERE NOT (namespace = {{ns:String}} AND run_id = {{rid:String}})

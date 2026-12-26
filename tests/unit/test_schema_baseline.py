@@ -566,6 +566,7 @@ def test_the_journal_files() -> None:
         "455_content_screen_terms.sql",
         "456_stored_advice.sql",
         "457_per_item_write_gate.sql",
+        "458_task_per_item.sql",
     ]
 
 

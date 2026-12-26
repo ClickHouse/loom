@@ -419,6 +419,25 @@ def test_every_registry_request_response_field_and_method_is_emitted(monkeypatch
         assert f'client.call("{op.name}", &self, options)' in send
 
 
+def test_a_retired_request_name_names_no_struct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every op of a shared model whose name is retired has a struct named after the op,
+    so code naming the retired struct fails to compile rather than send another op."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    source = gen.build()
+    assert not [n for n in gen.RETIRED_REQUEST_NAMES if f"pub struct {n} {{" in source]
+    named = {
+        op: gen.operation_type(OPERATIONS_BY_NAME[op], request=True)
+        for op in ("task.cancel", "task.reopen", "task.wont_do")
+    }
+    assert named == {
+        "task.cancel": "TaskCancelInput",
+        "task.reopen": "TaskReopenInput",
+        "task.wont_do": "TaskWontDoInput",
+    }
+
+
 def test_selected_operations_and_check_never_overwrite_stale_output(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -1043,7 +1043,10 @@ def test_listing_budget_chars_over_four():
     # `per_item_outcome` on memory.set, working_memory.set and working_memory.append (56
     # tokens each): a write drawn from restricted items asks to be kept in the writer's own
     # scope or stored for the items' readers.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_364
+    # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
+    # from restricted items is kept in the writer's own scope or stored for the items'
+    # readers.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_421
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

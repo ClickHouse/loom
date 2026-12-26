@@ -34,21 +34,25 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple, cast, get_args
 from uuid import UUID
 
-from server.core import org_registry, pg
+from server.core import org_registry, pg, set_ids
 from server.core.errors import ValidationError
 from server.observability import metrics
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.domain.states import TERMINAL, TaskStatus
 from server.tasks.store.rows import (
+    TASK_COUNT_SETS_MAX,
     TASK_FIELDS,
     InboxCountRow,
+    LabelledCountRow,
+    LeftOut,
     OpenCountRow,
     OpenQuestionRow,
     QuestionCountRow,
     TaskRow,
     TaskWaitRow,
     is_uuid,
+    per_item_candidates_pg,
 )
 
 log = logging.getLogger(__name__)
@@ -99,6 +103,10 @@ def _bind(column: str, value: Any) -> Any:
         return _second(value)
     if column == "parent_task_id":
         return None if value in (None, "") else str(value)
+    if column == "item_set_id":
+        return set_ids.pg_int64(int(value or 0))
+    if column == "kept_person":
+        return str(value or "")
     return value
 
 
@@ -121,6 +129,8 @@ def _task(record: Mapping[str, Any], questions: Sequence[str] = ()) -> TaskRow:
     for c in ("task_id", "parent_task_id"):
         if row.get(c) is not None:
             row[c] = UUID(str(row[c]))
+    if "item_set_id" in row:
+        row["item_set_id"] = set_ids.u64(int(row["item_set_id"]))
     row["is_deleted"] = 0
     return cast(TaskRow, row)
 
@@ -268,7 +278,7 @@ def _project(records: Sequence[Mapping[str, Any]], fields: list[str] | None) -> 
     if not fields:
         return [_task(r) for r in records]
     asked = [c for c in QUESTION_COLUMNS if c in fields]
-    keep = {*fields, "org", "inbox", "task_id", "status", "version"}
+    keep = {*fields, "org", "inbox", "task_id", "status", "version", "item_set_id", "kept_person"}
     return [cast(TaskRow, {k: v for k, v in _task(r, asked).items() if k in keep}) for r in records]
 
 
@@ -325,6 +335,7 @@ async def list_tasks(
     fields: list[str] | None = None,
     newest_first: bool = False,
     for_me: Sequence[str] | None = None,
+    left_out: LeftOut,
 ) -> list[TaskRow]:
     """`repo.list_tasks` under the Postgres authority, over an inbox or a poster.
 
@@ -334,8 +345,8 @@ async def list_tasks(
     tasks_inbox_agent, one arm each, and `from_subject` with an inbox the first alone:
     those cost the poster's tasks in the inbox at most. Without an inbox, `from_subject`
     walks tasks_poster per status; newest first it sorts the poster's tasks of the
-    listed statuses. The other filters (namespace, kinds, owner, `for_me`) are applied in
-    the walk."""
+    listed statuses. The other filters (namespace, kinds, owner, `for_me`, `left_out`)
+    are applied in the walk."""
     wanted = list(statuses) if statuses else list(STATUSES)
     kept = _stored(kinds or [])
     exclude = _stored(exclude_kinds or [])
@@ -345,6 +356,8 @@ async def list_tasks(
         return []  # no stored task holds such text
     args = _Args(org)
     walk = _walk_filters(args, namespace, kept, exclude, owner, for_me)
+    if candidates := per_item_candidates_pg(left_out, args.values):
+        walk.append(candidates)
     lim = args.add(int(limit))
     order = "created_at DESC, task_id" if newest_first else "priority, created_at, task_id"
     outer = (
@@ -469,6 +482,64 @@ def _inbox_count(group: Mapping[str, Any], for_me: int, n: int, oldest: datetime
     )
 
 
+async def labelled_counts(
+    org: str,
+    *,
+    namespace: str | None = None,
+    inbox: str | None = None,
+    me: Sequence[str] = (),
+    per_set: bool = True,
+) -> list[LabelledCountRow]:
+    """`repo.labelled_counts` under the Postgres authority, through tasks_per_item, its
+    item set aliased `set_id` as there."""
+    if pg.unstorable((org, namespace, inbox)):
+        return []
+    args = _Args(org)
+    where = ["org = $1", "item_set_id <> 0", "kept_person = ''"]
+    if inbox:
+        where.append(f"inbox = {args.add(inbox)}")
+    if namespace:
+        where.append(f"namespace = {args.add(namespace)}")
+    mine = args.add(_stored(me))
+    by_set, limit = "0::bigint", ""
+    if per_set:
+        by_set, limit = "item_set_id", f" LIMIT {args.add(TASK_COUNT_SETS_MAX + 1)}"
+    rows = await pg.fetch(
+        "SELECT inbox, status, blocked_on, (kind <> 'question' OR status <> 'blocked' "
+        f"OR q_addressed_to = '' OR q_addressed_to = ANY({mine}::text[])) AS for_me, "
+        f"{by_set} AS set_id, count(*) AS n FROM loom.tasks WHERE {' AND '.join(where)} "
+        f"GROUP BY 1, 2, 3, 4, 5{limit}",
+        *args.values,
+    )
+    return [
+        LabelledCountRow(
+            inbox=str(r["inbox"]),
+            status=str(r["status"]),
+            blocked_on=str(r["blocked_on"]),
+            for_me=int(bool(r["for_me"])),
+            item_set_id=set_ids.u64(int(r["set_id"])),
+            n=int(r["n"]),
+        )
+        for r in rows
+    ]
+
+
+async def todo_line_sets(org: str, inbox: str) -> list[int]:
+    """The item sets of the inbox's todo tasks whose line is labelled, at most
+    `TASK_COUNT_SETS_MAX` + 1, through tasks_per_item: a pull leaves out those its
+    caller's check refuses."""
+    if pg.unstorable((org, inbox)):
+        return []
+    rows = await pg.fetch(
+        "SELECT DISTINCT item_set_id FROM loom.tasks WHERE org = $1 AND inbox = $2 "
+        "AND status = 'todo' AND item_set_id <> 0 AND kept_person = '' LIMIT $3",
+        org,
+        inbox,
+        TASK_COUNT_SETS_MAX + 1,
+    )
+    return [set_ids.u64(int(r["item_set_id"])) for r in rows]
+
+
 async def triage_waiting(org: str, inbox: str) -> int:
     """The inbox's tasks in triage, for an empty pull's note."""
     if pg.unstorable((org, inbox)):
@@ -519,6 +590,8 @@ _PULL = (
     "AND (not_before IS NULL OR not_before <= now()) "
     "AND ($7::text[] IS NULL OR kind = ANY($7::text[])) "
     "AND ($8::text[] IS NULL OR kind <> ALL($8::text[])) "
+    "AND ($9::bigint[] IS NULL OR item_set_id = 0 OR kept_person <> '' "
+    "OR item_set_id = ANY($9::bigint[])) "
     "ORDER BY priority, created_at, task_id LIMIT $6 FOR UPDATE SKIP LOCKED) "
     f"UPDATE loom.tasks t SET {_CLAIMED} FROM c "
     f"WHERE t.org = c.org AND t.task_id = c.task_id AND t.status = 'todo' {_RETURNING}"
@@ -583,9 +656,12 @@ async def pull(
     actor: str,
     kinds: list[str] | None = None,
     exclude_kinds: list[str] | None = None,
+    admitted: Sequence[int] | None,
 ) -> list[TaskRow]:
     """Claim up to `limit` todo tasks of the inbox in one statement, by priority and age,
-    skipping the rows other pulls hold; the claimed rows in that order."""
+    skipping the rows other pulls hold and every labelled line whose item set is not one
+    of `admitted` (`per_item.pull_admitted`; None claims every line); the claimed rows in
+    that order."""
     pg.refuse_unstorable({"owner": owner, "last_actor": actor})
     wanted = [k for k in kinds or [] if not pg.unstorable(k)]
     if (kinds and not wanted) or pg.unstorable((org, inbox)):
@@ -601,6 +677,7 @@ async def pull(
         int(limit),
         wanted or None,
         exclude or None,
+        None if admitted is None else [set_ids.pg_int64(i) for i in admitted],
     )
     return sorted(rows, key=lambda r: (r["priority"], r["created_at"], str(r["task_id"])))
 

@@ -25,6 +25,7 @@ as the op gate does for the namespace a request names.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -35,7 +36,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
-from server.auth import agents
+from server.auth import agents, namespace_labels
 from server.core import ratelimit, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
@@ -43,10 +44,11 @@ from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
 from server.tasks.api.models_task import SEQ_MAX
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import _err, _role_refused, _warning_read_filters
 from server.tasks.domain import cursors as task_cursors
-from server.tasks.store.rows import TaskEventRow
+from server.tasks.store.rows import EventPage, TaskEventRow
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +70,7 @@ SSE_HEADERS = {
     "Content-Encoding": "identity",
 }
 
-Reader = Callable[[int], Awaitable[list[TaskEventRow]]]
+Reader = Callable[[int], Awaitable[EventPage]]
 Waiter = Callable[[str, float], Awaitable[float]]
 
 
@@ -91,7 +93,8 @@ async def event_stream(
     wait: Waiter = task_wakeups.wait,
     clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[str]:
-    """The frames: ``retry`` once, then every event after the cursor, a
+    """The frames: ``retry`` once, then every event after the cursor, an ``id``
+    frame with no data past the events the reader is not served, a
     ``: keepalive`` comment when nothing happened for ``heartbeat_seconds``,
     and an end after ``max_seconds`` so the client reconnects with the last
     id. ``read(since_seq)`` is the cursor read; ``wait(key, s)`` blocks until a
@@ -103,14 +106,22 @@ async def event_stream(
     last_frame = started
     cursor = int(since_seq)
     while True:
-        rows = await read(cursor)
+        rows, read_to = await read(cursor)
         for row in rows:
             cursor = max(cursor, int(row["seq"]))
             yield frame_event(row)
+        # Past the events the reader is not served too, so neither a wake nor a reconnect
+        # reads them again: an `id` alone sets the client's Last-Event-ID and dispatches
+        # no event. A read that moved past only such events reads on at once, since it
+        # may have stopped at its pages with served events still ahead.
+        passed = read_to > cursor
+        if passed:
+            cursor = read_to
+            yield f"id: {cursor}\n\n"
         now = clock()
         if now >= deadline:
             return  # a busy inbox ends at max_seconds too; the client resumes from its cursor
-        if rows:
+        if rows or passed:
             last_frame = now
             continue
         beat_in = heartbeat_seconds - (now - last_frame)
@@ -269,7 +280,9 @@ async def task_watch(
         ratelimit.keep_charge()
     warning_scope = _warning_read_filters()
 
-    async def read(cursor: int) -> list[TaskEventRow]:
+    async def read(cursor: int) -> EventPage:
+        # The stream lasts up to `MAX_MAX_SECONDS`: each read checks the items' lists anew.
+        namespace_labels.renew_items_memo()
         return await repo.events_since(
             org,
             since_seq=cursor,
@@ -278,6 +291,7 @@ async def task_watch(
             from_subject=subject,
             warning_scope=warning_scope,
             limit=READ_LIMIT,
+            keep=functools.partial(per_item.served, org),
         )
 
     frames = event_stream(

@@ -1332,7 +1332,7 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.unblock`](operations/task.md#taskunblock) | Move a blocked task back to todo; the inbox's owner side, or the poster when the task is blocked on the sender, may call it. | writer | write | no |  |
 | [`task.update`](operations/task.md#taskupdate) | Edit the brief. | writer | write | no |  |
 | [`task.updates`](operations/task.md#taskupdates) | The sender's cursor: events on tasks this caller posted (or, with ``inbox``, every event in an inbox the caller owns) after ``since_seq``. | viewer | read | no |  |
-| [`task.wont_do`](operations/task.md#taskwont_do) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |
+| [`task.wont_do`](operations/task.md#taskwont_do) | Close a task as wont_do with a reason; the owner of an in_progress task sends ``fence``. | writer | write | no |  |
 
 ### tracker
 

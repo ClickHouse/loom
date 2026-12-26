@@ -1,0 +1,262 @@
+"""Task and run lines drawn from per-item reads: the line a write stores, and the line as
+each request reads it.
+
+A task's outcome and reason, a task event's note, reason and patch, a run board row's
+`doing` and `last_action`, a run's `final_response` and `summary`, and a run intent's
+`summary` are each one line, stored with the per-item outcome of the write that made it
+(`labels.line_label`): `item_set_id` (0 for none) and `kept_person`. A kept line serves
+its text to its holder alone and `label_scope.KEPT_PRIVATE_TEXT` to every other reader,
+who still sees the row's state. A labelled line (`kept_person` '') is served only to a
+request every item's list admits: a task or event whose line its check refuses is not
+served, listed or counted, and a run's texts read as ''.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, Final, cast
+
+from server.auth import namespace_labels
+from server.core.error_summary import error_summary
+from server.core.label_scope import KEPT_PRIVATE_TEXT
+from server.core.logging_config import log_value
+from server.memory.app import labels
+from server.memory.app.labels import NO_LINE, Line
+from server.settings import settings
+from server.tasks.domain.run_summary import summary_json
+from server.tasks.store import pg_tasks
+from server.tasks.store import repo as repo
+from server.tasks.store.rows import NONE_LEFT_OUT, TASK_COUNT_SETS_MAX, InboxCountRow, LeftOut
+
+log = logging.getLogger(__name__)
+
+# How often a list is read again with the lines its last read refused left out before it
+# leaves out every labelled line: each read leaves out at least one more item set.
+LIST_ROUNDS: Final = 3  # not a setting: a bound on statements, not a policy
+
+# The text fields of each kind of run line, each with what a reader of a line kept for
+# another identity reads in its place.
+BOARD_TEXT: Final[Mapping[str, str]] = MappingProxyType(
+    {"doing": KEPT_PRIVATE_TEXT, "last_action": KEPT_PRIVATE_TEXT}
+)
+RUN_TEXT: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "final_response": KEPT_PRIVATE_TEXT,
+        "summary": summary_json({"done": KEPT_PRIVATE_TEXT, "dropped": []}),
+    }
+)
+INTENT_TEXT: Final[Mapping[str, str]] = MappingProxyType({"summary": KEPT_PRIVATE_TEXT})
+
+
+def _set_of(row: Mapping[str, Any]) -> int:
+    return int(row.get("item_set_id") or 0)
+
+
+def labelled(row: Mapping[str, Any]) -> bool:
+    """Whether `row`'s line is labelled: it carries items and no holder."""
+    return bool(_set_of(row)) and not row.get("kept_person")
+
+
+def private(row: Mapping[str, Any]) -> bool:
+    """Whether `row`'s line is kept for another identity than the request's."""
+    holder = str(row.get("kept_person") or "")
+    return bool(holder) and bool(_set_of(row)) and not labels.holds_line(holder)
+
+
+async def refused_sets(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[int]:
+    """The item sets of `rows`' labelled lines that the current request's check refuses:
+    those with an item whose list does not admit it, and those whose items cannot be read
+    or that hold none (a set a purge retired). Every request reads them with auth off."""
+    ids = {_set_of(r) for r in rows if labelled(r)}
+    if not ids or not settings.auth_actually_required():
+        return frozenset()
+    try:
+        sets = await namespace_labels.item_sets(org, ids)
+    except Exception as e:  # noqa: BLE001 — a line whose items cannot be read is served to no one
+        log.warning("task line item sets of org %s not read: %s", log_value(org), error_summary(e))
+        return frozenset(ids)
+    items = {i for found in sets.values() for i in found}
+    admitted = await namespace_labels.items_admitted(org, items) if items else frozenset()
+    return frozenset(i for i in ids if not sets.get(i) or not set(sets[i]) <= admitted)
+
+
+async def served[R: Mapping[str, Any]](org: str, rows: Sequence[R]) -> list[R]:
+    """`rows` without those whose labelled line the current request's check refuses."""
+    refused = await refused_sets(org, rows)
+    return [r for r in rows if not (labelled(r) and _set_of(r) in refused)]
+
+
+async def unlabelled[R: Mapping[str, Any]](rows: Sequence[R]) -> list[R]:
+    """`rows` without the labelled lines, for a reader no check can be run for (a webhook
+    notice's receiver). A kept line stays: its state shows, and a notice holds no text."""
+    return [r for r in rows if not labelled(r)]
+
+
+async def left_out(org: str, row: Mapping[str, Any]) -> bool:
+    """Whether the current request is not served `row`: its line is labelled and refused."""
+    return labelled(row) and bool(await refused_sets(org, (row,)))
+
+
+async def listed[R: Mapping[str, Any]](
+    org: str, read: Callable[[LeftOut], Awaitable[list[R]]]
+) -> list[R]:
+    """What `read` lists for the current request: read again, with the item sets its rows'
+    refused lines carry left out, until a read holds no refused line, so a page is never
+    short for a row the request is not served. Past `LIST_ROUNDS` reads, or
+    `TASK_COUNT_SETS_MAX` sets, every labelled line is left out."""
+    left = NONE_LEFT_OUT
+    for _ in range(LIST_ROUNDS):
+        rows = await read(left)
+        refused = await refused_sets(org, rows)
+        if not refused:
+            return rows
+        sets = tuple(sorted({*left.sets, *refused}))
+        if len(sets) > TASK_COUNT_SETS_MAX:
+            break
+        left = LeftOut(sets)
+    return await read(LeftOut(every=True))
+
+
+async def pull_admitted(org: str, inbox: str) -> tuple[int, ...] | None:
+    """The item sets whose labelled lines a pull under the Postgres authority may claim for
+    the current request: those of the inbox's labelled todo lines its check admits, none
+    past `TASK_COUNT_SETS_MAX` sets, and None, every line, when no check runs (auth off).
+    The claim takes no other labelled line, so one that reaches todo after this read (a
+    reopen, the resume sweep) is left out, not claimed unchecked."""
+    if not settings.auth_actually_required():
+        return None
+    sets = await pg_tasks.todo_line_sets(org, inbox)
+    if len(sets) > TASK_COUNT_SETS_MAX:
+        return ()
+    refused = await refused_sets(org, ({"item_set_id": i} for i in sets))
+    return tuple(sorted(set(sets) - refused))
+
+
+async def counts(
+    org: str,
+    *,
+    namespace: str | None = None,
+    inbox: str | None = None,
+    me: Sequence[str] = (),
+) -> list[InboxCountRow]:
+    """`repo.inbox_counts` for the current request: less, per group, the labelled lines its
+    check refuses, a group that holds no other row left out. The labelled lines are read
+    beside the count, per group and item set, or, past `TASK_COUNT_SETS_MAX` pairs, by a
+    second read of every labelled line of each group. A kept line is counted: its state
+    shows. With auth off no check runs, and the count is read alone."""
+    scope: dict[str, Any] = {"namespace": namespace, "inbox": inbox, "me": me}
+    if not settings.auth_actually_required():
+        return await repo.inbox_counts(org, **scope)
+    rows, pairs = await asyncio.gather(
+        repo.inbox_counts(org, **scope), repo.labelled_counts(org, **scope)
+    )
+    if not rows or not pairs:
+        return rows
+    if len(pairs) > TASK_COUNT_SETS_MAX:
+        refused_pairs = await repo.labelled_counts(org, **scope, per_set=False)
+    else:
+        refused = await refused_sets(org, pairs)
+        refused_pairs = [p for p in pairs if p["item_set_id"] in refused]
+    minus: dict[tuple[str, str, str, int], int] = {}
+    for p in refused_pairs:
+        group = (p["inbox"], p["status"], p["blocked_on"], int(p["for_me"]))
+        minus[group] = minus.get(group, 0) + int(p["n"])
+    out = []
+    for r in rows:
+        group = (r["inbox"], str(r["status"]), str(r.get("blocked_on") or ""), int(r["for_me"]))
+        if (n := int(r["n"]) - minus.get(group, 0)) > 0:
+            out.append(InboxCountRow(**{**r, "n": n}))
+    return out
+
+
+def _hidden(text: str) -> str:
+    """`text` as a reader of a line kept for another identity reads it: the placeholder,
+    or '' for no text."""
+    return KEPT_PRIVATE_TEXT if text else ""
+
+
+def task_text(row: Mapping[str, Any], outcome: Any) -> tuple[str, Any]:
+    """A task row's reason and outcome as the request reads them: for a line kept for
+    another identity, the placeholder in place of each that holds text."""
+    reason = str(row.get("reason") or "")
+    if not private(row):
+        return reason, outcome
+    return _hidden(reason), {"text": KEPT_PRIVATE_TEXT} if outcome else outcome
+
+
+def event_text(row: Mapping[str, Any], patch: Any) -> tuple[str, str, Any]:
+    """A task event's reason, note and patch as the request reads them: for a line kept
+    for another identity, the placeholder in place of each text, and an empty patch."""
+    reason, note = str(row.get("reason") or ""), str(row.get("note") or "")
+    if not private(row):
+        return reason, note, patch
+    return _hidden(reason), _hidden(note), {}
+
+
+def as_read(
+    row: Mapping[str, Any], refused: frozenset[int], texts: Mapping[str, str]
+) -> dict[str, Any]:
+    """`row` with its line's `texts` (`BOARD_TEXT`, `RUN_TEXT`, `INTENT_TEXT`) as the
+    request reads them, over the item sets its check `refused`: each text's placeholder
+    for a line kept for another identity, '' for a labelled line its check refuses. A
+    text with nothing in it stays empty."""
+    out = dict(row)
+    if private(row):
+        kept = True
+    elif labelled(row) and _set_of(row) in refused:
+        kept = False
+    else:
+        return out
+    for field, placeholder in texts.items():
+        if out.get(field):
+            out[field] = placeholder if kept else ""
+    return out
+
+
+def board_row(row: Mapping[str, Any], refused: frozenset[int]) -> dict[str, Any]:
+    """A run board row with `doing` and `last_action` as the request reads them."""
+    return as_read(row, refused, BOARD_TEXT)
+
+
+async def runs_as_read[R: Mapping[str, Any]](org: str, rows: Sequence[R]) -> list[R]:
+    """Run ledger rows with `final_response` and `summary` as the request reads them."""
+    refused = await refused_sets(org, rows)
+    return [cast(R, as_read(r, refused, RUN_TEXT)) for r in rows]
+
+
+# --- the line a write stores ----------------------------------------------------------------
+
+
+def stored_line(row: Mapping[str, Any]) -> Line:
+    """The line `row` stores, with no label: a write that leaves its text in place joins it."""
+    return Line(_set_of(row), str(row.get("kept_person") or ""))
+
+
+async def text_line(
+    ctx: Callable[[], labels.WriteContext],
+    row: Mapping[str, Any],
+    written: Mapping[str, bool],
+    *,
+    left: bool,
+) -> Line | None:
+    """The line a write's texts are stored with over `row`, whose line covers them: None
+    when it writes none of them (`written`, each with whether it holds text), and the row
+    keeps its line. A text the write leaves in place (`left`) keeps the row's line, which
+    joins the written texts' own (`labels.line_label` over `ctx()`); a write that clears
+    every text it writes stores the line of what is left."""
+    if not written:
+        return None
+    stored = stored_line(row) if left else NO_LINE
+    if not any(written.values()):
+        return stored
+    return await labels.line_label(ctx(), stored=stored)
+
+
+def line_answer(line: Line | None) -> dict[str, Any]:
+    """The answer parts of a write that stored `line`, as a memory write answers them:
+    `applied`, `withheld` and `withheld_from_readers`, all null for no line."""
+    label = line.label if line is not None else None
+    return {"applied": labels.per_item_applied([label]), **labels.per_item_fields(label)}

@@ -27517,6 +27517,7 @@ type RunCompareRevisionsValues struct {
 
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput struct {
+	PerItemOutcome     *string                     `json:"per_item_outcome,omitempty"`
 	Org                string                      `json:"org"`
 	Namespace          string                      `json:"namespace"`
 	UserID             *string                     `json:"user_id,omitempty"`
@@ -27545,32 +27546,35 @@ type RunCompleteInput struct {
 
 // RunCompleteOutput is the response from run.complete.
 type RunCompleteOutput struct {
-	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored              *bool              `json:"mirrored,omitempty"`
-	Degraded              *[]string          `json:"degraded,omitempty"`
-	RunID                 string             `json:"run_id"`
-	Status                string             `json:"status"`
-	DurationMs            int64              `json:"duration_ms"`
-	AlreadyClosed         *bool              `json:"already_closed,omitempty"`
-	UsedApplied           *int64             `json:"used_applied,omitempty"`
-	PrivateUsed           *int64             `json:"private_used,omitempty"`
-	Undelivered           *int64             `json:"undelivered,omitempty"`
-	EvidenceApplied       *int64             `json:"evidence_applied,omitempty"`
-	HarmApplied           *int64             `json:"harm_applied,omitempty"`
-	MisledApplied         *int64             `json:"misled_applied,omitempty"`
-	LikelyUsedApplied     *int64             `json:"likely_used_applied,omitempty"`
-	MemoriesWritten       *[]string          `json:"memories_written,omitempty"`
-	Recalled              *int64             `json:"recalled,omitempty"`
-	Observations          *int64             `json:"observations,omitempty"`
-	ProcedureRunsRecorded *int64             `json:"procedure_runs_recorded,omitempty"`
-	ReflectionKey         *string            `json:"reflection_key,omitempty"`
-	Retain                *string            `json:"retain,omitempty"`
-	Retained              *int64             `json:"retained,omitempty"`
-	Demoted               *int64             `json:"demoted,omitempty"`
-	Expiring              *int64             `json:"expiring,omitempty"`
-	ChecksRecorded        *int64             `json:"checks_recorded,omitempty"`
-	CommitsRecorded       *int64             `json:"commits_recorded,omitempty"`
+	IgnoredArgs           *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored              *bool               `json:"mirrored,omitempty"`
+	Degraded              *[]string           `json:"degraded,omitempty"`
+	Applied               Optional[[]Applied] `json:"applied,omitempty"`
+	Withheld              Optional[Withheld]  `json:"withheld,omitempty"`
+	WithheldFromReaders   Optional[int64]     `json:"withheld_from_readers,omitempty"`
+	RunID                 string              `json:"run_id"`
+	Status                string              `json:"status"`
+	DurationMs            int64               `json:"duration_ms"`
+	AlreadyClosed         *bool               `json:"already_closed,omitempty"`
+	UsedApplied           *int64              `json:"used_applied,omitempty"`
+	PrivateUsed           *int64              `json:"private_used,omitempty"`
+	Undelivered           *int64              `json:"undelivered,omitempty"`
+	EvidenceApplied       *int64              `json:"evidence_applied,omitempty"`
+	HarmApplied           *int64              `json:"harm_applied,omitempty"`
+	MisledApplied         *int64              `json:"misled_applied,omitempty"`
+	LikelyUsedApplied     *int64              `json:"likely_used_applied,omitempty"`
+	MemoriesWritten       *[]string           `json:"memories_written,omitempty"`
+	Recalled              *int64              `json:"recalled,omitempty"`
+	Observations          *int64              `json:"observations,omitempty"`
+	ProcedureRunsRecorded *int64              `json:"procedure_runs_recorded,omitempty"`
+	ReflectionKey         *string             `json:"reflection_key,omitempty"`
+	Retain                *string             `json:"retain,omitempty"`
+	Retained              *int64              `json:"retained,omitempty"`
+	Demoted               *int64              `json:"demoted,omitempty"`
+	Expiring              *int64              `json:"expiring,omitempty"`
+	ChecksRecorded        *int64              `json:"checks_recorded,omitempty"`
+	CommitsRecorded       *int64              `json:"commits_recorded,omitempty"`
 }
 
 // RunGetInput is the request to run.get.
@@ -27654,6 +27658,7 @@ type RunGradeProposal struct {
 
 // RunIntentInput is the request to run.intent.
 type RunIntentInput struct {
+	PerItemOutcome *string          `json:"per_item_outcome,omitempty"`
 	Audience       Optional[string] `json:"audience,omitempty"`
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
@@ -27674,17 +27679,20 @@ type RunIntentInput struct {
 
 // RunIntentOutput is the response from run.intent.
 type RunIntentOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Audience       Optional[string]   `json:"audience,omitempty"`
-	Recorded       *int64             `json:"recorded,omitempty"`
-	RunID          string             `json:"run_id"`
-	Overlaps       *[]Overlap         `json:"overlaps,omitempty"`
-	ChangedOnTrunk *[]TrunkChange     `json:"changed_on_trunk,omitempty"`
-	Cause          *string            `json:"cause,omitempty"`
-	Truncated      *bool              `json:"truncated,omitempty"`
+	IgnoredArgs         *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored            *bool               `json:"mirrored,omitempty"`
+	Degraded            *[]string           `json:"degraded,omitempty"`
+	Applied             Optional[[]Applied] `json:"applied,omitempty"`
+	Withheld            Optional[Withheld]  `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]     `json:"withheld_from_readers,omitempty"`
+	Audience            Optional[string]    `json:"audience,omitempty"`
+	Recorded            *int64              `json:"recorded,omitempty"`
+	RunID               string              `json:"run_id"`
+	Overlaps            *[]Overlap          `json:"overlaps,omitempty"`
+	ChangedOnTrunk      *[]TrunkChange      `json:"changed_on_trunk,omitempty"`
+	Cause               *string             `json:"cause,omitempty"`
+	Truncated           *bool               `json:"truncated,omitempty"`
 }
 
 // RunListInput is the request to run.list.
@@ -27742,38 +27750,42 @@ type RunPr struct {
 
 // RunProgressInput is the request to run.progress.
 type RunProgressInput struct {
-	Org        string           `json:"org"`
-	Namespace  string           `json:"namespace"`
-	UserID     *string          `json:"user_id,omitempty"`
-	SessionID  *string          `json:"session_id,omitempty"`
-	RunID      string           `json:"run_id"`
-	Doing      Optional[string] `json:"doing,omitempty"`
-	TurnOpen   Optional[bool]   `json:"turn_open,omitempty"`
-	Waiting    Optional[string] `json:"waiting,omitempty"`
-	SignalSeq  Optional[int64]  `json:"signal_seq,omitempty"`
-	LastAction Optional[string] `json:"last_action,omitempty"`
-	Repo       Optional[string] `json:"repo,omitempty"`
-	Branch     Optional[string] `json:"branch,omitempty"`
-	HeadSHA    Optional[string] `json:"head_sha,omitempty"`
-	BaseCommit Optional[string] `json:"base_commit,omitempty"`
-	TaskID     Optional[string] `json:"task_id,omitempty"`
-	Checks     *[]CheckIn       `json:"checks,omitempty"`
-	Commits    *[]CommitIn      `json:"commits,omitempty"`
-	PrNumber   Optional[int64]  `json:"pr_number,omitempty"`
+	PerItemOutcome *string          `json:"per_item_outcome,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	UserID         *string          `json:"user_id,omitempty"`
+	SessionID      *string          `json:"session_id,omitempty"`
+	RunID          string           `json:"run_id"`
+	Doing          Optional[string] `json:"doing,omitempty"`
+	TurnOpen       Optional[bool]   `json:"turn_open,omitempty"`
+	Waiting        Optional[string] `json:"waiting,omitempty"`
+	SignalSeq      Optional[int64]  `json:"signal_seq,omitempty"`
+	LastAction     Optional[string] `json:"last_action,omitempty"`
+	Repo           Optional[string] `json:"repo,omitempty"`
+	Branch         Optional[string] `json:"branch,omitempty"`
+	HeadSHA        Optional[string] `json:"head_sha,omitempty"`
+	BaseCommit     Optional[string] `json:"base_commit,omitempty"`
+	TaskID         Optional[string] `json:"task_id,omitempty"`
+	Checks         *[]CheckIn       `json:"checks,omitempty"`
+	Commits        *[]CommitIn      `json:"commits,omitempty"`
+	PrNumber       Optional[int64]  `json:"pr_number,omitempty"`
 }
 
 // RunProgressOutput is the response from run.progress.
 type RunProgressOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	RunID           string             `json:"run_id"`
-	StateRecorded   *bool              `json:"state_recorded,omitempty"`
-	ChecksRecorded  *int64             `json:"checks_recorded,omitempty"`
-	CommitsRecorded *int64             `json:"commits_recorded,omitempty"`
-	LiveSignalAt    *string            `json:"live_signal_at,omitempty"`
-	Skipped         *[]string          `json:"skipped,omitempty"`
+	IgnoredArgs         *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored            *bool               `json:"mirrored,omitempty"`
+	Degraded            *[]string           `json:"degraded,omitempty"`
+	Applied             Optional[[]Applied] `json:"applied,omitempty"`
+	Withheld            Optional[Withheld]  `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]     `json:"withheld_from_readers,omitempty"`
+	RunID               string              `json:"run_id"`
+	StateRecorded       *bool               `json:"state_recorded,omitempty"`
+	ChecksRecorded      *int64              `json:"checks_recorded,omitempty"`
+	CommitsRecorded     *int64              `json:"commits_recorded,omitempty"`
+	LiveSignalAt        *string             `json:"live_signal_at,omitempty"`
+	Skipped             *[]string           `json:"skipped,omitempty"`
 }
 
 // RunReflection is a model used by Loom operations.
@@ -30573,6 +30585,7 @@ type TaskClaimOutput = TaskOutput
 
 // TaskCompleteInput is the request to task.complete.
 type TaskCompleteInput struct {
+	PerItemOutcome *string                     `json:"per_item_outcome,omitempty"`
 	Audience       Optional[string]            `json:"audience,omitempty"`
 	Org            string                      `json:"org"`
 	Namespace      string                      `json:"namespace"`
@@ -30682,6 +30695,7 @@ type TaskEventPayload struct {
 
 // TaskFailInput is the request to task.fail.
 type TaskFailInput struct {
+	PerItemOutcome *string                     `json:"per_item_outcome,omitempty"`
 	Audience       Optional[string]            `json:"audience,omitempty"`
 	Org            string                      `json:"org"`
 	Namespace      string                      `json:"namespace"`
@@ -30800,13 +30814,16 @@ type TaskListOutput struct {
 
 // TaskOutput is a model used by Loom operations.
 type TaskOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Audience    Optional[string]   `json:"audience,omitempty"`
-	Task        TaskPayload        `json:"task"`
-	Seq         *int64             `json:"seq,omitempty"`
+	IgnoredArgs         *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored            *bool               `json:"mirrored,omitempty"`
+	Degraded            *[]string           `json:"degraded,omitempty"`
+	Applied             Optional[[]Applied] `json:"applied,omitempty"`
+	Withheld            Optional[Withheld]  `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]     `json:"withheld_from_readers,omitempty"`
+	Audience            Optional[string]    `json:"audience,omitempty"`
+	Task                TaskPayload         `json:"task"`
+	Seq                 *int64              `json:"seq,omitempty"`
 }
 
 // TaskPayload is a model used by Loom operations.
@@ -30844,6 +30861,7 @@ type TaskPayload struct {
 
 // TaskProgressInput is the request to task.progress.
 type TaskProgressInput struct {
+	PerItemOutcome *string          `json:"per_item_outcome,omitempty"`
 	Audience       Optional[string] `json:"audience,omitempty"`
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
@@ -31016,7 +31034,17 @@ type TaskUpdatesOutput struct {
 }
 
 // TaskWontDoInput is the request to task.wont_do.
-type TaskWontDoInput = TaskReasonInput
+type TaskWontDoInput struct {
+	PerItemOutcome *string          `json:"per_item_outcome,omitempty"`
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	Agent          *string          `json:"agent,omitempty"`
+	TaskID         string           `json:"task_id"`
+	Reason         string           `json:"reason"`
+	Fence          Optional[int64]  `json:"fence,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
 
 // TaskWontDoOutput is the response from task.wont_do.
 type TaskWontDoOutput = TaskOutput

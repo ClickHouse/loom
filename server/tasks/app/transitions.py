@@ -19,10 +19,13 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, cast
 
+from server.auth import namespace_labels
 from server.core import leases, pg, readiness
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
 from server.core.nesting import ANSWER_CUT, cut_copy
+from server.memory.app import labels
+from server.memory.app.labels import NO_LINE, Line
 from server.observability.metrics import record_question_event
 from server.tasks.api.models_task import (
     TASK_OBJECT_MAX_BYTES,
@@ -46,8 +49,10 @@ from server.tasks.api.models_task import (
     TaskUnblockInput,
     TaskUpdateInput,
     TaskUpdateOutput,
+    TaskWontDoInput,
     task_object_bytes,
 )
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
     EDITABLE,
@@ -144,7 +149,12 @@ async def _prior_task(prior: TaskRow, *, backfill: bool = True) -> TaskCreateOut
         backfill = False
     if backfill and prior["status"] in ("todo", "triage") and int(prior["fence"]) == 0:
         await _backfill_created_event(prior)
-    return TaskCreateOutput(task=_payload(prior), created=False, seq=int(prior["version"]))
+    task = _payload(prior)
+    if await per_item.left_out(prior["org"], prior):
+        # The poster's own task, whose labelled line its check refuses: its state, with
+        # that text blank, as a run's texts read for such a line.
+        task = task.model_copy(update={"reason": "", "outcome": {}})
+    return TaskCreateOutput(task=task, created=False, seq=int(prior["version"]))
 
 
 async def _backfill_created_event(
@@ -496,26 +506,36 @@ async def _pull(
     key = task_wakeups.inbox_key(input.org, input.inbox)
     hidden_kinds = _hidden_kinds()
     while True:
+        # Each pass checks the items' lists anew, not on what an earlier pass found.
+        namespace_labels.renew_items_memo()
         if input.status == "triage":
-            rows = await repo.list_tasks(
+            rows = await per_item.listed(
                 input.org,
-                inbox=input.inbox,
-                statuses=["triage"],
-                kinds=input.kinds or None,
-                exclude_kinds=hidden_kinds,
-                limit=input.limit,
+                lambda left: repo.list_tasks(
+                    input.org,
+                    inbox=input.inbox,
+                    statuses=["triage"],
+                    kinds=input.kinds or None,
+                    exclude_kinds=hidden_kinds,
+                    limit=input.limit,
+                    left_out=left,
+                ),
             )
             claimed = rows
         elif pg.enabled():
             await _pull_pg(input, claimed, claimant, actor, lease_seconds, hidden_kinds)
         else:
-            cands = await repo.claimable_candidates(
+            cands = await per_item.listed(
                 input.org,
-                input.inbox,
-                kinds=input.kinds or None,
-                exclude_kinds=hidden_kinds,
-                now=_naive(_now()) or _now(),
-                limit=max(input.limit * 2, input.limit),
+                lambda left: repo.claimable_candidates(
+                    input.org,
+                    input.inbox,
+                    kinds=input.kinds or None,
+                    exclude_kinds=hidden_kinds,
+                    now=_naive(_now()) or _now(),
+                    limit=max(input.limit * 2, input.limit),
+                    left_out=left,
+                ),
             )
             for cand in cands:
                 # A claim that won its compare-and-set lands in `claimed` even
@@ -557,7 +577,10 @@ async def _pull_pg(
 ) -> None:
     """The pull under the Postgres authority: one UPDATE claims up to the limit, skipping
     the rows other pulls hold, committed with the claimed events. The claimed rows are in
-    `claimed` before the commit, so a pull cancelled from then on returns them."""
+    `claimed` before the commit, so a pull cancelled from then on returns them. The
+    inbox's labelled todo lines are checked first, and the claim takes only those the
+    caller's check admits."""
+    admitted = await per_item.pull_admitted(input.org, input.inbox)
     async with pg_tasks.writing() as w:
         rows = await pg_tasks.pull(
             w,
@@ -569,6 +592,7 @@ async def _pull_pg(
             actor=actor,
             kinds=input.kinds or None,
             exclude_kinds=hidden_kinds,
+            admitted=admitted,
         )
         claimed += rows
         await pg_task_outbox.insert(
@@ -682,11 +706,67 @@ async def _heartbeat_pg(
     return row, seq
 
 
+# `task.wont_do` keeps the task's outcome, so replacing every text of the line is no way
+# past an outcome another author kept, or one whose items are gone.
+OUTCOME_KEPT_FOR_ANOTHER_TEXT = (
+    "This reason would join the task's outcome, which another author kept private, so "
+    "nothing was stored. task.wont_do keeps the outcome, so only the author who kept it, "
+    "or a writer that read no restricted item, can write the reason."
+)
+OUTCOME_ITEMS_GONE_TEXT = (
+    "This reason would join the task's outcome, which drew on restricted items since "
+    "removed, so nothing was stored. task.wont_do keeps the outcome, so only a writer that "
+    "read no restricted item can write the reason."
+)
+
+
+# The task writes that store a line.
+type _LineWrite = TaskProgressInput | TaskCompleteInput | TaskFailInput | TaskWontDoInput
+
+
+async def _line(input: _LineWrite, task: TaskRow, op: str, *, keeps_outcome: bool = False) -> Line:
+    """The line `op`'s text is stored with (`labels.line_label`), written into the task's
+    namespace. `keeps_outcome`: the write leaves the row's outcome in place, so a stored
+    outcome's line joins its own, and an outcome kept for another author or whose items
+    are gone refuses it (`OUTCOME_KEPT_FOR_ANOTHER_TEXT`, `OUTCOME_ITEMS_GONE_TEXT`). A
+    question's rows carry no line, since the question reads serve them unchecked: its
+    line is settled as a dry run, which stores no item set, and one that carries items
+    answers 422."""
+    question = is_question(task)
+    ctx = labels.WriteContext.current(
+        input.org,
+        str(task["namespace"]),
+        op,
+        requested=input.per_item_outcome,
+        dry_run=question,
+    )
+    if keeps_outcome and _loads(task.get("outcome"), {}):
+        line = await labels.line_label(
+            ctx,
+            stored=per_item.stored_line(task),
+            kept_for_another=OUTCOME_KEPT_FOR_ANOTHER_TEXT,
+            items_gone=OUTCOME_ITEMS_GONE_TEXT,
+        )
+    else:
+        line = await labels.line_label(ctx)
+    if line.item_set_id and question:
+        raise _invalid(_QUESTION_ONLY)
+    return line
+
+
+def _line_output(row: TaskRow, seq: int, line: Line) -> TaskOutput:
+    """The answer of a write that stored `line`: how its text was stored, as a memory
+    write answers it."""
+    return TaskOutput(task=_payload(row), seq=seq, **per_item.line_answer(line))
+
+
 @task_write
 async def handle_task_progress(input: TaskProgressInput) -> TaskOutput:
-    """Record a progress note on a claimed task without extending its lease."""
+    """Record a progress note on a claimed task without extending its lease. The note's
+    line goes on its event; the row's is unchanged."""
 
     task = await _load_owned(input.org, input.task_id, agent=input.agent, fence=input.fence)
+    line = await _line(input, task, "task.progress")
     row, seq = await _record(
         task,
         event="progress",
@@ -694,8 +774,9 @@ async def handle_task_progress(input: TaskProgressInput) -> TaskOutput:
         agent=input.agent,
         note=input.note,
         owned=(input.agent, input.fence),
+        line=line,
     )
-    return TaskOutput(task=_payload(row), seq=seq)
+    return _line_output(row, seq, line)
 
 
 async def _load_for_park(
@@ -844,9 +925,22 @@ async def handle_task_resume(input: TaskResumeInput) -> TaskOutput:
 
 
 async def _finish(
-    input: Any, *, status: str, event: str, reason: str, outcome: dict[str, Any], note: str = ""
+    input: TaskCompleteInput | TaskFailInput,
+    op: str,
+    *,
+    status: str,
+    event: str,
+    reason: str,
+    outcome: dict[str, Any],
+    note: str = "",
 ) -> TaskOutput:
+    """Complete or fail (`op`): the write replaces the row's reason and outcome, so the row
+    takes the write's own line when it stores one of them, and no line when it stores
+    neither: a note goes on the event alone, which carries the line. A write that stores
+    no text stores no line, whatever its run read."""
     task = await _load_owned(input.org, input.task_id, agent=input.agent, fence=input.fence)
+    line = await _line(input, task, op) if reason or outcome or note else NO_LINE
+    row_line = line if reason or outcome else NO_LINE
     await _drop_lease(task)
     row, seq = await _record(
         task,
@@ -857,25 +951,39 @@ async def _finish(
         note=note,
         patch={"outcome_keys": sorted(outcome.keys())},
         owned=(input.agent, int(input.fence)),
+        line=line,
         status=status,
         owner="",
         lease_until=None,
         outcome=json.dumps(outcome, sort_keys=True, default=str),
+        item_set_id=row_line.item_set_id,
+        kept_person=row_line.kept_person,
     )
-    return TaskOutput(task=_payload(row), seq=seq)
+    return _line_output(row, seq, line)
 
 
 @task_write
 async def handle_task_complete(input: TaskCompleteInput) -> TaskOutput:
     return await _finish(
-        input, status="done", event="done", reason="", outcome=input.outcome, note=input.note
+        input,
+        "task.complete",
+        status="done",
+        event="done",
+        reason="",
+        outcome=input.outcome,
+        note=input.note,
     )
 
 
 @task_write
 async def handle_task_fail(input: TaskFailInput) -> TaskOutput:
     return await _finish(
-        input, status="failed", event="failed", reason=input.reason, outcome=input.outcome
+        input,
+        "task.fail",
+        status="failed",
+        event="failed",
+        reason=input.reason,
+        outcome=input.outcome,
     )
 
 
@@ -905,13 +1013,15 @@ async def _load_for_reason_op(input: TaskReasonInput) -> tuple[TaskRow, bool, bo
 
 
 @task_write
-async def handle_task_wont_do(input: TaskReasonInput) -> TaskOutput:
-    """Owner side (an approver from triage, the owner from anywhere)."""
+async def handle_task_wont_do(input: TaskWontDoInput) -> TaskOutput:
+    """Owner side (an approver from triage, the owner from anywhere). The reason replaces
+    the row's and its outcome stays, so the row's line joins the reason's."""
 
     task, owner_side, unverified = await _load_for_reason_op(input)
     if not owner_side:
         _owner_refusal(unverified)
         raise _not_found()
+    line = await _line(input, task, "task.wont_do", keeps_outcome=True)
     # The lease goes before the status row, so a claim racing this one finds none.
     await _drop_lease(task)
     row, seq = await _record(
@@ -920,11 +1030,14 @@ async def handle_task_wont_do(input: TaskReasonInput) -> TaskOutput:
         actor=_actor(f"process:{input.agent}"),
         agent=input.agent,
         reason=input.reason,
+        line=line,
         status="wont_do",
         owner="",
         lease_until=None,
+        item_set_id=line.item_set_id,
+        kept_person=line.kept_person,
     )
-    return TaskOutput(task=_payload(row), seq=seq)
+    return _line_output(row, seq, line)
 
 
 @task_write
@@ -1117,7 +1230,8 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
 
 def _replacement(task: TaskRow, dest: InboxRow, mode: str) -> TaskRow:
     """The child a reassign posts into `dest`: the task's brief and poster, a new id, in
-    the status the destination's mode gives it, unclaimed."""
+    the status the destination's mode gives it, unclaimed, with no reason or outcome and
+    so no line over them."""
     child = TaskRow(**task)
     child.update(
         {
@@ -1136,6 +1250,8 @@ def _replacement(task: TaskRow, dest: InboxRow, mode: str) -> TaskRow:
             "fence": 0,
             "lease_until": None,
             "outcome": "{}",
+            "item_set_id": 0,
+            "kept_person": "",
             "created_at": _naive(_now()),
         }
     )

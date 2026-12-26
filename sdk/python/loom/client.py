@@ -5545,7 +5545,7 @@ class TaskOps:
         )
 
     async def wont_do(
-        self, body: _ops.TaskReasonBody | None = None, /, **options: Any
+        self, body: _ops.TaskWontDoBody | None = None, /, **options: Any
     ) -> _ops.TaskOutput:
         """`task.wont_do`."""
         return cast("_ops.TaskOutput", await self._agent.call("task.wont_do", body, **options))

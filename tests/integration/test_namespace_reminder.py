@@ -60,6 +60,7 @@ from server.observability.budget_notifications import writer_lease_name
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import repo as task_repo
+from server.tasks.store.rows import NONE_LEFT_OUT
 from server.workers import pass_context
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_worker_copy_withhold import _stamp_source
@@ -1279,7 +1280,9 @@ async def test_a_pass_over_500_namespaces_stays_inside_its_budget(
 
     # Each reminder is dismissed, as a reader of the inbox would: the 50 namespaces then
     # hold the week's task and no open reminder.
-    posted = await task_repo.list_tasks(org, kinds=[REMINDER_KIND], limit=len(names))
+    posted = await task_repo.list_tasks(
+        org, kinds=[REMINDER_KIND], limit=len(names), left_out=NONE_LEFT_OUT
+    )
     assert len(posted) == 50
     for task in posted:
         assert await reminder_tasks.cancel_reminder(task, "read")

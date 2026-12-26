@@ -1379,7 +1379,8 @@ class ItemMemo:
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
 # (`context.set_current_auth`), before any task of the request starts, so the tasks a read
-# fans out to share it.
+# fans out to share it; a request that reads again over a long life starts one per read
+# (`renew_items_memo`).
 items_memo: ContextVar[tuple[object, ItemMemo] | None] = ContextVar(
     "loom_label_items", default=None
 )
@@ -1394,6 +1395,15 @@ SELECT item_set_id, mirror, source_uri
 FROM loom.label_item_sets
 WHERE org = $1 AND item_set_id = ANY($2::bigint[])
 """
+
+
+def renew_items_memo() -> None:
+    """Start the request's item memo again, so its next read checks each item's list as it
+    is then: for a request that reads again over a long life (a `task.watch` stream, a
+    `task.updates` long poll), which must not serve a line on what an earlier read found
+    of a list since changed. A request with no memo (no principal bound) keeps none."""
+    if (bound := items_memo.get()) is not None:
+        items_memo.set((bound[0], ItemMemo()))
 
 
 def _memo() -> ItemMemo:

@@ -203,7 +203,8 @@ async def test_pinned_watch_filters_warning_payloads(
     )
 
     async def one_page(*, read, **_):
-        for row in await read(0):
+        rows, _ = await read(0)
+        for row in rows:
             yield watch_routes.frame_event(row)
 
     monkeypatch.setattr(watch_routes, "event_stream", one_page)

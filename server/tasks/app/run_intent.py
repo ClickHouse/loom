@@ -26,13 +26,15 @@ from server.code.domain.extract.py_layouts import is_vendored
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunNotYoursError
+from server.memory.app import labels
+from server.memory.app.labels import NO_LINE, Line
 from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.observability.run_context import set_ledger_run
 from server.settings import settings
 from server.tasks.api.models_run import Overlap, RunIntentInput, RunIntentOutput, TrunkChange
-from server.tasks.app import repo_ref, run_text, run_visibility
+from server.tasks.app import per_item, repo_ref, run_text, run_visibility
 from server.tasks.app.run import _parse_metadata
 from server.tasks.app.run_progress import RunCaller
 from server.tasks.app.run_resolve import requested_run_id, resolve_run
@@ -135,9 +137,9 @@ async def handle_run_intent(input: RunIntentInput) -> RunIntentOutput:
             )
         )
     try:
-        rows = await _rows(input, run, stored, intent)
+        rows, line = await _rows(input, run, stored, intent)
         await intent_store.insert(ch, rows)
-        out.recorded = len(rows)
+        out = out.model_copy(update={"recorded": len(rows), **per_item.line_answer(line)})
         out.overlaps, out.truncated = await _overlaps(
             ch,
             org,
@@ -266,16 +268,25 @@ def _intent(repo_id: str, paths: list[str], symbols: list[str], radius: Radius |
 
 async def _rows(
     input: RunIntentInput, run: Any, stored: RunStateRow | None, intent: _Intent
-) -> list[RunIntentRow]:
+) -> tuple[list[RunIntentRow], Line | None]:
     """The intent rows with the run's identity, the caller's principal, the branch the
-    call or the run names, and on a declared call its summary (blacklist-masked)."""
+    call or the run names, and on a declared call its summary (blacklist-masked) with the
+    line it is stored with (`labels.line_label`), which the answer reports; None for a
+    call that stores no summary."""
     org, ns = input.org, input.namespace
-    summary = ""
+    summary, line = "", None
     if input.source == "declared" and input.summary.strip():
         texts, _ = await run_text.masked(
             org, ns, {"summary": (input.summary, INTENT_SUMMARY_CHARS)}
         )
         summary = texts["summary"]
+    if summary:
+        line = await labels.line_label(
+            labels.WriteContext.current(
+                org, ns, "run.intent", user_id=input.user_id, requested=input.per_item_outcome
+            )
+        )
+    stored_line = line or NO_LINE
     now = naive_utc_now_ms()
     actor = label_actor()
     source_class = source_class_for(default="observed" if input.source == "edited" else "asserted")
@@ -299,16 +310,19 @@ async def _rows(
             source_class=source_class,
             branch=branch,
             summary=summary,
+            item_set_id=stored_line.item_set_id,
+            kept_person=stored_line.kept_person,
             subagent=subagent,
             first_seen=now,
             last_seen=now,
         )
 
-    return [
+    rows = [
         *(row(intent.repo_id, p, "", "path") for p in intent.paths),
         *(row(intent.repo_id, p, s, "symbol") for p, s in intent.symbols),
         *(row(crepo, cpath, s, "radius") for crepo, cpath, s in intent.callers),
     ]
+    return rows, line
 
 
 async def _overlaps(
@@ -369,10 +383,9 @@ async def _overlaps(
     # The people of the runs an overlap names: which of them is the caller.
     named = {str(states[o].get("actor") or "") for o, t in tiers.items() if t in _NAMED}
     own = {actor for actor in named if await caller.owns(actor)}
+    summaries = _summaries(await _summaries_as_read(org, found))
     overlaps: list[Overlap] = []
-    for shown in run_visibility.seen_overlaps(
-        kept, states, tiers, own=own, summaries=_summaries(found)
-    ):
+    for shown in run_visibility.seen_overlaps(kept, states, tiers, own=own, summaries=summaries):
         overlap = Overlap.model_validate(shown)
         overlaps.append(overlap)
         tier = "hidden" if overlap.hidden else "presence" if overlap.presence_only else "full"
@@ -403,6 +416,25 @@ def _quiet_twin(state: RunStateRow, actor: str, branch: str, started: datetime |
         and last is not None
         and last < started
     )
+
+
+async def _summaries_as_read(org: str, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` with each declared summary as the caller reads its line
+    (`per_item.INTENT_TEXT`): the placeholder for one kept for another identity, '' for a
+    labelled one its check refuses."""
+    lines = [
+        {
+            "summary": r.get("o_summary") or "",
+            "item_set_id": r.get("o_item_set_id") or 0,
+            "kept_person": r.get("o_kept_person") or "",
+        }
+        for r in rows
+    ]
+    refused = await per_item.refused_sets(org, lines)
+    return [
+        {**r, "o_summary": per_item.as_read(line, refused, per_item.INTENT_TEXT)["summary"]}
+        for r, line in zip(rows, lines, strict=True)
+    ]
 
 
 def _summaries(rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:

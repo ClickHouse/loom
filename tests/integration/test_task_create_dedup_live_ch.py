@@ -679,6 +679,11 @@ async def _webhook_cursor(ch: Any, org: str) -> dict[str, Any]:
     return dict(cursor)
 
 
+async def _every(rows: list[Any]) -> list[Any]:
+    """A cursor reader served every event: these tasks carry no line."""
+    return rows
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("past_window", [False, True])
 async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
@@ -693,8 +698,8 @@ async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
     retry = await transitions.handle_task_create(wire.TaskCreateInput(**body))
     assert not retry.created
 
-    seen = await repo.events_since(
-        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot"
+    seen, _ = await repo.events_since(
+        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot", keep=_every
     )
     assert [e["event"] for e in seen] == ["created"]
     assert await _delivered(org, None) == ["created"]
@@ -703,16 +708,14 @@ async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
 
     history = await repo.task_history(org, retry.task.task_id, inbox="bot", consistent=True)
     assert [e["event"] for e in history] == ["created"]
-    assert (
-        await repo.events_since(
-            org, since_seq=int(seen[-1]["seq"]), lag_s=0, warning_scope=WHOLE_NAMESPACE
-        )
-        == []
+    after, _ = await repo.events_since(
+        org, since_seq=int(seen[-1]["seq"]), lag_s=0, warning_scope=WHOLE_NAMESPACE, keep=_every
     )
+    assert after == []
     assert await _delivered(org, await _webhook_cursor(ch, org)) == []
     # A reader that saw neither gets one.
-    fresh = await repo.events_since(
-        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot"
+    fresh, _ = await repo.events_since(
+        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot", keep=_every
     )
     assert [e["event"] for e in fresh] == ["created"]
     assert await _delivered(org, None) == ["created"]
@@ -806,7 +809,7 @@ async def test_a_create_retry_racing_an_end_leaves_no_lease_row(
     monkeypatch.setattr(transitions, "_drop_lease", drop_then_retry)
     end = transitions.handle_task_cancel if op == "cancel" else transitions.handle_task_wont_do
     out = await end(
-        wire.TaskReasonInput(
+        wire.TaskWontDoInput(
             org=org,
             namespace=body["namespace"],
             agent="poster" if op == "cancel" else "bot",

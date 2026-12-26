@@ -2419,6 +2419,7 @@ jobs:
           tests/integration/test_document_catalog_pg.py
           tests/integration/test_projection_repairs_pg.py
           tests/integration/test_task_handlers_pg.py
+          tests/integration/test_task_per_item_pg.py
           tests/integration/test_webhook_jobs_pg.py
           tests/integration/test_code_coverage_watches_pg.py
           tests/integration/test_conflict_allowlist_pg.py

@@ -60,7 +60,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, overload
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -77,6 +77,7 @@ from server.core.errors import (
     LabelTooWideError,
     LoomServerError,
     PerItemLabelOverLimitError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.label_scope import (
@@ -913,6 +914,153 @@ def _writer_identity(ctx: WriteContext) -> str:
     """The writer identity a withheld write is kept for: the one its request's item reads
     are recorded under (`run_reads.writer_key`)."""
     return run_reads.writer_key(ctx.principal, ctx.auth).removeprefix(WRITER_KEY_PREFIX)
+
+
+# --- Task and run board lines ----------------------------------------------------------------
+
+LINE_KEPT_FOR_ANOTHER_TEXT: Final = (
+    "This text would join text kept for another author that this write leaves in place, so "
+    "nothing was stored. Replace every text field of the line in one write, or ask its "
+    "author to."
+)
+LINE_ITEMS_GONE_TEXT: Final = (
+    "This text would join text this write leaves in place, which drew on restricted items "
+    "since removed, so nothing was stored. Replace every text field of the line in one write."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """The per-item outcome a task or run board line is stored with: its item set (0 for
+    none) and the one identity that reads its text ('' for every reader its items admit),
+    with the label the answer reports (None when the write drew on no item)."""
+
+    item_set_id: int = 0
+    kept_person: str = ""
+    label: LabelSet | None = None
+
+
+NO_LINE: Final = Line()
+
+
+async def line_label(
+    ctx: WriteContext,
+    *,
+    stored: Line = NO_LINE,
+    kept_for_another: str = LINE_KEPT_FOR_ANOTHER_TEXT,
+    items_gone: str = LINE_ITEMS_GONE_TEXT,
+) -> Line:
+    """The line a task or run board text write stores: its own outcome (`resolve_outcome`
+    over the item reads that attribute it), joined with `stored`, the line of the text the
+    write leaves in place (`_joined`), and its item set stored first (`record_items`). A
+    write that drew on no item keeps `stored`. 503 `derivation_pending` when the reads
+    could not be read, `rollout_incomplete` for an attributed line before every live build
+    serves lines (`label_scope.LINE_PER_ITEM_MIGRATION`); 422 past
+    `kept_label_max_items`; 409 `kept_for_another` when `stored` is kept for another
+    holder and `items_gone` when its items are gone, each saying its keyword's message."""
+    own = await _own_line(ctx)
+    if own.label is None:
+        return dataclasses.replace(stored, label=None)
+    if stored.item_set_id:
+        line = await _joined(ctx, own, stored, kept_for_another, items_gone)
+    else:
+        line = own
+    if not ctx.dry_run:
+        await record_items(ctx.org, cast(LabelSet, line.label))
+    return line
+
+
+async def _joined(
+    ctx: WriteContext, own: Line, stored: Line, kept_for_another: str, items_gone: str
+) -> Line:
+    """`own` joined with `stored`: one line over both item sets, settled as a memory write
+    that revises a row carrying `stored`'s items is (`with_revised_items`), its answer
+    saying how it was stored. A kept side stays kept for its holder unless the holder asks
+    for `labelled`, and the holder must be the writer: a write never joins text it cannot
+    read (409 `kept_for_another`, saying `kept_for_another`). 503 when the stored set's
+    items cannot be read; 409 `items_gone`, saying `items_gone`, when an erasure or a
+    whole purge took them, since no set holds both."""
+    held = stored.kept_person
+    writer = ctx.auth is not None and _held_by(ctx.auth, held)
+    if held and ((own.kept_person and own.kept_person != held) or not writer):
+        raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
+    try:
+        sets = await namespace_labels.item_sets(ctx.org, (stored.item_set_id,))
+    except Exception as e:  # any failure: a line whose items are unknown is not joined
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    stored_items = sets.get(stored.item_set_id, ())
+    if not stored_items or label_scope.RETIRED_ITEM in stored_items:
+        # A set no row holds lost its items to an erasure; one holding the retired marker
+        # lost one to a whole purge, and no set stores the marker beside the write's items.
+        raise PreconditionFailedError(items_gone, reason="items_gone")
+    label = cast(LabelSet, own.label)
+    known = cast(Resolved, label.resolved)
+    # The stored text was served to its writer, so the join is the writer's person's.
+    revising = RevisedRow(tuple(stored_items), bool(held), held, ctx.target)
+    person = known.person or _write_person(ctx, rules.ItemEvidence(), revising)
+    resolved = await _resolve(ctx, {*stored_items, *label.items}, person, ctx.requested, revising)
+    if resolved.kept_in is not None:
+        # A line stays on its task or run row: it is kept as a first write is, not in place
+        # of a revised row.
+        resolved = dataclasses.replace(resolved, kept_in=(ctx.target, person or ctx.user_id))
+    label = await _settled_label(ctx, label, resolved)
+    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+
+
+async def _own_line(ctx: WriteContext) -> Line:
+    """`line_label`'s outcome of the write itself, with no stored line."""
+    p = ctx.principal
+    if p is None:
+        return NO_LINE
+    try:
+        (read, _), token = await asyncio.gather(
+            _once(
+                ("run", ctx.org, run_reads.request_run(), p.family, False, True),
+                lambda: _run_reads(ctx, p, person_reads=False, items=True),
+            ),
+            _once(("token", ctx.org, p.token_id, ctx.audience), lambda: _token_reads(ctx, p)),
+        )
+        found = await item_evidence(ctx, read, token)
+    except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    if found.truncated:
+        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+    resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
+    if resolved.outcome == "none":
+        return NO_LINE
+    if resolved.outcome != "refused":
+        await machines.require_fleet_cached(label_scope.LINE_PER_ITEM_MIGRATION)
+    label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
+    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+
+
+def _line_holder(ctx: WriteContext, resolved: Resolved) -> str:
+    """The one identity that reads the text of a line settled as `resolved`: its person
+    when kept, its writer identity when withheld, '' when labelled."""
+    if resolved.outcome == "kept":
+        return resolved.person
+    return _writer_identity(ctx) if resolved.outcome == "withheld" else ""
+
+
+def holds_line(kept_person: str) -> bool:
+    """Whether the bound request reads the text of a line kept for `kept_person`: a line
+    kept for no one, the request's person (lower-cased, as a kept line stores it) or its
+    writer identity, and every request with auth off."""
+    if not kept_person or not settings.auth_actually_required():
+        return True
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    return auth is not None and _held_by(auth, kept_person)
+
+
+def _held_by(auth: AuthInfo, kept_person: str) -> bool:
+    """Whether `auth` is the holder of a line kept for `kept_person`: its person or its
+    writer identity."""
+    if run_reads.person_read_as(auth).lower() == kept_person:
+        return True
+    writer = run_reads.writer_key(run_reads.principal(auth), auth)
+    return writer.removeprefix(WRITER_KEY_PREFIX) == kept_person
 
 
 async def revised_row(org: str, row: Any) -> RevisedRow:

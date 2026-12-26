@@ -14,6 +14,7 @@ Postgres-free.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 import uuid
@@ -22,22 +23,31 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core import org_registry, pg, pg_lease, rmt_carry
+from server.core.label_scope import KEPT_PRIVATE_TEXT
 from server.erasure.store import steps_pg
+from server.memory.app import labels
 from server.observability import pg_pipeline
+from server.tasks.api.models_task import TaskUpdatesInput
+from server.tasks.app import common, per_item, reads, watch_routes
+from server.tasks.app import wakeups as task_wakeups
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.store import pg_task_outbox, repo
 from server.tasks.store.pg_task_outbox import Claimed
-from server.tasks.workers import task_event_send
+from server.tasks.workers import task_event_send, webhook_deliver
 from tests.unit.ch_fake import RecordingCH, server_error
 
 MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/076_task_outbox.sql"
 ORG = "acme"
 TS = datetime(2030, 1, 2, 3, 4, 5, 678000, tzinfo=UTC)
 LEASE_END = datetime(2030, 1, 2, 3, 5, tzinfo=UTC)
+HOLDER = "x@example.com"
+NOTE = "drawn from a restricted page"
 
 
 def _event(seq: int, **over: Any) -> dict[str, Any]:
@@ -118,6 +128,18 @@ def test_an_event_round_trips_whole_with_the_defaults_task_events_fills() -> Non
     assert (row["user_id"], row["session_id"], row["source_class"]) == ("-", "-", "")
     for column in set(event) - {"note", "reason", "task_id"}:
         assert row[column] == event[column], column  # type: ignore[literal-required]
+
+
+def test_an_events_line_reaches_task_events_whole() -> None:
+    """A kept line's event keeps its holder through the outbox, so the watch stream and a
+    notice read it as kept; an event without a line takes the defaults, so the rows of one
+    send carry the same columns."""
+    lined = {**_event(7), "item_set_id": 2**63 + 5, "kept_person": "x@example.com"}
+    row = pg_task_outbox.decode(pg_task_outbox.encode(lined))  # type: ignore[arg-type]
+    assert (row["item_set_id"], row["kept_person"]) == (2**63 + 5, "x@example.com")
+    plain = pg_task_outbox.decode(pg_task_outbox.encode(_event(8)))
+    assert (plain["item_set_id"], plain["kept_person"]) == (0, "")
+    assert set(plain) == set(row)
 
 
 def test_an_event_reads_with_the_milliseconds_task_events_keeps() -> None:
@@ -289,6 +311,7 @@ class _CH:
 
     def __init__(self) -> None:
         self.inserts: list[tuple[list[int], dict[str, Any], bool]] = []
+        self.rows: list[dict[str, Any]] = []
         self.refuse: set[int] = set()
         self.down: BaseException | None = None
         self.hangs = False
@@ -297,6 +320,7 @@ class _CH:
         assert table == "loom.task_events"
         seqs = [int(r["seq"]) for r in rows]
         self.inserts.append((seqs, settings, rmt_carry.sent_under_lease()))
+        self.rows += rows
         if self.hangs:
             await asyncio.Event().wait()
         if self.down is not None:
@@ -371,6 +395,33 @@ async def test_a_round_sends_every_orgs_rows_in_one_insert_under_the_claims_leas
     assert outbox.claims[0] == (["gone"], 0)
     assert outbox.deleted == [1, 2, 3] and outbox.rows == {4: "gone"}
     assert (result.claimed, result.sent, result.refused, result.left) == (3, 3, 0, 0)
+
+
+async def test_a_kept_lines_event_is_sent_with_its_holder_and_served_as_kept(
+    monkeypatch: pytest.MonkeyPatch, walk: task_event_send._Walk
+) -> None:
+    """The send carries a kept line's event into loom.task_events whole, so the watch
+    stream serves a reader other than its holder the placeholder, and a notice no text."""
+    lined = {**_event(1, note=NOTE, reason=NOTE), "item_set_id": 5, "kept_person": HOLDER}
+    row = pg_task_outbox.decode(pg_task_outbox.encode(lined))
+    claims = [Claimed(ORG, 1, "work", str(uuid.UUID(int=1)), LEASE_END, row)]
+    outbox = _Outbox({}).install(monkeypatch)
+
+    async def claim(refused: list[str], *, limit: int, lease_s: float, after: int) -> Any:
+        return [claims.pop()] if claims else []
+
+    monkeypatch.setattr(pg_task_outbox, "claim", claim)
+    _refusing(monkeypatch, [])
+    ch = _CH()
+    await task_event_send.send_once(task_event_send.SendResult(), ch=ch)
+    [sent] = ch.rows
+    assert (sent["item_set_id"], sent["kept_person"]) == (5, HOLDER) and outbox.deleted == [1]
+    for holds, text in ((True, NOTE), (False, KEPT_PRIVATE_TEXT)):
+        monkeypatch.setattr(labels, "holds_line", lambda kept, holds=holds: holds)
+        frame = json.loads(watch_routes.frame_event(sent).split("data: ", 1)[1])  # type: ignore[arg-type]
+        assert (frame["note"], frame["reason"]) == (text, text)
+    notice = webhook_deliver.notice_body(ORG, "work", 0, [sent])  # type: ignore[list-item]
+    assert NOTE.encode() not in notice and KEPT_PRIVATE_TEXT.encode() not in notice
 
 
 async def test_a_claim_is_leased_for_the_lease_setting(
@@ -531,10 +582,16 @@ async def test_the_backlog_is_read_once_a_lease_without_the_refused_orgs_and_sen
 # ---------------------------------------------------------------- the reads
 
 
+async def _all(rows: list[Any]) -> list[Any]:
+    return rows
+
+
 def _page_route(ch: RecordingCH, rows: list[dict[str, Any]]) -> None:
     ch.on(
         "FROM loom.task_events",
-        lambda sql, params: [r for r in rows if r["seq"] > params.get("since", 0)],
+        lambda sql, params: [r for r in rows if r["seq"] > params.get("since", 0)][
+            : params["limit"]
+        ],
     )
 
 
@@ -558,10 +615,10 @@ async def test_a_cursor_page_stops_before_its_bound_read_first(
         return 9
 
     monkeypatch.setattr(pg_task_outbox, "page_end", page_end)
-    got = await repo.events_since(
-        ORG, since_seq=2, lag_s=2, warning_scope=None, inbox="work", limit=10, ch=ch
+    got, read_to = await repo.events_since(
+        ORG, since_seq=2, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=_all, ch=ch
     )
-    assert [r["seq"] for r in got] == [3, 4]
+    assert [r["seq"] for r in got] == [3, 4] and read_to == 4
     assert order == ["bound", "page"]
     [page] = ch.statements("FROM loom.task_events")
     assert "seq < {end:UInt64}" in page.sql and page.params["end"] == 9
@@ -570,7 +627,9 @@ async def test_a_cursor_page_stops_before_its_bound_read_first(
 async def test_a_cursor_names_a_scope_under_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     with pytest.raises(ValueError):
-        await repo.events_since(ORG, since_seq=0, lag_s=2, warning_scope=None, ch=RecordingCH())
+        await repo.events_since(
+            ORG, since_seq=0, lag_s=2, warning_scope=None, keep=_all, ch=RecordingCH()
+        )
 
 
 async def test_clickhouse_only_reads_send_nothing_to_postgres(
@@ -586,13 +645,102 @@ async def test_clickhouse_only_reads_send_nothing_to_postgres(
     ch = RecordingCH()
     rows = [_event(3), _event(3)]
     _page_route(ch, rows)
-    got = await repo.events_since(
-        ORG, since_seq=0, lag_s=2, warning_scope=None, inbox="work", limit=10, ch=ch
+    got, _ = await repo.events_since(
+        ORG, since_seq=0, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=_all, ch=ch
     )
     assert [r["seq"] for r in got] == [3, 3]  # as before: no dedup, no bound
     assert "{end:UInt64}" not in ch.calls[0].sql
     history = await repo.task_history(ORG, str(uuid.UUID(int=3)), inbox="work", ch=ch)
     assert [r["seq"] for r in history] == [3, 3]
+
+
+async def test_a_page_whose_events_its_reader_is_not_served_reads_past_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = RecordingCH()
+    _page_route(ch, [_event(3), _event(4), _event(5), _event(6)])
+
+    async def odd(rows: list[Any]) -> list[Any]:
+        return [r for r in rows if r["seq"] % 2]
+
+    async def none(rows: list[Any]) -> list[Any]:
+        return []
+
+    # Every event dropped: nothing served, and the cursor moves past what was read.
+    page = await repo.events_since(
+        ORG, since_seq=2, lag_s=2, warning_scope=None, limit=2, keep=none, ch=ch
+    )
+    assert page == ([], 6)
+    # A page cut at its limit reads to its last event served, not to the last one read.
+    got, read_to = await repo.events_since(
+        ORG, since_seq=2, lag_s=2, warning_scope=None, limit=1, keep=odd, ch=ch
+    )
+    assert [r["seq"] for r in got] == [3] and read_to == 3
+    got, read_to = await repo.events_since(
+        ORG, since_seq=3, lag_s=2, warning_scope=None, limit=2, keep=odd, ch=ch
+    )
+    assert [r["seq"] for r in got] == [5] and read_to == 6
+
+
+async def test_a_read_its_reader_is_served_nothing_of_stops_after_its_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader refused a long run of events reads a bounded number of pages per call; its
+    cursor moves to the last event read, and the next read goes on from there."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = RecordingCH()
+    _page_route(ch, [_event(seq) for seq in range(3, 30)])
+
+    async def none(rows: list[Any]) -> list[Any]:
+        return []
+
+    page = await repo.events_since(
+        ORG, since_seq=2, lag_s=2, warning_scope=None, limit=2, keep=none, ch=ch
+    )
+    assert page == ([], 2 + 2 * repo.EVENT_PAGES_MAX)
+    assert len(ch.statements("FROM loom.task_events")) == repo.EVENT_PAGES_MAX
+
+
+async def test_updates_read_on_past_pages_their_caller_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """More than `EVENT_PAGES_MAX` pages of events the caller is not served sit before one
+    it is: the long poll reads on at once and serves it, with no wait for a wake. Each
+    cursor read checks the items' lists with an item memo of its own."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = RecordingCH()
+    _page_route(ch, [_event(seq) for seq in range(3, 40)])
+    monkeypatch.setattr(repo, "_default_client", lambda: ch)
+    inbox = {"org": ORG, "inbox": "work", "owner_namespace": "team"}
+    monkeypatch.setattr(repo, "fetch_inbox_row", AsyncMock(return_value=inbox))
+    monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+    memos: list[Any] = []
+
+    async def last_only(org: str, rows: list[Any]) -> list[Any]:
+        memos.append(namespace_labels.items_memo.get())
+        return [r for r in rows if r["seq"] == 39]
+
+    async def wait(key: str, seconds: float) -> float:
+        raise AssertionError("an event is ready: the poll never waits")
+
+    monkeypatch.setattr(per_item, "served", last_only)
+    monkeypatch.setattr(task_wakeups, "wait", wait)
+    first = (object(), namespace_labels.ItemMemo())
+    bound = namespace_labels.items_memo.set(first)
+    try:
+        out = await reads.handle_task_updates(
+            TaskUpdatesInput(org=ORG, namespace="team", inbox="work", limit=2, wait_seconds=30)
+        )
+    finally:
+        namespace_labels.items_memo.reset(bound)
+    assert [e.seq for e in out.events] == [39] and out.next_seq == 39
+    assert len(ch.statements("FROM loom.task_events")) > repo.EVENT_PAGES_MAX
+    # The pages of one cursor read share a memo; the next read starts its own.
+    one_read = [m[1] for m in memos[: repo.EVENT_PAGES_MAX]]
+    assert one_read[0] is not first[1] and all(m is one_read[0] for m in one_read)
+    assert memos[repo.EVENT_PAGES_MAX][1] is not one_read[0]
+    assert all(m[0] is first[0] for m in memos)
 
 
 async def test_history_serves_an_unsent_event_once(monkeypatch: pytest.MonkeyPatch) -> None:

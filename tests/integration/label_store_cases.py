@@ -1,6 +1,7 @@
 """One call of each op that stores content, as `test_label_store_ops.py` makes it after
-its bot's run read a restricted namespace, and where the head row it stores is found;
-and the test that covers each op that ingests content.
+its bot's run read a restricted namespace and `test_per_item_store_census.py` after a
+person read a copy whose list leaves a reader out, and where the head row it stores is
+found; and the test that covers each op that ingests content.
 
 `tests/unit/test_label_derivation_census.py` holds both tables to the ops' marks: an op
 marked `stores_content` or `ingest` without a case here fails it."""
