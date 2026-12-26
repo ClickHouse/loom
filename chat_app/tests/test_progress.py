@@ -189,12 +189,14 @@ async def test_the_session_status_is_set_again_while_the_answer_runs(
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     running = asyncio.create_task(runner.run_turn(answering))
-    # Each pass sets it, then the held answer sets it again every 0.1 s.
+    # Each pass sets it with the question as its title, then the held answer sets it
+    # again every 0.1 s with none, and the platform keeps the title.
     await eventually(lambda: len(platform.statuses) >= 5)
     fake_loom.gate.set()
     await running
     session = ThreadRef("dm-1", "m1")
-    *held, last = platform.statuses
+    first, second, *held, last = platform.statuses
+    assert first == second == (session, "processing", QUESTION)
     assert set(held) == {(session, "processing", "")} and last == (session, "idle", "")
     # Not once the answer ended.
     await asyncio.sleep(0.3)
@@ -650,7 +652,7 @@ async def test_a_turn_sent_to_the_asker_once_admitted_to_the_thread_moves_its_si
     [in_thread] = platform.posts
     assert in_thread.posted.conversation == "channel-1"
     session = ThreadRef("channel-1", "m1")
-    assert platform.statuses == [(session, "processing", "")]
+    assert platform.statuses == [(session, "processing", QUESTION)]
     # A guest joined before the turn was admitted again, on a replica that reads the
     # members afresh: the answer goes to the asker alone, read with their own reach.
     platform.members_of["channel-1"].append("guest-1")
@@ -700,7 +702,7 @@ async def test_a_turn_sent_back_to_the_thread_moves_its_progress_message_there(
     assert in_dm.posted in platform.deleted
     [message] = platform.posts
     assert (message.posted.conversation, message.metadata["part"]) == ("channel-1", "progress")
-    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", "")]
+    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", QUESTION)]
 
 
 async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_deletes_it(
