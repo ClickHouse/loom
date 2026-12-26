@@ -26,6 +26,7 @@ import { toast, toastError } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import {
+  changedPointers,
   type CodePointSpan,
   codePoints,
   codePointSpan,
@@ -54,6 +55,8 @@ export const CHANGED =
 export const CLOSED = "An admin closed this sample. Your saved labels stay in its report.";
 export const LOST = "This item is no longer yours.";
 export const ADJUDICATOR_SEAT = "You hold this set to adjudicate; its two labellers label this document.";
+export const BOTH_IN =
+  "Both labels of this document are in, so yours no longer changes. If they disagree, the set's adjudicator settles it.";
 const MOVED = "This document changed since it was read. Read it again to label it.";
 export const REPINNED = "A document this label names changed since it was read. Read it again to label it.";
 
@@ -347,11 +350,14 @@ function Passages({
 
 /** A refusal the form keeps on screen beside the draft. `repinned`: a document the label
  *  names changed since it was read; `seat`: a write the caller's seat in the set does not
- *  allow, on an item it still holds. */
+ *  allow, on an item it still holds; `both`: the other labeller's label came in first. */
 type Refusal =
   | { kind: "invalid"; byRow: Map<number, string[]>; other: string[] }
   | { kind: "seat"; line: string }
-  | { kind: "stale" | "changed" | "repinned" | "closed" | "lost" | "rollout" };
+  | { kind: "stale" | "changed" | "repinned" | "both" | "closed" | "lost" | "rollout" };
+
+/** Where a labeller's item stands once both labels of it are in. */
+const BOTH_IN_STATES: ReadonlySet<string> = new Set(["agreed", "needs_adjudication", "adjudicated"]);
 
 interface Read {
   item: LabelItem;
@@ -397,6 +403,9 @@ export function DecisionLabelForm({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   // The saved label a Reload after a stale save read, shown beside the draft.
   const [saved, setSaved] = useState<GoldDecision[] | null>(null);
+  // The revision each document of the set is pinned at, as an `item_changed` refusal named
+  // it, over the one the list answered.
+  const [pinned, setPinned] = useState<Record<string, number>>({});
   // The other document of the set the same-decision pointers go to, and its text.
   const [target, setTarget] = useState<string | null>(null);
   const [targetText, setTargetText] = useState<ItemText | null>(null);
@@ -488,6 +497,7 @@ export function DecisionLabelForm({
 
   const adjudicating = (read?.item.other_labels.length ?? 0) > 0;
   const drifted = read?.item.state === "drifted";
+  const bothIn = !!read && !adjudicating && BOTH_IN_STATES.has(read.item.state);
   const moved = !!read && !drifted && read.text.revision !== read.item.revision;
   const kind = refusal?.kind;
   const writeShut = kind === "closed" ? CLOSED : kind === "lost" ? LOST : null;
@@ -495,9 +505,30 @@ export function DecisionLabelForm({
   const saveShut =
     writeShut ??
     seatShut ??
-    (kind === "changed" || drifted ? CHANGED : kind === "repinned" ? REPINNED : moved ? MOVED : null);
+    (kind === "changed" || drifted
+      ? CHANGED
+      : kind === "both" || bothIn
+        ? BOTH_IN
+        : kind === "repinned"
+          ? REPINNED
+          : moved
+            ? MOVED
+            : null);
+  const name = (itemId: string) => set.find((i) => i.item_id === itemId)?.source_uri ?? itemId;
+
+  /** The revision each item the draft is read from was read at, as `get` and the list
+   *  answered it: `own`'s, and that of each document a pointer names. */
+  const revisionsOf = (own: LabelItem): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const itemId of new Set(rows.flatMap((r) => r.sameAs.map((p) => p.item_id)))) {
+      const revision = pinned[itemId] ?? set.find((i) => i.item_id === itemId)?.revision;
+      if (revision !== undefined) out[itemId] = revision;
+    }
+    return { ...out, [own.item_id]: own.revision };
+  };
 
   const save = async () => {
+    if (read === null) return;
     // A row the label's shape refuses lands on its row, unsent.
     const problems = labelProblems(rows);
     if (problems) {
@@ -510,6 +541,7 @@ export function DecisionLabelForm({
         taskId,
         itemId: item.item_id,
         decisions: decisionsOf(rows),
+        revisions: revisionsOf(read.item),
         ifVersion: version,
       });
       const got = answer.items[0];
@@ -528,9 +560,16 @@ export function DecisionLabelForm({
       if (reason === "invalid_labels" && Array.isArray(detail.lines)) {
         setRefusal({ kind: "invalid", ...linesByRow(detail.lines.map(String), rows.length) });
       } else if (reason === "stale") setRefusal({ kind: "stale" });
-      // With `revisions`, the label's own read pinned a document it names again; without,
-      // the item drifted after it was labelled.
-      else if (reason === "item_changed") setRefusal({ kind: detail.revisions ? "repinned" : "changed" });
+      // With `revisions`, a document the label names is pinned at another revision than the
+      // one it was read at; with `items`, a pointer names a document that drifted; with
+      // neither, the item itself drifted after it was labelled.
+      else if (reason === "item_changed" && detail.revisions) {
+        setPinned((held) => ({ ...held, ...(detail.revisions as Record<string, number>) }));
+        setRefusal({ kind: "repinned" });
+      } else if (reason === "item_changed" && Array.isArray(detail.items)) {
+        setRefusal({ kind: "invalid", ...changedPointers(rows, detail.items.map(String), name) });
+      } else if (reason === "item_changed") setRefusal({ kind: "changed" });
+      else if (reason === "both_labelled") setRefusal({ kind: "both" });
       else if (reason === "task_closed") setRefusal({ kind: "closed" });
       else if (reason === "not_assigned") {
         // A set's third holder labelling an item not in dispute is refused so too, and still
@@ -610,7 +649,6 @@ export function DecisionLabelForm({
     );
 
   const others = set.filter((i) => i.item_id !== item.item_id);
-  const name = (itemId: string) => set.find((i) => i.item_id === itemId)?.source_uri ?? itemId;
   const invalid = refusal?.kind === "invalid" ? refusal : null;
   const rowErrors = invalid?.byRow ?? new Map<number, string[]>();
   const line: ReactNode =

@@ -25,6 +25,7 @@ import {
 } from "../../test/decisionStrata";
 import {
   ADJUDICATOR_SEAT,
+  BOTH_IN,
   CHANGED,
   CLOSED,
   HIDDEN_LINE,
@@ -41,7 +42,8 @@ import { Suites } from "./Suites";
 // Regression suites' Decision labelling tab. These fail when a writer below admin reads a
 // suite or reaches the admin's controls, when the tab reads the header's namespace on a
 // collection or drops it on the way to Sample mode, when a span is sent in UTF-16 units,
-// relative to the wrong text or with the document's words, when a pointer, a give back
+// relative to the wrong text or with the document's words, when a label names another
+// revision than the one each document it is read from was read at, when a pointer, a give back
 // or an adjudication goes astray, when a refusal clears the draft or lands nowhere, when
 // a navigation, another document or another tab drops unsaved edits without asking, or
 // when the admin's draw, report and close say or send the wrong thing. The tab never
@@ -223,6 +225,19 @@ async function draft(user: User) {
   expect(screen.getByRole("button", { name: "Remove Turn 1" })).toBeInTheDocument();
 }
 
+/** That draft, which also points to "ship" in the second paragraph of doc://launch-notes. */
+async function draftWithPointer(user: User) {
+  await draft(user);
+  fireEvent.click(screen.getByLabelText("Same decision as…"));
+  fireEvent.click(within(screen.getByRole("dialog")).getByText("doc://launch-notes"));
+  const other = await screen.findByRole("list", { name: "Passages of doc://launch-notes" });
+  const second = await within(other).findByRole("group", { name: "Paragraph 2" });
+  await user.click(within(second).getByRole("button", { name: "Mark text" }));
+  // "ship" in the second paragraph, which starts at code point 13 of the document.
+  select(within(second).getByRole("textbox", { name: "Text of paragraph 2" }), 3, 7);
+  await user.click(within(second).getByRole("button", { name: "Same decision here" }));
+}
+
 const saveButton = () => screen.getByRole("button", { name: /^(Save|Adjudicate)$/ });
 const draftKept = () => expect(screen.getByRole("button", { name: "Remove Turn 1" })).toBeInTheDocument();
 
@@ -377,6 +392,8 @@ describe("Decision labelling, writer", () => {
     const [scope, , opts] = lastCall("label")!;
     expect(scope).toMatchObject({ namespace: "team" });
     expect(opts).toMatchObject({ taskId: "t-1", itemId: "i-1", ifVersion: 0 });
+    // The revision the item's `get` answered, which its text was read at.
+    expect(opts?.revisions).toEqual({ "i-1": 3 });
     expect(opts?.decisions).toEqual([
       {
         ref: "d1",
@@ -398,15 +415,7 @@ describe("Decision labelling, writer", () => {
     held = [MEETING, NOTES];
     const user = userEvent.setup();
     page();
-    await draft(user);
-    fireEvent.click(screen.getByLabelText("Same decision as…"));
-    fireEvent.click(within(screen.getByRole("dialog")).getByText("doc://launch-notes"));
-    const other = await screen.findByRole("list", { name: "Passages of doc://launch-notes" });
-    const second = await within(other).findByRole("group", { name: "Paragraph 2" });
-    await user.click(within(second).getByRole("button", { name: "Mark text" }));
-    // "ship" in the second paragraph, which starts at code point 13 of the document.
-    select(within(second).getByRole("textbox", { name: "Text of paragraph 2" }), 3, 7);
-    await user.click(within(second).getByRole("button", { name: "Same decision here" }));
+    await draftWithPointer(user);
     fireEvent.change(screen.getByLabelText("Due date"), { target: { value: "2026-12-04" } });
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(1));
@@ -418,6 +427,8 @@ describe("Decision labelling, writer", () => {
         same_as: [{ item_id: "i-2", span: { turn: 0, start: 16, end: 20 } }],
       },
     ]);
+    // The item's revision and that of the document the pointer names, as the list read it.
+    expect(lastCall("label")?.[2]?.revisions).toEqual({ "i-1": 3, "i-2": 1 });
   });
 
   it("two decisions are sent as d1 and d2 in row order, each with its own marks", async () => {
@@ -603,6 +614,69 @@ describe("Decision labelling, refusals keep the draft", () => {
     draftKept();
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(2));
+    expect(lastCall("label")?.[2]?.revisions).toEqual({ "i-1": 4 });
+  });
+
+  it("item_changed naming a pointed document's revision sends that revision once the form reads again", async () => {
+    let refused = false;
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "label" && !refused) {
+        refused = true;
+        throw refusal(409, "item_changed", { revisions: { "i-2": 2 } });
+      }
+      return base(scope, action, opts);
+    });
+    const user = userEvent.setup();
+    page();
+    await draftWithPointer(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(REPINNED, { selector: "[role=alert] *" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Read it again" }));
+    await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(2));
+    expect(lastCall("label")?.[2]?.revisions).toEqual({ "i-1": 3, "i-2": 2 });
+  });
+
+  it("item_changed naming a changed pointed document puts its line on the row that points to it, and Save stays", async () => {
+    refuseLabel(refusal(409, "item_changed", { items: ["i-2"] }));
+    const user = userEvent.setup();
+    page();
+    await draftWithPointer(user);
+    await user.click(saveButton());
+    const row = screen.getByRole("group", { name: "Decision 1" });
+    expect(
+      await within(row).findByText(
+        "Decision 1: doc://launch-notes changed after it was labelled; point to another document of the set.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(saveButton()).not.toHaveAttribute("aria-disabled");
+    draftKept();
+  });
+
+  it("both_labelled turns Save unavailable with its line, and Give back stays", async () => {
+    refuseLabel(refusal(409, "both_labelled"));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(BOTH_IN, { selector: "[role=alert] *" })).toBeInTheDocument();
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton()).toHaveAccessibleDescription(BOTH_IN);
+    const form = screen.getByRole("region", { name: "meet://weekly-planning" });
+    expect(within(form).getByRole("button", { name: "Give back" })).not.toHaveAttribute("aria-disabled");
+    draftKept();
+  });
+
+  it("an item whose two labels are both in opens with Save unavailable", async () => {
+    held = [labelItem({ state: "needs_adjudication", label_version: 1 })];
+    const user = userEvent.setup();
+    page();
+    await openForm(user);
+    await waitFor(() => expect(saveButton()).toHaveAttribute("aria-disabled", "true"));
+    expect(saveButton()).toHaveAccessibleDescription(BOTH_IN);
   });
 
   it("a failed Read it again says so above the form, with Retry", async () => {

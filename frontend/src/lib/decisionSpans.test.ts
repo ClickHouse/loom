@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { codePointSpan, codePoints, decisionRef, labelProblems, linesByRow, paragraphs } from "./decisionSpans";
+import {
+  changedPointers,
+  codePointSpan,
+  codePoints,
+  decisionRef,
+  labelProblems,
+  linesByRow,
+  paragraphs,
+} from "./decisionSpans";
 
 // A label's spans count code points, as the server's turns do; a text area's selection
 // counts UTF-16 units. These fail if an emoji before a selection shifts the span, if a
 // paragraph's start is counted in UTF-16 units, if a refusal's line lands on the wrong
-// decision row, or if a draft the label's shape refuses is let through to the server.
+// decision row, if a pointer to a changed document is not marked on the row that holds it,
+// or if a draft the label's shape refuses is let through to the server.
 
 describe("codePointSpan", () => {
   it("counts a selection after an emoji in code points", () => {
@@ -92,5 +101,25 @@ describe("labelProblems", () => {
       ]),
     );
     expect(problems?.other).toEqual(["A label holds at most 50 decisions."]);
+  });
+});
+
+describe("changedPointers", () => {
+  const pointing = (...items: string[]) => ({ sameAs: items.map((item_id) => ({ item_id })) });
+  const name = (itemId: string) => `doc://${itemId}`;
+
+  it("puts each changed document on every row that points to it, and one no row names above the rows", () => {
+    const { byRow, other } = changedPointers(
+      [pointing("i-2"), pointing(), pointing("i-3", "i-2")],
+      ["i-2", "i-4"],
+      name,
+    );
+    expect(byRow).toEqual(
+      new Map([
+        [0, ["Decision 1: doc://i-2 changed after it was labelled; point to another document of the set."]],
+        [2, ["Decision 3: doc://i-2 changed after it was labelled; point to another document of the set."]],
+      ]),
+    );
+    expect(other).toEqual(["doc://i-4 changed after it was labelled; point to another document of the set."]);
   });
 });

@@ -266,7 +266,7 @@ describe("Sample mode on the picked namespace", () => {
     );
   });
 
-  it("a seed the server prints, past 2^53, is sent as its digits, and one past 2^63 is refused", async () => {
+  it("the largest seed, 2^53 - 1, is sent as a number, and one past it is refused", async () => {
     seed("admin");
     vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
       action === "draw" ? sample() : NO_SAMPLE_DRAWN,
@@ -277,19 +277,17 @@ describe("Sample mode on the picked namespace", () => {
     await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
     const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
     const field = within(dialog).getByLabelText("Seed (optional)");
-    await user.type(field, "9223372036854775808");
+    await user.type(field, "9007199254740992");
     await user.click(within(dialog).getByRole("button", { name: "Draw" }));
     expect(field).toHaveAccessibleDescription(
-      "Set the seed of an earlier sample to draw it again. A whole number from 0 to 9223372036854775807.",
+      "Set the seed of an earlier sample to draw it again. A whole number from 0 to 9007199254740991.",
     );
     expect(vi.mocked(decisionSample).mock.calls.some((c) => c[1] === "draw")).toBe(false);
     await user.clear(field);
-    await user.type(field, "9223372036854775807");
+    await user.type(field, "9007199254740991");
     await user.click(within(dialog).getByRole("button", { name: "Draw" }));
     await waitFor(() =>
-      expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "draw")?.[2]?.rule?.seed).toBe(
-        "9223372036854775807",
-      ),
+      expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "draw")?.[2]?.rule?.seed).toBe(9007199254740991),
     );
   });
 

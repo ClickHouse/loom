@@ -255,20 +255,13 @@ export function wholeIn(text: string, min: number, max: number): number | null {
   return text.trim() !== "" && Number.isInteger(n) && n >= min && n <= max ? n : null;
 }
 
-/** The largest seed the server takes, as its draws print it. */
-const SEED_MAX = 2n ** 63n - 1n;
-
-/** A seed from a field's text, as its decimal digits, else null. A seed past 2^53 is no
- *  exact JS number, so it travels as text, which the server reads as the number. */
-function seedIn(text: string): string | null {
-  const digits = text.trim();
-  return /^\d{1,19}$/.test(digits) && BigInt(digits) <= SEED_MAX ? BigInt(digits).toString() : null;
-}
+/** The largest seed the server takes, 2^53 - 1: a JS number holds every seed exactly. */
+const SEED_MAX = Number.MAX_SAFE_INTEGER;
 
 /** The dialog that draws a task. It starts at the server's defaults: all five origins,
  *  100 decisions and 30 documents per origin, the last 90 days, linked sets, every source
- *  that mines decisions and no seed. After the draw it shows the rule as the server
- *  states it. */
+ *  that mines decisions or is mirrored, and no seed. After the draw it shows the rule as
+ *  the server states it. */
 export function DrawSampleDialog({
   scope,
   onClose,
@@ -294,12 +287,12 @@ export function DrawSampleDialog({
 
   const perDecisions = wholeIn(precision, 0, 500);
   const perDocuments = wholeIn(documents, 0, 200);
-  const seedText = seed.trim() === "" ? null : seedIn(seed);
+  const seedValue = seed.trim() === "" ? null : wholeIn(seed, 0, SEED_MAX);
   const errors = {
     origins: origins.size === 0 ? "Pick at least one origin." : null,
     precision: perDecisions === null ? "A whole number from 0 to 500." : null,
     documents: perDocuments === null ? "A whole number from 0 to 200." : null,
-    seed: seed.trim() !== "" && seedText === null ? `A whole number from 0 to ${SEED_MAX}.` : null,
+    seed: seed.trim() !== "" && seedValue === null ? `A whole number from 0 to ${SEED_MAX}.` : null,
     window: since && until && since > until ? "The window ends before it starts." : null,
   };
   const valid = Object.values(errors).every((e) => e === null);
@@ -324,7 +317,7 @@ export function DrawSampleDialog({
         .filter(Boolean),
       ...(since ? { since: `${since}T00:00:00Z` } : {}),
       ...(until ? { until: `${until}T23:59:59Z` } : {}),
-      ...(seedText === null ? {} : { seed: seedText }),
+      ...(seedValue === null ? {} : { seed: seedValue }),
     };
     setBusy(true);
     setRefusal(null);
@@ -445,7 +438,7 @@ export function DrawSampleDialog({
               aria-describedby={`${id}s-hint`}
             />
             <p id={`${id}s-hint`} className="m-0 mt-1 text-xs text-text-muted">
-              Source names, separated by commas. Empty: every source that mines decisions.
+              Source names, separated by commas. Empty: every source that mines decisions or is mirrored.
             </p>
           </div>
           <div>

@@ -309,7 +309,13 @@ describe("Suites", () => {
     vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
     vi.mocked(listCollections).mockResolvedValue({ collections: [HANDBOOK], next_cursor: null });
     vi.mocked(decisionLabel).mockReset();
-    vi.mocked(decisionLabel).mockResolvedValue({ task_id: "", task_state: "none", items: [], none_left: false });
+    vi.mocked(decisionLabel).mockResolvedValue({
+      task_id: "",
+      task_state: "none",
+      items: [],
+      none_left: false,
+      next_cursor: "",
+    });
     vi.mocked(decisionSample).mockReset();
     at(HOME);
   });

@@ -103,6 +103,7 @@ export const labels = (items: LabelItem[] = [], over: Partial<DecisionLabels> = 
   task_state: "open",
   items,
   none_left: false,
+  next_cursor: "",
   ...over,
 });
 

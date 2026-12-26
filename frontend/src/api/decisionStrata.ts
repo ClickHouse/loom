@@ -22,8 +22,8 @@ export interface SampleRule {
   since?: string | null;
   until?: string | null;
   sources: string[];
-  /** 0 to 2^63 - 1; sent as decimal text, which carries a seed past 2^53 exactly. */
-  seed?: number | string | null;
+  /** 0 to 2^53 - 1, so a JS number holds every seed exactly. */
+  seed?: number | null;
 }
 
 /** One origin's progress through the task. */
@@ -168,13 +168,22 @@ export interface DecisionLabels {
   task_state: TaskState;
   items: LabelItem[];
   none_left: boolean;
+  /** Where a `list` page or a claim stopped, for the next call to read on from; '' once
+   *  nothing is left. */
+  next_cursor: string;
 }
 
 export type LabelAction = "list" | "claim" | "get" | "label" | "adjudicate" | "release";
 
-/** POST /v1/knowledge.suites.decision_label, as a labeller: `list` the items you hold,
- *  `claim` up to `count` sets (documents) or items (decisions), `get` one, `label` or
- *  `adjudicate` it over `ifVersion`, or `release` its set. `taskId` '' names the open task. */
+/** The sets a `list` page holds: the operation's largest page. */
+const LIST_PAGE = 50;
+
+/** POST /v1/knowledge.suites.decision_label, as a labeller: `list` every item you hold,
+ *  page after page; `claim` up to `count` sets (documents) or items (decisions), claiming
+ *  on from where each claim stopped until it took `count` or read every set left; `get`
+ *  one; `label` or `adjudicate` it over `ifVersion`, naming in `revisions` the revision
+ *  each item the decisions are read from was read at; or `release` its set. `taskId` ''
+ *  names the open task. */
 export async function decisionLabel(
   scope: Scope,
   action: LabelAction,
@@ -184,6 +193,7 @@ export async function decisionLabel(
     count?: number;
     itemId?: string;
     decisions?: GoldDecision[];
+    revisions?: Record<string, number>;
     ifVersion?: number;
   } = {},
 ): Promise<DecisionLabels> {
@@ -193,12 +203,31 @@ export async function decisionLabel(
     task_id: opts.taskId ?? "",
     action,
   };
-  if (action === "list" || action === "claim") body.item_kind = opts.itemKind ?? "labelling";
-  if (action === "claim") body.count = opts.count ?? 5;
+  const send = (more: Record<string, unknown> = {}) =>
+    post<DecisionLabels>("/v1/knowledge.suites.decision_label", { ...body, ...more }, opts.signal);
+  if (action === "list" || action === "claim") {
+    body.item_kind = opts.itemKind ?? "labelling";
+    const count = opts.count ?? 5;
+    const items: LabelItem[] = [];
+    const sets = new Set<string>();
+    let answer: DecisionLabels;
+    let cursor = "";
+    do {
+      answer = await send(action === "list" ? { limit: LIST_PAGE, cursor } : { count: count - sets.size, cursor });
+      for (const item of answer.items) {
+        items.push(item);
+        sets.add(item.set_id);
+      }
+      cursor = answer.next_cursor;
+    } while (cursor && (action === "list" || sets.size < count));
+    // Nothing is left only when no call of the claim took a set.
+    return { ...answer, items, none_left: items.length === 0 && answer.none_left, next_cursor: "" };
+  }
   if (opts.itemId !== undefined) body.item_id = opts.itemId;
   if (action === "label" || action === "adjudicate") {
     body.decisions = opts.decisions ?? [];
+    body.revisions = opts.revisions ?? {};
     body.if_version = opts.ifVersion ?? 0;
   }
-  return post<DecisionLabels>("/v1/knowledge.suites.decision_label", body, opts.signal);
+  return send();
 }

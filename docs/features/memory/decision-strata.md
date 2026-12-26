@@ -353,9 +353,9 @@ address names. Every control a role cannot use stays visible, unavailable with t
 it needs.
 
 - **Draw and close.** An admin of the namespace draws a task with **Draw a sample** in
-  either place. The dialog starts at the defaults above, every source that mines
-  decisions and no seed, and after the draw shows the rule's sentence. Both places show
-  each origin's progress and **Close task**, which asks first.
+  either place. The dialog starts at the defaults above, every source a draw takes and
+  no seed, and after the draw shows the rule's sentence. Both places show each origin's
+  progress and **Close task**, which asks first.
 - **Review sampled decisions.** In Sample mode a writer takes sampled decisions with
   **Take 5 decisions**. A meeting or chat decision opens the tab's own decision row with
   its review actions; a decision the queue does not list (an email, issue or document
@@ -371,16 +371,19 @@ it needs.
   whole turn. **Mark text** opens a turn's text, where a selection made with the keyboard
   or a pointer is taken by **Add as support**, **Set as decision maker** and **Set as
   owner**. **Same decision as…** opens another document of the set, whose **Same decision
-  here** points to it. **Save** sends the label. The third holder of a set whose two
-  labels of an item disagree sees both and sends the final list with **Adjudicate**.
-  **Give back** returns the whole set after asking.
-- **Refusals keep the draft.** A problem with one decision shows on its row, and a
-  decision with no place it is stated is caught before it is sent. A label saved in
-  another tab or window offers **Reload**, which shows the saved label and lets the next
-  **Save** replace it. A document that changed since it was read offers **Read it
-  again**; a document that changed after it was labelled, or a closed task, turns
-  **Save** unavailable with the reason. Leaving the page, opening another document or
-  switching tabs with unsaved edits asks first.
+  here** points to it. **Save** sends the label with the revision each document it
+  names was read at, and stays available until the other labeller's label of the
+  document is in. The third holder of a set whose two labels of an item disagree sees
+  both and sends the final list with **Adjudicate**. **Give back** returns the whole set
+  after asking.
+- **Refusals keep the draft.** A problem with one decision, such as a pointer to a
+  document that changed after it was labelled, shows on its row, and a decision with no
+  place it is stated is caught before it is sent. A label saved in another tab or window
+  offers **Reload**, which shows the saved label and lets the next **Save** replace it. A
+  document that changed since it was read offers **Read it again**; a document that
+  changed after it was labelled, a label the other labeller's label overtook, or a
+  closed task turns **Save** unavailable with the reason. Leaving the page, opening
+  another document or switching tabs with unsaved edits asks first.
 - **Report.** In Decision labelling an admin computes a report with **Report**: a table
   per origin, each figure as its value and interval with its state, the per-source
   table, and the origins Loom's public stratum passed. The stored latest report shows
@@ -418,10 +421,11 @@ privacy removal would miss it. `decision_sample`'s `get` answers throughout.
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_sample)):
   the dashboard's Decision labelling tab draws, reports on and closes a task, Sample mode
   draws and closes one, and the Health page's Decision quality card reads its stored
-  report ([in the dashboard](#in-the-dashboard)); over HTTP, an SDK, `loom suites
-  decisions sample` and `loom suites decisions report` ([from a terminal](#from-a-terminal)),
-  or `loom call knowledge.suites.decision_sample` with the namespace and the action
-  (`draw`, `get`, `report` or `close`). It is not offered over MCP.
+  report ([in the dashboard](#in-the-dashboard)); over HTTP, an SDK,
+  `loom suites decisions sample` and `loom suites decisions report`
+  ([from a terminal](#from-a-terminal)), or `loom call knowledge.suites.decision_sample`
+  with the namespace and the action (`draw`, `get`, `report` or `close`). It is not
+  offered over MCP.
 - `knowledge.suites.decision_label`
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_label)):
   the dashboard's Decision labelling tab and Sample mode, under the labeller's own sign-in;

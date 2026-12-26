@@ -75,6 +75,30 @@ export function linesByRow(lines: readonly string[], rows: number): { byRow: Map
   return { byRow, other };
 }
 
+/** The lines for a label refused because its pointers name `changed`, documents of the set
+ *  that changed after they were labelled, worded as `linesByRow` words a refusal's: one on
+ *  each row that points to one, by its `name`, and one for each that no row points to. */
+export function changedPointers(
+  rows: readonly { sameAs: readonly { item_id: string }[] }[],
+  changed: readonly string[],
+  name: (itemId: string) => string,
+): { byRow: Map<number, string[]>; other: string[] } {
+  const line = (itemId: string) =>
+    `${name(itemId)} changed after it was labelled; point to another document of the set.`;
+  const byRow = new Map<number, string[]>();
+  const pointed = new Set<string>();
+  rows.forEach((row, i) => {
+    const hit = changed.filter((itemId) => row.sameAs.some((p) => p.item_id === itemId));
+    for (const itemId of hit) pointed.add(itemId);
+    if (hit.length > 0)
+      byRow.set(
+        i,
+        hit.map((itemId) => `Decision ${i + 1}: ${line(itemId)}`),
+      );
+  });
+  return { byRow, other: changed.filter((itemId) => !pointed.has(itemId)).map(line) };
+}
+
 /** What a label's shape allows (`GoldDecisionIn`, `DecisionLabelInput`): 1 to 8 places a
  *  decision is stated, at most 8 pointers a decision and at most 50 decisions. */
 const MAX_SUPPORT = 8;
