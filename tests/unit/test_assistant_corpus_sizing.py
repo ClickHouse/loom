@@ -68,13 +68,12 @@ def _reads(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 class _Sized(ScriptedModel):
     """Plays its turns, reporting each request's input tokens as its bytes over four,
-    and keeps each request's bytes (`sizes`) and the tools offered (`offered`); a request
-    that asks it to finish is answered with `ANSWER` at once."""
+    and keeps each request's bytes (`sizes`); a request that asks it to finish is answered
+    with `ANSWER` at once."""
 
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         super().__init__(turns)
         self.sizes: list[int] = []
-        self.offered: set[str] = set()
 
     async def stream(
         self,
@@ -87,7 +86,6 @@ class _Sized(ScriptedModel):
         if any(m.get("content") == WRAP_UP_MESSAGE for m in messages):
             self.turns[at:] = [Turn(text=ANSWER)]
         self.sizes.append(len(json.dumps([messages, tools]).encode()))
-        self.offered |= {tool["function"]["name"] for tool in tools}
         self.turns[at] = replace(self.turns[at], usage=Usage(self.sizes[-1] // 4, 200))
         async for text in super().stream(messages, tools, max_tokens, turn):
             yield text
@@ -152,7 +150,7 @@ def test_a_sized_deployment_answers_a_long_thread_through_five_rounds_of_reads(
     assert (event["support"], event["wrapped_up"]) == (rule.SUPPORTED, False)
     assert event["history_used"]["read"] == len(THREAD) == 30
     assert _fetched(answer) == ROUNDS and len(played.sizes) == ROUNDS + 1
-    assert {"loom_insights_query", "loom_knowledge_query"} <= played.offered
+    assert {"loom_insights_query", "loom_knowledge_query"} <= set(played.offered[0])
     assert answer.state.input_tokens + answer.state.output_tokens < SIZED["assistant_max_tokens"]
     # The last request, the largest, fit under the wrap-up share of the context bound.
     share = settings.assistant_wrap_up_share * SIZED["assistant_max_context_bytes"]
