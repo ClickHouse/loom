@@ -71,8 +71,8 @@ CLOSED = {
     # The search leg CPU gauges' leg (`leg_work.SEARCH_LEGS`) and exported quantile.
     "leg",
     "quantile",
-    # The after-answer step gauge's step: the fixed name each `after_write.schedule` call
-    # gives, an op's name at most.
+    # The after-answer step gauge's step: the name an `after_write.schedule` call gives, a
+    # fixed one or an op's name with a fixed suffix (`<op>.follow`).
     "step",
 }
 JOB = 'job="__JOB__"'

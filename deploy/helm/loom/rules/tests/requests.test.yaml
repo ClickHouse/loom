@@ -669,7 +669,7 @@ tests:
               step: loom-set-verdict
             exp_annotations:
               summary: A loom-set-verdict step on loom-web-1:12 has not ended five minutes after its answer
-              description: "A step a request runs after its answer has been queued for more than five minutes, for 10 minutes: what it builds (a vector, a search document, a verdict, a graph row) is late, and a search may not find the write until it lands."
+              description: "A step a request runs after its answer was queued more than five minutes ago and has not ended, for 10 minutes: what it writes (a vector, a search document, a verdict, a graph row, a read's trace) is late, and a search may not find a write until it lands."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomafterwritestepbehind
   - name: steps that end within a minute
     interval: 1m

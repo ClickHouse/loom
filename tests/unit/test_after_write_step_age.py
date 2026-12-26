@@ -52,3 +52,38 @@ async def test_a_scheduled_step_is_reported_until_it_ends(monkeypatch, fails: bo
     release.set()
     await after_write.drain(timeout_s=1.0)
     assert _ages() == {}
+
+
+@pytest.mark.asyncio
+async def test_a_detached_task_reports_no_age(monkeypatch) -> None:
+    """A detached task, such as the read batch's sender, can drain its queue for as long as
+    rows keep coming: it is no step of a request, and its age says nothing of one."""
+    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+    release = asyncio.Event()
+    task = after_write.schedule(release.wait(), name="memory.read_batch", detached=True)
+    assert task is not None and _ages() == {}
+    release.set()
+    await task
+
+
+def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypatch) -> None:
+    """A task left on a loop that closed never ends: the next `schedule` forgets it, and its
+    age goes with it."""
+    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+    closed = asyncio.new_event_loop()
+
+    async def leave_one() -> None:
+        after_write.schedule(asyncio.Event().wait(), name="loom-set-verdict")
+
+    closed.run_until_complete(leave_one())
+    closed.close()
+    assert list(_ages()) == ["loom-set-verdict"]
+
+    async def schedule_next() -> None:
+        task = after_write.schedule(asyncio.sleep(0), name="loom-set-entities")
+        assert list(_ages()) == ["loom-set-entities"]
+        assert task is not None
+        await task
+
+    asyncio.run(schedule_next())
+    assert _ages() == {}

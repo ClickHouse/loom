@@ -37,9 +37,9 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
-# The steps this process runs after an answer (`after_write.schedule`) that have not ended,
-# each by its task with its step's name and when it was queued (monotonic seconds); a step
-# that falls behind shows as a growing age.
+# The steps a request runs after its answer on this process (`after_write.schedule`, not
+# detached) that have not ended, each by its task with its step's name and when it was
+# queued (monotonic seconds); a step that falls behind shows as a growing age.
 _steps_running: dict[object, tuple[str, float]] = {}
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
@@ -1506,9 +1506,9 @@ def _register_worker_gauges(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.after_write.oldest_step_seconds",
         callbacks=[_oldest_steps],
-        description="Seconds since the oldest step this process runs after an answer "
-        "(after_write.schedule) and has not ended was queued, by step; no point for a step "
-        "with none running.",
+        description="Age of this process's oldest unfinished step of each kind that a "
+        "request runs after its answer (after_write.schedule, not detached), from its "
+        "queueing; no point for a step with none running.",
         unit="s",
     )
 

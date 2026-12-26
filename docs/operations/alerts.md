@@ -232,21 +232,23 @@ to stop admitting unmetered calls while it is fixed.
 
 ## LoomAfterWriteStepBehind
 
-A process has a task of the alert's `step` that a write queued after its answer
+A process has a task of the alert's `step` that a request queued after its answer
 (`after_write.schedule`) more than five minutes ago and that has not ended, for 10 minutes
-(`loom.after_write.oldest_step_seconds`). The write was answered and is stored; what the
-step builds, such as a memory's search document, its near-duplicate verdict or its entity
-graph rows, is late, and a search may not find or rank the write until it lands. The steps
-run in the process beside its requests and wait on what their statements and model calls
-wait on: the process's ClickHouse pool, the service's inserts, a provider.
+(`loom.after_write.oldest_step_seconds`). The request was answered; what the step writes is
+late. For a write, that is its search document, its near-duplicate verdict or its entity
+graph rows, and a search may not find or rank the write until it lands; for a read, its
+trace or its bookkeeping (`memory.search.trace_log`, `memory.served`, `memory.ask.*`). A
+detached task, which drains a queue such as the read batch's, is not counted. The steps run
+in the process beside its requests and wait on what their statements and model calls wait
+on: the process's ClickHouse pool, the service's inserts, a provider.
 
-First step: the step's rows in `loom.write_trace` over the last hour. A step has its row
-once it ends, so a stuck one has none yet, but the steps that ended around it show where the
-time went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms`
-names the span that grew ([where a write's time
+First step: the statements the step still runs in `system.processes`, and those it ran in
+`system.query_log`, which carry its request's `log_comment`. A write's step also has its
+rows in `loom.write_trace` once it ends, so a stuck one has none yet, but the steps that
+ended around it show where the time went: a `provider_ms` near `latency_ms` points at the
+model provider, and `span_ms` names the span that grew ([where a write's time
 went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
-([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)) and its statements still
-running in `system.processes`.
+([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)).
 
 ```sql
 SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,
