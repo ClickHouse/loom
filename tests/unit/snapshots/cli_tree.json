@@ -64413,7 +64413,7 @@
             "set": {
              "prog": "loom knowledge vector-search set",
              "usage": null,
-             "description": "Set the method of one class and scope. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
+             "description": "Set the method of one class and scope, what a documents scope reads while its graph cannot serve (--fallback), or both. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -64439,6 +64439,7 @@
                 "server_url",
                 "token",
                 "profile",
+                "fallback",
                 "vector_class",
                 "scope",
                 "apply",
@@ -64554,10 +64555,28 @@
                 "brute_force",
                 "default"
                ],
+               "nargs": "?",
+               "type": null,
+               "required": false,
+               "help": "exact: a full-precision scan. codes_first: a scan of compressed codes, rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered codes. brute_force: the class's scan. default: clear the override, so the scope follows the class default. Left out, the method stays as it is",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--fallback"
+               ],
+               "dest": "fallback",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "copy",
+                "exact"
+               ],
                "nargs": null,
                "type": null,
-               "required": true,
-               "help": "exact: a full-precision scan. codes_first: a scan of compressed codes, rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered codes. brute_force: the class's scan. default: clear the override, so the scope follows the class default",
+               "required": false,
+               "help": "What a documents scope set to hnsw reads while its graph cannot serve a search: copy, its coded copy (through its clusters once they are verified), or exact, a full-precision scan",
                "metavar": null
               },
               {
@@ -64643,7 +64662,7 @@
             },
             {
              "dest": "set",
-             "help": "Set the method of one class and scope. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
+             "help": "Set the method of one class and scope, what a documents scope reads while its graph cannot serve (--fallback), or both. It prints a dry run first, what the change costs; only --apply changes it (knowledge.vector_search_set).",
              "metavar": "set"
             }
            ]

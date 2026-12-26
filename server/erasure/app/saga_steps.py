@@ -47,6 +47,7 @@ from server.core.vectors.index.domain import (
     CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
+    HNSW,
     IVF,
     METHOD,
     RESET_ERASURE,
@@ -1691,15 +1692,22 @@ async def _clustered_of(
     org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
-    whose `ivf` build is under way, whose generation goes with the user's erasure, since
+    whose `ivf` build, or the clusters build of a namespace whose method is `hnsw` (its
+    `clusters` row), is under way, whose generation goes with the user's erasure, since
     a training it ran may have sampled the vectors of the user's chunk rows not copied
     yet, and the build trains again (a build where the user wrote nothing keeps its
     progress); and those that serve a generation, whose every cluster the erasure moves,
     since a centroid may hold the vector of a row of the user's the copy's retention TTL
     took."""
     states, rows = state
-    building = {
-        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    under_way = (CLUSTERING, VERIFYING)
+    graphs = {s.namespace for s in states if s.method == HNSW}
+    building = {s.namespace for s in states if s.method == IVF and s.build in under_way} | {
+        str(r["namespace"])
+        for r in rows
+        if r["slot"] == methods.CLUSTERS_SLOT
+        and r["value"] in under_way
+        and r["namespace"] in graphs
     }
     serving = {
         str(r["namespace"])

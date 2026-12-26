@@ -10555,6 +10555,15 @@
           "type": "number",
           "description": "Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan."
         },
+        "vector_graph_fallback": {
+          "default": "copy",
+          "enum": [
+            "copy",
+            "exact"
+          ],
+          "type": "string",
+          "description": "What ranks a document namespace set to `hnsw` while its graph cannot serve a search: `copy`, its coded copy (through its clusters once they are verified), or `exact`, a full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins."
+        },
         "vector_hnsw_ef_search": {
           "default": 256,
           "maximum": 10000,

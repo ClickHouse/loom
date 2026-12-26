@@ -21837,7 +21837,7 @@ in ClickHouse as before.
      index's graphs on every replica and records each replica that answered under
      `warm`, and N's search reads a graph only while every replica has an entry newer
      than its start
-     ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). N-1
+     ([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). N-1
      ignores `warm`, keeps it when it writes the row again from the detail it read, and
      reads a graph whenever the row is `ready`, as before. A `ready` row with no `warm`
      entries, as every row is before the first pass on N, is read by N's searches as
@@ -22306,7 +22306,6 @@ in ClickHouse as before.
      leave their copies. `tests/unit/test_class_index_keys.py` checks that the gate names
      the migration that creates the tables, and the mixed-version gate does not check
      this rule.
-
 914. **A person's own sign-in reaches every restricted namespace they hold a live direct
      grant on** (no migration and no wire field; an authorization answer changes). On N the
      restricted gate counts a person's own sign-in, the dashboard's or a token of a sign-in
@@ -22325,6 +22324,28 @@ in ClickHouse as before.
      `tests/unit/test_authz_restricted_namespace.py` and
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.
+915. **A large document namespace serves its graph once its coded copy is clustered, and
+     a namespace admin chooses what a search reads while its graph cannot serve** (no
+     migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
+     change: `knowledge.vector_search_set` takes `fallback` and no longer needs `method`,
+     and its status and dry run answer `fallback` and `fallback_cost`): N serves the
+     graph of a namespace set to `hnsw` whose copy counts `vector_method_threshold_documents`
+     rows only once a generation of its clusters passed its recall check. The clusters
+     build keeps its progress in the `clusters` row, since the graph build holds the
+     `build` row, and names its generation in the `generation` row as for an `ivf`
+     namespace. N-1 reads neither the `clusters` nor the `fallback` row: it serves such a
+     graph once it is ready and reads the whole copy where the graph cannot serve, which
+     answers the same rows more slowly. N files a graph namespace's new copy rows into its
+     clusters; N-1's writers put them in the fresh tier, which every clustered read probes
+     and the upkeep assigns. An erasure through N-1 resets the namespace, which begins N's
+     clusters build again, and re-centres a generation the clusters serve, since it reads
+     every `generation` row whatever the method; it does not delete the generation of a
+     clusters build under way, which stays until that build's next serve prunes it. N-1
+     names `fallback` in `ignored_args` and refuses a set without `method`; N's CLI and
+     dashboard send no change after a dry run whose answer names `fallback` ignored. A
+     rollback needs no step: the rows and generations stay, and N-1 reads none of them but
+     the `generation` row. `tests/unit/test_vector_methods_gate.py` checks N's reading of
+     the rows, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

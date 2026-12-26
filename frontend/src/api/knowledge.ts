@@ -1792,6 +1792,9 @@ export type VectorSearchMethod = "exact" | "codes_first" | "hnsw" | "ivf";
 /** What a set may ask for besides a method: `brute_force`, the class's scan, and
  *  `default`, which clears the scope's override so it follows the class default. */
 export type VectorSearchRequest = VectorSearchMethod | "brute_force" | "default";
+/** What a documents scope set to `hnsw` reads while its graph cannot serve a search: its
+ *  coded copy (through its clusters once they are verified), or a full-precision scan. */
+export type VectorGraphFallback = "copy" | "exact";
 /** The kinds of vectors a namespace holds, each with its own default method. */
 export type VectorClass = "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
 
@@ -1844,6 +1847,9 @@ export interface VectorScopeStatus {
   progress?: number | null;
   /** recall@10 the build checked on the scope's own vectors; null before a check. */
   recall?: number | null;
+  /** documents: what a search reads while the scope's graph cannot serve it; null for
+   *  another class, and absent from an older server. */
+  fallback?: VectorGraphFallback | null;
   clusters?: number | null;
   generation?: number | null;
   fresh_rows?: number | null;
@@ -1900,6 +1906,18 @@ export interface VectorDryRunWarning {
   text: string;
 }
 
+/** What the searches a graph cannot serve cost through the fallback a set names. */
+export interface VectorFallbackCost {
+  /** The share of the namespace's searches of the last day its fallback answered. */
+  share: number;
+  searches_per_second: number;
+  cpu_seconds_per_search: number;
+  /** share × searches a second × CPU seconds a search. */
+  cpu_seconds_per_second: number;
+  /** `estimated` while the last day holds fewer than 100 searches. */
+  source: "measured" | "estimated";
+}
+
 /** What a set would cost, as its dry run states it. */
 export interface VectorDryRun {
   method: VectorSearchMethod;
@@ -1918,6 +1936,8 @@ export interface VectorDryRun {
   org_share?: number | null;
   deployment_share?: number | null;
   clusters?: number | null;
+  /** What the fallback the set names costs; null for a set that names none. */
+  fallback_cost?: VectorFallbackCost | null;
   warnings: VectorDryRunWarning[];
 }
 
@@ -1968,23 +1988,27 @@ export async function vectorSearchStatus(
   return { ...out, classes: out.classes ?? [] };
 }
 
-/** Set the method of one class and scope (`knowledge.vector_search_set`); the documents
- *  whole namespace unless `vectorClass` or `scope` say otherwise, which the body names
- *  only away from those defaults. A dry run changes nothing and states what the change
- *  would cost; the answer is the status after the call. */
+/** Set the method of one class and scope (`knowledge.vector_search_set`), what a documents
+ *  scope reads while its graph cannot serve (`fallback`), or both: a null method leaves
+ *  it as it is. The documents whole namespace unless `vectorClass` or `scope` say
+ *  otherwise, which the body names only away from those defaults. A dry run changes
+ *  nothing and states what the change would cost; the answer is the status after the
+ *  call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
-  method: VectorSearchRequest,
+  method: VectorSearchRequest | null,
   {
     dryRun = false,
     vectorClass = "documents",
     scope = "",
-  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string } = {},
+    fallback = null,
+  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string; fallback?: VectorGraphFallback | null } = {},
 ): Promise<VectorSearchSetAnswer> {
   const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
     org: id.org,
     namespace: id.namespace,
-    method,
+    ...(method === null ? {} : { method }),
+    ...(fallback === null ? {} : { fallback }),
     ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
     ...(scope ? { scope } : {}),
     dry_run: dryRun,

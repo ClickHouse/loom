@@ -1,11 +1,12 @@
 """bench/documents_scale_load.py: the mix and its blocks, the not-built probe, the
-transport's outcomes, the spend cap, tokens per answer and the verdicts. No server, no
-store, no spend: requests go to an `httpx.MockTransport`."""
+transport's outcomes, the spend cap, tokens per answer, the replica restart step and the
+verdicts. No server, no store, no spend: requests go to an `httpx.MockTransport`."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import json
 import random
 from collections import Counter
@@ -595,3 +596,85 @@ def test_a_server_with_auth_off_withholds_every_row(
     rows = [*report["entries"].values(), *report["rows"].values()]
     assert {(r["verdict"], r["reason"]) for r in rows} == {("withheld", dsl.AUTH_OFF)}
     assert report["verdict"] == {"verdict": "withheld", "reasons": [dsl.AUTH_OFF]}
+
+
+# --- the restart step ---------------------------------------------------------------------
+
+
+def test_a_restart_step_needs_its_replica_and_its_window_inside_the_schedule() -> None:
+    args = dsl.parser().parse_args(["--size", "fifth", "--tokens", "t", "--spend-cap-usd", "1"])
+    assert dsl.restart_step(args) is None
+    args.restart_command = "restart {replica}"
+    with pytest.raises(dsl.SetupRefused, match="needs --restart-replica"):
+        dsl.restart_step(args)
+    args.restart_replica = "ch-2"
+    assert dsl.restart_step(args) == dsl.Restart("restart {replica}", "ch-2", 1500.0)
+    args.restart_at = args.sustain_s - dsl.RESTART_WINDOW_S + 1
+    with pytest.raises(dsl.SetupRefused, match="needs 600 s of --sustain-s 2400 after it"):
+        dsl.restart_step(args)
+
+
+def test_the_restart_runs_once_under_the_load_and_its_searches_are_read_for_cold(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The command runs at its time with the replica in place of `{replica}`; the searches
+    of its window record whether their answer named a namespace `cold`, and the others
+    are not read for it."""
+    monkeypatch.setattr(dsl, "RESTART_WINDOW_S", 0.2)
+    ran = tmp_path / "ran"
+
+    def answer(op: str, body: dict[str, Any]) -> httpx.Response:
+        if op == "search.query":
+            skipped = [{"namespace": "a", "reason": "cold"}]
+            return httpx.Response(200, json={"knowledge": {"vector_index_skipped": skipped}})
+        return _ok(op, body)
+
+    restart = dsl.Restart(f"printf %s {{replica}} >> {ran}", "ch 2", 0.1)
+    plan = _plan(seconds=0.4, rate=60.0, restart=restart)
+    driven = _drive(_run(), plan, answer)
+
+    assert ran.read_text() == "ch 2" and driven.restart_exit == 0
+    searched = [c for c in driven.calls if c.entry in ("search.plain", "search.source")]
+    assert searched and {c.cold for c in searched if restart.window(c.due)} == {True}
+    assert {c.cold for c in searched if not restart.window(c.due)} == {False}
+
+
+def _searches(due: list[float], ms: float = 100.0, cold: bool = False) -> list[dsl.Call]:
+    return [dsl.Call("search.plain", "bot", "sustained", "ok", ms, due=d, cold=cold) for d in due]
+
+
+def test_the_restart_row_judges_the_searches_of_its_window() -> None:
+    restart = dsl.Restart("restart {replica}", "ch-2", 100.0)
+    inside = [100.0 + i * 0.5 for i in range(600)]
+    calls = [
+        *_searches(inside[:150], cold=True),
+        *_searches(inside[150:]),
+        # Searches before the restart and past its window, and a fetch inside it.
+        *_searches([50.0, 800.0], ms=9000.0),
+        dsl.Call("fetch.one", "bot", "sustained", "ok", 9000.0, due=200.0),
+    ]
+    row = dsl.restart_row(restart, dsl.Driven(calls=calls, restart_exit=0, restart_s=41.0))
+    assert row["verdict"] == "pass"
+    assert (row["calls"], row["ok"], row["p95_ms"], row["cold_share"]) == (600, 600, 100.0, 0.25)
+    assert (row["replica"], row["at_s"], row["command_s"]) == ("ch-2", 100.0, 41.0)
+    slow = dsl.Driven(calls=_searches(inside, ms=2000.0), restart_exit=0)
+    assert dsl.restart_row(restart, slow)["verdict"] == "fail"
+    failed = dsl.restart_row(restart, dsl.Driven(calls=calls, restart_exit=1))
+    assert (failed["verdict"], failed["reason"]) == ("withheld", "the restart command exited 1")
+    unrun = dsl.restart_row(restart, dsl.Driven(calls=calls))
+    assert (unrun["verdict"], unrun["reason"]) == ("withheld", "the run stopped before the restart")
+
+
+def test_the_restart_row_counts_toward_the_run_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dsl, "rate_shortfall", lambda r: "")
+    plan = _plan(seconds=10.0, rate=6.0)
+    driven = dsl.Driven(calls=_searches([1.0]), loops={"main": _on_schedule(100, 10.0)})
+    kept, keep = _kept()
+    dsl.judge(plan, driven, {}, {}, 0, keep)
+    assert "rows.restart" not in kept
+    restarted = dataclasses.replace(plan, restart=dsl.Restart("x", "ch-2", 0.0))
+    kept, keep = _kept()
+    assert dsl.judge(restarted, driven, {}, {}, 0, keep) == "withheld"
+    assert kept["rows.restart"]["reason"] == "the run stopped before the restart"

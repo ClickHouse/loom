@@ -767,9 +767,10 @@ class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
     (`slot_value`), the `(namespace, slot)` of each `build` row whose build keeps the
     graph it replaces serving (`serving_graphs`, `domain.keeps_old_graph`), of each
-    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), and the move each
+    `method` row the upgrade wrote (`by_upgrade`, `domain.by_upgrade`), the move each
     `build` row checks while the method it moves from serves (`moves`,
-    `domain.row_move`). None parses the detail of another slot's row."""
+    `domain.row_move`), and the `total` each row's detail records where it records one
+    (`totals`: a coded copy's live rows). None parses the detail of another slot's row."""
 
     def __init__(
         self,
@@ -777,11 +778,13 @@ class SlotValues(dict[tuple[str, str], str]):
         serving_graphs: Iterable[tuple[str, str]] = (),
         by_upgrade: Iterable[tuple[str, str]] = (),
         moves: Mapping[tuple[str, str], Move] | None = None,
+        totals: Mapping[tuple[str, str], int] | None = None,
     ) -> None:
         super().__init__(values or {})
         self.serving_graphs = frozenset(serving_graphs)
         self.by_upgrade = frozenset(by_upgrade)
         self.moves: Mapping[tuple[str, str], Move] = moves or {}
+        self.totals: Mapping[tuple[str, str], int] = totals or {}
 
     @classmethod
     def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
@@ -798,6 +801,7 @@ class SlotValues(dict[tuple[str, str], str]):
             (key for key, row in keyed if keeps_old_graph(row)),
             (key for key, row in keyed if by_upgrade(row)),
             moves,
+            {key: int(row["total"]) for key, row in keyed if row.get("total")},
         )
 
 

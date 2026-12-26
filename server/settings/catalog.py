@@ -3666,6 +3666,10 @@ class KnowledgeSettings(BaseModel):
     # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is
     # answered by the scan, and that namespace scans for 30 seconds in this process.
     vector_index_read_timeout_ms: Annotated[int, LIVE] = Field(default=1000, ge=100, le=5000)
+    # What ranks a document namespace set to `hnsw` while its graph cannot serve a search:
+    # `copy`, its coded copy (through its clusters once they are verified), or `exact`, a
+    # full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins.
+    vector_graph_fallback: Annotated[Literal["copy", "exact"], LIVE] = "copy"
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.

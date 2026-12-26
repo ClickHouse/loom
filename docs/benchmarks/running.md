@@ -1792,6 +1792,20 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
+shell command that restarts one replica and exits 0 once it answers again, with
+`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
+`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
+the 10 minutes after it in the `restart` row. A restart whose 10 minutes end past
+`--sustain-s` refuses the setup. The command is the operator's: the harness only runs
+it.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
+    --tokens tokens.json --spend-cap-usd 150 \
+    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+```
+
 ### Documents scale ladder
 
 `bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at

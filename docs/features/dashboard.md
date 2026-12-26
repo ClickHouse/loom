@@ -1019,7 +1019,7 @@ own chunks and its size on disk and in memory. Under a ready graph one line adds
 embedding model and its dimensions, when the index was built and last verified, its
 parts and the share of its rows that are dead. Under a graph searches can read, one row
 for each ClickHouse replica says whether it has loaded the graph, when, and after a
-restart how long it took ([warm-up](document-vector-search.md#warm-up-after-a-restart)):
+restart how long it took ([warm-up](document-vector-search.md#warm-up-and-fallback)):
 searches read the graph only once every replica has, and a ready graph's phase reads
 **Warming** until then. Under a scope read through clusters, one line in the words
 `loom knowledge vector-search status` prints: the serving generation and its clusters or

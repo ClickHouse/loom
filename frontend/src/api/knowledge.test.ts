@@ -579,6 +579,22 @@ describe("the vector search method", () => {
       [path, { method: "default", vector_class: "memory", scope: "shared", dry_run: false }],
     ]);
   });
+
+  // Fails when a fallback-only set names a method, which would set it again and queue a
+  // failed build, or a set drops the fallback it was given.
+  it("names the method and the fallback only when given", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, changed: true }));
+    await vectorSearchSet({ org: "acme", namespace: "team" }, null, { fallback: "exact", dryRun: true });
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw", { fallback: "copy" });
+    const sent = fetchMock.mock.calls.map(([, init]) => {
+      const { consumer: _consumer, ...body } = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return body;
+    });
+    expect(sent).toEqual([
+      { org: "acme", namespace: "team", fallback: "exact", dry_run: true },
+      { org: "acme", namespace: "team", method: "hnsw", fallback: "copy", dry_run: false },
+    ]);
+  });
 });
 
 describe("moveKnowledge", () => {
