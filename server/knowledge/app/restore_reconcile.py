@@ -275,15 +275,25 @@ async def settle_past_horizon(past: Sequence[Uncovered], ch: Any) -> Settled:
     return Settled(held, followed, dropped)
 
 
-async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
+class Ahead(NamedTuple):
+    """What `documents_ahead` found, or with `apply` did."""
+
+    moved: int  # heads behind ClickHouse's newer row, moved onto it with `apply`
+    # With `apply`, heads dropped as ClickHouse lost the newer row after the scan (an
+    # erasure deleted it); 0 in the dry run, which reads no row whole.
+    dropped: int
+
+
+async def documents_ahead(after: datetime, ch: Any, *, apply: bool, page: int = 2000) -> Ahead:
     """After a Postgres restore, the heads ClickHouse holds a newer row of: one scan of the
     rows written at or after `after`, whose versions are their commit's time in
-    nanoseconds, then their sources' heads. With `apply` each such head follows the newer
-    row (`documents.follow_newest`), owed or not: a restored delivery of its older version
-    still publishes, which changes no read, and keeps no copy, since the head is no longer
-    at that version. How many it found, or with `apply` moved; the dry run leaves out the
-    heads of purged documents (`purged_heads`), which an applied run deletes before this
-    step (`delete_purged_heads`)."""
+    nanoseconds, then their sources' heads, a page of a namespace's sources at a time.
+    With `apply` each such head follows the newer row (`documents.follow_newest`), owed or
+    not: a restored delivery of its older version still publishes, which changes no read,
+    and keeps no copy, since the head is no longer at that version. How many it found, or
+    with `apply` moved and dropped; the dry run leaves out the heads of purged documents
+    (`purged_heads`), which an applied run deletes before this step
+    (`delete_purged_heads`)."""
     rows = await ch.query_all(
         "SELECT org, namespace, source_uri, max(version) AS v FROM loom.documents "
         "WHERE version >= {since:UInt64} GROUP BY org, namespace, source_uri "
@@ -293,23 +303,25 @@ async def documents_ahead(after: datetime, ch: Any, *, apply: bool) -> int:
     scopes: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for r in rows:
         scopes[(r["org"], r["namespace"])][r["source_uri"]] = int(r["v"])
-    found = 0
+    moved = dropped = 0
     for (org, namespace), newest in sorted(scopes.items()):
-        heads = await pg_documents.heads(org, namespace, sorted(newest), columns=("version",))
-        behind = {
-            uri: int(h.row["version"])
-            for uri, h in heads.items()
-            if int(h.row["version"]) < newest[uri]
-        }
-        if not behind:
-            continue
-        if apply:
-            moved, _ = await documents.follow_newest(org, namespace, behind, ch)
-            found += len(moved)
-        else:
-            purged = await purged_heads(ch, [(org, namespace, uri) for uri in sorted(behind)])
-            found += len(behind) - len(purged)
-    return found
+        for uris in batched(sorted(newest), page):
+            heads = await pg_documents.heads(org, namespace, uris, columns=("version",))
+            behind = {
+                uri: int(h.row["version"])
+                for uri, h in heads.items()
+                if int(h.row["version"]) < newest[uri]
+            }
+            if not behind:
+                continue
+            if apply:
+                followed, deleted = await documents.follow_newest(org, namespace, behind, ch)
+                moved += len(followed)
+                dropped += len(deleted)
+            else:
+                purged = await purged_heads(ch, [(org, namespace, uri) for uri in sorted(behind)])
+                moved += len(behind) - len(purged)
+    return Ahead(moved, dropped)
 
 
 async def count_document_indexes() -> int:
