@@ -269,14 +269,15 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # a worker claim in the function its handler runs before it lists the server's
     # protocol words, credentials.list in the view each row is shown through,
-    # delegation.revoke in the function that tells who the caller revokes as, and
-    # memory.get_by_id in the handler its op calls for the code state.
+    # delegation.revoke in the function that tells who the caller revokes as,
+    # memory.get_by_id in the handler its op calls for the code state, and
+    # memory.instructions_plan in the function its handler runs under the label ceiling.
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
-    from server.memory.app import apply_everywhere, decision_review
+    from server.memory.app import apply_everywhere, decision_review, instructions_plan
     from server.memory.app import handlers as memory_handlers
 
     gated_in = {
@@ -290,6 +291,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "credentials.list": credentials._Views.of,
         "delegation.revoke": delegation._revoker,
         "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
+        "memory.instructions_plan": instructions_plan._instructions_plan,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
