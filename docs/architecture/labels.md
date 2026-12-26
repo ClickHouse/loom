@@ -2074,9 +2074,9 @@ tombstoned one included.
   a write that changes them.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
-  shadow row it may not read. A new text that the target's version holds is refused as any
-  other text is when the caller is not served that version
-  ([required suites](regression-suites.md#every-write-of-a-memory-row)); so is a correction's.
+  shadow row it may not read. A text that the target's version holds is answered as any
+  other text is when the caller is not served that version, and so is a correction's
+  ([required suites](regression-suites.md#every-write-of-a-memory-row)).
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.

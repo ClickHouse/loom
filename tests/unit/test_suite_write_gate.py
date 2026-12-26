@@ -727,8 +727,11 @@ async def test_a_revision_to_a_hidden_versions_text_is_refused_as_any_other(
     for existing, value in ((labelled, _OLD), (hidden, _OLD)):
         await update.refuse_hidden_text(existing, _next(existing, value=value), ch=None)
     assert read == []
-    with pytest.raises(ChecksRequiredError):
-        await update.refuse_hidden_text(labelled, _next(labelled, value=_NEW), ch=None)
+    unserved = labelled.model_copy(update={"value": _NEW, "status": "duplicate"})
+    for existing in (labelled, unserved):
+        with pytest.raises(ChecksRequiredError):
+            again = _next(existing, value=_NEW, status="active")
+            await update.refuse_hidden_text(existing, again, ch=None)
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(

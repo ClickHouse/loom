@@ -192,14 +192,19 @@ async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
 
 @pytest.mark.suite_gate
 @pytest.mark.parametrize("rule", ["review", "suite"])
+@pytest.mark.parametrize(
+    ("status", "held"), [("active", "in five days"), ("duplicate", "in ten days")]
+)
 async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
-    monkeypatch: pytest.MonkeyPatch, rule: str
+    monkeypatch: pytest.MonkeyPatch, rule: str, status: str, held: str
 ) -> None:
-    """Fails when `memory.amend` of a labelled memory answers a text the target holds, which its
-    caller is not served, otherwise than another text: the commit admits the correction and
-    the head's copy together, and a required suite judges the copy alone."""
-    hidden = _row(value="Refunds take ten days.")
-    head = _row(namespace="ns~derived", value="Refunds take five days.", valid_at=NOW)
+    """Fails when `memory.amend` of a labelled memory answers a text otherwise where the target
+    holds it, in a version its caller is not served, than where the target holds another: over
+    a head that serves another text, or one that serves nothing and holds that text. The
+    commit admits the correction and the head's copy together, and a required suite judges the
+    copy alone."""
+    sent = "in ten days"
+    head = _row(namespace="ns~derived", value=held, status=status, valid_at=NOW)
     rules = ON if rule == "review" else OFF
 
     async def answer(value: Any) -> Any:
@@ -209,22 +214,13 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
         return review_gate.CommitRules(rules, frozenset())
 
     async def suites(rows: Any, _ch: Any) -> SuiteAnswer:
-        asked = [suite_gate_domain._pair(row) for row in rows]
+        asked = suite_gate_domain.pairs(rows)
         missing = suite_gate_domain.Check("refunds", 1, "missing", passed=0, failed=0)
         return SuiteAnswer(frozenset(asked), dict.fromkeys(asked, missing), False)
-
-    async def commit(rows: Any, *_a: Any, **_k: Any) -> None:
-        heads, suite = _heads(head, hidden), await suites(rows, None)
-        admit(rows, heads, writer=BOT, rules=rules, protection=frozenset(), suite=suite)
 
     monkeypatch.setattr(review_gate, "rules_for", rules_for)
     monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
     monkeypatch.setattr(suite_gate, "read", suites)
-    monkeypatch.setattr(
-        early_admission,
-        "memory_rows_by_identity_keys",
-        lambda *_a, **_k: answer(_heads(head, hidden)),
-    )
     monkeypatch.setattr(amend, "get_client", object)
     monkeypatch.setattr(
         amend, "live_rows_for_key", lambda *_a: answer([{"memory_id": head.memory_id}])
@@ -233,23 +229,31 @@ async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
     monkeypatch.setattr(amend, "update_sensitivity", lambda *_a: answer(("low", [])))
     monkeypatch.setattr(amend, "_mirror_start", lambda *_a, **_k: answer(None))
     monkeypatch.setattr(store, "get_by_id", lambda *_a, **_k: answer(head))
-    monkeypatch.setattr(store, "insert_versions_over_heads", commit)
-    monkeypatch.setattr(
-        labels, "key_pair", lambda *_a, **_k: answer(Pair(head, (hidden,), (head, hidden)))
-    )
 
-    async def said(value: str) -> tuple[Any, ...]:
+    async def said(hidden: Any) -> tuple[Any, ...]:
+        heads = _heads(head, hidden)
+
+        async def commit(rows: Any, *_a: Any, **_k: Any) -> None:
+            suite = await suites(rows, None)
+            admit(rows, heads, writer=BOT, rules=rules, protection=frozenset(), suite=suite)
+
+        pair = Pair(head, (hidden,), (head, hidden))
+        monkeypatch.setattr(labels, "key_pair", lambda *_a, **_k: answer(pair))
+        monkeypatch.setattr(
+            early_admission, "memory_rows_by_identity_keys", lambda *_a, **_k: answer(heads)
+        )
+        monkeypatch.setattr(store, "insert_versions_over_heads", commit)
         span = {"valid_from": NOW - timedelta(days=9), "valid_to": NOW - timedelta(days=5)}
         body = MemoryAmendInput(
-            org="o", namespace="ns", memory_key=head.memory_key, value=value, **span
+            org="o", namespace="ns", memory_key=head.memory_key, value=sent, **span
         )
         try:
             return (200, (await amend.handle_memory_amend(body)).amended)
         except AuthInsufficientError as e:
             return (e.status_code, e.code, e.message, e.extra)
 
-    told = await said(hidden.value)
-    assert told == await said("Refunds take a month.")
+    told = await said(_row(value=sent))
+    assert told == await said(_row(value="in a month"))
     assert told[0] == (403 if rule == "review" else 200), told
 
 
