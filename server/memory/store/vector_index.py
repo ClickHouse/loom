@@ -53,11 +53,14 @@ from server.core.vectors.index.domain import (
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     FILTER_COUNT_SECONDS,
+    INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
+    SOURCE_SETTINGS,
     UNEXPIRED_SQL,
     count_columns,
     expiry_params,
+    graph_read_settings,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -71,17 +74,6 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
-
-INDEX_INSERT_SETTINGS: dict[str, Any] = {
-    "async_insert": 0,
-    "wait_for_async_insert": 1,
-    "materialize_skip_indexes_on_insert": 0,
-}
-# Every read of the source under `FINAL`: the row predicate stays after the collapse.
-SOURCE_SETTINGS: dict[str, Any] = {
-    "optimize_move_to_prewhere_if_final": 0,
-    "use_skip_indexes_if_final": 0,
-}
 
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table
@@ -422,13 +414,13 @@ def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
     return _WALK_READS.of(staged, days)
 
 
-# The namespaces that hold a row of the index table and no `method` row of any build
-# unit: neither the namespace's nor a scope's.
-ORPHANS = (
-    "SELECT org, namespace FROM "
-    "(SELECT org, namespace FROM loom.memory_vectors GROUP BY org, namespace) "
-    "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.memory_vector_state FINAL "
-    f"WHERE {index_state.slot_is(index_state.unit_slots(MEMORY_INDEX, METHOD))}) "
+# The namespaces that hold a row of the index table, each with whether it holds a
+# `method` row of any build unit: the namespace's or a scope's.
+INDEXED_NAMED = (
+    "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
+    "loom.memory_vector_state FINAL "
+    f"WHERE {index_state.slot_is(index_state.unit_slots(MEMORY_INDEX, METHOD))}) AS named "
+    "FROM (SELECT org, namespace FROM loom.memory_vectors GROUP BY org, namespace) "
     "ORDER BY org, namespace"
 )
 
@@ -527,14 +519,6 @@ def _key(row: dict[str, Any]) -> Key:
 def _distances(rows: list[dict[str, Any]]) -> dict[Key, float]:
     """Each row's key with its distance, in the rows' order."""
     return {_key(r): float(r["distance"]) for r in rows}
-
-
-def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
-    return {
-        "vector_search_with_rescoring": 1,
-        "hnsw_candidate_list_size_for_search": candidate_list,
-        "max_execution_time": seconds,
-    }
 
 
 class ScopeStore:
@@ -796,7 +780,7 @@ class ScopeStore:
                 ch or _default_client(),
                 WARM_EACH,
                 {**self._stored(org, namespace, model, of), "c": count},
-                read_settings=_search_settings(candidate_list, seconds),
+                read_settings=graph_read_settings(count, candidate_list, seconds),
             )
 
     async def staging_load_probe(
@@ -818,7 +802,7 @@ class ScopeStore:
             rows = await (ch or _default_client()).query_all(
                 LOAD_PROBE_STAGING,
                 params={**self._stored(org, namespace, model, of), "c": count},
-                settings=_search_settings(candidate_list, seconds),
+                settings=graph_read_settings(count, candidate_list, seconds),
             )
         return str(rows[0]["replica"]) if rows else ""
 
@@ -841,7 +825,7 @@ class ScopeStore:
             rows = await (ch or _default_client()).query_all(
                 NEAREST_KEYS_STAGING,
                 params={**self._stored(org, namespace, model, of), "c": count, "k": keys},
-                settings=_search_settings(candidate_list, seconds),
+                settings=graph_read_settings(count, candidate_list, seconds),
             )
         return _distances(rows)
 
@@ -867,11 +851,11 @@ class ScopeStore:
         return _distances(rows)
 
 
-async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the index table and no `method` row
-    of any build unit."""
-    rows = await (ch or _default_client()).query_all(ORPHANS)
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
+    """Every (org, namespace) that holds a row of the index table, in order, and whether
+    it holds a `method` row of any build unit."""
+    rows = await (ch or _default_client()).query_all(INDEXED_NAMED)
+    return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
 
 
 # --- A search's reads ---
@@ -906,10 +890,7 @@ async def candidates(
                 "q": list(vector),
                 "c": count,
             },
-            settings={
-                **_search_settings(candidate_list, seconds),
-                "max_limit_for_vector_search_queries": count,
-            },
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 

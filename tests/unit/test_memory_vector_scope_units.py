@@ -13,9 +13,9 @@ whole builds while none is live, a budget that leaves out that process's graphs 
 builds while one is live or counts them once none is, a build statement that reads or
 drops the other scope's partitions, a store for a scope no unit builds, a spec built
 per scope whose state is Postgres's, a pass that turns a unit off or sweeps while such
-a process is live, a namespace-wide `build` row kept once none is, a set of `ivf` over
-a scope's graph in place, a scope's slot named apart from the methods' name of it, and
-a purge request left unwritten for a namespace whose only `method` row is a scope's.
+a process is live, a namespace-wide `build` row kept once none is, a scope's slot named
+apart from the methods' name of it, and a purge request left unwritten for a namespace
+whose only `method` row is a scope's.
 """
 
 from __future__ import annotations
@@ -381,6 +381,9 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
+    async def none_indexed() -> dict[tuple[str, str], bool]:
+        return {}
+
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(engine.instances, "read_below", read_below)
@@ -394,7 +397,7 @@ async def test_the_namespace_wide_build_row_is_deleted_once_no_whole_namespace_b
         resume_cursor=lambda: "0",
         set_cursor=lambda _c: None,
     )
-    plane = replace(memory_build.MEMORY, hooks=hooks, orphans=nothing)
+    plane = replace(memory_build.MEMORY, hooks=hooks, indexed=none_indexed)
     outcome = await engine.run_once(plane)
 
     if live:
@@ -447,29 +450,6 @@ def test_a_scopes_slot_is_the_one_the_methods_name() -> None:
             assert _slot(kind, scope) == methods.slot(kind, "memory", scope)
             assert f"concat('{vi.scope_prefix(kind, 'memory')}', scope)" in S.build_states
         assert _slot(kind) == methods.slot(kind, "memory")
-
-
-def test_ivf_waits_for_a_scopes_own_graph_to_drop() -> None:
-    """A memory scope's partitions hold its graph while its own method, or with none the
-    namespace's, is not `ivf` and its own `build` row is not `off`: the namespace-wide
-    `build` row says nothing of them."""
-    values = {
-        ("n", _slot(vi.METHOD, PRIVATE)): "exact",
-        ("n", _slot(vi.BUILD, PRIVATE)): vi.READY,
-        ("n", vi.METHOD): vi.HNSW,
-        ("n", vi.BUILD): vi.OFF,
-        ("n", _slot(vi.BUILD, SHARED)): vi.OFF,
-    }
-
-    def in_place(scope: str) -> bool:
-        return methods._graph_in_place(values, "n", "memory", scope, MEMORY_INDEX)
-
-    assert (in_place(PRIVATE), in_place(SHARED)) == (True, False)
-    values["n", _slot(vi.BUILD, PRIVATE)] = vi.OFF
-    values["n", _slot(vi.BUILD, SHARED)] = vi.READY
-    assert (in_place(PRIVATE), in_place(SHARED)) == (False, True)
-    # The namespace-wide scope of documents reads the bare rows, as before.
-    assert methods._graph_in_place({("n", vi.METHOD): vi.HNSW}, "n", "documents", "", MEMORY_INDEX)
 
 
 @pytest.mark.parametrize(

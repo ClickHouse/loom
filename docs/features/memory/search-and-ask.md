@@ -403,7 +403,11 @@ of the facts reads do. It takes a type's name or an alias. Each namespace the se
 reads resolves the type in its own vocabulary: one where it names no accepted type is
 not searched and `type_check.skipped` names it, and the request answers 422
 `entity_type_unknown` or `entity_type_pending` only when the type resolves in none of
-them.
+them. `loom memory-search --entity-type` prints either refusal as the server words it,
+the accepted types included, with each way out it names as a `loom ontology` command:
+`loom ontology list --kind entity_type` lists the namespace's entity types,
+`loom ontology set NAME --kind entity_type --apply` adds one, and
+`loom ontology accept <type> --kind entity_type --apply` accepts the pending one.
 
 The legs read only the rows naming an entity the type rows give the type, under the
 request's agent, user and session. The namespaces the search reads share one read of the
@@ -432,7 +436,7 @@ and `explain=true` says the same in `score_explanation`. `taken_up_results` and
 itself, and `type_check` names those of them not searched or checked on their ranked
 hits alone; the caller's home is named only to its owner, as their private notes are. A
 request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
-(type rows exist for private rows only), and one with `recent_first`, `anchor_first`,
+(a shared row carries no type rows), and one with `recent_first`, `anchor_first`,
 `as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
 serves the rows its first call kept, with the `type_check` of the search's own pass, not
 of the taken-up or private-note reads beside it, less any namespace the caller no longer

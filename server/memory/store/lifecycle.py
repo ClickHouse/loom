@@ -524,7 +524,7 @@ async def _insert_clickhouse_copies(
                 rows,
                 ch=ch,
                 expected_heads=heads if check_all else None,
-                timer_sources=None if check_all else heads,
+                read_heads=None if check_all else heads,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -1660,18 +1660,18 @@ async def tombstone_cascade_by_ids(
     namespace: str,
     skip: Callable[[MemoryRow], bool] | None = None,
     skip_on: Executor | None = None,
-    strong: bool = False,
     beside: Mapping[str, Mapping[str, Any] | Callable[[MemoryRow], dict[str, Any]]] | None = None,
-    exact: bool = False,
     whole: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone rows by memory_id AND mirror the tombstone onto every tier
-    search reads (`strong`: the rows read current, for a `skip` that must see a write
-    just made). `beside`: other rows of `namespace`, by memory_id, each written with its
+    search reads. The rows are read current and the tombstones land only over the very
+    heads read, so the rows returned are the rows deleted: a head that moved since refuses
+    them all with 503 `ADMISSION_CONTENDED`, nothing written, for the caller to read and
+    judge again. `beside`: other rows of `namespace`, by memory_id, each written with its
     overrides in the same insert as the tombstones; the ids of both sides are then the
     rows' own, and a row read under an id that is on neither side refuses the write.
-    `exact` and `whole`: as on `write_versions_by_ids`; a write not made returns nothing.
+    `whole`: as on `write_versions_by_ids`; a write not made returns nothing.
 
     A tombstone that reaches only `loom.memory` is not a tombstone: search
     reads `loom.memory_embeddings` on its own predicates and never joins the
@@ -1695,8 +1695,8 @@ async def tombstone_cascade_by_ids(
     ch = ch or _default_client()
     tombstoned: list[dict[str, Any]] = []
     kinds: dict[str, set[str]] = {}  # each kind's keys
-    # The tombstones' version, which the vector retire carries: drawn before the read, so a
-    # write drawn while the rows are read or judged outranks them, and lifted above a head
+    # The tombstones' version, which the vector retire carries: drawn before the read, so the
+    # retire leaves a vector drawn while the rows are read or judged, and lifted above a head
     # the read found newer (`version_over`).
     drawn = next_version()
     kind_version = 0  # the highest of the kind rows' tombstones
@@ -1736,8 +1736,8 @@ async def tombstone_cascade_by_ids(
         namespace=namespace,
         skip=skip,
         skip_on=skip_on,
-        strong=strong,
-        exact=exact,
+        strong=True,
+        exact=True,
         guard_sha256=guard_sha256,
         whole=whole,
     )
@@ -1774,20 +1774,22 @@ async def tombstone_by_id(
 ) -> list[dict[str, Any]]:
     """Tombstone `namespace`'s row of memory_id (UUID), cascading to the embeddings
     tier (see tombstone_cascade_by_ids), and return what that returns; `skip(head)`
-    leaves the head, read current, as it is.
+    leaves the head, read current, as it is. A head that moves before the tombstone lands
+    is read and asked of `skip` again, `CONTENDED_TRIES` times in all, then 503.
 
     Used by `memory.dedup_resolve` when the decision is to kill one
     side of the duplicate pair, keyed on the surrogate UUID rather
     than the identity tuple."""
-    return await tombstone_cascade_by_ids(
-        org,
-        [memory_id],
-        when=naive_utc_now(),
-        ch=ch,
-        namespace=namespace,
-        skip=skip,
-        strong=True,
-    )
+    tried = 0
+    while True:
+        tried += 1
+        try:
+            return await tombstone_cascade_by_ids(
+                org, [memory_id], when=naive_utc_now(), ch=ch, namespace=namespace, skip=skip
+            )
+        except pg_memory.AdmissionContendedError:
+            if tried == CONTENDED_TRIES:
+                raise
 
 
 async def delete_procedure_runs_by_key(

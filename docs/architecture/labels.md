@@ -2076,8 +2076,9 @@ tombstoned one included.
   removing a document the caller is not served is logged and leaves it, so the answer is
   unchanged. A served document under the other name that stays fails the call, since it
   would be served next: a hold placed since the check keeps it (423), as do holds that
-  cannot be read (503), a head that moved since its read (409) and a failure removing it.
-  A document
+  cannot be read (503), a head that moved since its read or one ClickHouse does not hold
+  (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
+  removing it. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the
@@ -2088,7 +2089,9 @@ tombstoned one included.
   a write that changes them.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
-  shadow row it may not read.
+  shadow row it may not read. A text that the target's version holds is answered as any
+  other text is when the caller is not served that version, and so is a correction's
+  ([required suites](regression-suites.md#every-write-of-a-memory-row)).
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.

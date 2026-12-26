@@ -1601,6 +1601,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
         ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        # An ontology file's plan is served either way; this picks whether it checks the
+        # live bindings its rows set, which only an admin is told and the apply checks again.
+        ("server/identity/app/ontology_plan_apply.py", "_first", never),
         # The vocabulary a pack or a try delivers is served either way; this picks whether
         # a pack reports its count of possibly stale entries, which only an admin is told.
         ("server/identity/app/vocabulary.py", "reader_view", never),
@@ -1653,8 +1656,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/change_requests.py", "list_cards", never),
         # A labelled answer is listed either way; this picks whether its notes and cited
         # items are shown. An unread grant withholds them and is named in `degraded`
-        # (`identity: answer_reach_unverified`).
+        # (`identity: answer_reach_unverified`). A close it leaves unverified refuses with a
+        # 503 (BACKEND_UNAVAILABLE), which the request's row already counts as the server's.
         ("server/assistant/app/feedback.py", "_reach_of", never),
+        # A person's `wrong` is stored either way; this picks whether review drafts are
+        # filed in a cited item's namespace, which they are only where the labeler reads now.
+        ("server/knowledge/app/reports.py", "_takes_drafts", never),
     }
 
 

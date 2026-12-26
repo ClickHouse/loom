@@ -56,7 +56,7 @@ MEMORY = build.Plane(
     parse_key=memory_index.parse_key,
     worn=memory_index.worn,
     indexes=INDEX_SPECS,
-    orphans=repo.orphans,
+    indexed=repo.indexed,
     leg_of=memory_index.leg_of,
 )
 
