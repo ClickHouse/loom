@@ -13027,7 +13027,27 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
 
-597. **The absent share is judged per partition once every replica runs N** (`partitions`
+597. **A source's containers** (no migration; the key `containers` of a Slack or Linear
+     source's sync state): N records each channel's or project's health and
+     synced-through time under the key, reads the source's time as the earlier of its
+     last turn and its live containers' earliest, and answers `sync.containers`,
+     `sync.containers_total` and `sync.lagging_container` on `knowledge.source.list`
+     and `knowledge.source.inspect`. N-1 does not read the key: a turn it runs fails the
+     source when one container fails, as before, and writes the key back as it read it.
+     So the entries keep the times of N's last turn, and a source whose turns run on N-1
+     for longer than its freshness bound reads `behind` on N, naming the container read
+     longest ago, until N's next turn reads its containers again. N-1 answers none of
+     the three fields, which a client reads as no containers. A mirrored source keeps
+     the entries under its mirror and their earliest time in its namespace row
+     (`containers_synced_through`); N-1's turn writes that row without the key, so its
+     coverage reads the last turn alone, as N-1 reads it, until N's next turn. A Slack
+     channel's entry gains `walk_owed`, which N-1 keeps as stored, as it keeps every key
+     it does not know. N-1 ignores the keys, so a rollback needs no data change.
+     `tests/unit/test_source_containers.py` and `tests/unit/test_container_cursors.py`
+     check N's side, and the mixed-version gate does not check this rule
+     ([a source's containers](document-sources.md#a-sources-containers)).
+
+598. **The absent share is judged per partition once every replica runs N** (`partitions`
      in the `server_features` of every `knowledge.source.worker.claim` answer; `partition`
      on `knowledge.source.worker.put` and in the `stored` items; `counts.absent_by_partition`
      on `knowledge.source.worker.commit` and `held_partitions` in its answer and in a

@@ -781,7 +781,7 @@ class KnowledgeSourceContainer(BaseModel):
     health: ContainerHealth = Field(
         ...,
         description="ok, failing, rate_limited, no_access, or stopped: no longer read (private, "
-        "archived, deleted or left), which never holds the source behind.",
+        "shared externally, archived, deleted or left), which never holds the source behind.",
     )
     error: str = Field(
         default="",
@@ -796,11 +796,17 @@ class KnowledgeSourceContainer(BaseModel):
     health_since: str = Field(
         default="", description="Since when it has its health, ISO UTC; when first seen otherwise."
     )
-    failures: int = Field(default=0, ge=0, description="Sync passes in a row it failed; 0 when ok.")
+    first_seen: str = Field(
+        default="",
+        description="When Loom first recorded it, ISO UTC; one never read whole is behind from "
+        "this time.",
+    )
+    failures: int = Field(default=0, ge=0, description="Sync turns in a row it failed; 0 when ok.")
     failing_items: int = Field(
         default=0,
         ge=0,
-        description="Its documents given up after three failed passes, which hold it back no more.",
+        description="Its documents given up on, after three failed passes or at once when "
+        "refused or too large, which hold it back no more.",
     )
     failing_item_ids: list[str] = Field(
         default_factory=list,

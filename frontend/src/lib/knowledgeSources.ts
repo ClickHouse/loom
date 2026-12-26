@@ -164,9 +164,12 @@ export interface KnowledgeSourceContainer {
   /** Every change in it before this time is in Loom; "" before its first complete read. */
   synced_through: string;
   health_since: string;
-  /** Sync passes in a row it failed. */
+  /** When Loom first recorded it; one never read whole is behind from then. */
+  first_seen: string;
+  /** Sync turns in a row it failed. */
   failures: number;
-  /** Its documents given up after three failed passes, and the first five ids. */
+  /** Its documents given up on (after three failed passes, or at once when refused or too
+   *  large), and the first five ids. */
   failing_items: number;
   failing_item_ids: string[];
 }
@@ -1978,13 +1981,13 @@ export const CONTAINER_HEALTH: Record<string, { text: string; state: "success" |
   stopped: { text: "Stopped", state: "neutral" },
 };
 
-/** A container's documents given up after three failed passes, with up to five ids; "" when
- *  none is. */
+/** A container's documents given up on (after three failed passes, or at once when refused
+ *  or too large), with up to five ids; "" when none is. */
 export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" | "failing_item_ids">): string {
   if (!(c.failing_items > 0)) return "";
   const ids = c.failing_item_ids.join(", ");
   const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
-  return `${fmtInt(c.failing_items)} given up after three failed passes: ${ids}${more}`;
+  return `${fmtInt(c.failing_items)} given up: ${ids}${more}`;
 }
 
 /** Under a containers table that lists fewer than the source has; "" when it lists all. */

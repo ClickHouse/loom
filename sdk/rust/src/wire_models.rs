@@ -56327,6 +56327,8 @@ pub struct KnowledgeSourceContainer {
     pub synced_through: String,
     #[serde(default = "default_knowledge_source_container_health_since")]
     pub health_since: String,
+    #[serde(default = "default_knowledge_source_container_first_seen")]
+    pub first_seen: String,
     #[serde(default = "default_knowledge_source_container_failures")]
     pub failures: Integer,
     #[serde(default = "default_knowledge_source_container_failing_items")]
@@ -129465,6 +129467,9 @@ fn default_knowledge_source_container_synced_through() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_container_health_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_container_first_seen() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_container_failures() -> Integer {

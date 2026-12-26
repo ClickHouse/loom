@@ -11050,7 +11050,7 @@ export interface KnowledgeSourceContainer {
   id: string;
   /** The channel's name; a Linear project's id, since its turn reads no name. */
   name?: string;
-  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, archived, deleted or left), which never holds the source behind. */
+  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted or left), which never holds the source behind. */
   health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";
   /** A fixed code of why it is not ok, never the upstream's text; empty when ok. */
   error?: string;
@@ -11058,9 +11058,11 @@ export interface KnowledgeSourceContainer {
   synced_through?: string;
   /** Since when it has its health, ISO UTC; when first seen otherwise. */
   health_since?: string;
-  /** Sync passes in a row it failed; 0 when ok. */
+  /** When Loom first recorded it, ISO UTC; one never read whole is behind from this time. */
+  first_seen?: string;
+  /** Sync turns in a row it failed; 0 when ok. */
   failures?: number;
-  /** Its documents given up after three failed passes, which hold it back no more. */
+  /** Its documents given up on, after three failed passes or at once when refused or too large, which hold it back no more. */
   failing_items?: number;
   /** The ids of the first 5 of those documents, in order. */
   failing_item_ids?: string[];

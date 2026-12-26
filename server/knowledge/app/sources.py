@@ -866,7 +866,7 @@ def _shown_sync(
     containers names the one behind longest."""
     sync = _sync(src, state) if details else _assigned_sync(src, detail, now)
     if sync.containers_total:
-        sync.lagging_container = _lagging(src, state, detail, now)
+        sync.lagging_container = _lagging(src, detail, now)
     if excluded is None and domain.is_assigned(src):
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
@@ -874,16 +874,13 @@ def _shown_sync(
     return sync
 
 
-def _lagging(
-    src: KnowledgeSource, state: dict[str, str] | None, detail: dict[str, Any], now: datetime
-) -> str:
+def _lagging(src: KnowledgeSource, detail: dict[str, Any], now: datetime) -> str:
     """The name of the source's container past its freshness bound longest
     (`source_containers.lagging`), against the bound its health reads
-    (`sync_health.health_rows`): '' while none is, and while the source is paused."""
-    health = sync_health.health_rows([src], {(src.namespace, src.name): state or {}}, {}, now)
+    (`sync_health.health_row`): '' while none is, and while the source is paused."""
     return source_containers.lagging(
         detail.get(source_containers.CONTAINERS),
-        lag_bound_s=health[src.source_id].lag_bound_s,
+        lag_bound_s=sync_health.health_row(src, detail, now).lag_bound_s,
         now=now,
     )
 

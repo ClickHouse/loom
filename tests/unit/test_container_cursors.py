@@ -18,12 +18,12 @@ import pytest
 from server.clients import slack as slack_client
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.api.models_sources import KnowledgeSourceListInput
-from server.knowledge.app import source_sync
+from server.knowledge.app import source_sync, source_sync_slack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_containers, sync_health
 from server.knowledge.domain.source_contract import content_bound_s
-from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.settings import settings
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
@@ -36,7 +36,7 @@ from tests.unit.test_knowledge_source_slack import (
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
-from tests.unit.test_knowledge_source_sync_slack import DAY, _Docs, _msg
+from tests.unit.test_knowledge_source_sync_slack import DAY, _busy, _Docs, _msg, _stored_entry
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
 
@@ -50,12 +50,14 @@ def _bound() -> int:
     )
 
 
-def _design_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every history read of the design channel answers 503; the others read as before."""
+def _design_fails(monkeypatch: pytest.MonkeyPatch, *failing: str) -> None:
+    """Every history read of the design channel (or of each of `failing`) answers 503; the
+    others read as before."""
     real = slack_client.history
+    down = set(failing or (DESIGN,))
 
     async def history(token: str, channel: str, **kw: Any) -> Any:
-        if channel == DESIGN:
+        if channel in down:
             raise slack_client.VendorError("conversations.history: http_503", status=503)
         return await real(token, channel, **kw)
 
@@ -98,13 +100,107 @@ def test_a_failing_channel_keeps_its_position_while_the_others_advance(
     )
     assert later
     held, moved = before["containers"], after["containers"]
-    assert moved[DESIGN]["health"] == "failing" and "http_503" in moved[DESIGN]["error"]
+    assert (moved[DESIGN]["health"], moved[DESIGN]["error"]) == ("failing", "http_503")
     assert moved[DESIGN]["synced_through"] == held[DESIGN]["synced_through"]
     assert moved[DESIGN]["failures"] == 1 and moved[DESIGN]["name"] == "design"
     assert _at(moved[LEADERSHIP]["synced_through"]) == _at(
         held[LEADERSHIP]["synced_through"]
     ) + timedelta(hours=1)
     assert (moved[RANDOM]["health"], moved[RANDOM]["error"]) == ("stopped", "archived")
+
+
+def _asked(
+    world: _World, monkeypatch: pytest.MonkeyPatch, **request: Any
+) -> tuple[KnowledgeSource, dict[str, Any]]:
+    """A source read once, then an hour on a sync request (`request`'s keys added): the
+    source and the detail its next turn starts from."""
+    src = _added(world, links=LINKS)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    world.advance(3600)
+    asked = _detail(world) | {"requested_at": world.now[0].isoformat(), **request}
+    world.store.states["eng-slack"]["detail"] = json.dumps(asked)
+    return src, asked
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_a_failing_channel_holds_no_sync_request(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, full: bool
+) -> None:
+    """Fails when a sync request, a full one included, stays pending for as long as one
+    channel fails: the other channels were read (and walked), so the turn settles it,
+    while the failed channel still keeps the turn incomplete."""
+    src, asked = _asked(world, monkeypatch, **({"full": True} if full else {}))
+    _design_fails(monkeypatch)
+    result = _turn(world, src, monkeypatch)
+    assert result.settles_request and not result.complete
+    after = _detail(world)
+    assert "requested_at" not in after and "full" not in after
+    assert after["containers"][DESIGN]["health"] == "failing"
+    assert after["last_complete_at"] == asked["last_complete_at"]
+
+
+def test_a_turn_whose_every_channel_failed_keeps_the_sync_request(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that could read none of its channels settles the request it
+    served: it read nothing the request asked for."""
+    src, asked = _asked(world, monkeypatch)
+    _design_fails(monkeypatch, DESIGN, LEADERSHIP, RANDOM)
+    result = _turn(world, src, monkeypatch)
+    assert result.status == "failed" and not result.settles_request
+    after = _detail(world)
+    assert after["requested_at"] == asked["requested_at"]
+    # The first channel's client error, not a text of the turn's own.
+    assert after["error"] == "conversations.history: http_503"
+    assert {e["health"] for e in after["containers"].values()} == {"failing"}
+
+
+def test_a_recovered_channel_keeps_its_time_while_the_walk_owes_newer_days(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a channel that failed for days, then recovered on a leg cut short, moves
+    its synced-through time past the days that leg handed to the walk before the walk
+    listed them: they hold messages newer than where the channel stopped."""
+    src = _added(world, links=LINKS[:2])
+    assert _turn(world, src, monkeypatch).status == "ok"
+    held = _detail(world)["containers"][DESIGN]["synced_through"]
+    read = slack_client.history
+    _design_fails(monkeypatch)
+    for _ in range(4):
+        world.advance(86400)
+        _turn(world, src, monkeypatch)
+    # Back, and busy: leg 1 stops at its page bound and hands the days below its own to
+    # the walk, which waits.
+    monkeypatch.setattr(slack_client, "history", read)
+    world.slack.page_size_history = 5
+    _busy(world, DESIGN, 40)
+    walking = False
+    walk = source_sync_slack._walk
+
+    async def waiting(t: Any, cid: str) -> str:
+        return await walk(t, cid) if walking else "bound"
+
+    monkeypatch.setattr(source_sync_slack, "_walk", waiting)
+
+    def synced() -> str:
+        return str(_detail(world)["containers"][DESIGN]["synced_through"])
+
+    world.advance(600)
+    _turn(world, src, monkeypatch)
+    assert synced() == held
+    # Leg 1 reaches the present while the walk still owes those days.
+    world.slack.page_size_history = 999
+    world.advance(600)
+    _turn(world, src, monkeypatch)
+    assert synced() == held
+    assert slack_domain.parse_ts(_stored_entry(world)["walk_owed"]) == _at(held)
+    # The walk lists them; the next leg that reaches the present moves the time.
+    walking = True
+    for _ in range(2):
+        world.advance(600)
+        _turn(world, src, monkeypatch)
+    assert _at(synced()) == world.now[0] - timedelta(seconds=60)
+    assert _stored_entry(world)["walk_owed"] == ""
 
 
 def test_the_source_reads_from_its_earliest_live_channel(
@@ -169,15 +265,28 @@ def test_the_listing_names_the_channel_behind_longest(
 def test_another_namespace_never_shows_these_containers(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a namespace's listing shows the containers of a source of the same name
+    in another namespace of the org."""
     _two_turns(world, monkeypatch)
     src = world.store.rows[(ORG, NS, "eng-slack")]
-    other = dataclasses.replace(src, namespace="other", name="ops-slack", source_id="s-ops")
-    world.store.rows[(ORG, "other", "ops-slack")] = other
+    world.store.rows[(ORG, "other", src.name)] = dataclasses.replace(
+        src, namespace="other", source_id="s-other"
+    )
     entry = {"name": "ops", "health": "ok", "synced_through": "", "health_since": ""}
-    world.store.states["ops-slack"] = {
-        "state_value": "",
-        "detail": json.dumps({"status": "ok", "containers": {"C0000OPS1": entry}}),
+    # The harness's store keeps one state per name: these are kept per namespace.
+    states = {
+        (NS, src.name): world.store.states[src.name],
+        ("other", src.name): {
+            "state_value": "",
+            "detail": json.dumps({"status": "ok", "containers": {"C0000OPS1": entry}}),
+        },
     }
+
+    async def read_states(org: str, ns: str, names: dict[str, str], **_: Any) -> dict[str, Any]:
+        assert org == ORG
+        return {n: states[(ns, n)] for n in names if (ns, n) in states}
+
+    monkeypatch.setattr(world.store, "read_states", read_states)
 
     def ids(namespace: str) -> dict[str, list[str]]:
         out = asyncio.run(
@@ -185,5 +294,5 @@ def test_another_namespace_never_shows_these_containers(
         )
         return {s.name: [c.id for c in s.sync.containers] for s in out.sources}
 
-    assert ids("other") == {"ops-slack": ["C0000OPS1"]}
+    assert ids("other") == {"eng-slack": ["C0000OPS1"]}
     assert ids(NS) == {"eng-slack": [DESIGN, LEADERSHIP, RANDOM]}
