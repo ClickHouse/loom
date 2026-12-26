@@ -460,7 +460,7 @@ export function Sidebar() {
       // kind (a viewer) counts none and asks nothing: a writer settles the fewest kinds, such
       // as its own session memories (`memory.proposal_decide`). A token narrowed below the
       // namespace is refused the worklist and shows no count.
-      const settlesAny = canCall("memory.proposal_decide", roleHere, whoami);
+      const settlesAny = canCall("memory.proposal_decide", roleHere, whoami, namespaceHere);
       const fifth = fresh || onFifth;
       if (memoryHere && wholeNamespace && settlesAny && fifth) {
         tasks.push(
@@ -485,7 +485,7 @@ export function Sidebar() {
       // The reads below are an admin's, as its drawer is, of the memory plane: a viewer's
       // token reaches them too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin" && memoryHere;
-      if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
+      if (drawer && canCall("cost.budget_status", roleHere, whoami, namespaceHere)) {
         tasks.push(
           sharedBudgetStatus(identity).then((s) => {
             next.overCap = !!s.over_cap;
@@ -510,7 +510,7 @@ export function Sidebar() {
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.
-      if (drawer && wholeNamespace && canCall("agents.connected", roleHere, whoami) && onFifth) {
+      if (drawer && wholeNamespace && canCall("agents.connected", roleHere, whoami, namespaceHere) && onFifth) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
           countNewAgents(identity).then((count) => {
@@ -522,7 +522,7 @@ export function Sidebar() {
       }
       // Whether the namespace holds a watched edge (`knownUpstreamEdges`), which spares the
       // counts of what rests on a memory where it holds none, on the agents badge's ticks.
-      if (memoryHere && wholeNamespace && canCall("memory.health", roleHere, whoami) && onFifth) {
+      if (memoryHere && wholeNamespace && canCall("memory.health", roleHere, whoami, namespaceHere) && onFifth) {
         tasks.push(sharedUpstreamProbe(identity));
       }
       agentsTick.current += 1;

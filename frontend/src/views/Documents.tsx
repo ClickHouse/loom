@@ -525,17 +525,21 @@ export function Documents() {
   const knownReadOnly = !!add && !add.waits;
   // Shared sources require the same admin standing as credential rotation. An admin claim
   // reaches no collection, so only the collection's own role decides.
-  const sourcesAdmin = shown ? shown.role === "admin" : canCall("knowledge.source.rotate", roleRead.role, whoami);
+  const sourcesAdmin = shown
+    ? shown.role === "admin"
+    : canCall("knowledge.source.rotate", roleRead.role, whoami, picked.namespace);
   const sourcesConnected =
     canCallOwnConnections(whoami) &&
     whoami?.org === identity.org &&
     (shown
       ? shown.role === "writer" || shown.role === "admin"
-      : canCall("knowledge.source.add", roleRead.role, whoami));
+      : canCall("knowledge.source.add", roleRead.role, whoami, picked.namespace));
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
   const sourcesOpen = useUrlParam("sources") === "open";
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
-  const seesGaps = shown ? shown.role === "admin" : canCall("knowledge.gaps.list", roleRead.role, whoami);
+  const seesGaps = shown
+    ? shown.role === "admin"
+    : canCall("knowledge.gaps.list", roleRead.role, whoami, picked.namespace);
   // The document check reads one namespace: no collection, and not All documents.
   const seesChecks = !shown && callReason("knowledge.inspect", roleRead, whoami, identity.namespace) === null;
   const checksOpen = useUrlParam("checks") === "1";
@@ -1270,7 +1274,7 @@ export function Documents() {
     const ns = placeOf(r).namespace;
     const c = byName.get(ns);
     if (c) return c.role === "admin";
-    return canCall("knowledge.source.set_rules", ns === picked.namespace ? roleRead.role : null, whoami);
+    return canCall("knowledge.source.set_rules", ns === picked.namespace ? roleRead.role : null, whoami, ns);
   };
   // Excludes a source's copy from its source: the copy is retired and later syncs skip
   // the document, where a delete would see it imported again. For an admin the document
@@ -2294,7 +2298,7 @@ export function Documents() {
       : undefined;
   // Where documents can go from the place they are in: the header's namespace when the person
   // adds there, and the collections they write, in tree order; not their own place.
-  const addsToHeader = memoryShelf && canCall("knowledge.add", roleRead.role, whoami);
+  const addsToHeader = memoryShelf && canCall("knowledge.add", roleRead.role, whoami, picked.namespace);
   const placesFrom = useCallback(
     (from: string): MovePlace[] => {
       const out: MovePlace[] = [];

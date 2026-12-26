@@ -19,20 +19,20 @@ const user = (roles: string[]): WhoAmI => ({ authenticated: true, subject: "u@ex
 
 describe("canCall", () => {
   it("a writer reaches proposal decisions: in its own namespace it decides its session memories", () => {
-    expect(canCall("memory.proposal_decide", "admin", user(["ADMIN"]))).toBe(true);
-    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]))).toBe(true);
-    expect(canCall("memory.proposal_decide", "viewer", user(["VIEWER"]))).toBe(false);
+    expect(canCall("memory.proposal_decide", "admin", user(["ADMIN"]), "team")).toBe(true);
+    expect(canCall("memory.proposal_decide", "writer", user(["WRITER"]), "team")).toBe(true);
+    expect(canCall("memory.proposal_decide", "viewer", user(["VIEWER"]), "team")).toBe(false);
   });
   it("an unknown role never sends a request — the token-only principal's case", () => {
-    expect(canCall("conflicts.list", null, user(["VIEWER"]))).toBe(false);
-    expect(canCall("cost.budget_status", null, user(["WRITER"]))).toBe(false);
-    expect(canCall("agents.connected", null, null)).toBe(false);
+    expect(canCall("conflicts.list", null, user(["VIEWER"]), "team")).toBe(false);
+    expect(canCall("cost.budget_status", null, user(["WRITER"]), "team")).toBe(false);
+    expect(canCall("agents.connected", null, null, "team")).toBe(false);
   });
 
   it("a known role at or above the registry minimum may call", () => {
-    expect(canCall("conflicts.list", "viewer", user(["VIEWER"]))).toBe(true);
-    expect(canCall("cost.budget_status", "writer", user(["WRITER"]))).toBe(true);
-    expect(canCall("audit.list", "admin", user(["WRITER"]))).toBe(true);
+    expect(canCall("conflicts.list", "viewer", user(["VIEWER"]), "team")).toBe(true);
+    expect(canCall("cost.budget_status", "writer", user(["WRITER"]), "team")).toBe(true);
+    expect(canCall("audit.list", "admin", user(["WRITER"]), "team")).toBe(true);
   });
 
   it.each([
@@ -41,51 +41,69 @@ describe("canCall", () => {
     "knowledge.source.remove",
     "knowledge.source.sync_now",
   ] as const)("%s admits a writer but refuses a viewer or unknown role", (op) => {
-    expect(canCall(op, "writer", user(["WRITER"]))).toBe(true);
-    expect(canCall(op, "viewer", user(["VIEWER"]))).toBe(false);
-    expect(canCall(op, null, user(["WRITER"]))).toBe(false);
+    expect(canCall(op, "writer", user(["WRITER"]), "team")).toBe(true);
+    expect(canCall(op, "viewer", user(["VIEWER"]), "team")).toBe(false);
+    expect(canCall(op, null, user(["WRITER"]), "team")).toBe(false);
   });
 
   it("an admin claim the server admits past its claim, or auth off, opens everything", () => {
-    expect(canCall("conflicts.list", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true })).toBe(true);
-    expect(canCall("conflicts.list", null, { ...user(["org_admin"]), reads_org: true })).toBe(true);
-    expect(canCall("conflicts.list", null, { authenticated: false })).toBe(true);
+    expect(canCall("conflicts.list", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true }, "team")).toBe(
+      true,
+    );
+    expect(canCall("conflicts.list", null, { ...user(["org_admin"]), reads_org: true }, "team")).toBe(true);
+    expect(canCall("conflicts.list", null, { authenticated: false }, "team")).toBe(true);
   });
 
   it("a flat admin claim over named namespaces goes by its role there, as a writer claim does", () => {
-    expect(canCall("conflicts.list", null, user(["ADMIN"]))).toBe(false);
-    expect(canCall("conflicts.list", "viewer", user(["ADMIN"]))).toBe(true);
-    expect(canCall("blacklist.remove", "viewer", user(["ADMIN"]))).toBe(false);
-    expect(canCall("blacklist.remove", "admin", user(["ADMIN"]))).toBe(true);
+    expect(canCall("conflicts.list", null, user(["ADMIN"]), "team")).toBe(false);
+    expect(canCall("conflicts.list", "viewer", user(["ADMIN"]), "team")).toBe(true);
+    expect(canCall("blacklist.remove", "viewer", user(["ADMIN"]), "team")).toBe(false);
+    expect(canCall("blacklist.remove", "admin", user(["ADMIN"]), "team")).toBe(true);
   });
 
   it("goes by a known role over an admin claim the server admits past its claim", () => {
     // A `*` admin token that also names the namespace is capped there at the grant its
     // subject holds (`authz.claim_cap`): the role read from that row decides.
     const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
-    expect(canCall("conflicts.list", "viewer", starNamed)).toBe(true);
-    expect(canCall("blacklist.add", "viewer", starNamed)).toBe(false);
-    expect(canCall("blacklist.remove", "viewer", starNamed)).toBe(false);
-    expect(canCall("blacklist.remove", "admin", starNamed)).toBe(true);
+    expect(canCall("conflicts.list", "viewer", starNamed, "team")).toBe(true);
+    expect(canCall("blacklist.add", "viewer", starNamed, "team")).toBe(false);
+    expect(canCall("blacklist.remove", "viewer", starNamed, "team")).toBe(false);
+    expect(canCall("blacklist.remove", "admin", starNamed, "team")).toBe(true);
+  });
+
+  it("with no role read, goes by the admin claim on that namespace, not on every one", () => {
+    // The gate caps a `*` admin claim at the grant held on a namespace the token also names
+    // (`authz.claim_cap`): unread, waiting or revoked there, the role is unknown.
+    const starNamed: WhoAmI = { ...user(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
+    expect(canCall("conflicts.list", null, starNamed, "team")).toBe(false);
+    expect(canCall("blacklist.add", null, starNamed, "team")).toBe(false);
+    // A namespace it does not name, and none picked: the claim stands.
+    expect(canCall("blacklist.add", null, starNamed, "ops")).toBe(true);
+    expect(canCall("conflicts.list", null, starNamed, "")).toBe(true);
+    // An org admin's own reach is capped by no row.
+    const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), namespaces: ["team"], reads_org: true };
+    expect(canCall("blacklist.remove", null, orgAdmin, "team")).toBe(true);
   });
 
   it("sends nothing where the server answered that the token holds no role", () => {
-    expect(canCall("memory.list", "none", user(["ADMIN"]))).toBe(false);
-    expect(canCall("conflicts.list", "none", user(["VIEWER"]))).toBe(false);
+    expect(canCall("memory.list", "none", user(["ADMIN"]), "team")).toBe(false);
+    expect(canCall("conflicts.list", "none", user(["VIEWER"]), "team")).toBe(false);
   });
 
   it("revision 3: the blacklist ops gate on the role the registry names", () => {
     // Setup's "Never save" panel — the deploy-delta's ten
     // AUTH_INSUFFICIENT from a viewer token with no memory namespace.
-    expect(canCall("blacklist.list", null, user(["VIEWER"]))).toBe(false);
-    expect(canCall("blacklist.list", "viewer", user(["VIEWER"]))).toBe(true);
-    expect(canCall("blacklist.add", "viewer", user(["VIEWER"]))).toBe(false);
-    expect(canCall("blacklist.add", "writer", user(["WRITER"]))).toBe(true);
-    expect(canCall("blacklist.remove", "writer", user(["WRITER"]))).toBe(false);
-    expect(canCall("blacklist.remove", "admin", user(["WRITER"]))).toBe(true);
-    expect(canCall("blacklist.remove", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true })).toBe(true);
-    expect(canCall("memory.list", null, user(["VIEWER"]))).toBe(false);
-    expect(canCall("memory.list", "viewer", user(["VIEWER"]))).toBe(true);
+    expect(canCall("blacklist.list", null, user(["VIEWER"]), "team")).toBe(false);
+    expect(canCall("blacklist.list", "viewer", user(["VIEWER"]), "team")).toBe(true);
+    expect(canCall("blacklist.add", "viewer", user(["VIEWER"]), "team")).toBe(false);
+    expect(canCall("blacklist.add", "writer", user(["WRITER"]), "team")).toBe(true);
+    expect(canCall("blacklist.remove", "writer", user(["WRITER"]), "team")).toBe(false);
+    expect(canCall("blacklist.remove", "admin", user(["WRITER"]), "team")).toBe(true);
+    expect(canCall("blacklist.remove", null, { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true }, "team")).toBe(
+      true,
+    );
+    expect(canCall("memory.list", null, user(["VIEWER"]), "team")).toBe(false);
+    expect(canCall("memory.list", "viewer", user(["VIEWER"]), "team")).toBe(true);
   });
 });
 

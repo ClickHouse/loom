@@ -1,5 +1,5 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { adminEverywhere, hasAdminClaim } from "./role";
+import { adminOn, hasAdminClaim } from "./role";
 import type { HeldRole } from "./namespaceRole";
 
 /**
@@ -97,14 +97,14 @@ export const RANK: Record<HeldRole, number> = { none: 0, viewer: 1, writer: 2, a
 
 /**
  * True when the client can show that the current principal is allowed to
- * call `op` on the current namespace: a known `role` that reaches the op's minimum, which
+ * call `op` on `namespace`: a known `role` there that reaches the op's minimum, which
  * `roleOnNamespace` reads as admin for an admin claim that reaches the namespace. With no
  * role read (`null`: no namespace, list_mine not loaded, failed, or holding no row for the
- * namespace), an admin claim that reaches every namespace (`adminEverywhere`; or auth off)
- * is enough for anything, and any other caller is "unknown", which never sends a request.
+ * namespace), an admin claim that reaches the namespace (`adminOn`; or auth off) is enough
+ * for anything, and any other caller is "unknown", which never sends a request.
  */
-export function canCall(op: GatedOp, role: HeldRole | null, whoami: WhoAmI | null): boolean {
-  return role === null ? adminEverywhere(whoami) : RANK[role] >= RANK[OP_MIN_ROLE[op].min];
+export function canCall(op: GatedOp, role: HeldRole | null, whoami: WhoAmI | null, namespace: string): boolean {
+  return role === null ? adminOn(whoami, namespace) : RANK[role] >= RANK[OP_MIN_ROLE[op].min];
 }
 
 /**

@@ -567,7 +567,7 @@ export function TuneBody({
           }}
           org={scope.org}
           namespace={scope.namespace}
-          canEdit={canCall("namespace.guide_set", roleRead.role, whoami)}
+          canEdit={canCall("namespace.guide_set", roleRead.role, whoami, tune.namespace)}
           editReason={callReason("namespace.guide_set", roleRead, whoami, tune.namespace)}
           initialContent={String(guideDraft.apply.args.content ?? guideDraft.proposed)}
           baseRevision={

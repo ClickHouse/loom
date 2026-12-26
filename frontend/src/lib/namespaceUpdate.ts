@@ -20,11 +20,12 @@ import {
   isNamespaceAdmin,
   rolePerRow,
   rowRole,
+  starOnly,
   tokenRolesUnread,
   wieldedRoles,
 } from "./role";
 import { loadingLine, roleGap, rolesUnseen, unreadLine } from "./callReason";
-import { serverDecides, type HeldRole, type NamespaceRoleRead } from "./namespaceRole";
+import { roleOnNamespace, serverDecides, type HeldRole, type NamespaceRoleRead } from "./namespaceRole";
 import { andList } from "./format";
 import { WILDCARD_NAMESPACE, isPersonalCollection, roleWord } from "./namespace";
 import { isServiceSubject } from "./grantSubject";
@@ -82,23 +83,52 @@ export function hasWriterClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, WRITER_CLAIMS);
 }
 
+/** `adminOn` holds on `namespace` of `org` by an org or platform admin's own reach alone: no
+ *  `*` claim of the token covers it. A `*` claim covers the namespaces of the token's own
+ *  org, and of every org on a token of `*` (`AuthorizationClaims.can_access`), so it covers
+ *  none of another org a platform admin opened. That reach covers no repository
+ *  (`authz._reach_covers`), so on one the claim counts for nothing and the rows decide.
+ *  Auth off checks nothing. */
+function reachAlone(whoami: WhoAmI | null, namespace: string, org: string): boolean {
+  if (!whoami?.authenticated || !adminOn(whoami, namespace)) return false;
+  return !((whoami.org === org || whoami.org === "*") && starOnly(whoami, namespace));
+}
+
+/** The caller's role on a repository's `namespace` of `org`, for the screens that manage its
+ *  readers (its Access tab, its members dialog): `roleOnNamespace`, but never by an org or
+ *  platform admin's own reach (`reachAlone`). There list_mine's row decides (`rowRole`),
+ *  and no row is unknown. */
+export function roleOnRepository(
+  whoami: WhoAmI | null,
+  mine: MyNamespaceEntry[] | null,
+  namespace: string,
+  org: string,
+): HeldRole | null {
+  if (!whoami || !reachAlone(whoami, namespace, org)) return roleOnNamespace(whoami, mine, namespace);
+  const row = mine?.find((m) => m.namespace === namespace);
+  // No `*` claim covers the repository here: the row is read without the claim's names,
+  // which `rowRole` reads for a `*` claim alone.
+  return mine && row ? rowRole({ ...whoami, namespaces: [] }, row, mine) : null;
+}
+
 /** The caller administers `namespace`, whose own grant list (`grants.list`) the screen read,
  *  rather than `namespace.list_mine`: an admin claim that reaches the namespace (`adminOn`),
  *  or an active admin grant row. That list does not carry the role a token holds by its
  *  claim, which the gate checks, so `held`, its role there from list_mine
  *  (`roleOnNamespace`), counts in its place: alone for a scoped or delegated token
  *  (`rolePerRow`), and for a flat admin claim on a namespace the token names where its
- *  subject holds no grant row to cap it (`claimDecides`). On a `repository` an org or
- *  platform admin's own reach counts for nothing, as `adminOn` and `roleOnNamespace` take
- *  it: the rows decide. */
+ *  subject holds no grant row to cap it (`claimDecides`). On a repository, named by its org
+ *  (`repositoryOrg`), an org or platform admin's own reach counts for nothing
+ *  (`reachAlone`), and `held` is its role without that reach (`roleOnRepository`). */
 export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,
   held: HeldRole | null,
   namespace: string,
-  repository = false,
+  repositoryOrg?: string,
 ): boolean {
-  if (adminOn(whoami, namespace, repository)) return true;
+  const byReach = repositoryOrg !== undefined && reachAlone(whoami, namespace, repositoryOrg);
+  if (adminOn(whoami, namespace) && !byReach) return true;
   if (whoami && rolePerRow(whoami)) return held === "admin";
   if (grant?.role === "admin" && grant.status !== "pending") return true;
   return claimDecides(whoami, grant) && held === "admin";

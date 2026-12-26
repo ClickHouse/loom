@@ -43,7 +43,7 @@ import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
 import { administersAccess, claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
-import { useGrantRows } from "../lib/useGrantRows";
+import { useGrantRows, useRepositoryRoleRead } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { isSessionId } from "../lib/sessionId";
@@ -3926,11 +3926,12 @@ export function AccessTab({
     ? restrictedReason(grantRows, whoami, id, { name: repoName, adminWord: "maintainer", what: "its access" })
     : null;
   // The role the token holds here by its claim, which the grant list does not carry: a scoped
-  // or delegated token's own, or a flat admin claim's where no grant row caps it. A
-  // repository's: an org or platform admin's own reach covers none, so its rows decide.
-  const roleRead = useNamespaceRoleRead(id.namespace, true);
+  // or delegated token's own, or a flat admin claim's where no grant row caps it. Never an
+  // org or platform admin's own reach, which covers no repository: its rows decide, so
+  // they are read under an admin claim too.
+  const roleRead = useRepositoryRoleRead(id.org, id.namespace);
   const held = roleRead.role;
-  const canManage = holdsAdminGrant(whoami, myGrant, held, id.namespace, true) && gateReason === null;
+  const canManage = holdsAdminGrant(whoami, myGrant, held, id.namespace, id.org) && gateReason === null;
   // The readers' controls (requests, Add, Remove, invitations) are also an org admin's own
   // token's, which the server admits to the ops that administer access here and to nothing
   // else of a maintainer's (`administersAccess`).

@@ -605,7 +605,7 @@ function MemoryList({
   const unsearched = rawQuery.trim().length < 2;
   const reviewedUnsearched = reviewedOnly && unsearched;
   const typeUnsearched = typeOn && unsearched;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
+  const conflictsReadable = canCall("conflicts.list", role, whoami, identity.namespace);
 
   // The namespace's rows and the private notes that pass the filters, a search's by rank.
   const listed = useMemo(() => {

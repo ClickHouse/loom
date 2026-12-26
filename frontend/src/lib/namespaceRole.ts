@@ -20,8 +20,9 @@ import { repoRoleWord } from "./namespace";
  *   claim is read from the namespace's row, as a writer claim is;
  * - the namespace's row from `namespace.list_mine`, by `rowRole`: the role the server's gate
  *   gives the token there (`token_role`), `"none"` where the gate answered that it holds no
- *   role, the grant row's role, or the flat claim on a claim-only row the gate did not
- *   answer and on one the tab added (`readsOrg`, `lib/ownReach.ts`);
+ *   role, the grant row's role (or a `*` claim's, where that is higher), or the flat claim
+ *   on a claim-only row the gate did not answer and on one the tab added under a `*` claim
+ *   (`lib/ownReach.ts`);
  * - anything else (list_mine not loaded yet, failed, a pending request, or no row):
  *   `null`, so no gated request is sent and no write is locked. A pending row is unknown
  *   on purpose, whatever the token claims. No row on a named namespace means a revoked
@@ -69,20 +70,16 @@ export function needsRole(
  *  picked: its ops require one. */
 export const NO_NAMESPACE_PICKED = "No namespace selected. Pick one from the namespace picker in the header.";
 
-/** The caller's role on `namespace`, from whoami and list_mine's rows (`mine`). On a
- *  `repository`, never an org or platform admin's own reach, which covers none
- *  (`adminOn`), nor a row the tab added for a link that reach opened (`added`). */
 export function roleOnNamespace(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   namespace: string,
-  repository = false,
 ): HeldRole | null {
   if (!whoami || !namespace) return null;
-  if (adminOn(whoami, namespace, repository)) return "admin";
+  if (adminOn(whoami, namespace)) return "admin";
   if (mine === null) return null;
   const row = mine.find((m) => m.namespace === namespace);
-  return row && !(repository && row.added) ? rowRole(whoami, row, mine) : null;
+  return row ? rowRole(whoami, row, mine) : null;
 }
 
 /** True unless the role is known to be below writer (viewer, or none): an unknown role
@@ -120,8 +117,7 @@ export interface NamespaceRoleRead {
   rows: MyNamespaceEntry[] | null;
 }
 
-/** `repository`: `namespace` is a repository's, as `roleOnNamespace` takes it. */
-export function useNamespaceRoleRead(namespace: string | undefined, repository = false): NamespaceRoleRead {
+export function useNamespaceRoleRead(namespace: string | undefined): NamespaceRoleRead {
   const whoami = useStore((s) => s.whoami);
   const org = useStore((s) => s.identity?.org);
   const stored = useStore((s) => s.myNamespaces);
@@ -129,7 +125,7 @@ export function useNamespaceRoleRead(namespace: string | undefined, repository =
   const [fetched, setFetched] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
   // list_mine is only needed when the claim alone doesn't settle the role
   // and the store doesn't already hold the rows.
-  const needsFetch = !!whoami && !adminOn(whoami, namespace ?? "", repository) && stored === null;
+  const needsFetch = !!whoami && !adminOn(whoami, namespace ?? "") && stored === null;
   useEffect(() => {
     if (!org || !needsFetch) return;
     let cancelled = false;
@@ -143,7 +139,7 @@ export function useNamespaceRoleRead(namespace: string | undefined, repository =
   const answered = fetched !== null && fetched.org === org;
   const rows = stored ?? (answered ? fetched.rows : null);
   return {
-    role: roleOnNamespace(whoami, rows, namespace ?? "", repository),
+    role: roleOnNamespace(whoami, rows, namespace ?? ""),
     loading: needsFetch && !!org && !answered,
     rows,
   };

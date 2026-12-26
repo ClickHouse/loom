@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GrantEntry } from "../api";
 import { ApiError } from "../lib/errors";
+import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { AccessTab } from "./Code";
 
@@ -564,6 +565,7 @@ describe("AccessTab for a caller with no row on the repository", () => {
   afterEach(() => {
     approveGrant.mockReset();
     revokeGrant.mockReset();
+    resetNamespaceRoleCache();
     useStore.setState({ myNamespaces: null });
   });
 
@@ -591,6 +593,58 @@ describe("AccessTab for a caller with no row on the repository", () => {
       fireEvent.click(b);
     }
     expect(screen.getByLabelText("Login handle or email of the reader to add")).toBeDisabled();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(approveGrant).not.toHaveBeenCalled();
+    expect(revokeGrant).not.toHaveBeenCalled();
+    expect(removeCodeRepo).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  // The repository's rows decide such a caller's role, so the tab reads them where the store
+  // holds none.
+  it("reads list_mine for a platform admin where the store holds no rows", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["PLATFORM_ADMIN"], reads_org: true },
+      myNamespaces: null,
+    });
+    listMine.mockResolvedValue(noRow());
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    await screen.findByRole("region", { name: "Waiting for approval" });
+    await vi.waitFor(() => expect(screen.getByTestId("access-locked")).toHaveTextContent(line));
+    expect(listMine).toHaveBeenCalledWith("dev");
+    unavailable(screen.getByRole("button", { name: "Retire…" }));
+    unavailable(within(screen.getByRole("form", { name: "Add a reader" })).getByRole("button", { name: "Add" }));
+  });
+
+  // A `*` claim covers the namespaces of its token's own org (`can_access`): in another org
+  // a platform admin opened, the reach is all the token has, and it covers no repository.
+  it("offers a platform admin's `*` token none of a maintainer's controls in another org", async () => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "pat",
+        org: "dev",
+        roles: ["PLATFORM_ADMIN"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
+      myNamespaces: noRow(),
+    });
+    const other = { ...(repo as object), org: "acme" } as never;
+    render(<AccessTab id={{ org: "acme", namespace: "code-app" }} repo={other} />);
+    const waiting = await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.getByTestId("access-locked")).toBeInTheDocument();
+    const controls = [
+      screen.getByRole("button", { name: "Description & more" }),
+      ...within(waiting).getAllByRole("button", { name: /^(Approve as|Decline)/ }),
+      screen.getByRole("button", { name: "Remove alice" }),
+      within(screen.getByRole("form", { name: "Add a reader" })).getByRole("button", { name: "Add" }),
+      screen.getByRole("button", { name: "Retire…" }),
+    ];
+    for (const b of controls) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(b);
+    }
     await new Promise((r) => setTimeout(r, 20));
     expect(approveGrant).not.toHaveBeenCalled();
     expect(revokeGrant).not.toHaveBeenCalled();

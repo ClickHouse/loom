@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import type { MyNamespaceEntry } from "../api";
+import type { NamespaceRoleRead } from "./namespaceRole";
+import { roleOnRepository } from "./namespaceUpdate";
 import { sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -24,4 +26,15 @@ export function useGrantRows(org: string, enabled: boolean): { rows: MyNamespace
   if (myNamespaces !== null) return { rows: myNamespaces, loading: false };
   if (read?.org !== org) return { rows: null, loading: enabled };
   return { rows: read.rows, loading: false };
+}
+
+/** The caller's role on a repository's `namespace` of `org` (`roleOnRepository`) and the rows
+ *  it is read from, as `useNamespaceRoleRead` answers a namespace's. The rows are read under
+ *  an admin claim too: an org or platform admin's own reach covers no repository, so they
+ *  decide its role there. Auth off checks nothing, and reads none; nor does a caller that
+ *  is not `enabled` (its namespace is no repository). */
+export function useRepositoryRoleRead(org: string, namespace: string, enabled = true): NamespaceRoleRead {
+  const whoami = useStore((s) => s.whoami);
+  const read = useGrantRows(org, enabled && whoami?.authenticated !== false);
+  return { ...read, role: roleOnRepository(whoami, read.rows, namespace, org) };
 }

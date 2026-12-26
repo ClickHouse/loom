@@ -709,7 +709,9 @@ export function ReviewQueue() {
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
-  const autoReadable = canCall("memory.auto_retirements", role, whoami) && canCall("audit.list", role, whoami);
+  const autoReadable =
+    canCall("memory.auto_retirements", role, whoami, identity.namespace) &&
+    canCall("audit.list", role, whoami, identity.namespace);
   const autoReason =
     callReason("memory.auto_retirements", queueRole, whoami, identity.namespace) ??
     callReason("audit.list", queueRole, whoami, identity.namespace);

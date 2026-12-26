@@ -4,7 +4,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
 import { useStore } from "./state";
 import { useWriterReason } from "./callReason";
-import { canEditGuide } from "./namespaceUpdate";
+import { canEditGuide, roleOnRepository } from "./namespaceUpdate";
 
 const LIMITS = "its own role, and any grant it acts within there, limit it.";
 
@@ -119,6 +119,11 @@ describe("roleOnNamespace", () => {
     // A token whose role is its own on each row has none the tab can read there: unknown.
     const scoped: WhoAmI = { ...user([]), ns_roles: { "team-x": "writer" } };
     expect(roleOnNamespace(scoped, reached, "team-x")).toBeNull();
+    // Under an org admin's own reach the row says nothing: the reach is admin where it covers
+    // the namespace, and it covers no repository (`authz._reach_covers`).
+    const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), reads_org: true };
+    expect(roleOnNamespace(orgAdmin, reached, "team-x")).toBe("admin");
+    expect(roleOnRepository(orgAdmin, reached, "team-x", "dev")).toBeNull();
   });
 
   it("reads a `*` claim over a grant row as the higher of the two, as the gate admits either", () => {
@@ -139,6 +144,9 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace(star(["WRITER"], ["*", "team"]), mine, "team")).toBe("viewer");
     // A claim over named namespaces that does not name it: the grant alone.
     expect(roleOnNamespace(star(["WRITER"], ["mine"]), mine, "team")).toBe("viewer");
+    // A collection is reached only through a grant (`server/auth/sharing.py`): no claim adds to it.
+    const shelf = listed([{ ...row("col-q3", "viewer"), kind: "collection" as const }], true);
+    expect(roleOnNamespace(star(["WRITER"]), shelf, "col-q3")).toBe("viewer");
   });
 
   it("caps a `*` admin claim at the grant held on a namespace the token also names", () => {
@@ -162,16 +170,34 @@ describe("roleOnNamespace", () => {
     const orgAdmin: WhoAmI = { ...user(["ORG_ADMIN"]), reads_org: true };
     const platform = user(["PLATFORM_ADMIN"]);
     const none = listed([], true);
-    expect(roleOnNamespace(orgAdmin, none, "code-app", true)).toBeNull();
-    expect(roleOnNamespace(platform, none, "code-app", true)).toBeNull();
-    expect(roleOnNamespace(orgAdmin, listed([row("code-app", "viewer")], true), "code-app", true)).toBe("viewer");
-    expect(roleOnNamespace(orgAdmin, listed([row("code-app", "admin")], true), "code-app", true)).toBe("admin");
+    expect(roleOnRepository(orgAdmin, none, "code-app", "dev")).toBeNull();
+    expect(roleOnRepository(platform, none, "code-app", "dev")).toBeNull();
+    expect(roleOnRepository(orgAdmin, null, "code-app", "dev")).toBeNull();
+    expect(roleOnRepository(orgAdmin, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(orgAdmin, listed([row("code-app", "admin")], true), "code-app", "dev")).toBe("admin");
     // A row the tab added for a link the reach opened says nothing of a role there.
     const reached = listed([{ ...row("code-app", "jwt"), added: true as const }], true);
-    expect(roleOnNamespace(platform, reached, "code-app", true)).toBeNull();
-    // A `*` admin claim covers the repository at the gate's claim step.
-    expect(roleOnNamespace({ ...orgAdmin, namespaces: ["*"] }, none, "code-app", true)).toBe("admin");
-    expect(roleOnNamespace({ authenticated: false }, null, "code-app", true)).toBe("admin");
+    expect(roleOnRepository(platform, reached, "code-app", "dev")).toBeNull();
+    // A token that names the repository: the gate's answer on its claim-only row.
+    const named: WhoAmI = { ...orgAdmin, namespaces: ["code-app"] };
+    const claimOnly = listed([{ ...row("code-app", "jwt"), token_role: "admin" as const }], true);
+    expect(roleOnRepository(named, claimOnly, "code-app", "dev")).toBe("admin");
+    // A `*` admin claim covers the repository at the gate's claim step, and auth off checks nothing.
+    expect(roleOnRepository({ ...orgAdmin, namespaces: ["*"] }, none, "code-app", "dev")).toBe("admin");
+    expect(roleOnRepository({ authenticated: false }, null, "code-app", "dev")).toBe("admin");
+    // A `*` claim covers the namespaces of its token's own org (`can_access`): in another
+    // org a platform admin opened, it adds nothing to the reach, whatever row the tab holds.
+    const star: WhoAmI = { ...platform, namespaces: ["*"] };
+    expect(roleOnRepository(star, none, "code-app", "dev")).toBe("admin");
+    expect(roleOnRepository(star, none, "code-app", "acme")).toBeNull();
+    expect(roleOnRepository(star, reached, "code-app", "acme")).toBeNull();
+    expect(roleOnRepository(star, listed([row("code-app", "viewer")], true), "code-app", "acme")).toBe("viewer");
+    // A token of `*` claims every org's.
+    expect(roleOnRepository({ ...star, org: "*" }, none, "code-app", "acme")).toBe("admin");
+    // Any other caller's role there is its role on the namespace.
+    const writer = user(["WRITER"]);
+    expect(roleOnRepository(writer, listed([row("code-app", "viewer")], true), "code-app", "dev")).toBe("viewer");
+    expect(roleOnRepository(null, none, "code-app", "dev")).toBeNull();
     // Elsewhere the same reach is admin with no row.
     expect(roleOnNamespace(orgAdmin, none, "team")).toBe("admin");
   });

@@ -875,7 +875,7 @@ export function MemoryInspector({
   const userSaid = !!detail?.tags?.includes(USER_TAG);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
+  const conflictsReadable = canCall("conflicts.list", role, whoami, identity.namespace);
   // A repository's trunk, by its `owner/name` ("" elsewhere): the drawer offers its review
   // alone there (decide, edit or delete), and every reason names its maintainer, the one
   // role a repository grants that its writes need. Until code.repos answers the drawer

@@ -2105,7 +2105,14 @@ describe("ReviewQueue", () => {
     work.hidden = ["report", "duplicate"];
     vi.mocked(readReviewWork).mockResolvedValue(work);
     seed("ns-a", "viewer");
-    act(() => useStore.setState({ whoami: { ...person, roles: ["WRITER"], namespaces: ["*"] } }));
+    // A token with no flat roles that reads through its creator's viewer grant: what it may
+    // write there is the server's to read.
+    act(() =>
+      useStore.setState({
+        whoami: { ...person, roles: [] },
+        myNamespaces: [{ ...member("ns-a", "viewer"), inherited: true }],
+      }),
+    );
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByText("Find a queue by task", {}, WAIT));
     const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
@@ -2113,6 +2120,21 @@ describe("ReviewQueue", () => {
       "The server decides this token's access to ns-a",
     );
     expect(tasks.getByText("Reports").parentElement).not.toHaveTextContent("You can file");
+  });
+
+  // The gate admits a `*` claim on a namespace the token does not name, whatever the grant.
+  it("offers filing to a `*` writer claim over a viewer grant", async () => {
+    const work = counted({});
+    work.hidden = ["report", "duplicate"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    act(() => useStore.setState({ whoami: { ...person, roles: ["WRITER"], namespaces: ["*"] } }));
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByText("Find a queue by task", {}, WAIT));
+    const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
+    expect(tasks.getByText("Reports").parentElement).toHaveTextContent(
+      "You can file and view your own reports. Admins investigate.",
+    );
   });
 
   it("explains what a writer can decide while keeping the shared lists open", async () => {

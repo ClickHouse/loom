@@ -430,8 +430,8 @@ describe("holdsAdminGrant (grants.* from the namespace's own grant list)", () =>
 describe("holdsAdminGrant on a repository (its Access tab)", () => {
   it("counts no reach alone, which covers no repository above viewer", () => {
     // `authz._reach_covers`: an org or platform admin's own reach covers no repository.
-    expect(holdsAdminGrant(orgAdmin, undefined, null, "code-app", true)).toBe(false);
-    expect(holdsAdminGrant(platform, undefined, null, "code-app", true)).toBe(false);
+    expect(holdsAdminGrant(orgAdmin, undefined, null, "code-app", "dev")).toBe(false);
+    expect(holdsAdminGrant(platform, undefined, null, "code-app", "dev")).toBe(false);
     // The same tokens administer a namespace that is no repository.
     expect(holdsAdminGrant(orgAdmin, undefined, null, "team-b")).toBe(true);
     expect(holdsAdminGrant(platform, undefined, null, "team-b")).toBe(true);
@@ -439,15 +439,21 @@ describe("holdsAdminGrant on a repository (its Access tab)", () => {
 
   it("counts a claim that covers the repository, and the role its rows answer", () => {
     // A `*` admin claim covers it at the gate's claim step, and auth off checks nothing.
-    expect(holdsAdminGrant(starAdmin, undefined, null, "code-app", true)).toBe(true);
-    expect(holdsAdminGrant({ ...orgAdmin, namespaces: ["*"] }, undefined, null, "code-app", true)).toBe(true);
-    expect(holdsAdminGrant(authOff, undefined, null, "code-app", true)).toBe(true);
+    expect(holdsAdminGrant(starAdmin, undefined, null, "code-app", "dev")).toBe(true);
+    expect(holdsAdminGrant({ ...orgAdmin, namespaces: ["*"] }, undefined, null, "code-app", "dev")).toBe(true);
+    expect(holdsAdminGrant(authOff, undefined, null, "code-app", "dev")).toBe(true);
+    // A `*` claim covers its token's own org, and every org on a token of `*` (`can_access`):
+    // in another org a platform admin opened, the reach is all the token has there.
+    const star: WhoAmI = { ...platform, namespaces: ["*"] };
+    expect(holdsAdminGrant(star, undefined, null, "code-app", "dev")).toBe(true);
+    expect(holdsAdminGrant(star, undefined, null, "code-app", "acme")).toBe(false);
+    expect(holdsAdminGrant({ ...star, org: "*" }, undefined, null, "code-app", "acme")).toBe(true);
     // A maintainer grant of the caller's own in the repository's grant list.
-    expect(holdsAdminGrant(orgAdmin, { role: "admin", status: "active" }, null, "code-app", true)).toBe(true);
+    expect(holdsAdminGrant(orgAdmin, { role: "admin", status: "active" }, null, "code-app", "dev")).toBe(true);
     // A token that names it: the gate's answer on its list_mine row, capped at a grant held there.
     const named: WhoAmI = { ...orgAdmin, namespaces: ["code-app"] };
-    expect(holdsAdminGrant(named, undefined, "admin", "code-app", true)).toBe(true);
-    expect(holdsAdminGrant(named, { role: "viewer", status: "active" }, "viewer", "code-app", true)).toBe(false);
+    expect(holdsAdminGrant(named, undefined, "admin", "code-app", "dev")).toBe(true);
+    expect(holdsAdminGrant(named, { role: "viewer", status: "active" }, "viewer", "code-app", "dev")).toBe(false);
   });
 });
 

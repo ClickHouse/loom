@@ -1390,9 +1390,8 @@ export interface MyNamespaceEntry {
    *  list_mine's `token_roles_read` tells those two apart (`rowRole`). */
   token_role?: "viewer" | "writer" | "admin" | null;
   /** Set by the dashboard on a row it built itself: a namespace the server admits the token
-   *  to past its rows (`lib/ownReach.ts`), or a claim the picker lists while list_mine is
-   *  unread. list_mine did not answer such a row, so it says nothing of a role the token
-   *  does not hold there (`rowRole`). Never sent by the server. */
+   *  to past its rows (`lib/ownReach.ts`). list_mine did not answer such a row, so it says
+   *  nothing of a role the token does not hold there (`rowRole`). Never sent by the server. */
   added?: true;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
