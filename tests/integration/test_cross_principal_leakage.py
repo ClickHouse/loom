@@ -5335,16 +5335,14 @@ def test_older_lists_no_memory_of_another_user_namespace_or_label(
     make_older(ch_client, org, f"{ns}~derived", f"{nonce}/derived")
     make_older(ch_client, org, other, f"{nonce}/elsewhere")
     entry = lapsed_removal(ch_client, org, ns, removed)
+    removed_at = time.monotonic()
     make_older(ch_client, org, ns, lapsed, removed=entry)
-    acl_change_adopted()  # the derived memory's label set
-
-    def hidden() -> bool:
-        at = {"org": org, "namespace": ns, "agent": "a", "user_id": "u-a", "memory_key": lapsed}
-        r = _post(control_plane_url, minted("dan", ns), "memory.get", at)
-        assert r.status_code == 200, r.text[:300]
-        return not r.json()["found"]
-
-    wait_until(hidden, max_wait=_REMOVALS_ADOPTED_S, description="the lapsed memory hidden")
+    # A save below may reach any process, and each holds the org's removals for one cache life.
+    # The derived memory's label set is adopted sooner.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+    at = {"org": org, "namespace": ns, "agent": "a", "user_id": "u-a", "memory_key": lapsed}
+    r = _post(control_plane_url, minted("dan", ns), "memory.get", at)
+    assert r.status_code == 200 and not r.json()["found"], r.text[:300]
 
     pinned = minted("ann-pinned", ns, read_scope="own_user", read_user_id="u-a")
     for token, key, value in (
@@ -22943,6 +22941,7 @@ async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
     await team.note(
         memory_key="note/retry-limit", value=text, files=[PRIVATE_NOTE_FILE], agent="helper"
     )
+    await team.landed(HOME)  # `memory.for_file` finds its rows in ClickHouse
     await _in_process.drain()
     own = await team.ok("ann", op, **asked)
     assert own.get("private_total") == 1 if read == "count" else canary in json.dumps(own)
@@ -23453,22 +23452,26 @@ class _NotedTeam(typing.NamedTuple):
     tokens: dict[str, str]
 
 
+def _noted_tokens(org: str, team: str, mint_test_token: Any) -> dict[str, str]:
+    """A token of Pat's and of each other reader of the team."""
+    person = {"org": org, "is_service_account": False}
+    return {
+        "owner": mint_test_token(**person, subject=_NOTED),
+        "teammate": mint_test_token(**person, subject="tess@loom.test", namespaces=[team]),
+        "namespace_admin": mint_test_token(
+            **person, subject="ada@loom.test", namespaces=[team], roles=["admin"]
+        ),
+        "org_viewer": mint_test_token(org=org, subject="sa:auditor", roles=["viewer"]),
+    }
+
+
 def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedTeam:
     """A team, a session of Pat's in it and a teammate's memory. When `noted`, Pat holds two
     private notes about the team: the session is served both, reports them as used, then
     twice as misleading, and repeats them in its turns, its brief and its report. Else it
     does the same without them."""
     s = _Seed(unique_org("leak-noted"), "payments", "-")
-    person = {"org": s.org, "is_service_account": False}
-    tokens = {
-        "owner": mint_test_token(**person, subject=_NOTED),
-        "teammate": mint_test_token(**person, subject="tess@loom.test", namespaces=[s.ns_a]),
-        "namespace_admin": mint_test_token(
-            **person, subject="ada@loom.test", namespaces=[s.ns_a], roles=["admin"]
-        ),
-        "org_viewer": mint_test_token(org=s.org, subject="sa:auditor", roles=["viewer"]),
-    }
-
+    tokens = _noted_tokens(s.org, s.ns_a, mint_test_token)
     session = "s-1"
 
     def ok(who: str, op: str, **body: Any) -> dict[str, Any]:
@@ -23560,17 +23563,18 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
     return _NotedTeam(s, tokens)
 
 
-_NOTED_CACHE: dict[str, _NotedTeam] = {}
+_NOTED_CACHE: dict[str, _Seed] = {}
 
 
 @pytest.fixture
 def noted_team(control_plane_url: str, mint_test_token) -> _NotedTeam:
-    """The team Pat holds two private notes about, seeded once per server."""
+    """The team Pat holds two private notes about, seeded once per server. Its tokens are the
+    case's own: the file runs for longer than a token lives."""
     if control_plane_url not in _NOTED_CACHE:
-        _NOTED_CACHE[control_plane_url] = _seed_noted_team(
-            control_plane_url, mint_test_token, noted=True
-        )
-    return _NOTED_CACHE[control_plane_url]
+        made = _seed_noted_team(control_plane_url, mint_test_token, noted=True)
+        _NOTED_CACHE[control_plane_url] = made.seed
+    seed = _NOTED_CACHE[control_plane_url]
+    return _NotedTeam(seed, _noted_tokens(seed.org, seed.ns_a, mint_test_token))
 
 
 def _ask_team(base: str, team: _NotedTeam, who: str, op: Any) -> list[tuple[Any, httpx.Response]]:
