@@ -547,12 +547,8 @@ describe("a source's containers", () => {
   // Fails when the ids shown read as all the container's given-up documents.
   it("a container's given-up documents list five ids and say there are more", () => {
     const ids = ["a", "b", "c", "d", "e"];
-    expect(containerLine({ failing_items: 7, failing_item_ids: ids })).toBe(
-      "7 given up after three failed passes: a, b, c, d, e, …",
-    );
-    expect(containerLine({ failing_items: 2, failing_item_ids: ["a", "b"] })).toBe(
-      "2 given up after three failed passes: a, b",
-    );
+    expect(containerLine({ failing_items: 7, failing_item_ids: ids })).toBe("7 given up: a, b, c, d, e, …");
+    expect(containerLine({ failing_items: 2, failing_item_ids: ["a", "b"] })).toBe("2 given up: a, b");
     expect(containerLine({ failing_items: 0, failing_item_ids: [] })).toBe("");
   });
 

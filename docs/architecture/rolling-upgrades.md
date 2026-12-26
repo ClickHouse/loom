@@ -10799,7 +10799,7 @@ in ClickHouse as before.
        lease.
      - N-1 does not know the two settings; `loom settings` lists them on N alone.
 
-     N's pass retires nothing and writes no alias (rule 597 adds what a complete pass
+     N's pass retires nothing and writes no alias (rule 598 adds what a complete pass
      applies), so a rollback leaves `revalidate` unread and nothing else behind.
      `tests/unit/test_revalidation_core.py` (a state without the key starts a rotation,
      and an unknown key in it stays) checks N's side; the mixed-version gate does not
@@ -13028,7 +13028,27 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
 
-597. **A complete revalidation pass retires the copies it confirmed gone or moved** (no
+597. **A source's containers** (no migration; the key `containers` of a Slack or Linear
+     source's sync state): N records each channel's or project's health and
+     synced-through time under the key, reads the source's time as the earlier of its
+     last turn and its live containers' earliest, and answers `sync.containers`,
+     `sync.containers_total` and `sync.lagging_container` on `knowledge.source.list`
+     and `knowledge.source.inspect`. N-1 does not read the key: a turn it runs fails the
+     source when one container fails, as before, and writes the key back as it read it.
+     So the entries keep the times of N's last turn, and a source whose turns run on N-1
+     for longer than its freshness bound reads `behind` on N, naming the container read
+     longest ago, until N's next turn reads its containers again. N-1 answers none of
+     the three fields, which a client reads as no containers. A mirrored source keeps
+     the entries under its mirror and their earliest time in its namespace row
+     (`containers_synced_through`); N-1's turn writes that row without the key, so its
+     coverage reads the last turn alone, as N-1 reads it, until N's next turn. A Slack
+     channel's entry gains `walk_owed`, which N-1 keeps as stored, as it keeps every key
+     it does not know. N-1 ignores the keys, so a rollback needs no data change.
+     `tests/unit/test_source_containers.py` and `tests/unit/test_container_cursors.py`
+     check N's side, and the mixed-version gate does not check this rule
+     ([a source's containers](document-sources.md#a-sources-containers)).
+
+598. **A complete revalidation pass retires the copies it confirmed gone or moved** (no
      migration): once the revalidator has gone through every copy it was handed, N's
      pass retires each copy reported gone and the address each moved copy left, and
      keeps in the `revalidate` entry of the source's sync state `take`, the most copies

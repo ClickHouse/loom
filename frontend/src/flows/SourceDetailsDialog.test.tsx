@@ -2145,6 +2145,7 @@ describe("a source's containers", () => {
     error: "",
     synced_through: "2026-03-01T12:00:00+00:00",
     health_since: "2026-03-01T11:00:00+00:00",
+    first_seen: "2026-03-01T10:00:00+00:00",
     failures: 0,
     failing_items: 0,
     failing_item_ids: [],
@@ -2190,7 +2191,7 @@ describe("a source's containers", () => {
     expect(row).toHaveTextContent("Failing");
     expect(row).toHaveTextContent("not_found");
     expect(row).toHaveTextContent("Not yet");
-    expect(row).toHaveTextContent("1 given up after three failed passes: doc-1");
+    expect(row).toHaveTextContent("1 given up: doc-1");
     expect(screen.getByText("Showing 50 of 73 containers; failing and behind first")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
   });

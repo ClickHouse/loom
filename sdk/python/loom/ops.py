@@ -23507,6 +23507,7 @@ class KnowledgeSourceContainer(TypedDict, total=False):
     error: NotRequired[str]
     synced_through: NotRequired[str]
     health_since: NotRequired[str]
+    first_seen: NotRequired[str]
     failures: NotRequired[int]
     failing_items: NotRequired[int]
     failing_item_ids: NotRequired[list[str]]
