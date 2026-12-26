@@ -516,7 +516,8 @@ def index(
     named as one of its spellings, its name or its inverse, readable or not, is left out
     with every spelling it lists, and a namespace relation that lists one as its inverse
     or an alias is served without it, so a link to it reads under its own name. The
-    memory plane still reads such an entry (`namespace_ontology.load_ontology`)."""
+    memory plane still reads such an entry: memory facts and the extraction offer
+    (`ontology_layers.derive`)."""
     if not namespace_rows and not unreadable:
         return _seed_index()
     return _merged(namespace_rows, unreadable)

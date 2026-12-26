@@ -5,7 +5,7 @@ an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), a
 type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
 and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
-verbs (`load_ontology`), the facts reads' types and type filters and a memory write's
+verbs (`offerable`), the facts reads' types and type filters and a memory write's
 types take the accepted types from the snapshot's type tree (`types`), link
 writers and readers read the relation registry, the seed vocabulary merged under the
 namespace's relation verbs (`load_relations`), and the cardinality of stored triples
@@ -78,6 +78,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.domain import (
     ontology_hash,
     ontology_layers,
+    ontology_offer,
     relation_map,
     relations,
     type_tree,
@@ -86,7 +87,6 @@ from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_layers import (
     RESERVED,
     SEED_BY_NAME,
-    OntologyEntry,
     OntologySnapshot,
     Refused,
     counts_live,
@@ -2064,7 +2064,7 @@ async def handle_namespace_list_ontology(
         else None,
         extraction=ExtractionOffer(
             types_accepted=len(snap.types.accepted),
-            offered_per_input=ontology_layers.OFFERED_TYPES,
+            offered_per_input=ontology_offer.OFFERED_ONTOLOGY_NAMES,
         ),
         section_warnings=[
             TermWarning(code=c, text=t)
@@ -2248,14 +2248,6 @@ def _warn_of(org: str, namespace: str, snapshot: OntologySnapshot) -> None:
             org,
             namespace,
         )
-
-
-async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
-    """What memory extraction offers, by kind and name: the namespace's accepted entries
-    but its derived rules, and a seed relation only while memory facts use it and it
-    applies, so a stored row of another state offers nothing, as no row does; empty on a
-    cold namespace. The typed facts reads take the accepted entity types from it."""
-    return (await load_snapshot(org, namespace)).entries
 
 
 async def load_relations(org: str, namespace: str) -> RelationIndex:

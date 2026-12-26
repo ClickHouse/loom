@@ -1458,8 +1458,9 @@ def memory_section(
     to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
     section's `cut`, whose `next` reads the memory leg's next page there, where it is
     parked, over the same named `namespaces`, shaped as `request` asks
-    (`shaping_arguments`) and for the audience the search named (`reach.sent_argument`);
-    no `cut` when it has none."""
+    (`shaping_arguments`), for the `entity_type` it named, which the page's `type_check`
+    is read against, and for the audience the search named (`reach.sent_argument`); no
+    `cut` when it has none."""
     out = dict(dumped)
     if next_page := out.pop("next_page", ""):
         arguments: dict[str, Any] = {
@@ -1473,6 +1474,8 @@ def memory_section(
             arguments["namespaces"] = list(namespaces)
         if request is not None:
             arguments.update(shaping_arguments(request))
+            if request.entity_type:
+                arguments["entity_type"] = request.entity_type
         cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
         out["cut"] = cut.model_dump(exclude_none=True)
     return out

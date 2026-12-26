@@ -1521,9 +1521,9 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
 def _counting(
     request: SearchRequest, plan: ReadPlan, model: str, docset: DocSetFilter
 ) -> asyncio.Task[facet_reads.CountsRead] | None:
-    """`request`'s facet counts as a task over its filters alone, its document-set filter
-    `docset` and the source filter's included (`count_query`); None when nothing is
-    counted."""
+    """`request`'s facet counts as a task over its filters alone (`count_query`): the
+    document-set filter `docset` and the source filter among them, counting chunks of the
+    embedding `model`; None when nothing is counted."""
     if not request.facets.count_fields:
         return None
     query = count_query(request, model, docset)

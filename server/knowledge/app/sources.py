@@ -634,7 +634,7 @@ async def _probe_new(
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
         rules = bool(input.kind_options and input.kind_options.board_rules)
-        probed = _probe_options(kind, probed, attested, board_rules=rules)
+        probed = _probe_options(kind, probed, attested, projects_read=rules)
         found, checked, items = await _probed(kind, items, probed, input.credential)
         return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
@@ -761,19 +761,19 @@ def _probe_options(
     config: dict[str, Any],
     attested: bool | Collection[int],
     *,
-    board_rules: bool = False,
+    projects_read: bool = False,
 ) -> dict[str, Any]:
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
     the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
-    whether it has board rules or boards on items the probe does not read
-    (`source_probes.GITHUB_BOARD_RULES`)."""
+    whether it needs the projects read for board rules or for boards on items the probe
+    does not read (`source_probes.GITHUB_PROJECTS_READ`)."""
     if kind != "github":
         return config
     return {
         **config,
         source_probes.GITHUB_ATTESTED: attested,
-        source_probes.GITHUB_BOARD_RULES: board_rules,
+        source_probes.GITHUB_PROJECTS_READ: projects_read,
     }
 
 
@@ -1798,8 +1798,8 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
     A worker source shows none of its private details, and whether the caller owns a
     source worker's registration is `_worker_registration`'s answer."""
-    if domain.is_worker_source(src) or src.credential_mode == "shared":
-        return False, _details_for_any_reader(src)
+    if (anyone := _details_for_any_reader(src)) is not None:
+        return False, anyone
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 
@@ -1828,10 +1828,13 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, False
 
 
-def _details_for_any_reader(src: KnowledgeSource) -> bool:
-    """Whether every reader of `src`'s namespace is shown its private details, as for a
-    shared source, whose details are the namespace's, and never a worker source."""
-    return src.credential_mode == "shared" and not domain.is_worker_source(src)
+def _details_for_any_reader(src: KnowledgeSource) -> bool | None:
+    """Whether every reader of `src`'s namespace is shown its private details: true for a
+    shared source, whose details are the namespace's, false for a worker source, which
+    shows none; None for any other, whose details turn on the caller (`_source_access`)."""
+    if domain.is_worker_source(src):
+        return False
+    return True if src.credential_mode == "shared" else None
 
 
 async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
@@ -2416,7 +2419,7 @@ async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, Knowled
             state,
             _state_detail(state),
             now,
-            details=_details_for_any_reader(s),
+            details=_details_for_any_reader(s) is True,
             excluded=_exclusions(s, lists.get(s.name)),
         )
         out.append((s.name, domain.wire_kind(s), sync))
@@ -4036,7 +4039,7 @@ async def probe_config(
     if src.kind != "slack":
         rules = bool(src.kind_options.get(github.BOARD_RULES.key))
         attested = github.attested_ids(src.kind_options)
-        return _probe_options(src.kind, src.config, attested, board_rules=rules)
+        return _probe_options(src.kind, src.config, attested, projects_read=rules)
     from server.knowledge.app.slack_sources import config_of
 
     if detail is None:
@@ -5438,7 +5441,7 @@ async def _update_plan(
         {"include": include}
         if include is not None
         else _probe_options(
-            src.kind, src.config, github.attested_ids(src.kind_options), board_rules=boards
+            src.kind, src.config, github.attested_ids(src.kind_options), projects_read=boards
         )
     )
     probed = new
