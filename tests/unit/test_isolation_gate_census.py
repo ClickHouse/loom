@@ -1,18 +1,19 @@
-"""The tenant-isolation check: both isolation files, whole, in every mode, with auth on.
+"""The tenant-isolation check: every isolation file, whole, in every mode, with auth on.
 
 `tests/integration/test_cross_principal_leakage.py` and `test_read_scope_isolation.py`
-are the registry-driven checks of tenant isolation (AGENTS.md). ci.yml's
-`tenant-isolation` job runs them, and nothing else, once per server mode (ClickHouse,
-Postgres 16 and 18), and `tenant-isolation-lite` once on Loom Lite's embedded chDB. This
-census reads ci.yml and the two files and fails when:
+are the registry-driven checks of tenant isolation (AGENTS.md), and
+`test_role_matrix.py` checks every role against every kind of namespace an org holds.
+ci.yml's `tenant-isolation` job runs the three, and nothing else, once per server mode
+(ClickHouse, Postgres 16 and 18), and `tenant-isolation-lite` once on Loom Lite's
+embedded chDB. This census reads ci.yml and the files and fails when:
 
 - a mode has no check, a check runs with auth off, or a Postgres check runs under
   another storage authority;
 - a check's command names another file, narrows one (`-k`, `-m`, `--deselect`, `::`) or,
   on Lite, leaves out `--auth`;
-- another job or step runs either file, by its path or through a directory a test command
-  names without `--ignore` for the file (a test command that names no path runs pyproject's
-  `testpaths`, `tests`);
+- another job or step runs one of the files, by its path or through a directory a test
+  command names without `--ignore` for the file (a test command that names no path runs
+  pyproject's `testpaths`, `tests`);
 - an isolation file composes a store write of its own (`.command(`, or `INSERT INTO`,
   `ALTER TABLE`, `DELETE FROM` or `TRUNCATE` in its text), or inserts a row straight
   into a table whose rows the Postgres authority holds (`_held_then` alone does, on a
@@ -37,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     "tests/integration/test_cross_principal_leakage.py",
     "tests/integration/test_read_scope_isolation.py",
+    "tests/integration/test_role_matrix.py",
 )
 SERVERS, LITE = "tenant-isolation", "tenant-isolation-lite"
 # Each server mode, with the Postgres major it runs.
@@ -46,7 +48,7 @@ _HARNESS = "python -m tests.integration._lite_server"
 # or the Lite harness, which passes its other arguments on to pytest.
 _RUNNERS = {"pytest", _HARNESS.split()[-1]}
 _NARROWED = re.compile(r"(^|\s)(-k|-m|--deselect)(\s|=|$)|::")
-# The directories that hold the two files: a test command naming one runs them.
+# The directories that hold the files: a test command naming one runs them.
 _PARENTS = {".", "tests", "tests/integration"}
 # The ClickHouse tables whose rows the Postgres authority holds: a row inserted there
 # directly is one the authority never held.
@@ -86,7 +88,7 @@ def test_every_mode_is_a_check_with_auth_on() -> None:
     assert jobs[LITE]["name"] == "tenant isolation (chdb)"
 
 
-def test_each_check_runs_both_files_whole_and_nothing_else() -> None:
+def test_each_check_runs_every_file_whole_and_nothing_else() -> None:
     jobs = _jobs()
     (servers,) = _commands(jobs[SERVERS])
     (lite,) = _commands(jobs[LITE])
@@ -124,10 +126,10 @@ def _path(word: str) -> str:
 
 
 def strays(run: str) -> list[str]:
-    """What a step outside the tenant-isolation jobs runs of the two files: a file it names,
-    or one under a directory a test command names without `--ignore` for it. A test command
+    """What a step outside the tenant-isolation jobs runs of the files: a file it names, or
+    one under a directory a test command names without `--ignore` for it. A test command
     that names no path runs `tests` (pyproject's `testpaths`; the Lite harness's default,
-    `tests/integration`, holds the same two files)."""
+    `tests/integration`, holds the same files)."""
     named = [
         path for w in run.split() for path in FILES if path in w and not w.startswith("--ignore=")
     ]
