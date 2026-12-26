@@ -298,8 +298,9 @@ documents', a restart after an expired cursor, a listing page asked again smalle
 read in parts, and a follow-up of a fetch. Its removal check is no step of the turn, so
 it waits before every call of the check, the first included, and a check that calls
 nothing spends none. The share then counts every call it sends. A turn whose share runs
-out at such a call, before the turn moved its source on, ends `timeout`: the next turn
-would start the step again and stop at the same call
+out at such a call, before the turn moved its source on, ends `timeout` when the share's
+rate alone, one interval for each step since the listing's first, reaches the turn's
+length: the next turn would start the step again and stop at the same call
 ([source mapping](source-mapping.md#transports-and-deadlines)). Any other reader's step
 that sends more sends the rest at the reader's own pace, which the share does not count,
 so the upstream may see a short run of requests faster than the share's rate, a declared

@@ -77,8 +77,11 @@ is due, and `renew` does when none is; a server that answers no share leaves the
 unpaced. A renewal the server does not answer, from a build without the op or over its
 rate limit, is a wait and never ends the turn. A turn whose share runs out while its
 reader waits to send a call inside a step (`sync_types.CallsPerStep`), before the turn
-moved its source on, ends `timeout` (`_Turn._stalled`): the next turn would start that
-step again and stop at the same call.
+moved its source on, ends `timeout` when the share's rate alone, one interval for each
+step since the listing's first (`budget.Pacer.spaced_s`), reaches the turn's length
+(`_Turn._stalled`): the next turn would start that step again and stop at the same
+call. A pause or a share of 0 the server answered, and a qualification before the
+listing, do not count, as the next turn may read on without them.
 
 A reader whose own pace lets its next request start only past the turn's deadline
 (`sync_types.StepSpent`) ends the step at once: `_Turn._note_rest` and `_Turn._stalled`
@@ -1138,8 +1141,10 @@ class _Turn(_Paced):
         # request it did not send start (`_bound`, `_note_rest`, `_stalled`).
         self._cut: tuple[StepSpent, float] | None = None
         # Whether the turn's deadline came while its reader waited for the share to send a
-        # call inside a step (`_call_step`, `_stalled`).
+        # call inside a step (`_call_step`, `_stalled`), and the share's spacing before the
+        # listing's first step (`budget.Pacer.spaced_s`).
         self._call_cut = False
+        self._spaced_from = 0.0
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -1720,6 +1725,7 @@ class _Turn(_Paced):
         try:
             with self._bound():
                 # A page is a step: the first, and each after a page with more.
+                self._spaced_from = self.pacer.spaced_s
                 await self._step()
                 self._paced_from = self._pace_s()
                 while True:
@@ -1992,19 +1998,23 @@ class _Turn(_Paced):
         document with no copy, as for one the server keeps out, stored nothing.
 
         Such a turn stalled when its share ran out inside a step its reader had started
-        (`_call_step`), as a listing page read in parts that needs more of the share than
-        the turn held: the next turn starts that step again from the same checkpoint.
-        It stalled too when its reader's pace cut it (`_bound`) and the pace alone, from
-        the listing's first request, would start the unsent request at or past the
-        turn's length: no turn reads further at that pace. The pace counts the turn's
-        own requests alone, not those of a turn beside it on the same profile. What else
-        held the listing back (a qualification, the share, a slow answer, another
-        turn's requests) does not count against the pace, as a turn without it reads
-        on."""
+        (`_call_step`), as a listing page read in parts, and the share's rate alone, one
+        interval for each step since the listing's first, would start the unsent call at
+        or past the turn's length: the next turn starts that step again from the same
+        checkpoint and stops at the same call. It stalled too when its reader's pace cut
+        it (`_bound`) and the pace alone, from the listing's first request, would start
+        the unsent request at or past the turn's length: no turn reads further at that
+        pace. The pace counts the turn's own requests alone, not those of a turn beside
+        it on the same profile. Each rule counts its own intervals alone: what else held
+        the listing back (a qualification, a pause or a share of 0 the server answered,
+        the other rule's waits, a slow answer, another turn's requests) does not count,
+        as a turn without it reads on."""
         if self._moved_on:
             return False
-        return self._call_cut or (
-            self._cut is not None and self._pace_s() - self._paced_from >= self._length_s
+        shared_s = self.pacer.spaced_s - self._spaced_from
+        paced_s = self._pace_s() - self._paced_from
+        return (self._call_cut and shared_s >= self._length_s) or (
+            self._cut is not None and paced_s >= self._length_s
         )
 
     def _current(self, held: _Copy | None, revision: str) -> bool:

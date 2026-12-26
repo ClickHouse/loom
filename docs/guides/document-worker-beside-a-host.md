@@ -84,10 +84,17 @@ most (`HostLimits.turns`), and returns.
 - A turn that moved nothing on ends `timeout` when the `pacing` alone would have cut it:
   one interval for each call since its listing's first already reaches the turn's end
   at the call it cut. The mapping's `pacing` then leaves a turn too few calls to read
-  on. A wait for a qualification or the share, or a slow answer, does not count.
+  on. A wait for a qualification or the share, or a slow answer, does not count toward
+  the `pacing`.
 - A turn that moved nothing on ends `timeout` too when its share ran out inside a step
-  it had started, as between the parts of a listing page asked again smaller: the next
-  turn would start that step again under the same share.
+  it had started, as between the parts of a listing page asked again smaller, and one
+  interval of the share's rate for each call since its listing's first already reaches
+  the turn's end: the next turn would stop at the same part. A pause or a share of 0
+  that Loom answered, or a qualification before the listing, does not count. A smaller
+  `list.pagination.page_size` in the mapping reads such a page in fewer parts, and a
+  longer turn (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) or a faster rate declared
+  for the source ([`rate_budget`](../features/knowledge.md#a-sources-upstream-rate))
+  leaves it more calls.
 
 The job keeps one `HostState` for as long as it runs and gives it to every call, one
 call at a time.

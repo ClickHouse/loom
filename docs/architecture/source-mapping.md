@@ -480,8 +480,9 @@ included, and so does a retry the pace would start only past the step's deadline
 not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call after a page's
 first waits for the turn's share, which never refuses one: at the turn's deadline it
 ends the turn with its listing `partial`, and a turn that moved nothing on ends
-`timeout` ([transports and deadlines](#transports-and-deadlines)). The page counts once
-against `max_pages_per_turn`. A claim without the two fields asks no failing page again.
+`timeout` when the share's rate alone left the page too little time
+([transports and deadlines](#transports-and-deadlines)). The page counts once against
+`max_pages_per_turn`. A claim without the two fields asks no failing page again.
 
 A position holds at any size: an offset or a cursor is sent as it was, with the smaller
 size. A page number names a page of the size asked, so a page number listing reads a
@@ -767,12 +768,15 @@ and the follow-ups of a fetch. A removal check is no step of the turn.
 - **Ending `timeout`.** A turn that moved nothing on ends `timeout` in two cases, and
   the source backs off with that error rather than listing the same page at every
   interval. The share ran out while the reader waited to send a call inside a step, as
-  between the parts of a page read smaller ([page size](#page-size)): the next turn
-  starts that step again under the same share. Or the pace alone would have cut it: one
-  interval for each of its own calls since the listing's first (`sync_types.Paced`)
+  between the parts of a page read smaller ([page size](#page-size)), and the share's
+  rate alone would have cut it: one interval of that rate for each step since the
+  listing's first (`budget.Pacer.spaced_s`) starts the call it cut at or past the turn's
+  length, so the next turn stops at the same call. Or the pace alone would have cut it:
+  one interval for each of its own calls since the listing's first (`sync_types.Paced`)
   starts the call it cut at or past the turn's length, so no turn reads further at that
-  pace. What else held its calls back (a qualification, the share, a slow answer, the
-  calls of another turn of the profile) does not count against the pace, as a turn it
+  pace. Each case counts its own intervals alone: what else held its calls back (a
+  qualification, a pause or a share of 0 the server answered, the other case's waits,
+  a slow answer, the calls of another turn of the profile) does not count, as a turn it
   does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
   turn's first call, unless that call is a listing page that sends its page size: the

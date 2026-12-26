@@ -1,8 +1,8 @@
 """A turn that paces its reader to the share a server answers: the steps it spaces,
 the renewals it sends and when, a renewal the server does not answer, the upstream's
 rate-limit answer it reports, a share that runs out inside a listing page read in parts,
-a server without shares, and the table reader, which a share paces only at a declared
-rate. Every wait is on a scripted clock."""
+by its rate or held back, a server without shares, and the table reader, which a share
+paces only at a declared rate. Every wait is on a scripted clock."""
 
 from __future__ import annotations
 
@@ -17,17 +17,22 @@ from typing import Any, Literal
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.budget import FEATURE, Pacer, observation
+from loom_source_worker.conformance.fake_upstream import Faults, Recorded
+from loom_source_worker.conformance.harness import Subject
+from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.loom_client import DOCUMENT_TURNS, ToolCallerLoom
 from loom_source_worker.page_step import PageStep
 from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SourceReader, SyncDocument, ToolResult
 from mapped_fakes import Clock, Origin, binding
 from mapped_fakes import profile as mapped_profile
 from table_fakes import Table, profile
 from test_mapped_page_step import _IDS, _Api, _listing
 from test_sync_engine import _Backend, _Clock, _refused, _Server, _Upstream
+from test_sync_qualify_turn import _report
 from test_table_reader import _Held, _rows
 from test_table_reader import password as password  # the fixture
 
@@ -42,12 +47,16 @@ OUT_OF_RANGE_DATES = (
 
 class _Shares(_Server):
     """`_Server` of a build that answers shares: its claims list the feature, and each
-    exchange that asks for a share is answered `rps` a second for `lease_s`. `at` keeps
-    the clock at each request."""
+    exchange that asks for a share is answered `rps` a second for `lease_s`, a renewal's
+    with the fields of `renewed` over them. With `qualify` its claims ask the turn to
+    qualify its spec, and list the contract that stores the report. `at` keeps the clock
+    at each request."""
 
-    def __init__(self, clock: _Clock, rps: float = 2.0, **fields: Any) -> None:
+    def __init__(self, clock: _Clock | Clock, rps: float = 2.0, **fields: Any) -> None:
         super().__init__(**fields)
         self.clock, self.rps, self.lease_s = clock, rps, 5.0
+        self.renewed: dict[str, float] = {}
+        self.qualify: dict[str, str] | None = None
         self.at: list[tuple[str, float]] = []
 
     async def call_tool(self, request: dict[str, Any]) -> ToolResult:
@@ -62,6 +71,9 @@ class _Shares(_Server):
     def _claim(self, arguments: dict[str, Any]) -> ToolResult:
         answer = self._share(arguments, super()._claim(arguments))
         answer.structured["server_features"] = [FEATURE]
+        if self.qualify is not None:
+            answer.structured["server_features"].append(sync.CONTRACT_V2)
+            answer.structured["source"]["qualify"] = self.qualify
         return answer
 
     def _stored(self, arguments: dict[str, Any]) -> ToolResult:
@@ -76,7 +88,10 @@ class _Shares(_Server):
     def _renew(self, arguments: dict[str, Any]) -> ToolResult:
         if self._lost(arguments):
             return _refused("CLAIM_LOST")
-        return self._share(arguments, ToolResult({"source_id": "source-1"}, [], False))
+        answer = self._share(arguments, ToolResult({"source_id": "source-1"}, [], False))
+        if "budget" in answer.structured:
+            answer.structured["budget"] |= self.renewed
+        return answer
 
 
 class _Slow(_Upstream):
@@ -122,13 +137,15 @@ def _holding(server: _Server, upstream: _Slow) -> None:
         server.hold(document_id, upstream.revision(document_id), text)
 
 
-async def _turn(server: _Server, upstream: SourceReader, clock: _Clock | Clock) -> TurnReport:
+async def _turn(
+    server: _Server, upstream: SourceReader | _Backend, clock: _Clock | Clock
+) -> TurnReport:
     async def sleep(seconds: float) -> None:
         clock.t += seconds
 
     return await run_turn(
         ToolCallerLoom(server.call_tool, org="acme", sleep=sleep),
-        _Backend(upstream),
+        upstream if isinstance(upstream, _Backend) else _Backend(upstream),
         readers=["mcp_mapped"],
         digests=["d" * 64],
         limits=SyncLimits(),
@@ -260,13 +277,27 @@ async def test_a_server_without_shares_gets_no_budget_field_and_no_renewal() -> 
     assert clock.t == 0.0
 
 
+class _Qualified(_Backend):
+    """`_Backend` of a spec the turn qualifies before its listing, on a reader of its own."""
+
+    def qualification_plan(self, binding: SyncBinding) -> Subject:  # type: ignore[override]
+        async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+            return _Upstream({"a": "text a"})
+
+        return Subject("a" * 64, Conformance(words=("listing",)), make_reader, "service")
+
+
 async def _read_in_parts(
     failing: Callable[[dict[str, str]], bool],
+    *,
+    renewed: Mapping[str, float] | None = None,
+    qualifies: bool = False,
 ) -> tuple[TurnReport, _Shares, Origin]:
     """One turn of a page number listing that sends its page size, 4 a page, whose
     upstream answers 500 to each request `failing` names, under a share of one step
-    every 2 s in a turn that reads for 5 s. The server holds every document at its
-    listed revision, so the turn fetches none."""
+    every 2 s, a renewal's with the fields of `renewed` over it, in a turn that reads for
+    5 s. With `qualifies` the turn qualifies its spec first. The server holds every
+    document at its listed revision, so the turn fetches none."""
     clock = Clock()
     api = _Api()
     api.failing = failing
@@ -277,9 +308,13 @@ async def _read_in_parts(
     reader = held.reader(binding("http_mapped", page_step=PageStep(floor=1, retries=3)))
     server = _Shares(clock, rps=0.5)
     server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 5
+    server.renewed = dict(renewed or {})
+    if qualifies:
+        server.qualify = {"stage": "live", "reason": "first"}
     for one in _IDS:
         server.hold(one, "r1", f"text {one}")
-    return await _turn(server, reader, clock), server, site
+    backend = _Qualified(reader) if qualifies else _Backend(reader)
+    return await _turn(server, backend, clock), server, site
 
 
 async def test_a_share_that_runs_out_inside_the_first_page_read_in_parts_ends_timeout() -> None:
@@ -298,6 +333,45 @@ async def test_a_share_that_runs_out_inside_the_first_page_read_in_parts_ends_ti
         "/v1/pages?page=1&per_page=1",
     ]
     assert server.checkpoint == ""
+
+
+@pytest.mark.parametrize("renewed", [{"paused_for_s": 30.0}, {"rps": 0.0}], ids=["paused", "at_0"])
+async def test_a_share_paused_or_renewed_at_0_inside_a_page_ends_partial(
+    renewed: Mapping[str, float],
+) -> None:
+    """Fails when a turn whose share the server paused, or renewed at 0, until the turn's
+    end while its first page was read smaller ends `timeout`: the share's rate alone left
+    the page more time, and the next turn, under the share the server answers then, reads
+    on."""
+    report, server, site = await _read_in_parts(
+        lambda params: params["per_page"] != "1", renewed=renewed
+    )
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    # Page 1 fails at 4 at 0 s and at 2 at 2 s; the renewal at 4 s holds the try at 1 past
+    # the turn's end, where the share's rate alone would send it at 4 s.
+    assert site.targets() == ["/v1/pages?page=1&per_page=4", "/v1/pages?page=1&per_page=2"]
+    assert server.checkpoint == ""
+
+
+async def test_a_share_a_qualification_drew_on_before_a_page_read_in_parts_ends_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step a qualification took of the share before the listing counts
+    toward the share that ran out inside the listing's first page: the turn ends `timeout`
+    where the next turn, which does not qualify, has the share's whole time for the page."""
+    monkeypatch.setattr(sync.harness, "qualify", _report(read_upstream=True))
+    report, server, site = await _read_in_parts(
+        lambda params: params["per_page"] == "4", qualifies=True
+    )
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    # The qualification's read takes the share's step at 0 s. Page 1 fails at 4 at 2 s and
+    # reads its first part at 2 at 4 s; the share's next step, at 6 s, is past the turn's
+    # end, two intervals after the listing's first step.
+    assert site.targets() == ["/v1/pages?page=1&per_page=4", "/v1/pages?page=1&per_page=2"]
+    assert server.checkpoint == ""
+    assert "qualification" in server.commits[-1]
 
 
 async def test_a_share_that_runs_out_inside_a_page_after_a_commit_ends_partial() -> None:
