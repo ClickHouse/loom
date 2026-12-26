@@ -231,6 +231,18 @@ def test_a_mirrored_answer_opens_no_entry(
     ticket.release()
 
 
+def test_an_answer_whose_response_holds_its_slot_is_in_flight_until_it_gives_it_back(
+    world: Any, registry: set[inflight.Entry]
+) -> None:
+    ticket = asyncio.run(runtime.open_answer(_caller(), ORG, NS))
+    assert ticket.inflight in registry
+    ticket.slot_held_by_response = True
+    ticket.release()
+    assert ticket.inflight in registry
+    ticket.give_back_slot()
+    assert registry == set()
+
+
 def test_every_kind_and_transport_is_a_series_and_an_unknown_transport_is_other() -> None:
     assert len(inflight.snapshot()) == 9
     inflight.open_entry("live_leg", transport="", budget_s=1)
@@ -270,7 +282,9 @@ def test_an_answer_whose_client_left_is_no_longer_in_flight(
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
         assert ticket.inflight in registry
-        response = routes._AnswerStream(body(), routes._Held(ticket, answer_row(), org_slot(ORG)))
+        response = routes._AnswerStream(
+            body(), routes._Held(ticket, answer_row(), org_slot(ORG), [])
+        )
 
         async def send(message: dict[str, Any]) -> None:
             raise OSError("the client's socket closed")
