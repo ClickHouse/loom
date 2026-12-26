@@ -123,7 +123,7 @@ memory_pin = Operation(
     required_role=Role.WRITER,
     stores_content=True,
     audit=False,
-    discarded_args=frozenset({"await_verdict"}),  # as memory.set
+    discarded_args=memory_set.discarded_args,
 )
 
 memory_unpin = Operation(

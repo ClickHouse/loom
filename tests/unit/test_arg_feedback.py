@@ -1431,16 +1431,14 @@ def test_an_empty_top_level_list_stays_a_list() -> None:
 
 
 @pytest.mark.parametrize("name", ["memory.set", "memory.pin"])
-def test_a_set_with_the_removed_await_verdict_is_served_and_names_it(name: str) -> None:
+def test_a_write_with_the_removed_await_verdict_is_served_and_names_it(name: str) -> None:
     """`await_verdict` waited for the per-write judge, which is gone: a client that still
     sends it to `memory.set` or `memory.pin` (which takes set's input) is served, never
     refused, and told the argument was ignored."""
-    from server.memory.api.models_crud import MemorySetInput
-
     op = OPERATIONS_BY_NAME[name]
     args = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
     args["await_verdict"] = True
     assert arg_check.named_argument_error(op, args) is None
-    MemorySetInput.model_validate(args)
+    op.input_model.model_validate(args)
     body = arg_check.response_body(op, args, {"version": 1})
     assert body["ignored_args"] == ["await_verdict"] and "did_you_mean" not in body
