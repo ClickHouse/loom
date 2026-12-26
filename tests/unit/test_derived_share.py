@@ -49,7 +49,8 @@ async def test_a_table_outside_the_list_sends_nothing() -> None:
 def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """The pass over fake readings: 150,000 of a million rows of item_links are tombstones
     and 10,000 of every other table's; `failing` names the tables whose read raises.
-    `published` records each gauge call, `failures` what the pass noted."""
+    `published` records each gauge call, `failures` what the pass noted, `rec` the status
+    row the pass recorded and the worker it named."""
     state = SimpleNamespace(published=[], failing=set(), failures=[], rec=None)
 
     async def fake_table_share(table: str) -> TableShare:
@@ -58,8 +59,8 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         return TableShare(table, 1_000_000, 150_000 if table == "item_links" else 10_000)
 
     @contextlib.contextmanager
-    def record_pass(_worker: str) -> Iterator[SimpleNamespace]:
-        state.rec = SimpleNamespace(outcome={})
+    def record_pass(name: str) -> Iterator[SimpleNamespace]:
+        state.rec = SimpleNamespace(worker=name, outcome={})
         yield state.rec
 
     monkeypatch.setattr(worker.derived_share, "table_share", fake_table_share)
@@ -95,7 +96,8 @@ async def test_the_pass_publishes_each_table_and_counts_those_over_the_threshold
         "over_threshold": 1,
         "failed": 0,
     }
-    assert run.rec.outcome == outcome
+    # The status row is the registry row's, which the Health page and the CLI read by name.
+    assert (run.rec.worker, run.rec.outcome) == ("knowledge_derived_share", outcome)
     assert run.failures == []
 
 
