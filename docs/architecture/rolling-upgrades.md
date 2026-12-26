@@ -21794,6 +21794,78 @@ in ClickHouse as before.
      bound, `tests/unit/test_vector_index_worker.py` that a pass warms a row with no
      entries, and the mixed-version gate does not check this rule.
 
+895. **`memory.list` with `deleted_only` marks the deleted rows whose whole text is refused**
+     (no migration, no stored form; a wire field added: `restore_refused` on a list entry).
+     For a caller who holds the role `memory.restore` needs on the namespace, in a read not
+     narrowed to a user, a session or an audience, N marks the deleted entries whose whole
+     text the refusal policy of their user holds as a deleted value, and N's dashboard
+     shows such a row in Recently deleted with **Restore** unavailable and the reason
+     before any press. The mark comes with every entry and is never named in `fields`,
+     which an N-1 replica would refuse by name. N-1 answers without the mark, whoever asks,
+     and N's dashboard reads an entry without it as not checked: a page an N-1 replica
+     answered keeps the days left "unless its text is refused" beside an enabled
+     **Restore**, and says the text is refused once `memory.restore` refuses the press, as
+     N-1's dashboard does for every such row. `memory.restore` decides on both builds, so
+     the window admits no restore that a deletion refuses. N-1's SDKs and dashboard ignore
+     the field. The mark is read from the refusal policy both builds write and nothing is
+     stored for it, so rows deleted before the upgrade are marked too and a rollback leaves
+     nothing behind. `tests/unit/test_memory_list_restore_refused.py` and
+     `frontend/src/views/recent/DeletedMemoryFooter.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
+896. **An appended turn's vector follows the answer** (no migration;
+     `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
+     `conversation.append` answers once the message row is stored, with `not_indexed`
+     `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.
+     A client built from the closed enum of `not_indexed` reads `pending` once regenerated,
+     and an older Rust client fails to parse N's append answer, though the turn is stored.
+     N's walk embeds a turn either build left without a vector, as N-1's own replayed import
+     would; N-1 runs no such worker. A rollback leaves the worker's `loom.worker_status`
+     rows, which N-1 does not read; a turn N appended whose vector had not landed is found
+     by its words, and a re-sent `conversation.import` embeds it.
+     `tests/unit/test_conversation_append.py` and
+     `tests/unit/test_conversation_embed_repair.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+897. **`memory.search` and `search.query` filter by entity type** (no migration; no stored
+     form; `entity_type` added to both inputs and `type_check` to the memory answer). N
+     serves only the memory rows naming an entity of the asked type or a subtype, and
+     `search.query` then searches no other corpus. N-1 does not know the field: it answers
+     hits of every type and names `entity_type` in `ignored_args`, which the SDKs raise as
+     `NotAppliedError`, `loom memory-search` and the Memories page show as not applied.
+     A page N parked for a typed search holds typed rows only and names the type: N-1
+     serves it as parked, and N refuses a later page sent with another type. A page N-1
+     parked names none, so N refuses a later page of it sent with a type. Nothing is stored
+     in another form, so a rollback needs no step. `tests/unit/test_memory_search_entity_type.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+898. **A document index row carries its chunk's time and retention stamps, and expires
+     with it** (`448_vector_index_retention.sql`: `created_at` and the three stamps on
+     `loom.chunk_vectors` and `loom.chunk_vectors_staging`,
+     `materialize_ttl_recalculate_only` on those and on the memory index's tables, and
+     `ttl_only_drop_parts` on both staging tables; `IndexSpec.stamped_migration`): N
+     writes each index row with its chunk's `created_at` and stamps, and its retention
+     pass gives both tables the TTL of `loom.chunks` without the warm tier. N-1 writes
+     index rows without those columns, so a row it writes holds the time of its insert
+     and no stamp, and expires no earlier than its chunk. So a build N begins while
+     `loom.instances` holds a live process below migration 448 writes no `stamped` mark,
+     and once none is live N builds again, once, each ready index of a namespace whose
+     chunks expire that lacks the mark (the count's reason `unstamped`); its graph serves
+     until the new one moves in. N-1 refuses `hnsw` for a namespace whose chunks expire
+     and N does not: an index set through N during the rollout is built again that way.
+     N's audit builds an index again when it counts rows more than twice
+     `merge_with_ttl_timeout` past their expiry (the reason `expired`); N-1 counts none,
+     and a walk N-1 left in a `build` row holds counts without `expired`, which N's walk
+     adds its own to. A rollback needs no step: N-1 neither reads nor writes the
+     columns, and the TTL stays on the index tables. N-1's retention pass has no target
+     for them, so while a release below this one reconciles retention, during the
+     rollout or after a rollback, a change to the chunk window reaches `loom.chunks` and
+     not the index tables: until N reconciles again, an index row can expire on the old
+     window before its chunk, and the hourly audit copies back what that drops.
+     `tests/unit/test_vector_index_worker.py` checks both rebuilds and a walk N-1 left,
+     `tests/unit/test_vector_index_retention.py` that the build names the migration that
+     adds the columns, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

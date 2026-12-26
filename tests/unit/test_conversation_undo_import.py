@@ -305,7 +305,15 @@ async def test_undo_reconciles_embeddings_before_and_after_the_mutation(
     ]
 
 
-def _thread_row(tid: str, title: str, updated_at: datetime) -> dict[str, Any]:
+# The removals of the turns a title was written from (the titler's `reach_removed`).
+_REMOVED = ["user:bob"]
+
+
+def _thread_row(
+    tid: str, title: str, updated_at: datetime, removed: list[str] | None = None
+) -> dict[str, Any]:
+    """A thread row as the undo's read returns it, its label columns included: a derived
+    row's set id is 0, and `removed` its title's removals."""
     return {
         "org": "o",
         "namespace": "n",
@@ -318,6 +326,8 @@ def _thread_row(tid: str, title: str, updated_at: datetime) -> dict[str, Any]:
         "created_at": datetime(2026, 1, 2, 3, 4, 5),
         "updated_at": updated_at,
         "tombstoned_at": None,
+        "label_set_id": 0,
+        "reach_removed": list(removed or []),
     }
 
 
@@ -325,9 +335,9 @@ async def test_undo_that_empties_a_thread_blanks_its_title(
     monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
 ) -> None:
     """A thread the page leaves with no live turn loses its title and the titler's refusal
-    mark, both written from the turns removed; its row stays live, so the titler titles
-    turns that reach it later. A thread still holding a turn keeps its title, and an
-    untitled row is not rewritten."""
+    mark, both written from the turns removed, and the removals the title carried; its row
+    stays live, so the titler titles turns that reach it later. A thread still holding a
+    turn keeps its title and removals, and an untitled row is not rewritten."""
     rows = [
         Row("ingest-cli", "emptied", "a"),
         Row("ingest-cli", "emptied", "b"),
@@ -340,12 +350,12 @@ async def test_undo_that_empties_a_thread_blanks_its_title(
     later = datetime(2099, 1, 1)  # a clock ahead of the undo's: the new version still wins
     earlier = datetime(2026, 1, 3)
     ch.threads = {
-        "emptied": _thread_row("emptied", "Staging deploy notes", later),
+        "emptied": _thread_row("emptied", "Staging deploy notes", later, _REMOVED),
         "refused": {
-            **_thread_row("refused", "", earlier),
+            **_thread_row("refused", "", earlier, _REMOVED),
             "metadata": json.dumps({"k": 1, TITLE_REFUSED: True}),
         },
-        "shared": _thread_row("shared", "Shared thread", earlier),
+        "shared": _thread_row("shared", "Shared thread", earlier, _REMOVED),
         "untitled": _thread_row("untitled", "", earlier),
     }
     kept = {tid: dict(ch.threads[tid]) for tid in ("shared", "untitled")}
@@ -367,11 +377,12 @@ async def test_a_rerun_blanks_the_title_a_failed_call_left(
     page reaches that thread again; the next call blanks the title."""
     rows = [Row("ingest-cli", "t1", "a"), Row("ingest-cli", "t1", "b")]
     ch = _install(monkeypatch, rows, leases)
-    ch.threads = {"t1": _thread_row("t1", "Staging deploy notes", datetime(2026, 1, 3))}
+    titled = _thread_row("t1", "Staging deploy notes", datetime(2026, 1, 3), _REMOVED)
+    ch.threads = {"t1": titled}
     ch.failing_inserts = 1
     with pytest.raises(RuntimeError):
         await _undo()
-    assert _live(rows) == set() and ch.threads["t1"]["title"] == "Staging deploy notes"
+    assert _live(rows) == set() and ch.threads["t1"] == titled
     out = await _undo()
     assert (out.turns_removed, out.threads, out.more) == (0, 1, False)
     blanked = ch.threads["t1"]

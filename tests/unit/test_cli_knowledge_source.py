@@ -3039,8 +3039,8 @@ def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixtu
     with pytest.raises(SystemExit):
         run_source(["update", "--help"])
     out = " ".join(capsys.readouterr().out.split())
-    assert "--attest-mailbox ADDRESS PURPOSE OWNER" in out
-    assert "--withdraw-attestation ADDRESS" in out
+    assert "--attest-mailbox MAILBOX PURPOSE OWNER" in out
+    assert "--withdraw-attestation MAILBOX" in out
 
 
 # ---- --item and --kind-option -------------------------------------------------------------
@@ -3069,8 +3069,9 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         (
             "later_option=1",
             "later_option: not a kind option; known: archived, audience_attested, author_tags, "
-            "include_comments, private_channels, private_repositories_attested, private_teams, "
-            "private_teams_attested, rolling_days, rolling_rederive, unshare_bound_s",
+            "board_rules, include_comments, private_channels, private_repositories_attested, "
+            "private_teams, private_teams_attested, rolling_days, rolling_rederive, "
+            "unshare_bound_s",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),

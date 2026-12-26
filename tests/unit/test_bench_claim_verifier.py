@@ -26,6 +26,7 @@ from bench import claim_verifier as cv
 from bench.agent_arms import McpSession
 from bench.agent_loop import REQUEST_ATTEMPTS, RequestUsage, ToolCall, observed_cost_usd
 from bench.judge_configs import PINNED_PATH
+from server.knowledge.domain import suite_state
 from server.llm import traits
 from server.observability.cost_accumulator import turn_cost_usd
 from server.observability.judge_trust import fingerprint
@@ -1273,3 +1274,109 @@ def test_the_gate_refuses_an_arm_that_judges_one_item_and_trial_twice(
     rows.append({**rows[1], "answer_id": "arm-a.again"})
     assert cv.gate(_gate_args(tmp_path, rows)) == 2
     assert "judged twice: arm arm-a item it-01 trial 0" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- the suite body
+
+
+def _suite_body(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> int:
+    return cv.main(
+        [
+            "suite-body",
+            "--judgments",
+            str(_jsonl(tmp_path / "judgments.jsonl", rows)),
+            "--suite",
+            "finance",
+            "--revision",
+            "5",
+            "--content-sha256",
+            "a" * 64,
+            "--model",
+            "answer-model",
+            "--out",
+            str(tmp_path / "results.json"),
+            *more,
+        ]
+    )
+
+
+def _answers(*labels: tuple[str, str]) -> list[dict[str, Any]]:
+    """One judged answer of arm `arm-b` per (item, label), each under its own trial."""
+    rows = []
+    for trial, (item, label) in enumerate(labels):
+        row = _rows(1)[1] | {"item_id": item, "trial": trial, "label": label}
+        rows.append(row | {"answer_id": f"arm-b.{trial}"})
+    return rows
+
+
+def test_a_suite_body_is_each_items_majority_under_a_release_tier_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _answers(
+        ("it-02", "ERROR"),
+        ("it-00", "CORRECT"),
+        ("it-00", "CORRECT"),
+        ("it-00", "WRONG"),
+        ("it-01", "CORRECT"),
+        ("it-01", "WRONG"),
+        # a judged answer outvotes one whose judgment errored
+        ("it-03", "ERROR"),
+        ("it-03", "CORRECT"),
+    )
+    assert _suite_body(tmp_path, rows, "--memory-key", "billing/refund-window") == 0
+    body = json.loads((tmp_path / "results.json").read_text())
+    judge = fingerprint(cv.pinned_config())
+    assert body == {
+        "suite": "finance",
+        "revision": 5,
+        "memory_key": "billing/refund-window",
+        "content_sha256": "a" * 64,
+        "outcomes": [
+            {"case_id": "it-00", "candidate": "pass"},
+            {"case_id": "it-01", "candidate": "fail"},
+            {"case_id": "it-02", "candidate": "unavailable"},
+            {"case_id": "it-03", "candidate": "pass"},
+        ],
+        "config": {
+            "model": "answer-model",
+            "grader": "claim_verifier",
+            "trials": "majority of 1 to 3",
+            "tier": "release",
+            "judge": judge,
+        },
+    }
+    # the server's rule for a release-tier set holds for the body
+    suite_state.check_config(body["config"])
+    printed = capsys.readouterr().out
+    assert "4 cases, 2 pass, 1 fail, 1 unavailable" in printed and judge in printed
+
+
+def test_a_suite_body_names_a_document_or_one_arm(tmp_path: Path) -> None:
+    rows = _rows(2)
+    assert _suite_body(tmp_path, rows, "--source-uri", "https://docs.example.com/refunds") == 2
+    assert not (tmp_path / "results.json").exists()
+    assert (
+        _suite_body(
+            tmp_path, rows, "--source-uri", "https://docs.example.com/refunds", "--arm", "arm-a"
+        )
+        == 0
+    )
+    body = json.loads((tmp_path / "results.json").read_text())
+    assert body["source_uri"] == "https://docs.example.com/refunds" and "memory_key" not in body
+    assert body["config"]["trials"] == "majority of 1"
+
+
+def test_a_suite_body_refuses_rows_of_two_judges_or_of_no_arm(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _answers(("it-00", "CORRECT"), ("it-01", "CORRECT"))
+    rows[1]["judge"] = "jf1:" + "b" * 32
+    assert _suite_body(tmp_path, rows, "--memory-key", "k") == 2
+    assert "rows name 2 judges" in capsys.readouterr().err
+    assert _suite_body(tmp_path, _rows(1), "--memory-key", "k", "--arm", "arm-c") == 2
+    assert "no answers of arm arm-c" in capsys.readouterr().err
+    assert _suite_body(tmp_path, _rows(1), "--memory-key", "k") == 2
+    assert "holds the answers of arms arm-a, arm-b; name the arm" in capsys.readouterr().err
+    assert not (tmp_path / "results.json").exists()
+    with pytest.raises(SystemExit):
+        _suite_body(tmp_path, _rows(1), "--memory-key", "k", "--content-sha256", "A" * 64)

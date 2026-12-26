@@ -21,7 +21,9 @@ from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
 from server.core import ch as ch_core
+from server.core import label_scope
 from server.core.errors import NotFoundError, ValidationError
+from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
     ErasureSuppressionsRemoveInput,
@@ -543,6 +545,29 @@ async def test_the_list_counts_the_documents_an_entry_keeps_out_whole(kept: Kept
     assert {e.documents_held_out for e in answered.entries} == {0}
     assert address_sha256("gdrive://f/5") not in answered.model_dump_json()
     assert "gdrive://f/5" not in answered.model_dump_json()
+
+
+async def test_a_document_the_label_condition_hides_counts_as_one_not_stored(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live document at an entry's added address that carries a removal the caller does
+    not hold answers as an address that holds nothing, as Check a link answers it: the
+    count confirms no document the caller cannot read. Once the caller holds the removal,
+    the document is stored."""
+    removal = "vault#1:everyone"
+    unheld = {NS: (removal,)}
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=dict(unheld))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    at = address_sha256("gdrive://f/5")
+    await kept.insert("loom.documents", [_document("gdrive://f/5") | {"reach_removed": [removal]}])
+    assert {e.documents_held_out for e in (await _list()).entries} == {1}
+    assert await document_state.stored_at(ORG, NS, [at]) == frozenset()
+    unheld.clear()
+    assert {e.documents_held_out for e in (await _list()).entries} == {0}
+    assert await document_state.stored_at(ORG, NS, [at]) == {at}
 
 
 async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(

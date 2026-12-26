@@ -14,6 +14,9 @@ from server.core.ch_params import chunks, one_of
 from server.core.ch_writes import async_insert_settings
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 
+# The clauses and parameters that bound type rows to a search's identity (`scope_where`).
+type Scope = tuple[list[str], dict[str, Any]]
+
 # Rows one statement of the type read may scan (a page whose names pass one 64 KiB
 # parameter is read in several, each with this cap); past it the read fails, and a page
 # with no type filter answers without types (`entity_types_unread`), a filtered one with
@@ -30,8 +33,9 @@ MAX_ROWS_READ = 2_000_000
 VOTE_SAMPLE = 256
 # Rows a read of the entities of a type set (`type_set_sql`) or of the type counts
 # (`type_counts_sql`) may scan: two namespaces of 2M type rows. Each reads a namespace's
-# whole key range, as `entity_type` follows `entity` in the sort key; past the cap the
-# read fails, and the filter or the count is not served.
+# whole key range, as `entity_type` follows `entity` in the sort key (a set read stops
+# once it holds its bound); past the cap the read fails, and the filter or the count is
+# not served.
 # not a setting: a bound on one statement's scan, as MAX_ROWS_READ is
 TYPE_SET_ROWS_MAX = 4_000_000
 # The columns a type row copies from the memory row it types: its identity, its id and the
@@ -178,6 +182,7 @@ async def entity_types(
     entities: Collection[str],
     accepted: Collection[str],
     clusters: Mapping[str, Sequence[str]] | None = None,
+    scope: Scope | None = None,
 ) -> dict[str, str]:
     """The type of each of `entities` that has one: of the `accepted` types (the
     namespace's, from its ontology snapshot), the one the most distinct rows gave it, the
@@ -194,7 +199,8 @@ async def entity_types(
     are read by key range from 128-row granules, and each voting row by its identity,
     `loom.memory`'s sort key: three reads of each entity's key range and one `loom.memory`
     granule per voting row in each part that holds the namespace's rows. A row the
-    request's label condition leaves out gives no vote. Raises past `MAX_ROWS_READ`."""
+    request's label condition leaves out gives no vote, and with `scope` (`scope_where`) a
+    row outside the search's agent, user or session. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     groups = {e: (e,) for e in entities} | dict(clusters or {})
@@ -203,8 +209,11 @@ async def entity_types(
     # follows `entity` in the sort key, the granules that hold only its rows are skipped and
     # count toward no cap. Clear rows take no place either: they only stop a vote.
     accepted_in, acc = one_of("entity_type", sorted(accepted), "acc")
-    params: dict[str, Any] = {"org": org, "ns": namespace, **acc}
+    scoped, scope_params = scope or ([], {})
+    params: dict[str, Any] = {"org": org, "ns": namespace, **acc, **scope_params}
     names = await label_scope.where(params, org=org, targets=[namespace])
+    # The voting rows alone are scoped: every other read of the statement follows them.
+    in_scope = "".join(f" AND {clause}" for clause in scoped)
     # The type rows that vote are those of the sampled rows that still hold the value they
     # type; each votes for its latest typing.
     for part in chunks(sorted({n for e in entities for n in groups[e]})):
@@ -216,7 +225,7 @@ async def entity_types(
                 FROM loom.entity_type_rows
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND entity IN {{entities:Array(String)}}
-                  AND ({accepted_in})
+                  AND ({accepted_in}){in_scope}
                 ORDER BY entity, cityHash64(memory_id)
                 LIMIT {VOTE_SAMPLE} BY entity)
             SELECT entity, row_type AS entity_type, count() AS rows
@@ -264,29 +273,61 @@ async def entity_types(
 
 
 def type_set_sql(
-    org: str, sets: Mapping[str, Collection[str]], *, most: int
+    org: str, sets: Mapping[str, Collection[str]], *, most: int, scope: Scope | None = None
 ) -> tuple[str, dict[str, Any]]:
     """(the statement, its parameters) that reads the entities a type row of each
     namespace of `sets` gives one of its types, at most `most` a namespace: rows
-    `(namespace, entity)`. Each namespace's set is bound on its own, in as many parameters
-    as it needs, so no form field passes its bound however many subtypes a type has. No
-    holder check: what a filtered read serves is checked against the vote."""
-    params: dict[str, Any] = {"org": org, "nss": sorted(sets)}
-    typed = []
+    `(namespace, entities)`, one for each namespace that has any; with `scope`
+    (`scope_where`), of the search's agent, user and session alone. Each namespace is read
+    by a `SELECT DISTINCT` of its own, whose `LIMIT` stops the read once it holds `most`,
+    so a type past the bound is known before its namespace's range is read through; its
+    set is bound on its own, in as many parameters as it needs, so no form field passes
+    its bound however many subtypes a type has. One array a namespace: the driver reads
+    it as one value, where it builds a row for each entity. No holder check: what a
+    filtered read serves is checked against the vote."""
+    scoped, scope_params = scope or ([], {})
+    params: dict[str, Any] = {"org": org, **scope_params}
+    in_scope = "".join(f" AND {clause}" for clause in scoped)
+    reads = []
     for i, (namespace, names) in enumerate(sorted(sets.items())):
         held, bound = one_of("entity_type", sorted(names), f"t{i}")
         params |= {f"ns{i}": namespace, **bound}
-        typed.append(f"(namespace = {{ns{i}:String}} AND {held})")
+        reads.append(
+            "SELECT DISTINCT namespace, entity FROM loom.entity_type_rows"
+            f" WHERE org = {{org:String}} AND namespace = {{ns{i}:String}} AND {held}{in_scope}"
+            f" LIMIT {int(most)}"
+        )
     sql = f"""
-        SELECT namespace, entity
-        FROM loom.entity_type_rows
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-          AND ({" OR ".join(typed)})
-        GROUP BY namespace, entity
-        LIMIT {int(most)} BY namespace
+        SELECT namespace, groupArray(entity) AS entities
+        FROM ({" UNION ALL ".join(reads)})
+        GROUP BY namespace
         SETTINGS max_rows_to_read = {TYPE_SET_ROWS_MAX}, read_overflow_mode = 'throw'
     """
     return sql, params
+
+
+def scope_where(search_input: Any) -> Scope:
+    """(clauses, params) bounding type rows to what a private memory search of
+    `search_input` reads, by the rules of `ask.identity.memory_identity_where`: its agent
+    (none for `*` or `-`, which read across agents), user, session and session set. No
+    run: type rows carry no `run_id`, so a run's search checks the types its session's
+    rows give, and its legs still read the run's rows alone."""
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    agent = str(getattr(search_input, "agent", "*") or "*")
+    if agent not in ("*", "-"):
+        clauses.append("agent = {ts_agent:String}")
+        params["ts_agent"] = agent
+    for column in ("user_id", "session_id"):
+        value = getattr(search_input, column, None)
+        if value is not None:
+            clauses.append(f"{column} = {{ts_{column}:String}}")
+            params[f"ts_{column}"] = str(value)
+    session_ids = [str(s) for s in (getattr(search_input, "session_ids", None) or [])]
+    if session_ids:
+        clauses.append("session_id IN {ts_session_ids:Array(String)}")
+        params["ts_session_ids"] = session_ids
+    return clauses, params
 
 
 def type_counts_sql(

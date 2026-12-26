@@ -371,6 +371,33 @@ the replacements within 90 seconds. It is not valid either when a read shows few
 it had no time to confirm. On a server that makes no such marks this part prints `not run`, and the
 tiers are scored as they are.
 
+### Per query kind
+
+An overall recall or MRR can hide a kind of question that got worse under one that got
+better. A question of a `retrieval_recall.py` or `relied_on_sweep.py` dataset may name
+its `kind`:
+
+| Kind         | The question                                                               |
+| ------------ | -------------------------------------------------------------------------- |
+| `identifier` | names an exact identifier: an error code, a ticket key, a symbol, a header |
+| `paraphrase` | asks in other words than the stored text's                                 |
+| `freshness`  | needs the current value of something that changed                          |
+| `multi_hop`  | needs two or more items, the later ones found through the first            |
+
+A question's kind is set when the question is written, from what it asks and never from
+how Loom answered it. A question without one reads `unlabelled`, and a kind outside the
+four refuses the run. `retrieval_recall.py` prints recall@k, MRR and rank@1 per kind
+after the overall figures, writes the kind into its CSV and its run payload (`by_kind`),
+and `--min-recall-kind identifier=1.0` fails a run whose identifier recall is under the
+floor or that scored no identifier question.
+
+`relied_on_sweep.py` compares each kind with at least `--min-kind-n` questions (30) on
+its own [paired bootstrap](#paired-clustered-bootstrap), and `--min-lb` gates the MRR
+lower bound of each such kind beside the overall one. A kind with fewer questions is
+reported and not gated, and kinds are never merged to reach the minimum. A ranking
+weight or multiplier moves only when the overall lower bound and the lower bound of
+every gated kind clear the threshold.
+
 ### Trace decomposition
 
 `trace_decompose.py` measures what an agent spends to find what it reads, from the

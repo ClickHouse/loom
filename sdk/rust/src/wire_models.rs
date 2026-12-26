@@ -3621,6 +3621,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "memory.search",
         &[
+            ("entity_type", ""),
             ("exclude_tags", ""),
             ("since", ""),
             ("tags_every", ""),
@@ -3715,6 +3716,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("contains", ""),
             ("contains_whole", ""),
             ("date", ""),
+            ("entity_type", ""),
             ("exclude", ""),
             ("exclude_tags", ""),
             ("expand", ""),
@@ -13149,6 +13151,17 @@ pub struct IdentityEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TypeCheck {
+    #[serde(default = "default_type_check_ranked_only")]
+    pub ranked_only: Vec<String>,
+    #[serde(default = "default_type_check_skipped")]
+    pub skipped: Vec<String>,
+    #[serde(default = "default_type_check_partial")]
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemorySearchOutput {
     #[serde(default = "default_memory_search_output_audience")]
     pub audience: Option<String>,
@@ -13238,6 +13251,8 @@ pub struct MemorySearchOutput {
     pub fallback_budget_exhausted: bool,
     #[serde(default = "default_memory_search_output_fallback_elapsed_ms")]
     pub fallback_elapsed_ms: Integer,
+    #[serde(default = "default_memory_search_output_type_check")]
+    pub type_check: Option<TypeCheck>,
     #[serde(default = "default_memory_search_output_retrieval_plan")]
     pub retrieval_plan: String,
     #[serde(default = "default_memory_search_output_retrieval_cost_estimate")]
@@ -13926,6 +13941,12 @@ pub struct MemorySearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entity_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub coverage: Option<MemorySearchInputCoverage>,
@@ -14025,6 +14046,7 @@ impl MemorySearchInput {
             stated_dates_only: None,
             since: None,
             until: None,
+            entity_type: None,
             coverage: None,
             include_per_item: None,
         }
@@ -14515,6 +14537,14 @@ impl MemorySearchInput {
     }
     pub fn until_null(mut self) -> Self {
         self.until = Some(None);
+        self
+    }
+    pub fn entity_type(mut self, entity_type: impl Into<String>) -> Self {
+        self.entity_type = Some(Some(entity_type.into()));
+        self
+    }
+    pub fn entity_type_null(mut self) -> Self {
+        self.entity_type = Some(None);
         self
     }
     pub fn coverage(mut self, coverage: MemorySearchInputCoverage) -> Self {
@@ -41269,12 +41299,16 @@ pub enum ConversationAppendOutputReason {
 pub enum ConversationAppendOutputNotIndexed {
     #[serde(rename = "")]
     Empty,
+    #[serde(rename = "pending")]
+    Pending,
     #[serde(rename = "embed_failed")]
     EmbedFailed,
     #[serde(rename = "high_sensitivity")]
     HighSensitivity,
     #[serde(rename = "role")]
     Role,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91028,6 +91062,8 @@ pub enum ScopeWarningCode {
     OneCluster,
     #[serde(rename = "default_not_built")]
     DefaultNotBuilt,
+    #[serde(rename = "index_rows_expire")]
+    IndexRowsExpire,
     #[serde(other)]
     Unknown,
 }
@@ -91155,6 +91191,8 @@ pub enum DryRunWarningCode {
     OneCluster,
     #[serde(rename = "default_not_built")]
     DefaultNotBuilt,
+    #[serde(rename = "index_rows_expire")]
+    IndexRowsExpire,
     #[serde(other)]
     Unknown,
 }
@@ -110188,6 +110226,12 @@ pub struct MemoryListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub restore_refused: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub status: Option<String>,
     #[serde(
         default,
@@ -116974,6 +117018,12 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub entity_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySearchTraceInput {
@@ -117068,6 +117118,7 @@ impl MemorySearchTraceInput {
             stated_dates_only: None,
             since: None,
             until: None,
+            entity_type: None,
             include_per_item: None,
         }
     }
@@ -117590,6 +117641,14 @@ impl MemorySearchTraceInput {
     }
     pub fn until_null(mut self) -> Self {
         self.until = Some(None);
+        self
+    }
+    pub fn entity_type(mut self, entity_type: impl Into<String>) -> Self {
+        self.entity_type = Some(Some(entity_type.into()));
+        self
+    }
+    pub fn entity_type_null(mut self) -> Self {
+        self.entity_type = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -145423,6 +145482,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub entity_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub include_scoped: Option<bool>,
@@ -145646,6 +145711,7 @@ impl SearchInput {
             live: None,
             live_deadline_ms: None,
             reviewed_only: None,
+            entity_type: None,
             include_scoped: None,
             include_superseded: None,
             page: None,
@@ -145884,6 +145950,14 @@ impl SearchInput {
     }
     pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
         self.reviewed_only = Some(reviewed_only);
+        self
+    }
+    pub fn entity_type(mut self, entity_type: impl Into<String>) -> Self {
+        self.entity_type = Some(Some(entity_type.into()));
+        self
+    }
+    pub fn entity_type_null(mut self) -> Self {
+        self.entity_type = Some(None);
         self
     }
     pub fn include_scoped(mut self, include_scoped: bool) -> Self {
@@ -162133,6 +162207,18 @@ fn default_memory_search_output_fallback_budget_exhausted() -> bool {
 }
 fn default_memory_search_output_fallback_elapsed_ms() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_type_check_ranked_only() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_type_check_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_type_check_partial() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_search_output_type_check() -> Option<TypeCheck> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_output_retrieval_plan() -> String {
     serde_json::from_str("\"\"").expect("schema default")

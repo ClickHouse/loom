@@ -52,6 +52,7 @@ Search every plane of the caller's Loom content in one call.
 | `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, storing only the connected-source hits a reply budget cuts, as a short-lived live handle that `cut.next_live` pages; off by default. |
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
+| `entity_type` | `str \| None` | `None` | Memories naming an entity of this type or a subtype, by its name or an alias; other sections skipped. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
 | `include_superseded` | `bool` | `False` | Also serve the memory rows a later write replaced, each with `status: superseded` and, in a search with no time field, the key that replaced it (`superseded_by`) and when (`superseded_at`): what was used before, or why it changed. |
 | `page` | `str` | `''` | A page handle from an earlier answer, to read the hits it left out: the `page` of a cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory leg's next page, or of the knowledge section's `cut.next`, which… |
@@ -92,6 +93,7 @@ Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) doe
 | `as_of` | A memory validity time, which documents have none of. |
 | `bodies` | What each memory hit carries. |
 | `body_budget_tokens` | Tokens of whole memory values under bodies unit. |
+| `entity_type` | A memory filter: rows naming an entity of this type. |
 | `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
 | `include_scoped` | A memory option: rows kept for one session, branch or person. |
 | `include_superseded` | A memory option: rows a later write replaced. |
