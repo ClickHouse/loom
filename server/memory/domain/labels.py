@@ -319,6 +319,8 @@ Outcome = Literal["auto", "labelled", "kept"]
 Settled = Literal["none", "labelled", "kept", "withheld", "refused"]
 # Why a write was not stored for every reader of its target.
 WithheldReason = Literal["derived_from_mirror", "per_item_label_too_wide"]
+# A way forward such an answer offers: an admin's change of a setting, or a dashboard link.
+Route = Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,7 +356,7 @@ class Resolved:
     by_readers: bool = False
     outside: int | None = None
     kept_in: tuple[str, str] | None = None
-    routes: tuple[str, ...] = ()
+    routes: tuple[Route, ...] = ()
     names_items: bool = False
 
 

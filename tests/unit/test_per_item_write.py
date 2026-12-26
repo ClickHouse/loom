@@ -77,6 +77,7 @@ class World:
         self.stored_sets: list[tuple[int, tuple[ItemRef, ...]]] = []
         self.counted: list[tuple[str, str]] = []
         self.checks: list[bool] = []
+        self.identities: list[dict[str, Any] | None] = []
         self.retired_reads: list[int] = []
 
 
@@ -129,9 +130,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return w.people
 
     async def check_for_readers(
-        org: str, items: Any, people: Any, *, stop_at_refusal: bool = False
+        org: str,
+        items: Any,
+        people: Any,
+        *,
+        stop_at_refusal: bool = False,
+        identities: dict[str, Any] | None = None,
     ) -> frozenset[str] | None:
         w.checks.append(stop_at_refusal)
+        w.identities.append(identities)
         return None if w.admitted is None else w.admitted & frozenset(people)
 
     async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
@@ -342,8 +349,9 @@ async def test_a_calls_entries_settle_the_same_items_once(
     world: World, person_read: Any, cite: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A bulk write's entries that share their items, person and requested outcome read
-    the target's readers, the items' lists and whether their item set is retired once
-    (`labels.one_call`); another set of items is settled on its own."""
+    the items' lists and whether their item set is retired once (`labels.one_call`);
+    another set of items is settled on its own, over the target's readers read once for
+    the call and the reader identities the first check resolved."""
     asked: list[str] = []
 
     async def people_reading(org: str, namespace: str) -> frozenset[str] | None:
@@ -362,7 +370,9 @@ async def test_a_calls_entries_settle_the_same_items_once(
         other = await labels.label_for_write(ctx, labels.Declared(derived_from=(copy,)))
     assert first.resolved == again.resolved and first.items == (_item(1),)
     assert other.items == (_item(1), _item(2))
-    assert asked == ["team", "team"] and world.checks == [True, True]
+    assert asked == ["team"] and world.checks == [True, True]
+    first_memo, other_memo = world.identities
+    assert first_memo is not None and first_memo is other_memo
     assert world.retired_reads == [first.item_set_id, other.item_set_id]
 
 
@@ -514,6 +524,43 @@ async def test_a_revision_keeps_the_items_of_what_it_revises(
         await labels.label_for_copy(
             ORG, SimpleNamespace(**revising), "other", _ctx(PERSON, "memory.copy_to")
         )
+
+
+async def test_a_set_the_loaded_sets_lack_is_read_by_its_key(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow holding more label sets than one read loads is capped: the set of a revised
+    row that read left out is read by its key, so the revision keeps its items, and only a
+    set no live row holds refuses the write 503 `derivation_pending`. A copy of a shadow
+    one read loads whole that lacks the set is stale, and is dropped."""
+    shadow = "team~derived"
+    held = {shadow: ShadowSets((ShadowSet(1, ()),), capped=True)}
+    stored = {(shadow, 7): (70, 1)}
+    asked: list[set[tuple[str, int]]] = []
+    dropped: list[str] = []
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return held
+
+    async def items_carried(org: str, keys: Any) -> dict[tuple[str, int], tuple[int, int]]:
+        asked.append(set(keys))
+        return {k: stored[k] for k in keys if k in stored}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {70: (_item(9),)}
+
+    monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+    monkeypatch.setattr(labels.namespace_labels, "drop_shadow_sets", lambda o, s: dropped.append(s))
+    monkeypatch.setattr(labels.label_sets, "items_carried", items_carried)
+    row = {"namespace": shadow, "label_set_id": 7, "input_namespaces": []}
+    got = await labels.revised_row(ORG, row)
+    assert got.items == (_item(9),) and asked == [{(shadow, 7)}] and dropped == []
+    with pytest.raises(DerivationPendingError):
+        await labels.revised_row(ORG, {**row, "label_set_id": 8})
+    held[shadow] = ShadowSets((ShadowSet(1, ()),))
+    assert (await labels.revised_row(ORG, row)).items == (_item(9),)
+    assert dropped == [shadow]
 
 
 async def test_a_person_who_revises_without_reading_is_the_revisions_person(
@@ -743,6 +790,42 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
     assert key_reads == [P1] and reads.pair.served is None
     assert reads.label is not None and reads.label.items == (_item(1),)
     assert reads.label.resolved is not None and reads.label.resolved.kept_in == ("team", P1)
+
+
+async def test_a_kept_write_answers_the_handle_it_is_stored_under(
+    world: World, person_read: Any, key_reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's kept row is filed under their login handle as the directory spells it,
+    and its `kept_in` names that handle, not the lower-cased address their entry names: a
+    memory.set, and a working-memory write, which must name the handle itself."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.api.models_working_memory import WorkingMemorySetInput
+    from server.memory.app import working_memory, write
+
+    handle = "P1@Example.com"
+
+    async def account_handle(org: str, person: str) -> str | None:
+        return handle if person == P1 else None
+
+    monkeypatch.setattr(labels.aliases, "account_handle", account_handle)
+    _serve(monkeypatch, None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read(1)
+    world.admitted = frozenset()
+    body = MemorySetInput(org=ORG, namespace="team", agent="a", memory_key="k", value="v")
+    body._label = await write._write_label(body, "memory.set")
+    reads = await write._set_fetch_existing(body, None)
+    assert body.user_id == handle and reads.label is not None
+    assert labels.per_item_fields(reads.label)["withheld"].kept_in == KeptIn(
+        namespace="team", user_id=handle
+    )
+    block = WorkingMemorySetInput(org=ORG, namespace="team", agent="a", user_id=handle)
+    label = await working_memory._label(block, "working_memory.set")
+    assert label.resolved is not None and label.resolved.kept_in == ("team", handle)
 
 
 @pytest.mark.parametrize("read", [True, False], ids=["read items", "read nothing"])

@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import ASSIGNMENT
@@ -243,7 +243,7 @@ async def group_members(
     it names one of the reader's verified `emails` (`holds`, each member compared with
     its spaces trimmed and lower-cased), and for an over-cap row (group `CAP_GROUP`)
     whether it names every reader (`everyone`). No member leaves the store."""
-    return await _group_members(org, groups, emails, named=False, ch=ch)
+    return await _group_members(org, groups, sorted(emails), named=False, ch=ch)
 
 
 async def named_group_members(
@@ -255,14 +255,22 @@ async def named_group_members(
 ) -> list[dict[str, Any]]:
     """`group_members` read once for several readers, whose verified addresses `emails`
     holds: each row also says which of `emails` it names (`named`). No other member leaves
-    the store."""
-    return await _group_members(org, groups, emails, named=True, ch=ch)
+    the store. The addresses are bound a part at a time, each fitting one form field
+    (`ch_params.chunks`), and each row's `holds` and `named` are joined across the parts."""
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for part in list(ch_params.chunks(sorted(emails))) or [[]]:
+        for row in await _group_members(org, groups, part, named=True, ch=ch):
+            key = (row["namespace"], row["source_id"], row["group"])
+            held = merged.setdefault(key, {**row, "holds": False, "named": []})
+            held["holds"] = held["holds"] or bool(row["holds"])
+            held["named"] += row["named"]
+    return list(merged.values())
 
 
 async def _group_members(
     org: str,
     groups: list[tuple[str, str, str]],
-    emails: frozenset[str],
+    emails: Sequence[str],
     *,
     named: bool,
     ch: _CHClient | None,
@@ -287,7 +295,7 @@ async def _group_members(
         params={
             "org": org,
             "groups": wanted,
-            "emails": sorted(emails),
+            "emails": list(emails),
             "cap_group": CAP_GROUP,
             "all": ALL_READERS,
             "limit": len(wanted),

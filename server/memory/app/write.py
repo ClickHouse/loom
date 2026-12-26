@@ -333,8 +333,7 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
-    await labels.file_under_person(ctx, label, input)
-    return label
+    return await labels.file_under_person(ctx, label, input)
 
 
 def _write_context(input: MemorySetInput, op: str) -> labels.WriteContext:

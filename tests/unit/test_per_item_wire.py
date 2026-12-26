@@ -25,7 +25,7 @@ CARRIER_OPS = sorted(
 
 # The answer of each multi-row carrier: the list field whose rows carry the outcome.
 ROW_LISTS: dict[str, str] = {
-    "knowledge.bulk_add": "outcomes",
+    "knowledge.bulk_add": "written",
     "memory.bulk_set": "written",
     "memory.import": "results",
 }

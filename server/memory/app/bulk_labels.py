@@ -327,7 +327,7 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
     from server.memory.app import write
 
     try:
-        await labels.file_under_person(ctx, label, body)
+        body._label = await labels.file_under_person(ctx, label, body)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
     try:

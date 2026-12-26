@@ -227,3 +227,65 @@ async def test_list_owners_resolve_in_the_readers_read(
     store.statements.clear()
     await item_check.check_for_readers(ORG, items, ["ann@example.com"])
     assert store.statements == one
+
+
+async def test_a_failed_read_is_logged(store: Store, caplog: pytest.LogCaptureFixture) -> None:
+    store.fail = True
+    with caplog.at_level("WARNING", logger=item_check.log.name):
+        assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) is None
+    assert "reader check of org" in caplog.text
+
+
+async def test_identities_a_caller_holds_are_not_resolved_again(store: Store) -> None:
+    """A caller that checks several item sets against the same people passes the identities
+    the first check resolved, and the next resolves only the subjects it lacks."""
+    people = ["ada@example.com", "bo@example.com", "cy@example.com"]
+    identities: dict[str, Any] = {}
+    first = await item_check.check_for_readers(ORG, ITEMS, people, identities=identities)
+    assert set(identities) == set(people) and store.statements.count("resolve_readers") == 1
+    again = await item_check.check_for_readers(ORG, ITEMS[:1], people, identities=identities)
+    assert (first, again) == ({"ada@example.com", "bo@example.com"}, set(people))
+    assert store.statements.count("resolve_readers") == 1
+
+
+async def test_items_that_share_a_list_are_judged_once_per_reader(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = AccessList(domains=("example.com",))
+    store.access = {_uri(1): shared, _uri(2): shared}
+    judged: list[str] = []
+
+    def allows(access: AccessList, **reader: Any) -> bool:
+        judged.append(reader["subject"])
+        return True
+
+    monkeypatch.setattr(item_check, "allows", allows)
+    people = ["ada@example.com", "bo@example.com"]
+    assert await item_check.check_for_readers(ORG, ITEMS, people) == set(people)
+    assert judged == people
+
+
+async def test_the_group_read_binds_the_readers_addresses_in_parts_that_fit() -> None:
+    """Thousands of readers' addresses pass one form field: the group read binds them a
+    part at a time, each within the field, and joins each row's addresses across the
+    parts."""
+    from server.core import ch_params
+    from server.knowledge.store import source_access as store
+
+    emails = frozenset(f"reader.{i:05d}@example.com" for i in range(5_000))
+    members = {"reader.00007@example.com", "reader.04999@example.com"}
+    sent: list[list[str]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            part = params["emails"]
+            sent.append(part)
+            held = sorted(members & set(part))
+            row = {"namespace": MIRROR, "source_id": SID, "group": "eng", "read_at": 0}
+            return [{**row, "deleted": 0, "holds": bool(held), "named": held, "everyone": 0}]
+
+    rows = await store.named_group_members(ORG, [(MIRROR, SID, "eng")], emails, ch=_Ch())
+    assert len(sent) > 1 and sorted(e for part in sent for e in part) == sorted(emails)
+    assert all(ch_params.fits(part) for part in sent)
+    (row,) = rows
+    assert row["holds"] and sorted(row["named"]) == sorted(members)

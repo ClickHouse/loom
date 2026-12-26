@@ -33,6 +33,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     WRITER,
     PerItemWorld,
     _read,
+    labelled_reads,
     per_item,
     served,
 )

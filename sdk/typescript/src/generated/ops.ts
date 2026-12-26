@@ -9666,46 +9666,13 @@ export interface KnowledgeBulkAddInput {
 }
 
 export interface KnowledgeBulkEntryResult {
-  source_uri: string;
-  doc_id: string;
-  chunks_created: number;
-}
-
-export interface DocumentChecksHeld {
-  source_uri: string;
-  suite: string;
-  revision: number;
-  state?: string;
-  passed?: number | null;
-  failed?: number | null;
-  unavailable?: number | null;
-  drifted?: number | null;
-  content_sha256?: string;
-}
-
-export interface KnowledgeBulkEntryOutcome {
   /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
   withheld?: Withheld | null;
   /** How many readers of the target the items' access lists leave out; absent when none is. */
   withheld_from_readers?: number | null;
-  /** True when the server computed this write's label; null from a server that does not check labels. */
-  label_checked?: boolean | null;
-  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
-  input_namespaces?: string[];
   source_uri: string;
-  outcome: "published" | "unchanged" | "conflict" | "refused" | "draft";
-  revision: number;
-  written: boolean;
-  conflict?: boolean;
-  current?: DocumentCurrent | null;
-  refused?: KnowledgeEntryRefusal | null;
-  draft_id?: string;
-  content_sha256?: string;
-  anchor_warnings?: AnchorWarningOut[];
-  properties_skipped?: string[];
-  link_warnings?: LinkWarningOut[];
-  marks_cleared?: MarkRef[];
-  marks_open?: MarkRef[];
+  doc_id: string;
+  chunks_created: number;
 }
 
 export interface Withheld {
@@ -9737,6 +9704,39 @@ export interface WayForward {
   change?: string | null;
   /** The dashboard page the route opens; null for a change. */
   link?: string | null;
+}
+
+export interface DocumentChecksHeld {
+  source_uri: string;
+  suite: string;
+  revision: number;
+  state?: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  drifted?: number | null;
+  content_sha256?: string;
+}
+
+export interface KnowledgeBulkEntryOutcome {
+  /** True when the server computed this write's label; null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
+  source_uri: string;
+  outcome: "published" | "unchanged" | "conflict" | "refused" | "draft";
+  revision: number;
+  written: boolean;
+  conflict?: boolean;
+  current?: DocumentCurrent | null;
+  refused?: KnowledgeEntryRefusal | null;
+  draft_id?: string;
+  content_sha256?: string;
+  anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
+  link_warnings?: LinkWarningOut[];
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
 }
 
 export interface KnowledgeEntryRefusal {

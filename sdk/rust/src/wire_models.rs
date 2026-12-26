@@ -59388,6 +59388,10 @@ impl KnowledgeAccessExplainInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeBulkEntryResult {
+    #[serde(default = "default_knowledge_bulk_entry_result_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_knowledge_bulk_entry_result_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub source_uri: String,
     pub doc_id: String,
     pub chunks_created: Integer,
@@ -59445,10 +59449,6 @@ pub struct KnowledgeEntryRefusal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeBulkEntryOutcome {
-    #[serde(default = "default_knowledge_bulk_entry_outcome_withheld")]
-    pub withheld: Option<Withheld>,
-    #[serde(default = "default_knowledge_bulk_entry_outcome_withheld_from_readers")]
-    pub withheld_from_readers: Option<Integer>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_label_checked")]
     pub label_checked: Option<bool>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_input_namespaces")]
@@ -172527,6 +172527,12 @@ fn default_knowledge_bulk_add_output_applied() -> Option<Vec<Applied>> {
 fn default_knowledge_bulk_add_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_bulk_entry_result_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_entry_result_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_bulk_add_output_unchanged() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -172550,12 +172556,6 @@ fn default_document_checks_held_content_sha256() -> String {
 }
 fn default_knowledge_bulk_add_output_skipped_checks_required() -> Vec<DocumentChecksHeld> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_knowledge_bulk_entry_outcome_withheld() -> Option<Withheld> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_bulk_entry_outcome_withheld_from_readers() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_bulk_entry_outcome_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")

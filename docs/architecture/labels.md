@@ -2039,9 +2039,10 @@ second transaction, which stores the label set with the row; a write that keeps 
 is refused 503 `derivation_pending` when another write moved the head between the two. Any
 other write is stored in one transaction.
 
-Each stored row answers how it was stored (`PerItemRow`): a kept or withheld row
-`withheld` with its `reason`, `message`, `kept_in` (`namespace`, `user_id`) and
-`ways_forward`; a labelled row of a person `withheld_from_readers`, how many readers of
+Each stored row answers how it was stored (`PerItemRow`), a multi-row write on each of its
+result rows (`written[]` of `memory.bulk_set` and `knowledge.bulk_add`, `results[]` of
+`memory.import`): a kept or withheld row `withheld` with its `reason`, `message`,
+`kept_in` (`namespace`, `user_id`) and `ways_forward`; a labelled row of a person `withheld_from_readers`, how many readers of
 the target the items' lists leave out, counted only when every item's list admits the
 caller and omitted when none is; a labelled row whose readers could not be counted, and
 every labelled row of a writer with no person, `withheld` without `kept_in`, the same

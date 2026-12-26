@@ -23343,44 +23343,11 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
 
 
 class KnowledgeBulkEntryResult(TypedDict, total=False):
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     source_uri: Required[str]
     doc_id: Required[str]
     chunks_created: Required[int]
-
-
-class DocumentChecksHeld(TypedDict, total=False):
-    "A document text a required regression suite holds."
-
-    source_uri: Required[str]
-    suite: Required[str]
-    revision: Required[int]
-    state: NotRequired[str]
-    passed: NotRequired[Optional[int]]
-    failed: NotRequired[Optional[int]]
-    unavailable: NotRequired[Optional[int]]
-    drifted: NotRequired[Optional[int]]
-    content_sha256: NotRequired[str]
-
-
-class KnowledgeBulkEntryOutcome(TypedDict, total=False):
-    withheld: NotRequired[Optional["Withheld"]]
-    withheld_from_readers: NotRequired[Optional[int]]
-    label_checked: NotRequired[Optional[bool]]
-    input_namespaces: NotRequired[list[str]]
-    source_uri: Required[str]
-    outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
-    revision: Required[int]
-    written: Required[bool]
-    conflict: NotRequired[bool]
-    current: NotRequired[Optional["DocumentCurrent"]]
-    refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
-    draft_id: NotRequired[str]
-    content_sha256: NotRequired[str]
-    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
-    properties_skipped: NotRequired[list[str]]
-    link_warnings: NotRequired[list["LinkWarningOut"]]
-    marks_cleared: NotRequired[list["MarkRef"]]
-    marks_open: NotRequired[list["MarkRef"]]
 
 
 class Withheld(TypedDict, total=False):
@@ -23407,6 +23374,39 @@ class WayForward(TypedDict, total=False):
     route: Required[Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]]
     change: NotRequired[Optional[str]]
     link: NotRequired[Optional[str]]
+
+
+class DocumentChecksHeld(TypedDict, total=False):
+    "A document text a required regression suite holds."
+
+    source_uri: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    state: NotRequired[str]
+    passed: NotRequired[Optional[int]]
+    failed: NotRequired[Optional[int]]
+    unavailable: NotRequired[Optional[int]]
+    drifted: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
+
+
+class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    input_namespaces: NotRequired[list[str]]
+    source_uri: Required[str]
+    outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    current: NotRequired[Optional["DocumentCurrent"]]
+    refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
+    draft_id: NotRequired[str]
+    content_sha256: NotRequired[str]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
+    link_warnings: NotRequired[list["LinkWarningOut"]]
+    marks_cleared: NotRequired[list["MarkRef"]]
+    marks_open: NotRequired[list["MarkRef"]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):

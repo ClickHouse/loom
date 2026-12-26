@@ -46,7 +46,16 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Hashable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -104,6 +113,7 @@ from server.memory.domain.labels import (
     Refusal,
     Resolved,
     RevisedRow,
+    Route,
     RowLabel,
     TargetFacts,
     WriterRule,
@@ -130,6 +140,7 @@ if TYPE_CHECKING:
     from fastapi import HTTPException
 
     from server.auth.jwt import AuthInfo
+    from server.auth.reader_identity import ReaderIdentity
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.api.models_labels import LabelFields
@@ -349,8 +360,8 @@ def source_entry_declaration(entry: Declares, *, derived: bool) -> Declared:
 
 # The run evidence and `derived_from` items the call being served has read, by what was
 # read (`one_call`).
-_call_reads: contextvars.ContextVar[dict[tuple[str, ...], Any] | None] = contextvars.ContextVar(
-    "labels_call_reads", default=None
+_call_reads: contextvars.ContextVar[dict[tuple[Hashable, ...], Any] | None] = (
+    contextvars.ContextVar("labels_call_reads", default=None)
 )
 
 
@@ -368,7 +379,7 @@ def one_call() -> Iterator[None]:
         _call_reads.reset(token)
 
 
-async def _once[T](key: tuple[str, ...], read: Callable[[], Awaitable[T]]) -> T:
+async def _once[T](key: tuple[Hashable, ...], read: Callable[[], Awaitable[T]]) -> T:
     """`read()`, once per `key` inside `one_call`; on every call outside it. A refused
     citation (`DerivationUnknownError`) depends only on the key, so it is kept and raised
     again for each later read of the key."""
@@ -634,18 +645,22 @@ async def item_evidence(
     )
 
 
-async def file_under_person(ctx: WriteContext, label: LabelSet, body: MemorySetInput) -> None:
+async def file_under_person(ctx: WriteContext, label: LabelSet, body: MemorySetInput) -> LabelSet:
     """Make the row `body` writes the person's whose entry `label` holds: its `user_id` that
     person's login handle (`person_user`), left as it is for a label that holds none.
-    Raises as `person_user` does."""
+    `label` with the `kept_in` of a kept row naming that handle (`stored_under`), the user
+    the row is stored under. Raises as `person_user` does."""
     if person := await person_user(ctx, label, body.user_id):
         body.user_id = person
+        return stored_under(label, person)
+    return label
 
 
 # --- The outcome of a write drawn from per-item reads ---------------------------------------
 
-# The routes a kept or withheld answer offers, by name, and the change each one sends.
-_ROUTE_CHANGES: Final[Mapping[str, str]] = {
+# The admin routes a labelled answer of a writer with no person offers, and the change each
+# one sends.
+_ROUTE_CHANGES: Final[Mapping[Route, str]] = {
     "isolates_contexts": "isolates_contexts=true",
     "label_person_writes": "label_person_writes=true",
 }
@@ -718,7 +733,7 @@ async def _resolve(
     items = tuple(sorted(set(found)))
     if not items:
         return rules.NOT_ATTRIBUTED
-    key = ("outcome", ctx.org, ctx.target, repr((items, person, requested, revising)))
+    key = ("outcome", ctx.org, ctx.target, items, person, requested, revising)
     return await _once(key, lambda: _settle(ctx, items, person, requested, revising))
 
 
@@ -756,7 +771,8 @@ async def _settle(
         outside = 0 if out.by_readers else await _outside(ctx, home, items, caller=caller)
     kept_in: tuple[str, str] | None = None
     if out.outcome in ("kept", "withheld"):
-        # A first write is stored as its person's row; a revision stays the row it revises.
+        # A first write is stored as its person's row, under the handle a write files it by
+        # (`stored_under`); a revision stays the row it revises.
         kept_in = (ctx.target, (revising is None and person) or ctx.user_id)
     return dataclasses.replace(
         out,
@@ -795,7 +811,9 @@ async def _readers_admitted(org: str, home: str, items: Sequence[ItemRef]) -> bo
     people = await _people_reading(org, home)
     if people is None:
         return False
-    ok = await item_check.check_for_readers(org, items, people, stop_at_refusal=True)
+    ok = await item_check.check_for_readers(
+        org, items, people, stop_at_refusal=True, identities=_identities(org)
+    )
     return ok is not None and len(ok) == len(people)
 
 
@@ -811,18 +829,30 @@ async def _outside(
     people = await _people_reading(ctx.org, home)
     if people is None:
         return None
-    ok = await item_check.check_for_readers(ctx.org, items, people)
+    ok = await item_check.check_for_readers(ctx.org, items, people, identities=_identities(ctx.org))
     return None if ok is None else len(people) - len(ok)
 
 
 async def _people_reading(org: str, home: str) -> frozenset[str] | None:
-    """The people who read `home` (`readers.people_reading`); None when they cannot all be
-    named, and when the read fails."""
+    """The people who read `home` (`readers.people_reading`), read once per call
+    (`one_call`); None when they cannot all be named, and when the read fails."""
+    return await _once(("readers", org, home), partial(_read_people, org, home))
+
+
+async def _read_people(org: str, home: str) -> frozenset[str] | None:
     try:
         return await readers.people_reading(org, home)
     except Exception as e:  # noqa: BLE001 — unread readers count as not all admitted: kept
         log.warning("readers of %s unread: %s", log_value(home), error_summary(e))
         return None
+
+
+def _identities(org: str) -> dict[str, ReaderIdentity | None]:
+    """The reader identities the item checks of the call being served resolved in `org`,
+    which each check adds to (`one_call`), so a bulk write's entries resolve each reader
+    once; a fresh memo outside a call."""
+    held = _call_reads.get()
+    return {} if held is None else held.setdefault(("identities", org), {})
 
 
 async def _caller_admitted(org: str, items: Sequence[ItemRef]) -> bool:
@@ -831,7 +861,7 @@ async def _caller_admitted(org: str, items: Sequence[ItemRef]) -> bool:
     return len(await namespace_labels.items_admitted(org, items)) == len(set(items))
 
 
-async def _routes(ctx: WriteContext, out: Resolved) -> tuple[str, ...]:
+async def _routes(ctx: WriteContext, out: Resolved) -> tuple[Route, ...]:
     """The ways forward the answer offers: for a labelled write with no person, the admin
     routes (`isolates_contexts` for a bot without the flag, `label_person_writes`); for a
     kept write of a token that reads as its creator, `publish_in_dashboard`."""
@@ -869,9 +899,7 @@ async def _settled_label(ctx: WriteContext, label: LabelSet, resolved: Resolved)
     if ctx.dry_run:
         set_id = label_scope.item_set_id(items)
     else:
-        set_id = await _once(
-            ("item_set", ctx.org, repr(items)), lambda: item_set_for(ctx.org, items)
-        )
+        set_id = await _once(("item_set", ctx.org, items), lambda: item_set_for(ctx.org, items))
     return dataclasses.replace(
         label,
         entries=tuple(sorted(entries)),
@@ -924,34 +952,32 @@ async def items_of_sets(
     """For each (shadow, label set) of `wanted`, the item set that label set carries (0
     for none) and its items as the label set counts them (`namespace_labels.as_counted`):
     a set that lost an item to an erasure of its mirror keeps the retired marker, so a
-    label rebuilt from it is read by nobody, as the row it came from is. The shadows' label
-    sets are read again from the store when this process does not hold one, then every
-    item set in one read (`namespace_labels.item_sets`). LabelStateUnavailable when a
-    label set is not found; raises what a read raises."""
+    label rebuilt from it is read by nobody, as the row it came from is. A set the shadows'
+    loaded sets lack (one of a shadow past `namespace_labels.SETS_READ_MAX`, or one stored
+    since this process loaded its shadow, whose copy is then dropped) is read by its key
+    (`label_sets.items_carried`), then every item set in one read
+    (`namespace_labels.item_sets`). LabelStateUnavailable when a label set is not found;
+    raises what a read raises."""
     pairs = set(wanted)
     if not pairs:
         return {}
-    set_of: dict[tuple[str, int], namespace_labels.ShadowSet] = {}
-    for attempt in (0, 1):
-        sets = await namespace_labels.shadow_sets(org, {shadow for shadow, _ in pairs})
-        held = {(shadow, s.label_set_id): s for shadow, kept in sets.items() for s in kept.sets}
-        missing = pairs - held.keys()
-        set_of = {p: held[p] for p in pairs - missing}
-        if not missing:
-            break
-        if attempt:
-            raise LabelStateUnavailable()
-        for shadow in {shadow for shadow, _ in missing}:
+    sets = await namespace_labels.shadow_sets(org, {shadow for shadow, _ in pairs})
+    carried = {
+        (shadow, s.label_set_id): (s.item_set_id, s.item_count)
+        for shadow, held in sets.items()
+        for s in held.sets
+        if (shadow, s.label_set_id) in pairs
+    }
+    if missing := pairs - carried.keys():
+        for shadow in {shadow for shadow, _ in missing if not sets[shadow].capped}:
             namespace_labels.drop_shadow_sets(org, shadow)
-    found = await namespace_labels.item_sets(org, {s.item_set_id for s in set_of.values()})
+        carried |= await (label_sets_pg if pg.enabled() else label_sets).items_carried(org, missing)
+        if missing - carried.keys():
+            raise LabelStateUnavailable()
+    found = await namespace_labels.item_sets(org, {i for i, _ in carried.values()})
     return {
-        pair: (
-            s.item_set_id,
-            namespace_labels.as_counted(found[s.item_set_id], s.item_count)
-            if s.item_set_id
-            else (),
-        )
-        for pair, s in set_of.items()
+        pair: (item_set, namespace_labels.as_counted(found[item_set], count) if item_set else ())
+        for pair, (item_set, count) in carried.items()
     }
 
 
@@ -998,9 +1024,10 @@ async def with_revised_items(
 
 def stored_under(label: LabelSet, user_id: str) -> LabelSet:
     """`label` with the `kept_in` of its kept or withheld row naming `user_id`, the user
-    the row is stored under when that is fixed only once the label is settled: a document
-    is one row at its address whatever its user, so a document revision kept for its
-    person is that person's (`person_user`)."""
+    the row is stored under when that is fixed only once the label is settled: a person's
+    row is stored under their login handle as the directory spells it (`person_user`),
+    and a document is one row at its address whatever its user, so a document revision
+    kept for its person is that person's."""
     resolved = label.resolved
     if resolved is None or resolved.kept_in is None or resolved.kept_in[1] == user_id:
         return label
@@ -1037,13 +1064,13 @@ def per_item_fields(label: LabelSet | None) -> dict[str, Any]:
     return {"withheld": withheld, "withheld_from_readers": None}
 
 
-def _way(route: str, resolved: Resolved) -> WayForward:
+def _way(route: Route, resolved: Resolved) -> WayForward:
     if route == "publish_in_dashboard":
         home = resolved.kept_in[0] if resolved.kept_in is not None else ""
         return WayForward(
             route="publish_in_dashboard", link=f"/memories?{urlencode({'namespace': home})}"
         )
-    return WayForward(route=route, change=_ROUTE_CHANGES[route])  # type: ignore[arg-type]
+    return WayForward(route=route, change=_ROUTE_CHANGES[route])
 
 
 def _item_ref(item: ItemRef) -> str:
@@ -1188,7 +1215,7 @@ async def _evidence(
     # Tasks awaited together, so each result keeps its own type.
     run = asyncio.ensure_future(
         _once(
-            ("run", ctx.org, rid, p.family, str(person_reads), str(items)),
+            ("run", ctx.org, rid, p.family, person_reads, items),
             lambda: _run_reads(ctx, p, person_reads=person_reads, items=items),
         )
     )
@@ -1197,7 +1224,7 @@ async def _evidence(
     )
     cited = asyncio.ensure_future(
         _once(
-            ("cited", ctx.org, cites, p.family, str(person_reads)),
+            ("cited", ctx.org, cites, p.family, person_reads),
             lambda: _cited_reads(ctx, p, cites, person_reads=person_reads),
         )
     )

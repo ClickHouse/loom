@@ -12356,31 +12356,31 @@ type KnowledgeBulkEntry struct {
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
 type KnowledgeBulkEntryOutcome struct {
-	Withheld            Optional[Withheld]              `json:"withheld,omitempty"`
-	WithheldFromReaders Optional[int64]                 `json:"withheld_from_readers,omitempty"`
-	LabelChecked        Optional[bool]                  `json:"label_checked,omitempty"`
-	InputNamespaces     *[]string                       `json:"input_namespaces,omitempty"`
-	SourceURI           string                          `json:"source_uri"`
-	Outcome             string                          `json:"outcome"`
-	Revision            int64                           `json:"revision"`
-	Written             bool                            `json:"written"`
-	Conflict            *bool                           `json:"conflict,omitempty"`
-	Current             Optional[DocumentCurrent]       `json:"current,omitempty"`
-	Refused             Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
-	DraftID             *string                         `json:"draft_id,omitempty"`
-	ContentSHA256       *string                         `json:"content_sha256,omitempty"`
-	AnchorWarnings      *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
-	PropertiesSkipped   *[]string                       `json:"properties_skipped,omitempty"`
-	LinkWarnings        *[]LinkWarningOut               `json:"link_warnings,omitempty"`
-	MarksCleared        *[]MarkRef                      `json:"marks_cleared,omitempty"`
-	MarksOpen           *[]MarkRef                      `json:"marks_open,omitempty"`
+	LabelChecked      Optional[bool]                  `json:"label_checked,omitempty"`
+	InputNamespaces   *[]string                       `json:"input_namespaces,omitempty"`
+	SourceURI         string                          `json:"source_uri"`
+	Outcome           string                          `json:"outcome"`
+	Revision          int64                           `json:"revision"`
+	Written           bool                            `json:"written"`
+	Conflict          *bool                           `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Refused           Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
+	DraftID           *string                         `json:"draft_id,omitempty"`
+	ContentSHA256     *string                         `json:"content_sha256,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                       `json:"properties_skipped,omitempty"`
+	LinkWarnings      *[]LinkWarningOut               `json:"link_warnings,omitempty"`
+	MarksCleared      *[]MarkRef                      `json:"marks_cleared,omitempty"`
+	MarksOpen         *[]MarkRef                      `json:"marks_open,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
 type KnowledgeBulkEntryResult struct {
-	SourceURI     string `json:"source_uri"`
-	DocID         string `json:"doc_id"`
-	ChunksCreated int64  `json:"chunks_created"`
+	Withheld            Optional[Withheld] `json:"withheld,omitempty"`
+	WithheldFromReaders Optional[int64]    `json:"withheld_from_readers,omitempty"`
+	SourceURI           string             `json:"source_uri"`
+	DocID               string             `json:"doc_id"`
+	ChunksCreated       int64              `json:"chunks_created"`
 }
 
 // KnowledgeCatalogInput is the request to knowledge.catalog.

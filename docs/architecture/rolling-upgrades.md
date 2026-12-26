@@ -22289,6 +22289,7 @@ in ClickHouse as before.
      `derived_from_mirror`. `tests/unit/test_per_item_ready.py`,
      `tests/unit/test_doctor_rollback.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

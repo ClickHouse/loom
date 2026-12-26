@@ -22,6 +22,7 @@ the readers checked.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
@@ -32,7 +33,9 @@ from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, pg
 from server.core.background import bounded_gather
 from server.core.diagnostics import private_work
+from server.core.error_summary import error_summary
 from server.core.label_scope import ItemRef
+from server.core.logging_config import log_value
 from server.knowledge.app import source_access
 from server.knowledge.domain import group_cap
 from server.knowledge.domain.access_list import AccessList, allows, from_json
@@ -42,6 +45,8 @@ from server.knowledge.domain.sources import GroupEvidence, group_evidence_value
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # The items one plan check reads, as a mirror read's bounded batch.
 # not a setting: the statement size of one plan check, the same on every deployment
@@ -93,7 +98,12 @@ _Group = tuple[str, str, str]
 
 
 async def check_for_readers(
-    org: str, items: Sequence[ItemRef], people: Iterable[str], *, stop_at_refusal: bool = False
+    org: str,
+    items: Sequence[ItemRef],
+    people: Iterable[str],
+    *,
+    stop_at_refusal: bool = False,
+    identities: dict[str, ReaderIdentity | None] | None = None,
 ) -> frozenset[str] | None:
     """The people of `people` (subjects) whom every item's current list admits, as a
     fetch of the item by its address admits a reader: its document still serves it, its
@@ -106,13 +116,17 @@ async def check_for_readers(
     every reader and every list's owner is resolved in one batch
     (`reader_identity.resolve_readers`, two statements per form field's worth of their
     subjects, never one per person: an owner is matched by the handle it is read as) and
-    the lists' groups in one read (`_group_rows`). With `stop_at_refusal`, the answer
-    stops at the first person an item refuses. It decides an outcome only: nothing is
-    served or recorded. None when the evidence could not be read."""
+    the lists' groups in one read (`_group_rows`). `identities` holds the subjects a
+    caller's earlier checks resolved, and takes those this one resolves, so a caller that
+    checks several item sets against the same people resolves each once. Items that share
+    a list under one source are judged once per reader. With `stop_at_refusal`, the
+    answer stops at the first person an item refuses. It decides an outcome only: nothing
+    is served or recorded. None when the evidence could not be read."""
     wanted = list(dict.fromkeys(people))
     distinct = list(dict.fromkeys(items))
     if not distinct or not wanted:
         return frozenset(wanted)
+    known = {} if identities is None else identities
     try:
         # Decision statements: a wrong read stores a row for a reader its items refuse.
         with ch.decision_reads(), ch.sequential_reads(), private_work():
@@ -121,19 +135,22 @@ async def check_for_readers(
                 return frozenset()
             evidence, declared = found
             named = sorted({a.owner for a, _ in evidence if a.owner})
-            readers = await reader_identity.resolve_readers(org, [*wanted, *named])
-            emails = frozenset(e for p in wanted if (r := readers.get(p)) for e in r.emails)
+            if asked_for := [s for s in dict.fromkeys([*wanted, *named]) if s not in known]:
+                known.update(await reader_identity.resolve_readers(org, asked_for))
+            emails = frozenset(e for p in wanted if (r := known.get(p)) for e in r.emails)
             groups, asked = await _group_rows(org, evidence, declared, emails)
-    except Exception:  # noqa: BLE001 — unreadable evidence admits nobody: the write is kept
+    except Exception as e:  # noqa: BLE001 — unreadable evidence admits nobody: the write is kept
+        log.warning("reader check of org %s unread: %s", log_value(org), error_summary(e))
         return None
+    lists = list(dict.fromkeys(evidence))
     # An owner not resolved to one person matches no reader.
-    owners = {o: r.subject for o in named if (r := readers.get(o)) is not None}
+    owners = {o: r.subject for o in named if (r := known.get(o)) is not None}
     at = source_access.now()
     admitted: set[str] = set()
     for person in wanted:
-        reader = readers.get(person)
+        reader = known.get(person)
         held = _admitting(groups, asked, reader, at) if reader is not None else {}
-        if _admits_all(evidence, reader, held, owners):
+        if _admits_all(lists, reader, held, owners):
             admitted.add(person)
         elif stop_at_refusal:
             break

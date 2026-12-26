@@ -5090,11 +5090,13 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
             embedding_model=embedder.model_name,
             embedding_dim=embedder.dim,
         )
+    # A label that carries items is stored apart, so a batch entry's `written` row answers
+    # no per-item outcome.
     batch_labels = {e.source_uri: f for e, f in plain}
     for o in out.outcomes or ():
         if o.written or o.outcome == "draft":
             write_labels.count_stored(KNOWLEDGE_BULK_ADD, batch_labels[o.source_uri])
-        update = write_labels.row_fields(batch_labels[o.source_uri], stored=o.written)
+        update = write_labels.reply_fields(batch_labels[o.source_uri], stored=o.written)
         outcomes[o.source_uri] = o.model_copy(update=update)
     written = {w.source_uri: w for w in out.written}
     ended = await bounded_gather(
@@ -5191,7 +5193,8 @@ async def _bulk_entry_alone(
 ) -> tuple[_KnowledgeBulkEntryOutcome, list[DocumentChecksHeld]]:
     """`e` written alone under `label` as knowledge.upsert stores a labelled write
     (`_labelled` over the address's documents under both names, `_write_labelled`), its
-    result added to `written` when it stored the document: its outcome, and a required
+    result added to `written`, with how its per-item reads stored it
+    (`write_labels.per_item_fields`), when it stored the document: its outcome, and a required
     suite's hold, which the caller lists where the batch lists it. A 4xx refusal of it (a
     required suite, a protected document, the review, an invalid field) answers as the
     batch answers one. A 5xx fails the call."""
@@ -5229,7 +5232,10 @@ async def _bulk_entry_alone(
         ), held
     if r.written:
         written[e.source_uri] = _KnowledgeBulkEntryResult(
-            source_uri=e.source_uri, doc_id=r.doc_id, chunks_created=r.chunks_created
+            source_uri=e.source_uri,
+            doc_id=r.doc_id,
+            chunks_created=r.chunks_created,
+            **write_labels.per_item_fields(w.label),
         )
     return _KnowledgeBulkEntryOutcome(
         source_uri=e.source_uri,
@@ -5245,7 +5251,7 @@ async def _bulk_entry_alone(
         link_warnings=r.link_warnings,
         marks_cleared=r.marks_cleared,
         marks_open=r.marks_open,
-        **write_labels.row_fields(w.label, stored=bool(r.written)),
+        **write_labels.reply_fields(w.label, stored=bool(r.written)),
     ), []
 
 

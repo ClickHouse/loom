@@ -1365,7 +1365,7 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     replace: bool = False
 
 
-class _KnowledgeBulkEntryResult(BaseModel):
+class _KnowledgeBulkEntryResult(PerItemRow):
     source_uri: str
     doc_id: str
     chunks_created: int
@@ -1392,7 +1392,7 @@ class _KnowledgeEntryRefusal(BaseModel):
     message: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(LabelReply, PerItemRow):
+class _KnowledgeBulkEntryOutcome(LabelReply):
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
     # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
@@ -1450,8 +1450,8 @@ class DocumentChecksHeld(BaseModel):
 
 
 class KnowledgeBulkAddOutput(AudienceEcho, PerItemApplied):
-    # One result per entry written, in input order: its `source_uri`, new `doc_id` and
-    # chunk count.
+    # One result per entry written, in input order: its `source_uri`, new `doc_id`, chunk
+    # count and, for an entry drawn from per-item reads, how it was stored.
     written: list[_KnowledgeBulkEntryResult]
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.

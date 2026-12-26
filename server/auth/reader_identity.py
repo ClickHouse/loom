@@ -171,6 +171,80 @@ async def bot_reader(auth: AuthInfo | None, org: str) -> BotReader | None:
     return BotReader(auth.subject, labels) if labels else None
 
 
+# The contact rows one reader may hold; past them the reader is not resolved.
+# not a setting: a bound on one person's contact rows, the same on every deployment
+_ROWS_MAX: Final = 128
+
+
+# The statement of a reader's contact rows, filled in with `str.format`: each active
+# verified account `accounts` matches, with its link's signed domain and issuer, and each
+# verified alias `aliases` matches, a row of its person with no password and no link; at
+# most `limit` rows. The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its
+# last branch.
+_CONTACT_ROWS_SQL: Final = """
+SELECT * FROM (
+    SELECT n.namespace AS namespace, n.owner_email AS owner_email,
+           n.contact_email AS contact_email, n.password_hash AS password_hash,
+           s.hosted_domain AS hosted_domain, s.issuer AS issuer
+    FROM (
+        SELECT org, namespace, owner_email, contact_email, password_hash
+        FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
+          AND {verified}
+          AND ({accounts})
+        LIMIT {limit}
+    ) AS n
+    LEFT JOIN (
+        SELECT org, namespace, email, hosted_domain, issuer
+        FROM loom.sso_links FINAL WHERE org = {{org:String}} AND linked = 1
+    ) AS s
+    ON n.org = s.org AND n.namespace = s.namespace AND n.contact_email = s.email
+    UNION ALL
+    SELECT '' AS namespace, person AS owner_email, address AS contact_email,
+           '' AS password_hash, '' AS hosted_domain, '' AS issuer
+    FROM loom.person_aliases FINAL
+    WHERE org = {{org:String}} AND state = 'verified'
+      AND {aliases}
+)
+LIMIT {limit}
+"""
+# One reader's rows: the accounts its canonical handle owns or that hold its address, and
+# the verified aliases of that handle, lower-cased as the alias rows keep it.
+_READER_SQL: Final = _CONTACT_ROWS_SQL.format(
+    verified=VERIFIED_EMAIL_SQL,
+    accounts=(
+        "lower(owner_email) = lower({owner:String}) OR lower(contact_email) = lower({sub:String})"
+    ),
+    aliases="person = {person:String}",
+    limit=_ROWS_MAX + 1,
+)
+# The handles the subjects' addresses are read as: the owner of each verified account at one
+# of them and the person of each verified alias at one, lower-cased. Their other accounts and
+# aliases are read with the subjects' own, as `resolve_reader` reads a canonical handle's;
+# `_Found.canonical` keeps a handle only when it holds the address alone.
+_HANDLES_SQL: Final = f"""
+            SELECT lower(owner_email) FROM loom.namespaces FINAL
+            WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
+              AND {VERIFIED_EMAIL_SQL} AND lower(contact_email) IN {{subs:Array(String)}}
+            UNION ALL
+            SELECT person FROM loom.person_aliases FINAL
+            WHERE org = {{org:String}} AND state = 'verified'
+              AND address IN {{subs:Array(String)}}"""
+# Many readers' rows: those of each subject and of each handle its address is read as.
+_READERS_SQL: Final = _CONTACT_ROWS_SQL.format(
+    verified=VERIFIED_EMAIL_SQL,
+    accounts=(
+        "lower(owner_email) IN {subs:Array(String)} OR lower(contact_email) IN {subs:Array(String)}"
+        f" OR lower(owner_email) IN ({_HANDLES_SQL})"
+    ),
+    aliases=(
+        "(person IN {subs:Array(String)} OR address IN {subs:Array(String)}"
+        f" OR person IN ({_HANDLES_SQL}))"
+    ),
+    limit="{cap:UInt32}",
+)
+
+
 async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIdentity | None:
     """Resolve actual verified contact rows uncached, and the person's verified aliases
     (`server.auth.alias_rows`) as addresses of theirs that carry no domain, those that tie
@@ -188,39 +262,10 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
     with own_write_reads():
         canonical = await canonical_subject(org, subject, ch=ch)
         if pg.enabled():
-            rows = await pg_sso_links.reader_rows(org, subject, canonical)
+            rows = await pg_sso_links.reader_rows(org, subject, canonical, _ROWS_MAX + 1)
         else:
-            # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last
-            # branch. A verified alias is a row of its person with no password and no link.
             rows = await ch.query_all(
-                f"""
-                SELECT * FROM (
-                    SELECT n.namespace AS namespace, n.owner_email AS owner_email,
-                           n.contact_email AS contact_email, n.password_hash AS password_hash,
-                           s.hosted_domain AS hosted_domain, s.issuer AS issuer
-                    FROM (
-                        SELECT org, namespace, owner_email, contact_email, password_hash
-                        FROM loom.namespaces FINAL
-                        WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
-                          AND {VERIFIED_EMAIL_SQL}
-                          AND (lower(owner_email) = lower({{owner:String}})
-                               OR lower(contact_email) = lower({{sub:String}}))
-                        LIMIT 129
-                    ) AS n
-                    LEFT JOIN (
-                        SELECT org, namespace, email, hosted_domain, issuer
-                        FROM loom.sso_links FINAL WHERE org = {{org:String}} AND linked = 1
-                    ) AS s
-                    ON n.org = s.org AND n.namespace = s.namespace AND n.contact_email = s.email
-                    UNION ALL
-                    SELECT '' AS namespace, person AS owner_email, address AS contact_email,
-                           '' AS password_hash, '' AS hosted_domain, '' AS issuer
-                    FROM loom.person_aliases FINAL
-                    WHERE org = {{org:String}} AND state = 'verified'
-                      AND person = {{person:String}}
-                )
-                LIMIT 129
-                """,
+                _READER_SQL,
                 params={
                     "org": org,
                     "sub": subject,
@@ -238,53 +283,6 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
                 r for r in rows if r["namespace"] or (r["owner_email"], r["contact_email"]) in kept
             ]
     return _identity(canonical, rows)
-
-
-# The contact rows one reader may hold; past them the reader is not resolved.
-# not a setting: a bound on one person's contact rows, the same on every deployment
-_ROWS_MAX: Final = 128
-# The handles the subjects' addresses are read as: the owner of each verified account at one
-# of them and the person of each verified alias at one, lower-cased. Their other accounts and
-# aliases are read with the subjects' own, as `resolve_reader` reads a canonical handle's;
-# `_Found.canonical` keeps a handle only when it holds the address alone.
-_HANDLES_SQL: Final = f"""
-            SELECT lower(owner_email) FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
-              AND {VERIFIED_EMAIL_SQL} AND lower(contact_email) IN {{subs:Array(String)}}
-            UNION ALL
-            SELECT person FROM loom.person_aliases FINAL
-            WHERE org = {{org:String}} AND state = 'verified'
-              AND address IN {{subs:Array(String)}}"""
-_READERS_SQL: Final = f"""
-SELECT * FROM (
-    SELECT n.namespace AS namespace, n.owner_email AS owner_email,
-           n.contact_email AS contact_email, n.password_hash AS password_hash,
-           s.hosted_domain AS hosted_domain, s.issuer AS issuer
-    FROM (
-        SELECT org, namespace, owner_email, contact_email, password_hash
-        FROM loom.namespaces FINAL
-        WHERE org = {{org:String}} AND active = 1 AND contact_email != ''
-          AND {VERIFIED_EMAIL_SQL}
-          AND (lower(owner_email) IN {{subs:Array(String)}}
-               OR lower(contact_email) IN {{subs:Array(String)}}
-               OR lower(owner_email) IN ({_HANDLES_SQL}))
-        LIMIT {{cap:UInt32}}
-    ) AS n
-    LEFT JOIN (
-        SELECT org, namespace, email, hosted_domain, issuer
-        FROM loom.sso_links FINAL WHERE org = {{org:String}} AND linked = 1
-    ) AS s
-    ON n.org = s.org AND n.namespace = s.namespace AND n.contact_email = s.email
-    UNION ALL
-    SELECT '' AS namespace, person AS owner_email, address AS contact_email,
-           '' AS password_hash, '' AS hosted_domain, '' AS issuer
-    FROM loom.person_aliases FINAL
-    WHERE org = {{org:String}} AND state = 'verified'
-      AND (person IN {{subs:Array(String)}} OR address IN {{subs:Array(String)}}
-           OR person IN ({_HANDLES_SQL}))
-)
-LIMIT {{cap:UInt32}}
-"""
 
 
 async def resolve_readers(

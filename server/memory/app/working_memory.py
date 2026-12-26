@@ -714,8 +714,10 @@ async def _label(input: Any, op: str) -> LabelSet:
     ctx = _context(input, op)
     label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
     # Asked for no user, `person_user` answers the handle rather than refusing another.
-    if (user := await labels.person_user(ctx, label, "")) and input.user_id != user:
-        raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
+    if user := await labels.person_user(ctx, label, ""):
+        if input.user_id != user:
+            raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
+        label = labels.stored_under(label, user)
     if label.stored_apart and not await instances.fleet_at_cached(
         label_scope.LABELLED_BLOCKS_MIGRATION
     ):

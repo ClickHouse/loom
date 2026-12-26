@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Applied
+from server.memory.domain.labels import Route
 from server.operations.base import MCP_HIDDEN
 
 # not a setting: the wire contract's bound on the references one memory write may cite,
@@ -158,9 +159,7 @@ class PerItemOutcomeField(BaseModel):
 class WayForward(BaseModel):
     """One thing the writer, or an admin, can do about a row not stored for every reader."""
 
-    route: Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"] = Field(
-        description="The way forward."
-    )
+    route: Route = Field(description="The way forward.")
     change: str | None = Field(
         default=None,
         description="The setting and value the route sends, as name=value; null for a link.",
