@@ -671,23 +671,23 @@ written since the last pass.
    memory writer starts.
 2. **Fence.** Record on the copy's row, in a transaction of its own, Loom's user and the
    host lists it can connect from, read on every server and the same on each, once the mover
-   gave the user those lists again and read them back unchanged: ClickHouse lists some
-   networks in a form it does not parse back (`::ffff:0.0.0.0/96` as `::ffff:/96`), and a
-   list the lift could not give back refuses here, before the lock. A user with no host is
-   refused, as a lock already. Then, in a second transaction holding `loom.authority`
-   `FOR SHARE`, lock it (`ALTER USER … HOST NONE`) on every server; its grants stay. The
-   record commits before the lock, so a lock that lands and then fails to answer
-   (`ON CLUSTER`'s wait, the client's deadline) is given back by `--abort`, and a run again
-   locks with the lists the first run recorded. Loom's clients speak HTTP, and ClickHouse
-   authenticates every HTTP request, so from then on no new statement of the old user
-   starts, whatever is granted to it later: an admin who runs `loom ch-setup --print-sql`'s
-   grants during the move changes nothing, and `loom ch-setup` itself refuses while
-   ClickHouse records `migrating`, as it would change users and grants under the lock; a
-   pre-copy leaves ClickHouse's record at `clickhouse`, so `loom ch-setup` still runs during
-   one. The mover checks on every replica, through `system.users`, that the user has no host
-   left, then records ClickHouse's time on the copy's row (`fenced_at`). A statement that
-   was running at the lock, or a native-protocol session opened before it, is what the wait
-   and the switch's checks cover. Then:
+   gave the user those lists again and read them back unchanged: ClickHouse before 26.11
+   lists some networks in a form it does not parse back (`::ffff:0.0.0.0/96` as
+   `::ffff:/96`), and a list the lift could not give back refuses here, before the lock. A
+   user with no host is refused, as a lock already. Then, in a second transaction holding
+   `loom.authority` `FOR SHARE`, lock it (`ALTER USER … HOST NONE`) on every server; its
+   grants stay. The record commits before the lock, so a lock that lands and then fails to
+   answer (`ON CLUSTER`'s wait, the client's deadline) is given back by `--abort`, and a run
+   again locks with the lists the first run recorded. Loom's clients speak HTTP, and
+   ClickHouse authenticates every HTTP request, so from then on no new statement of the old
+   user starts, whatever is granted to it later: an admin who runs
+   `loom ch-setup --print-sql`'s grants during the move changes nothing, and `loom ch-setup`
+   itself refuses while ClickHouse records `migrating`, as it would change users and grants
+   under the lock; a pre-copy leaves ClickHouse's record at `clickhouse`, so `loom ch-setup`
+   still runs during one. The mover checks on every replica, through `system.users`, that
+   the user has no host left, then records ClickHouse's time on the copy's row
+   (`fenced_at`). A statement that was running at the lock, or a native-protocol session
+   opened before it, is what the wait and the switch's checks cover. Then:
    - wait out a write lease, then until no statement of the old user runs on any replica
      (`system.processes`, by `user` or `initial_user`); past a bound it refuses, naming the
      replica and the query id, and never kills one;

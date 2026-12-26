@@ -18,6 +18,7 @@ from server.cli import authority_mover as mover
 from server.core import authority_copy, cell_ch, pg
 from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS
 from server.core.errors import BackendTimeoutError
+from server.core.schema.preflight import version_key
 from tests.unit import clickhouse_local
 
 # The freeze reads the marker (`authority_copy.marker`), which `_RecordCH` answers.
@@ -1029,11 +1030,11 @@ def test_a_network_clickhouse_shows_in_a_form_it_cannot_parse_fails_the_lift() -
     that needs it. From 26.11 `system.users` shows the network as it was set."""
     create = "CREATE USER u HOST IP '::ffff:0.0.0.0/96'"
     [row] = clickhouse_local.run(
-        [create], "SELECT host_ip, version() AS v FROM system.users WHERE name = 'u'"
+        [create], "SELECT *, version() AS v FROM system.users WHERE name = 'u'"
     )
-    release = tuple(int(part) for part in str(row["v"]).split(".")[:2])
+    release = version_key(str(row["v"]))[:2]
     shown = "::ffff:/96" if release < _MAPPED_NETWORK_SHOWN_AS_SET else "::ffff:0.0.0.0/96"
-    assert row["host_ip"] == [shown]
+    assert {c: tuple(sorted(row[c])) for c in mover.HOST_LISTS} == {**_NONE, "host_ip": (shown,)}
     shown_before_26_11 = {**_NONE, "host_ip": ("::ffff:/96",)}
     with pytest.raises(AssertionError, match="Invalid address"):
         clickhouse_local.run(

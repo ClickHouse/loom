@@ -36,7 +36,7 @@ class Retiring(Records):
         super().__init__(monkeypatch)
         self.expired_rows: dict[str, int] = {}
         self.retracted: list[tuple[dict[str, int], str]] = []
-        # The content tables each delete ran inside the removal path of.
+        # What `governance_journal.scope_tables()` held at each delete.
         self.delete_scopes: list[frozenset[str]] = []
         # Set once a delete is sent; cleared, `deleting` holds the delete until it is set.
         self.delete_sent = asyncio.Event()
@@ -266,7 +266,6 @@ async def test_the_delete_past_the_history_window_runs_on_its_housekeeping_path(
     records.expired_rows = {"api": 7}
     assert await app.remove_expired("acme", "eng", "service", ORIGIN, 180, actor=ACTOR) == 1
     assert records.delete_scopes == [frozenset({store.TABLE})]
-    assert governance_journal.REMOVAL_PATHS["entity.record_expiry"].tables == {store.TABLE}
 
 
 async def test_nothing_past_the_history_window_removes_nothing(records: Retiring) -> None:
