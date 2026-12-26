@@ -557,10 +557,10 @@ _INSTEAD: dict[str, str] = {
         "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the sealing root from "
         "--source-secret-file"
     ),
-    "erasure.suppressions_remove": (
-        "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
-        "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
-        "remove`: tell the user"
+    "erasure.suppressions_remove": person_decision(
+        "on the Erasures tab of Holds and erasures, under Words kept out after erasures, "
+        "where a namespace admin removes an entry or lets one document back in",
+        "`loom erasure suppressions remove` (`--address` for one document)",
     ),
     "erasure.speaker_preview": person_decision(
         "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "

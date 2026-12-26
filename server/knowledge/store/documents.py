@@ -480,6 +480,26 @@ async def known_uris(
     return set((await _by_label(org, namespace, source_uris, scope, ch))[0])
 
 
+async def uris_at_address_sha256(
+    org: str, namespace: str, address_sha256s: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The addresses of the namespace's documents, deleted ones included, whose sha256
+    (`removal_audit.address_sha256`) is among `address_sha256s`, in one statement: no table
+    keys a document by its address hash, so it hashes every row of the namespace."""
+    at = sorted(set(address_sha256s))
+    if not at:
+        return []
+    # `hex` answers upper case: the hashes are upper-cased once, not each row lowered.
+    among, params = ch_params.one_of("hex(SHA256(source_uri))", [h.upper() for h in at], "at")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT source_uri FROM loom.documents"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {among}"
+        " LIMIT {n:UInt32}",
+        {"org": org, "ns": namespace, "n": len(at), **params},
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 # What a reader that compares a stored reference with a document's head selects: no
 # title and no text.
 _HEAD_FACTS = (

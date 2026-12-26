@@ -21702,6 +21702,23 @@ in ClickHouse as before.
      unchanged value, N's re-type over a type row N-1 wrote at `typed_at` 0, and N-1's
      read of the rows N wrote.
 
+891. **A one-document Remove is confirmed with the address, which N-1 refuses** (no
+     migration; `erasure.suppressions_remove`'s `address`). N's op, given `address`,
+     takes one hash out of the entry's `added_sha256` and checks that `confirm` equals
+     the address, never the entry id (`confirm_is_entry_id`). N-1 ignores `address` and
+     refuses any `confirm` other than the entry id with 422 `CONFIRM_REQUIRED`, so a
+     request routed there removes nothing, where one confirmed with the entry id would
+     remove the whole entry. N's dashboard, CLI and Python SDK map that code, for a
+     request that carried an address, to "This server cannot remove one document yet;
+     nothing was removed." and never resend; N itself answers `VALIDATION_FAILED` for a
+     wrong confirmation, never that code. N-1 reads an entry N wrote as it reads any
+     version. N's Removes of an entry take a claim on it, which N-1's whole-entry Remove
+     does not, so while N-1 serves, a let-back on N and a Remove of the same entry on
+     N-1 can still build their versions from one row, the higher version winning. A
+     rollback needs no step. `tests/unit/test_keep_out_remove_address.py` and
+     `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
+     gate checks the refusal (`one_document_remove_on_the_base`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -21954,6 +21971,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build refuses an audience the Python SDK sends, in the header as well as the
   object, before the answer starts (`answer_sets_across`, rule 879; skipped where the
   base build reads the object);
+- a one-document Remove of a keep-out entry, confirmed with the document's address, is
+  refused by a base build that does not know `address` with a 422 `CONFIRM_REQUIRED`,
+  the entry still holding the address, and this build then lets the document back while
+  the entry stays active (`one_document_remove_on_the_base`, rule 891; the base build's
+  part skipped where it knows `address`);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

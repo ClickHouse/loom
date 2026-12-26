@@ -1252,15 +1252,17 @@ async def purge_revisions(
     revisions: Mapping[str, Sequence[int]],
     *,
     ch: _CHClient | None = None,
+    sagas: Sequence[str] = (),
 ) -> RevisionPlan:
     """Delete the named revisions of each document (address -> revisions, at most
     `MAX_ADDRESSES` addresses) with every row that holds them (`_NAMED`, their postings,
     vectors, extractor audit samples and the originals only they name), the head and every
     other revision untouched: a revision at or above the head is never named. Their index
     rows leave at the rebuild the purge asks for at the next audit. Under the Postgres
-    authority their undelivered deliveries go first and their publishers are waited out,
-    then their published copies go. A released or purged held value of a named revision is
-    stored again at the head's revision without its text first
+    authority their deliveries and published copies go first, with each document's content
+    key rotated, and their publishers are waited out (`pg_documents.delete_revisions`);
+    `sagas` are the erasures whose receipts count the key. A released or purged held value
+    of a named revision is stored again at the head's revision without its text first
     (`held_items.carry_decisions`). Each delete names literal keys read before the first,
     so a repeat is a no-op. Answers the plan it purged."""
     client = ch or _default_client()
@@ -1268,8 +1270,8 @@ async def purge_revisions(
     if not plan.pairs:
         return plan
     if pg.enabled():
-        await pg.wait_out(await pg_documents.delete_revision_deliveries(org, namespace, plan.pairs))
-        await pg_documents.delete_revision_copies(org, namespace, plan.pairs)
+        leases = await pg_documents.delete_revisions(org, namespace, plan.pairs, sagas=sagas)
+        await pg.wait_out(leases)
     bound = plan.bind(org, namespace)
     for part in ch_params.chunks(plan.vpairs):
         await chunks.delete_versions(org, namespace, part, ch=client)

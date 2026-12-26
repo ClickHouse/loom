@@ -3524,6 +3524,11 @@ settings:
   # 50,000. [live]
   # erasure_keep_out_max_entries: 10000
 
+  # Seconds the words-kept-out list gives its count of documents kept out whole, all its
+  # statements together (at most the read timeout); past it the page answers without it.
+  # [live]
+  # erasure_held_out_read_s: 5.0
+
   # Namespaces with meetings or chats an org-wide person preview accepts, counted over
   # the requester's view; more are refused 422 preview_org_too_large. [live]
   # erasure_preview_org_max_namespaces: 100000
