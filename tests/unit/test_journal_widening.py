@@ -1322,9 +1322,13 @@ def test_the_label_settings_report_names_the_changes_an_admin_can_redo(
     assert _reconciled(run) == 0
     [event] = store.events
     assert event["subject"]["ids"] == {"default_label": "1 removed", "working_for": "1 added"}
+    subject = json.dumps(event["subject"])
+    assert [m for m in ("vault", "triage") if m in subject] == []
+    # The operator's report names them, for the operator to put back.
     [change] = run.report.widening
     assert change.members == {"default_label": ["vault"], "working_for": ["triage"]}
     assert "`namespace.register`" in change.redo and "`collection.settings_set`" in change.redo
+    assert "Governance tab" in change.redo
 
 
 def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> None:
