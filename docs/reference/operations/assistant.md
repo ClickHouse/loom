@@ -30,6 +30,12 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `all` | `loom_assistant_ask` | `audience`, `include_per_item`, `org` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
