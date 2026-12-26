@@ -95,14 +95,15 @@ test("a Codex call of the Loom tool an answer names is a tool_call; another Loom
 test("Codex hands the hook its Loom MCP calls, as recorded: a symbol lookup is a tool_call, a rename plan a rename_plan", () => {
   // Recorded from Codex 0.177.3 with the plugin installed (tests/fixtures/hook-payloads/codex):
   // row 6 of the follow table is measured for Codex (server/code/domain/clients.py).
-  const symbol = parse(payload("codex", "mcp-symbol", CWD));
+  const input = payload("codex", "mcp-symbol", CWD);
+  const symbol = parse(input);
   assert.deepEqual(
     [symbol.session_id, symbol.tool_use_id, symbol.prompt_id, symbol.cwd, symbol.kind, symbol.tool_call],
     [
       "01a2741a-e507-72c1-8797-75d73b692a23",
       "call_1",
       "01a2741a-e51c-7670-a2b6-be13f455a676",
-      CWD,
+      input.cwd,
       "tool_call",
       { op: "code.symbol" },
     ],
