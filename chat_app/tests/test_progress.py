@@ -16,7 +16,7 @@ from conftest import Backend, eventually
 from core.turns import QUESTION, TTL, both_passes, in_channel, put, turn
 from fake_loom import FakeLoom
 from loom.assistant import AssistantStep
-from loom_chat_app import metrics, progress
+from loom_chat_app import inventory, metrics, progress
 from loom_chat_app.adapters.base import (
     ConversationInfo,
     ConversationKind,
@@ -24,6 +24,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformRateLimited,
     Posted,
+    Target,
     ThreadRef,
 )
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
@@ -699,6 +700,52 @@ async def test_a_turn_sent_back_to_the_thread_moves_its_progress_message_there(
     [message] = platform.posts
     assert (message.posted.conversation, message.metadata["part"]) == ("channel-1", "progress")
     assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", "")]
+
+
+async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_deletes_it(
+    store: Store,
+    platform: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_channel(platform, "public", "guest-1")
+    platform.people["guest-1"] = member("guest-1", is_guest=True)
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    claim_mark = store.claim_mark
+    stale: list[Posted] = []
+
+    async def raced(turn_id: str, key: str, value: dict[str, str]) -> bool:
+        # A pass whose lease lapsed, which sent the answer to the thread before the guest
+        # joined, records its progress message there first.
+        if key == "progress" and not stale:
+            payload = inventory.render(platform, "progress", {"label": WORKING, "stop": ""})
+            meta = {"part": "progress"}
+            stale.append(await platform.post(Target("channel-1", "m1"), payload, metadata=meta))
+            record = {"conversation": "channel-1", "key": stale[0].key}
+            assert await claim_mark(turn_id, key, record)
+        return await claim_mark(turn_id, key, value)
+
+    monkeypatch.setattr(store, "claim_mark", raced)
+    runner = make_runner()
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    admitted = await turn(store, tid)
+    assert (admitted.delivery, admitted.dm_conversation) == ("asker", "")
+    assert stale[0] in platform.deleted
+    assert shown(platform) == [] and platform.updates == []
+    assert "progress" not in await opened(store, tid)
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    dm = dm_conversation("member-1")
+    assert (await turn(store, tid)).dm_conversation == dm
+    # The thread kept the marks and the pointer only the asker sees; every step went to
+    # the asker's direct conversation.
+    there = [p for p in platform.posts if p.posted.conversation == "channel-1"]
+    assert [(p.payload.entry, p.private_to) for p in there] == [("delivered_pointer", "member-1")]
+    assert {u.posted.conversation for u in platform.updates} <= {dm}
+    assert await opened(store, tid) == {}
 
 
 async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_went(

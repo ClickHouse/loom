@@ -647,8 +647,11 @@ next pass that takes the message records it. An admission pass may send the answ
 elsewhere than an earlier one did, as to the asker alone once a guest joined while the
 turn waited to be tried again. Its signals then move: the progress message is deleted
 and posted again where the answer now goes, and under `asker` delivery the status an
-earlier pass set is set idle. Loom reads for that delivery with the asker's own reach,
-so no step label of it reaches the conversation.
+earlier pass set is set idle. A pass whose lease lapsed may still claim its progress
+message, where it sent the answer, before the current pass claims its own: the current
+pass deletes both and shows none, and `dm_conversation` never names the question's
+conversation. Loom reads for `asker` delivery with the asker's own reach, so no step
+label of it reaches the conversation.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is

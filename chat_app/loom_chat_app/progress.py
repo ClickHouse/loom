@@ -206,7 +206,7 @@ class Progress:
             await self._set_status(turn, ctx, title)
         elif status := opened.get("status"):
             # Set while an earlier admission pass sent the answer to the thread.
-            await self._clear_status(turn, status, SETTLE_INLINE_RETRIES)
+            await self._clear_status(turn, status)
         if waiting != "own_turn":
             await self._show_first(turn, QUEUED if waiting == "slot" else Label(""))
 
@@ -234,7 +234,8 @@ class Progress:
     async def _show_first(self, turn: Turn, label: Label) -> None:
         """Show `label` on the turn's progress message, posting it unless one is recorded.
         The post is recorded right after it is made, and of two posts made at once the
-        one recorded second is deleted. The admission pass, which changes the message no
+        one recorded second is deleted, as is a recorded one elsewhere than the answer
+        goes (`_misplaced`). The admission pass, which changes the message no
         more, records the phase of the line it posted or showed, so the answering pass
         leaves the line alone when it would show the same."""
         tid = turn.turn_id
@@ -268,9 +269,15 @@ class Progress:
         # Another caller recorded its own first: keep exactly one.
         if error := await self._retried(lambda: self._adapter.delete(posted)):
             logs.warning("progress_duplicate_left", turn_id=tid, error=error.code)
-        if found := (await self._open(tid)).get("progress"):
-            await self._take(turn, found)
-            await self._show_again(turn, label)
+        if not (found := (await self._open(tid)).get("progress")):
+            return
+        if _misplaced(turn, found):
+            # Posted by a pass whose lease lapsed, where it sent the answer: no message
+            # shows a step of this pass.
+            await self._clear(tid, "progress", self._deleting(found))
+            return
+        await self._take(turn, found)
+        await self._show_again(turn, label)
 
     async def _take(self, turn: Turn, found: Mapping[str, str]) -> None:
         """Hold the progress message an earlier caller posted, recording the asker's
@@ -289,8 +296,12 @@ class Progress:
     async def _record_dm(self, turn: Turn, conversation: str) -> None:
         """Record the asker's direct conversation the progress message went to under
         delivery to the asker: a resumed turn looks there for an answer posted before its
-        own record."""
-        if turn.delivery == "asker" and conversation != turn.dm_conversation:
+        own record. A message in the question's conversation names none, so the answer
+        never goes there under delivery to the asker."""
+        if turn.delivery == "asker" and conversation not in (
+            turn.conversation,
+            turn.dm_conversation,
+        ):
             await self._runner.record_delivery(turn, "asker", dm_conversation=conversation)
 
     async def _show_again(self, turn: Turn, label: Label) -> None:
@@ -409,7 +420,7 @@ class Progress:
         if progress := opened.get("progress"):
             ok &= await self._clear(tid, "progress", self._deleting(progress), retries)
         if status := opened.get("status"):
-            ok &= await self._clear_status(turn, status, retries)
+            ok &= await self._clear_status(turn, status, retries=retries)
         start, finish, replayed = opened.get("start"), opened.get("end"), opened.get("replayed")
         if replayed and replayed["mark"] == (finish["mark"] if finish else end):
             await self._store.drop_mark(tid, "replayed")  # the turn ends on it again
@@ -430,7 +441,9 @@ class Progress:
             ok &= await self._clear(tid, "replayed", self._unmarking(replayed), retries)
         return ok
 
-    async def _clear_status(self, turn: Turn, status: Mapping[str, str], retries: int) -> bool:
+    async def _clear_status(
+        self, turn: Turn, status: Mapping[str, str], *, retries: int = SETTLE_INLINE_RETRIES
+    ) -> bool:
         """Set the recorded session status idle, or only drop its record while another
         running turn holds the same session (`_clear`)."""
         if await self._store.other_session_owner(turn, status["thread"]):
