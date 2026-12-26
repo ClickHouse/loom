@@ -37492,12 +37492,6 @@
      ]
     },
     "messages[].role": {
-     "enum": [
-      "system",
-      "user",
-      "assistant",
-      "tool"
-     ],
      "required": true,
      "type": [
       "string"

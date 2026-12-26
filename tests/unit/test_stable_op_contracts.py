@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import inspect
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,13 @@ from typing import Any, Literal
 import pytest
 from pydantic import BaseModel, Field, create_model
 
-from server.assistant.api.models_chat import CHAT_EVENTS, ChatCompletionsRequest
-from server.assistant.app import routes
+from server.assistant.api.models_chat import (
+    CHAT_EVENTS,
+    ChatCompletionsRequest,
+    ChatContentPart,
+    ChatRequestMessage,
+)
+from server.assistant.app import routes, runtime
 from server.auth.route_models import WhoamiAnswer
 from server.core.read_envelope import Envelope
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
@@ -121,28 +127,48 @@ def test_the_stable_set_is_complete() -> None:
     )
 
 
-def test_chat_route_reads_only_declared_keys() -> None:
-    """The chat route parses its body itself: each key `routes.py` reads from it is a
-    field of its pinned request, and it reads each field. The traffic-class classifier it
-    hands the body to reads the hint keys any call may carry (`request_hint`), which stay
-    outside the contract as they do for every op."""
-
-    def is_payload(node: ast.expr) -> bool:
-        return isinstance(node, ast.Name) and node.id == "payload"
-
-    read = set()
-    for node in ast.walk(ast.parse(Path(routes.__file__).read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr != "get" or not is_payload(node.func.value):
+def _keys_read(tree: ast.AST, mapping: str) -> set[str]:
+    """The keys `tree` reads from the dict named `mapping`, by `.get(key)` or `[key]`: a
+    constant, or a comprehension's variable over a tuple of constants."""
+    loops = {
+        gen.target.id: gen.iter
+        for gen in ast.walk(tree)
+        if isinstance(gen, ast.comprehension) and isinstance(gen.target, ast.Name)
+    }
+    read: set[str] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr="get"), args=[key, *_]):
+                pass
+            case ast.Subscript(value=ast.Name(id=name), slice=key):
+                pass
+            case _:
                 continue
-            key = node.args[0]
-        elif isinstance(node, ast.Subscript) and is_payload(node.value):
-            key = node.slice
-        else:
+        if name != mapping:
             continue
-        assert isinstance(key, ast.Constant) and isinstance(key.value, str), ast.unparse(node)
-        read.add(key.value)
-    assert read == set(ChatCompletionsRequest.model_fields)
+        if isinstance(key, ast.Name):
+            over = loops.get(key.id)
+            assert isinstance(over, ast.Tuple), ast.unparse(node)
+            keys = over.elts
+        else:
+            keys = [key]
+        for k in keys:
+            assert isinstance(k, ast.Constant) and isinstance(k.value, str), ast.unparse(node)
+            read.add(k.value)
+    return read
+
+
+def test_chat_route_reads_only_declared_keys() -> None:
+    """The chat route parses its body itself: each key `routes.py` reads from the body,
+    and each key `runtime.admitted_messages` reads from a message (`m`) and from a content
+    part (`p`), is a field of the pinned request, and each field is read. The
+    traffic-class classifier the route hands the body to reads the hint keys any call may
+    carry (`request_hint`), which stay outside the contract as they do for every op."""
+    route = ast.parse(Path(routes.__file__).read_text(encoding="utf-8"))
+    parser = ast.parse(inspect.getsource(runtime.admitted_messages))
+    assert _keys_read(route, "payload") == set(ChatCompletionsRequest.model_fields)
+    assert _keys_read(parser, "m") == set(ChatRequestMessage.model_fields)
+    assert _keys_read(parser, "p") == set(ChatContentPart.model_fields)
 
 
 class _Part(BaseModel):

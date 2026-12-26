@@ -9,6 +9,8 @@ MAX_HISTORY = 50
 MAX_CHAT_MESSAGES = MAX_HISTORY + 1
 # not a setting: the generated wire schema and history/1 archive share this bound.
 MAX_MESSAGE_CHARS = 20_000
+# not a setting: the generated wire schema states this bound on a message's display name.
+MAX_NAME_CHARS = 64
 # not a setting: the generated wire schema states this bound, and clients size keys to it.
 TURN_KEY_MAX = 128
 TURN_KEY_PATTERN = rf"[A-Za-z0-9._:-]{{1,{TURN_KEY_MAX}}}"

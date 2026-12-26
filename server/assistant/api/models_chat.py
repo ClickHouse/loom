@@ -20,9 +20,9 @@ from server.assistant.api.models import (
     AssistantCompletion,
     AssistantHistoryUsed,
     AssistantNotChecked,
+    MessageSpeaker,
 )
-from server.assistant.domain.fitting import Speaker
-from server.assistant.domain.limits import MAX_CHAT_MESSAGES
+from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_NAME_CHARS
 from server.assistant.domain.steps import LABEL_MAX, Phase
 from server.core.read_envelope import AudienceInput, Coverage
 
@@ -46,42 +46,36 @@ class ChatContentPart(BaseModel):
 
 class ChatRequestMessage(BaseModel):
     """One message of the conversation. Only a `user` or `assistant` message with text is
-    read: a `system` message would override the agent's instructions and a `tool` message
-    is the runtime's own, so both are dropped. Any other key of a message is allowed and
-    not read."""
+    read: a `system` or `developer` message would override the agent's instructions and a
+    `tool` message is the runtime's own, so those and any other role are dropped. Any
+    other key of a message is allowed and not read."""
 
     model_config = ConfigDict(extra="allow")
 
-    role: Literal["system", "user", "assistant", "tool"] = Field(
+    role: str = Field(
         ...,
         description=(
-            "Who said it: the caller (`user`) or the assistant; a `system` or `tool` message "
-            "is dropped."
+            "Who said it: the caller (`user`) or the assistant. Any other role (`system`, "
+            "`developer`, `tool`) is accepted and its message dropped."
         ),
     )
     content: str | list[ChatContentPart] | None = Field(
         default=None,
         description=(
             "What was said: text, or parts whose `text` parts are joined by line breaks; a "
-            "message with none is dropped. A read message's text is at most 20,000 "
-            "characters."
+            "message with none is dropped. A read message's text is at most "
+            f"{MAX_MESSAGE_CHARS:,} characters."
         ),
     )
     name: str = Field(
         default="",
-        max_length=64,
+        max_length=MAX_NAME_CHARS,
         description=(
-            "A display name for who said it, at most 64 characters: an untrusted label, "
-            "never identity or authority; '' for none."
+            f"A display name for who said it, at most {MAX_NAME_CHARS} characters: an "
+            "untrusted label, never identity or authority; '' for none."
         ),
     )
-    speaker: Speaker | None = Field(
-        default=None,
-        description=(
-            "Who said it, an untrusted label: asker (the default for user), person, bot, "
-            "or assistant (the default and only value for assistant)."
-        ),
-    )
+    speaker: MessageSpeaker = None
 
 
 class ChatCompletionsRequest(BaseModel):
@@ -96,8 +90,8 @@ class ChatCompletionsRequest(BaseModel):
         ...,
         max_length=MAX_CHAT_MESSAGES,
         description=(
-            "The conversation, oldest first, at most 51 messages: the earlier turns, then "
-            "the question as the last `user` message."
+            f"The conversation, oldest first, at most {MAX_CHAT_MESSAGES} messages: the "
+            "earlier turns, then the question as the last `user` message."
         ),
     )
     stream: bool = Field(

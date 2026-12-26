@@ -73,7 +73,7 @@ from tests.integration._payloads import _Seed, _synth_payload
 from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.integration._skills import Space, folder
 from tests.integration.test_live_handles import _query, _reader, _source
-from tests.integration.test_parked_pages import _parked_row
+from tests.integration.test_parked_pages import _expired, _parked_row
 
 # The most pages a walk follows before the test gives up.
 MAX_PAGES = 40
@@ -1716,12 +1716,7 @@ def test_an_agent_bounds_a_result_and_continues_every_cut_reply(
     assert rest == [u for u in dropped if u != excluded] and withheld == 1
 
     # 4. A page past its lifetime: its row at a later version with a past expiry.
-    row = _parked_row(ch_client, org, HOME, second_page["page"])
-    ch_client.insert(
-        "loom.context_blobs",
-        [[*{**row, "version": row["version"] + 1, "expires_at": row["created_at"]}.values()]],
-        column_names=list(row),
-    )
+    _expired(ch_client, _parked_row(ch_client, org, HOME, second_page["page"]))
     expired = agent.mcp(
         "tools/call", {"name": "loom_search", "arguments": second_page}, None, CONTEXT
     )
