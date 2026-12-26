@@ -85,7 +85,15 @@ export function DraftFromCode() {
 /** More: the vocabulary's file actions for any reader, Export vocabulary and Apply file (a
  *  viewer previews). A dialog opened from it gives the focus back to its button when it
  *  closes (`Modal`). */
-function MoreMenu({ onExport, onApply }: { onExport: () => void; onApply: () => void }) {
+function MoreMenu({
+  onStarter,
+  onExport,
+  onApply,
+}: {
+  onStarter: () => void;
+  onExport: () => void;
+  onApply: () => void;
+}) {
   return (
     <Dropdown modal={false}>
       <MenuTrigger>
@@ -94,8 +102,9 @@ function MoreMenu({ onExport, onApply }: { onExport: () => void; onApply: () => 
         </Button>
       </MenuTrigger>
       <Dropdown.Content align="end" aria-label={docsText("ui.structure.more")} aria-labelledby={undefined}>
-        <Dropdown.Item onSelect={onExport}>{docsText("ui.structure.export.open")}</Dropdown.Item>
+        <Dropdown.Item onSelect={onStarter}>{docsText("ui.structure.starter.open")}</Dropdown.Item>
         <Dropdown.Item onSelect={onApply}>{docsText("ui.structure.review.open")}</Dropdown.Item>
+        <Dropdown.Item onSelect={onExport}>{docsText("ui.structure.export.open")}</Dropdown.Item>
       </Dropdown.Content>
     </Dropdown>
   );
@@ -116,6 +125,7 @@ export function VocabularyToolbar({
   filterBox,
   registerReason,
   onAdd,
+  onStarter,
   onExport,
   onApply,
 }: {
@@ -130,6 +140,7 @@ export function VocabularyToolbar({
   filterBox: RefObject<HTMLDivElement>;
   registerReason: string | null;
   onAdd: () => void;
+  onStarter: () => void;
   onExport: () => void;
   onApply: () => void;
 }) {
@@ -158,7 +169,7 @@ export function VocabularyToolbar({
       </div>
       <AddTermButton reason={registerReason} onAdd={onAdd} />
       <DraftFromCode />
-      <MoreMenu onExport={onExport} onApply={onApply} />
+      <MoreMenu onStarter={onStarter} onExport={onExport} onApply={onApply} />
     </div>
   );
 }
