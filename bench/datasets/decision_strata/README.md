@@ -128,10 +128,22 @@ Only `person_verified` gold counts at the paid gate, and an origin passes only w
    which prints nothing for a sound set. Then run `check --scored`, which lists what each
    origin a run loads still lacks before a paid run can score it: 100 person-verified gold
    decisions, 30 of them naming an owner, and 30 same-decision item pairs between the items
-   a run loads. Commit with a sign-off (`git commit -s`).
+   a run loads.
+5. Any edit changes the gold version, and `release-check` fails until the committed result
+   carries the new one. While that result reads `not_run` on every origin, as it does until
+   a paid run's result is committed, score a run over no origins and write it with `gate`,
+   which rewrites `docs/benchmarks/decision-strata.json` and its page with the set's gold
+   version and counts:
 
-Any edit changes the gold version, so the committed result needs a new paid run before
-`release-check` passes again.
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -c 'from bench import decision_strata as b; print(b.dump_json(b.score(b.load_dataset(b.DATASET), (), [], {}, "")), end="")' > /tmp/not-run.json
+   PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/not-run.json --write
+   ```
+
+   Commit the set, the result and the page together with a sign-off (`git commit -s`).
+
+Once a paid run's result is committed, any edit needs a new paid run before `release-check`
+passes again.
 
 ## Licence
 

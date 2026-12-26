@@ -8,7 +8,6 @@ import re
 import shutil
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +40,14 @@ def _rows(name: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (DATASET / name).read_text().splitlines()]
 
 
+def _stated_by_quote(item: b.DatasetItem, span: ds.Span) -> list[str]:
+    """The refs of the gold decisions a quote of `span` states once a run places it back in
+    the item (`place_quote`)."""
+    text = item.turns[span.turn - 1].text if span.turn else item.text
+    placed = b.place_quote(item, text if span.whole_turn else text[span.start : span.end])
+    return [] if placed is None else [g.ref for g in ds._stating(BY_ITEM, item.id, placed)]
+
+
 def _check(dataset: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
     code = b.main(["check", "--dataset", str(dataset), "--minimum", str(MINIMUM)])
     return code, capsys.readouterr().out.splitlines()
@@ -55,6 +62,9 @@ def _edited(tmp_path: Path, edit: Callable[[list[dict[str, Any]]], list[dict[str
 
 
 def test_check_with_a_minimum_of_100_prints_nothing(capsys: pytest.CaptureFixture[str]) -> None:
+    """Every origin holds 100 gold decisions, 30 naming an owner and 30 same-decision item
+    pairs; every due is a date, every ref is unique, and every `same_as` pointer names
+    exactly one gold decision of another item of its set."""
     # No --dataset: the make target's own command, on the stratum the harness reads by default.
     assert b.main(["check", "--minimum", str(MINIMUM)]) == 0
     assert capsys.readouterr().out == ""
@@ -89,13 +99,6 @@ def test_items_keep_the_shapes_the_run_loads() -> None:
             assert 20 <= len(it.turns) <= 60, it.id
 
 
-def test_every_origin_holds_the_owners_and_pairs_its_recall_figures_need() -> None:
-    problems = ds.origin_problems(
-        ITEMS, DATA.gold, origins=STRATUM_ORIGINS, minimum=0, unchecked=()
-    )
-    assert problems == []
-
-
 def test_the_origins_a_run_loads_hold_the_pairs_lineage_recall_needs() -> None:
     # A run scores only pairs between the items it loads; every row is counted as verified.
     origins = tuple(b.LOADERS)
@@ -111,15 +114,18 @@ def test_at_least_ten_same_decision_groups_span_three_origins() -> None:
     assert sum(len(o) >= 3 for o in origins.values()) >= 10
 
 
-def test_every_due_parses_every_ref_is_unique_and_every_pointer_resolves() -> None:
-    rows = _rows("gold.jsonl")
-    assert all(date.fromisoformat(r["due"]).isoformat() == r["due"] for r in rows if "due" in r)
-    refs = [g.ref for g in DATA.gold]
-    assert len(refs) == len(set(refs))
-    for g in DATA.gold:
-        for p in g.same_as:
-            assert p.item != g.item and ITEMS[p.item].set_id == ITEMS[g.item].set_id != ""
-            assert len(ds._stating(BY_ITEM, p.item, p.span)) == 1, (g.ref, p.item)
+def test_a_quote_of_each_support_states_its_own_gold_decision_and_no_other() -> None:
+    # A run places a quote at its text's first occurrence in the item, so a support whose text
+    # occurs earlier there, or that overlaps another decision's support, would pair a mined
+    # quote with the wrong gold decision.
+    wrong = {
+        (g.ref, n): stated
+        for g in DATA.gold
+        if DATA.items[g.item].origin in b.LOADERS
+        for n, span in enumerate(g.support)
+        if (stated := _stated_by_quote(DATA.items[g.item], span)) != [g.ref]
+    }
+    assert wrong == {}
 
 
 @pytest.mark.parametrize("origin", STRATUM_ORIGINS)
