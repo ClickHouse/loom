@@ -242,9 +242,9 @@ _EXPECTED_MUTATIONS = Counter(
         # Each org held no row here when it joined the absorb's record
         # (docs/architecture/clickhouse.md, "An absorb's deletes of its own copy").
         ("server/cli/consolidate_ch.py", "{move_ch.quoted(table)}", "DELETE"): 1,
-        # facts.expire_by_adapter: the triples one adapter wrote in the namespace below the
-        # confidence the caller names, and their memory links, each sent only when its
-        # count found such rows, under the removal's governance journal entry.
+        # facts.expire_by_adapter: the triples one adapter wrote in the namespace at or below
+        # the `max_confidence` the caller names, and their memory links, each sent only when
+        # its count found such rows, under the removal's governance journal entry.
         ("server/memory/app/facts.py", "entity_triples", "DELETE"): 1,
         ("server/memory/app/facts.py", "entity_triple_memories", "DELETE"): 1,
         # A refused write's hit count on the pattern that refused it, journaled
@@ -257,9 +257,10 @@ _EXPECTED_MUTATIONS = Counter(
         # caller's own keys alone; and the leader's sweep of the keys an hour past expiry.
         ("server/core/leases.py", "_migration_lock", "UPDATE"): 2,
         ("server/core/leases.py", "_migration_lock", "DELETE"): 3,
-        # The workers leader's hourly prune of the process registry: every version of each
-        # participant whose newest row, read twice, is a certified retirement a day old,
-        # not waited for. A retired id never registers again; the table holds no content.
+        # The workers leader's prune of the process registry, at most once an hour in the
+        # leading process: every version of each participant whose newest row, read twice,
+        # is a certified retirement a day old, not waited for. A retired id never registers
+        # again; the table holds no content.
         ("server/insights/store/provider_participants.py", "_provider_participants", "DELETE"): 1,
     }
 )

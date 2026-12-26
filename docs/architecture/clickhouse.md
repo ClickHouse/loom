@@ -3419,8 +3419,8 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 - **An adapter's expired triples** (`facts.expire_by_adapter`,
   `server/memory/app/facts.py`) leave by one `ALTER TABLE loom.entity_triples DELETE` and
   one `ALTER TABLE loom.entity_triple_memories DELETE`, each scoped to the org, the
-  namespace and the adapter the caller names, and to the rows below the confidence it
-  names. A count reads both tables first, and each delete is sent only when its table
+  namespace and the adapter the caller names, and to the rows at or below the
+  `max_confidence` it names. A count reads both tables first, and each delete is sent only when its table
   holds such a row, inside the removal's governance journal entry, and is not waited for.
   A mutation is no insert, so the op then raises the namespace's graph-write mark itself:
   without it, a walk remembered before the delete would serve the expired triples.
@@ -3812,9 +3812,10 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
   next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
   past their expiry ([leases](storage-layout.md#leases)).
-- **Retired process registrations.** At most once an hour, the workers leader's sweep of
-  stopped processes deletes the participants of `loom._provider_participants` retired
-  more than a day ago (`provider_participants.prune_retired`). It reads up to 1,000
+- **Retired process registrations.** At most once an hour in the leading process, the
+  workers leader's sweep of stopped processes deletes the participants of
+  `loom._provider_participants` retired more than a day ago
+  (`provider_participants.prune_retired`). It reads up to 1,000
   whose newest row is a certified retirement that old, reads their newest rows again,
   and sends one `ALTER TABLE … DELETE` by participant id, not waited for, of every
   version of each still at that retirement. A retired id never registers again, so no
