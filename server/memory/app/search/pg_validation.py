@@ -364,6 +364,25 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     return out
 
 
+def _refill(
+    ctx: SearchContext, page: list[Any], tail: list[Any], stale: list[bool], lost: int
+) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+    """Select from checked candidates before deciding if another read is needed."""
+    gone_hits = [h for h, s in zip(page + tail, stale, strict=True) if s]
+    gone_ids = {id(h) for h in gone_hits}
+    kept = [h for h in page if id(h) not in gone_ids]
+    rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
+    # A stale row holds nothing: what a key holds is read from the rows left.
+    fills = {id(h) for h in without_held_values([*kept, *rest])}
+    eligible = [h for h in tail if id(h) in fills]
+    count = len(page) - len(kept)
+    if not lost:
+        return gone_hits, kept, rest, eligible[:count]
+    session_cap = int(ctx.actual_work.get("diversify_session_cap") or 0)
+    added = fill_places(ctx.input, kept, eligible, count, session_cap=session_cap)
+    return gone_hits, kept, rest, added
+
+
 async def validate(ctx: SearchContext) -> list[Any]:
     """Drop the stale memory hits from the page and refill it from the remainder,
     updating `final_hits`, `page_tail`, `candidates_total`, `candidate_notes`,
@@ -381,34 +400,21 @@ async def validate(ctx: SearchContext) -> list[Any]:
     checked = page + tail
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)
     lost = sum(is_named_match(h) and s for h, s in zip(page, stale[: len(page)], strict=True))
-    session_cap = int(ctx.actual_work.get("diversify_session_cap") or 0) if lost else 0
-    limited = lost and (
-        session_cap
-        or getattr(ctx.input, "summary_cap", None)
-        or getattr(ctx.input, "chunk_cap_share", None)
+    gone_hits, kept, rest, added = _refill(ctx, page, tail, stale, lost)
+    # A speaker or a fact that displaces a chunk can occur anywhere in the pool.
+    rebalance = lost and (
+        getattr(ctx.input, "per_speaker_quota", None) or getattr(ctx.input, "chunk_cap_share", None)
     )
     if (
         named
         and len(tail) < len(ctx.page_tail)
-        and (len(checked) - sum(stale) < len(page) or limited)
+        and (len(kept) + len(added) < len(page) or rebalance)
     ):
-        # The first substitutes can be stale or exceed a limit of this page.
         remaining = ctx.page_tail[len(tail) :]
         stale.extend(await stale_flags(ctx.input.org, ctx.input.namespace, remaining))
-        checked.extend(remaining)
-        tail = ctx.page_tail
-    gone_hits = [h for h, s in zip(checked, stale, strict=True) if s]
-    gone_ids = {id(h) for h in gone_hits}
-    kept = [h for h in page if id(h) not in gone_ids]
-    rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
-    # A stale row holds nothing: what a key holds is read from the rows left.
-    fills = {id(h) for h in without_held_values([*kept, *rest])}
-    eligible = [h for h in tail if id(h) in fills]
-    count = len(page) - len(kept)
-    added = eligible[:count]
+        gone_hits, kept, rest, added = _refill(ctx, page, ctx.page_tail, stale, lost)
     if lost:
         ctx.name_rejected = True
-        added = fill_places(ctx.input, kept, eligible, count, session_cap=session_cap)
         # A replacement that is itself a name already gets the same checks.
         ctx.named_replacements = {id(h) for h in added[:lost] if not is_named_match(h)}
     kept += added

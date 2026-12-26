@@ -681,8 +681,8 @@ async def _serving_window(
 def _defer_demoted_replacements(
     ctx: SearchContext, hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
-    """A substitute can acquire a demotion after ranking. Give the next
-    candidate its place before applying the session and digest limits."""
+    """A substitute can acquire a demotion after ranking. Reconsider it
+    alongside the remaining candidates under the same limits."""
     if not ctx.named_replacements:
         return hits, []
     deferred = [h for h in hits if id(h) in ctx.named_replacements and tag_demoted(ctx.input, h)]
@@ -690,6 +690,22 @@ def _defer_demoted_replacements(
         return hits, []
     held = {id(h) for h in deferred}
     return [h for h in hits if id(h) not in held], deferred
+
+
+def _return_candidates(
+    ctx: SearchContext,
+    hits: list[_MemorySearchHit],
+    rows: list[_MemorySearchHit],
+    deferred: list[_MemorySearchHit],
+) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
+    """Reconsider a demoted substitute before later results with the same
+    demotion. It already passed the head check and can still fill a vacancy."""
+    if not deferred:
+        return hits, rows
+    held = {id(h) for h in deferred}
+    ctx.final_hits = [h for h in ctx.final_hits if id(h) not in held]
+    ctx.page_tail[:0] = deferred
+    return [*deferred, *hits], [*deferred, *rows]
 
 
 async def _select_served_hits(
@@ -754,8 +770,9 @@ async def _select_served_hits(
                     )
                     vacancies += more
                     dropped = dropped or more > 0
+            hits, rows = _return_candidates(ctx, hits, rows, deferred)
             hits, rows = settled_first.put_back(ctx, hits, rows, vacancies=vacancies)
-            hits = move_stale([*hits, *deferred], input)
+            hits = move_stale(hits, input)
             if rows:
                 hits, cut = settled_first.cut_back(ctx, hits, capacity, rows)
             if input.demote_tags:

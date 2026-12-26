@@ -7,6 +7,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.domain.context_block import (
+    apply_speaker_quota,
     cap_chunk_share,
     cap_rows_per_session,
     cap_summaries,
@@ -25,11 +26,15 @@ def fill_places(
 ) -> list[_MemorySearchHit]:
     """Fill a rejected name's places within the limits of the original request."""
     held = {id(h) for h in kept}
-    pool = cap_summaries([*kept, *ranked], int(getattr(input, "summary_cap", None) or 0))
+    # A repeated excerpt must not spend its session's or its summary's place.
+    distinct = next_rows(ranked, kept, len(ranked), input.namespace)
+    pool = apply_speaker_quota(
+        [*kept, *distinct], int(getattr(input, "per_speaker_quota", None) or 0)
+    )
+    pool = cap_summaries(pool, int(getattr(input, "summary_cap", None) or 0))
     pool = cap_rows_per_session(pool, session_cap)
-    tail = [h for h in pool if id(h) not in held]
     share = float(getattr(input, "chunk_cap_share", None) or 0)
-    rows = next_rows(tail, kept, len(tail) if share else count, input.namespace)
+    rows = [h for h in pool if id(h) not in held]
     if share:
         rows, _ = cap_chunk_share(
             rows[:count],
@@ -38,7 +43,7 @@ def fill_places(
             max_share=share,
             held_chunks=sum(is_chunk_hit(h) for h in kept),
         )
-    return rows
+    return rows[:count]
 
 
 def tag_demoted(input: MemorySearchInput, hit: _MemorySearchHit) -> bool:
@@ -56,15 +61,18 @@ def can_promote(
     *,
     by_name: bool,
     abstain: float = 0.0,
+    filling: bool = False,
 ) -> bool:
-    """A promotion or a replacement must respect the caller's demotions,
-    chosen similarity floor and the unified answer's precision check."""
+    """A row filling a vacancy can have a warning or a demotion. It
+    still needs to pass the unified answer's precision check."""
+    check = getattr(input, "_answer_candidate", None)
+    if filling and check is None and hit.score_components.get("below_floor"):
+        return True
     minimum = getattr(input, "min_similarity", None) or 0.0
     if minimum > 0 and 1.0 - hit.distance < minimum:
         return False
-    if tag_demoted(input, hit):
+    if not filling and tag_demoted(input, hit):
         return False
-    check = getattr(input, "_answer_candidate", None)
     return check is None or check(hit, abstain, by_name)
 
 

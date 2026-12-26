@@ -572,6 +572,214 @@ async def test_a_lost_name_still_honours_the_conversation_limit(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("paging", [True, False])
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("tagged", [True, False])
+@pytest.mark.parametrize("places", [0, 3])
+async def test_a_rejected_name_leaves_the_only_demoted_guide_available(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    paging: bool,
+    postgres: bool,
+    tagged: bool,
+    places: int,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE, "noise") if tagged else (HERE,)})
+    named, guide = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(guide, status="active", content_sha256="d" * 64, distance=0.03, rank_score=0.97),
+        replace(named, status="active", content_sha256="a" * 64, distance=0.38, rank_score=0.62),
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads.update(
+        {
+            key: {"version": 2, "content_sha256": "b" * 64},
+            "guide": {"tags": [HERE, "noise"], "version": 2, "content_sha256": "d" * 64},
+        }
+    )
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            paging=paging,
+            top_k=1,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            demote_tags=["noise"],
+        )
+    )
+    assert _keys(out) == ["guide"]
+    assert not out.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("constraint", ["speaker", "repeat", "both"])
+@pytest.mark.parametrize("paging", [True, False])
+async def test_a_rejected_name_leaves_room_for_a_distinct_voice_or_excerpt(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    constraint: str,
+    paging: bool,
+) -> None:
+    key = "accounts/review"
+    _hold(
+        world,
+        **{key: (HERE,), "guide": (HERE,), "second": (HERE,), "third": (HERE,), "other": (HERE,)},
+    )
+    named, guide, second, third, other = world.hits_by_ns["ns"]
+    if constraint != "speaker":
+        second, third = (
+            replace(row, content_excerpt=guide.content_excerpt) for row in (second, third)
+        )
+    ranked = [
+        replace(guide, speaker="one"),
+        replace(second, speaker="one"),
+        replace(third, speaker="one"),
+        replace(other, speaker="two"),
+        replace(named, speaker="two", content_sha256="a" * 64, distance=0.38, rank_score=0.62),
+    ]
+    world.hits_by_ns["ns"] = [replace(hit, status="active") for hit in ranked]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            paging=paging,
+            top_k=2,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            per_speaker_quota=0 if constraint == "repeat" else 1,
+        )
+    )
+    assert _keys(out) == ["guide", "other"]
+    if paging:
+        assert out.next_page
+        after = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=2))
+        assert set(_keys(after)) == {"second", "third"}
+        assert not after.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("mode", ["readmit", "ids_only", "drop"])
+@pytest.mark.parametrize("paging", [True, False])
+async def test_a_rejected_name_leaves_a_weak_match_only_as_requested(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    mode: str,
+    paging: bool,
+) -> None:
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,)})
+    named, guide = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(named, status="active", content_sha256="a" * 64),
+        replace(guide, status="active", distance=0.65, rank_score=0.35),
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            paging=paging,
+            top_k=1,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            min_similarity=0.5,
+            floor_mode=mode,
+        )
+    )
+    assert _keys(out) == ([] if mode == "drop" else ["guide"])
+    if mode != "drop":
+        hit = out.results[0]
+        assert bool(hit.content_excerpt) == (mode == "readmit")
+        assert hit.score_components.get("below_floor")
+    assert not out.next_page
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("source", ["chunk", "summary"])
+async def test_a_rejected_name_leaves_the_session_slot_for_a_distinct_hit(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, postgres: bool, source: str
+) -> None:
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,)})
+    named, guide = world.hits_by_ns["ns"]
+    repeated = _session_hit(guide, source, "second", 0.87)
+    distinct = _session_hit(guide, source, "second", 0.82)
+    # The guide outranks both excerpts after summary calibration.
+    world.hits_by_ns["ns"] = [
+        replace(named, status="active", content_sha256="a" * 64, distance=0.3, rank_score=0.7),
+        replace(guide, status="active"),
+        replace(
+            repeated,
+            content_excerpt=guide.content_excerpt,
+            memory_key="chunk:second:1" if source == "chunk" else "summary:first",
+        ),
+        distinct,
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            top_k=2,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            diversify="session",
+            diversify_session_cap=1,
+            summary_cap=1,
+        )
+    )
+    assert _keys(out) == ["guide", distinct.memory_key]
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("postgres", [True, False])
+@pytest.mark.parametrize("tagged", [True, False])
+async def test_a_rejected_name_leaves_equally_demoted_results_in_rank_order(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, postgres: bool, tagged: bool
+) -> None:
+    key = "accounts/review"
+    tags = (HERE, "noise") if tagged else (HERE,)
+    _hold(world, **{key: (HERE,), "guide": tags, "notes": tags})
+    named, guide, notes = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(guide, status="active", distance=0.07, rank_score=0.93),
+        replace(notes, status="active", distance=0.27, rank_score=0.73),
+        replace(named, status="active", content_sha256="a" * 64, distance=0.38, rank_score=0.62),
+    ]
+    if postgres:
+        _stale_key(monkeypatch, key)
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    for name in ("guide", "notes"):
+        world.heads[name] = {"tags": [HERE, "noise"]}
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            paging=True,
+            top_k=1,
+            key_match_mode="always",
+            retrieval_budget="deep",
+            demote_tags=["noise"],
+        )
+    )
+    assert _keys(out) == ["guide"]
+    assert out.next_page
+    after = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=1))
+    assert _keys(after) == ["notes"]
+    assert not after.next_page
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("source", ["fact", "chunk", "summary"])
 @pytest.mark.parametrize("places", [0, 3])
 @pytest.mark.parametrize("postgres", [False, True])

@@ -1833,11 +1833,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
   leg's stage 2 is made again after the legs. Any other failed head read leaves out the
   chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
   ClickHouse read does.
-- **Refill.** The check reads up to one page of replacements from the ranked remainder
-  without the assembler's per-key, per-session and token caps. `stale_dropped` counts the
-  dropped hits. When a page holds a match by name, the check also makes room for the other
-  named matches. If too few current hits remain to fill that page, it checks the rest of
-  the ranked candidates in one more batch. A replaced row
+- **Refill.** The check reads up to one page of replacements from the ranked remainder.
+  `stale_dropped` counts the dropped hits. An ordinary replacement does not repeat the
+  assembler's per-key, session and token limits. If a match by name goes stale, the
+  replacements skip repeated excerpts, count the rows already kept toward the speaker
+  quota and the session and summary limits, and respect the chunk share. If too few
+  current hits remain, or the speaker quota or chunk share calls for the full pool,
+  the check reads the rest of the ranked candidates in one more batch. A replaced row
   (`include_superseded`) whose text its key still holds, in a row the check left, fills no
   place on this page and stays for a later one, so the check reads one more row of the
   remainder for each replaced row in it. A parked page is checked the same way and reads on

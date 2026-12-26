@@ -144,8 +144,9 @@ async def rising(
 
     def eligible(hit: _MemorySearchHit) -> bool:
         named = bool(hit.score_components.get("named_match"))
-        return (named or 1.0 - hit.distance >= least) and can_promote(
-            input, hit, by_name=named, abstain=threshold
+        filler = vacancies and input._answer_candidate is None and code_change.below_the_floor(hit)
+        return bool(named or filler or 1.0 - hit.distance >= least) and can_promote(
+            input, hit, by_name=named, abstain=threshold, filling=bool(vacancies)
         )
 
     ranked = [
@@ -201,11 +202,18 @@ def put_back(
     taken = {id(h) for h in rows}
     own = [h for h in hits if id(h) not in taken]
     named = sum(bool(h.score_components.get("named_match")) for h in own)
+    admitted: set[int] = set()
     if vacancies or named:
-        eligible = [h for h in hits if id(h) in taken and not tag_demoted(input, h)]
-        # A less applicable row is still an answer when the alternatives
-        # are gone. Prefer current rows, then fill any remaining places.
-        eligible.sort(key=code_change.marked_down)
+        eligible = [h for h in hits if id(h) in taken]
+        # Prefer strong, current answers. A demotion lowers a result without
+        # excluding it when nothing else can fill a vacant place.
+        eligible.sort(
+            key=lambda h: (
+                code_change.below_the_floor(h),
+                tag_demoted(input, h),
+                code_change.marked_down(h),
+            )
+        )
         places = max(named, settings.memory_search_code_changed_places)
         fill = (
             fill_places(
@@ -220,7 +228,14 @@ def put_back(
         )
         # Only a vacancy admits a transcript or digest. A move past a
         # marked memory still takes another memory.
-        movable = [h for h in eligible if tagged_row_hit(h)]
+        admitted = {id(h) for h in fill}
+        movable = [
+            h
+            for h in eligible
+            if tagged_row_hit(h)
+            and not tag_demoted(input, h)
+            and not code_change.below_the_floor(h)
+        ]
         rows = fill + _next(ctx, [*own, *fill], movable, places)
         hits = beside(own, rows)
         taken = {id(h) for h in rows}
@@ -228,7 +243,7 @@ def put_back(
     if input.demote_tags:
         # The head read can add a tag after ranking. Leave a demoted
         # candidate on the tail, and let clean rows pass a demoted answer.
-        deferred = {id(h) for h in rows if tag_demoted(input, h)}
+        deferred = {id(h) for h in rows if id(h) not in admitted and tag_demoted(input, h)}
         if deferred:
             rows = [h for h in rows if id(h) not in deferred]
             hits = [h for h in hits if id(h) not in deferred]
@@ -312,9 +327,12 @@ def check_names(
     gone.update(
         id(h)
         for h in (*rows, *replacements)
-        if not tag_demoted(ctx.input, h)
-        and not can_promote(
-            ctx.input, h, by_name=bool(h.score_components.get("named_match")), abstain=threshold
+        if not can_promote(
+            ctx.input,
+            h,
+            by_name=bool(h.score_components.get("named_match")),
+            abstain=threshold,
+            filling=True,
         )
     )
     if confirmed:

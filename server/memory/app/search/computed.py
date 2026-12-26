@@ -303,7 +303,10 @@ async def _floor_and_computed_evidence(
     final_hits = _apply_min_similarity_floor(
         final_hits, floor, top_k=int(input.top_k), mode=mode, chosen=chosen
     )
-    if getattr(input, "paging", False) and ctx.page_tail:
+    # A rejected key can draw from the ranked remainder without a page request.
+    if (
+        getattr(input, "paging", False) or ctx.actual_work.get("identifier_pinned")
+    ) and ctx.page_tail:
         ctx.page_tail = _apply_min_similarity_floor(
             ctx.page_tail, floor, top_k=len(ctx.page_tail), mode=mode, chosen=chosen
         )
