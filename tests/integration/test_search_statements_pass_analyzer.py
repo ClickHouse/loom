@@ -924,6 +924,7 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     SELECTs. Plain WHERE everywhere."""
     from server.erasure.store import census as erasure_census
     from server.erasure.store import steps_graph as graph_steps
+    from server.erasure.store.predicates import USER_KEYS_SUBQ
     from server.memory.app import chunk_links as cl
 
     statements: list[tuple[str, dict[str, Any]]] = []
@@ -935,7 +936,9 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
 
         async def query_all(self, sql, params=None):
             self.calls.append((sql, params or {}))
-            return [{"namespace": "n", "memory_key": "k"}] if "FROM loom.memory " in sql else []
+            if sql == f"SELECT DISTINCT namespace, memory_key FROM {USER_KEYS_SUBQ}":
+                return [{"namespace": "n", "memory_key": "k"}]
+            return []
 
     ch = _KeysCH()
     await erasure_census.residue_census(
