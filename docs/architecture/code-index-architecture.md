@@ -688,21 +688,21 @@ The cursor record has a 2 MiB limit including room for paths and retries. When o
 a commit fits, Loom saves the lookups that fit and keeps the step owed. When not even the
 first lookup fits, the commit waits for the drain to free room, which is why the drain has a
 leg of its own: inside the walk, which the next pass starts at the entry the last one was
-cut in, one entry's drain could take the rest of every pass. The record then holds the
-step's checkpoint: it names the step by the revision it runs at and the files it covers, and
-lists the lookups the step has saved and how many it listed. A retry lists the step's
-lookups again, from rows a drain or a compiler tier can rewrite and through reads a deadline
-or a ceiling cuts, so a lookup can come back with other targets or in another place. After a
-drain, the retry skips each lookup it saved wherever it now falls and saves the others while
-they fit, a changed lookup as a new one, and the checkpoint keeps only the lookups still
-listed. A step that completes by saving its last lookups clears the checkpoint. One whose
-retry reads every lookup leaves the record as it was, and settling its last owed path clears
-the checkpoint then. A retry of another step starts at its first lookup. The extractor
-re-chunk waits while a step is owed, since it would rewrite the symbols and name table the
-retry reads its lookups from, and `code.index_status` says it is paused, with how many of
-the step's lookups are saved. `code.index_status` warns while repairs remain. The value of
-`dependents_scans` counts pending lookups and retry batches. Its `since` records when the
-backlog began in Unix seconds.
+cut in, one entry's drain could take the rest of every pass. A step that saves only part of
+its lookups leaves a checkpoint in the record: it names the step by the revision it runs at
+and the files it covers, and lists the lookups the step has saved and how many it listed. A
+retry lists the step's lookups again, from rows a drain or a compiler tier can rewrite and
+through reads a deadline or a ceiling cuts, so a lookup can come back with other targets or
+in another place. After a drain, the retry skips each lookup it saved wherever it now falls
+and saves the others while they fit, a changed lookup as a new one, and the checkpoint keeps
+only the lookups still listed. A step that completes by saving its last lookups clears the
+checkpoint. One whose retry reads every lookup leaves the record as it was, and settling its
+last owed path clears the checkpoint then. A retry of another step starts at its first
+lookup. The extractor re-chunk waits while a step is owed, since it would rewrite the
+symbols and name table the retry reads its lookups from, and `code.index_status` says it is
+paused, with how many of the step's lookups are saved. `code.index_status` warns while
+repairs remain. The value of `dependents_scans` counts pending lookups and retry batches.
+Its `since` records when the backlog began in Unix seconds.
 
 A graph read checks the counts in `dependents_owed`, `dependents_pending` and
 `dependents_scans` together. Any outstanding work makes caller and callee lists
