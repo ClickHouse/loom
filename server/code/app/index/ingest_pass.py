@@ -323,7 +323,8 @@ async def _serve(
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
         # The drain runs before the walk: a commit whose lookups find the scan record full
-        # waits for it, and inside the walk one entry's drain held the cut every pass.
+        # waits for it, and inside the walk, one entry's drain would hold the walk's cut
+        # every pass.
         draining = [p for p in plans if p.walk and await _owes_drain(p)]
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -485,30 +486,34 @@ async def _owes_drain(plan: RepoPass) -> bool:
 
 
 async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
-    """Re-extract the entry's queued dependents, up to `code_reconcile_heal_per_pass` paths
-    within `budget`, the entry's share of the leg (`_run_leg`). A drain stages a saved
-    lookup's page only when it starts on an empty path queue, so the leg drains again while
-    the last drain emptied the queue and lookups remain. Every path a drain tried counts,
-    skipped or failed too, and one that tried none, such as one whose page held no paths,
-    counts as one, which bounds the loop."""
-    from server.code.app.index.reconcile import drain_dependents_pending
+    """Re-extract the entry's queued dependents at its head, up to
+    `code_reconcile_heal_per_pass` paths within `budget`, the entry's share of the leg
+    (`_run_leg`)."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import load_denylist
+    from server.code.app.index.dependents import drain_staged
+    from server.code.app.index.ingest import ingest_file
     from server.embedding.embedder import get_embedder
 
-    left = int(settings.code_reconcile_heal_per_pass)
-    with git_text_source(plan.cfg.git_dir, plan.head):
-        while left > 0 and not budget.exhausted():
-            drained = await drain_dependents_pending(
-                plan.repo,
-                plan.cfg,
-                plan.head,
-                budget=left,
-                embedding_model=get_embedder().model_name,
-                stop_after=budget.stop_after,
-            )
-            result.dependents_drained += drained.files
-            left -= max(1, drained.files + drained.skipped + drained.errors)
-            if drained.remaining or not drained.scans:
-                return
+    cfg = plan.cfg
+
+    async def rules() -> Any:
+        return await load_denylist(cfg, plan.head, gitrepo.show_file)
+
+    with git_text_source(cfg.git_dir, plan.head):
+        result.dependents_drained += await drain_staged(
+            plan.repo,
+            cfg.org,
+            cfg.namespace,
+            head=plan.head,
+            git_dir=cfg.git_dir,
+            budget=int(settings.code_reconcile_heal_per_pass),
+            show_file=gitrepo.show_file,
+            ingest_file=ingest_file,
+            embedding_model=get_embedder().model_name,
+            load_rules=rules,
+            stop_after=budget.stop_after,
+        )
 
 
 async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:

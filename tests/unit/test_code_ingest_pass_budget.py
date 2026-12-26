@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import ingest, ingest_headers, reconcile
+from server.code.app.index import dependents, ingest, ingest_headers, reconcile
 from server.code.app.index import ingest_pass as w
 from server.code.app.index import pass_budget as ingest_budget
 from server.code.app.index import pass_commit as ingest_commit_mod
@@ -28,6 +28,7 @@ from server.code.app.index import pass_fetch as ingest_fetch
 from server.code.app.index import pass_stream as ingest_stream
 from server.code.app.index.dependents import DrainResult
 from server.code.app.index.round_reads import RoundReads, rounds
+from server.core.ch import sequential_reads_active
 from server.settings import settings
 from server.workers import pass_context, status_store
 from tests.unit.code_fixtures import repo_config
@@ -937,9 +938,11 @@ class _PendingRepo(_OwedRepo):
         super().__init__()
         self.pending = list(pending)
         self.scans = scans
+        self.sequential: list[bool] = []
 
     async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
         self.state_reads += 1
+        self.sequential.append(sequential_reads_active())
         counts = {"dependents_pending": len(self.pending), "dependents_scans": self.scans}
         return {key: str(counts[key]) for key in keys if counts.get(key)}
 
@@ -952,7 +955,7 @@ def _wire_drain(monkeypatch: pytest.MonkeyPatch, repo: _PendingRepo) -> list[tup
     async def scope(cfg: Any, head: str) -> Any:
         return lambda path: True
 
-    async def drain(_repo: Any, cfg: Any, head: str, *, budget: int, **kw: Any) -> Any:
+    async def drain(_repo: Any, org: str, ns: str, *, budget: int, **kw: Any) -> Any:
         calls.append((budget, kw.get("stop_after")))
         files, repo.pending, repo.scans = len(repo.pending), [], 0
         return DrainResult(files=files)
@@ -963,7 +966,7 @@ def _wire_drain(monkeypatch: pytest.MonkeyPatch, repo: _PendingRepo) -> list[tup
     from server.embedding import embedder
 
     monkeypatch.setattr(w, "scope_at", scope)
-    monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
+    monkeypatch.setattr(dependents, "drain_pending", drain)
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(w, "_maybe_reconcile", reconciled)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
@@ -1024,7 +1027,7 @@ def test_an_entry_owes_the_drain_while_paths_or_lookups_are_queued_from_one_read
     for pending, scans, owes in ((["src/a.py"], 0, True), ([], 2, True), ([], 0, False)):
         repo = _PendingRepo(pending, scans=scans)
         assert asyncio.run(w._owes_drain(_plan(repo))) is owes
-        assert repo.state_reads == 1
+        assert repo.sequential == [True], "one read that sees the pass's own writes"
 
     class _Unread(_PendingRepo):
         async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
@@ -1061,50 +1064,76 @@ def test_the_drain_leg_takes_the_heal_budget_within_its_share_and_the_walk_drain
     assert calls == [] and queued.pending == ["src/c.py"]
 
 
+def _drain_staged(monkeypatch: pytest.MonkeyPatch, drains: list[DrainResult], **kw: Any) -> Any:
+    """Run `drain_staged` with a budget of 10 over drains that end as `drains` say; return
+    each drain's budget and the paths it re-extracted."""
+    outcomes = iter(drains)
+    seen: list[int] = []
+
+    async def drain(_repo: Any, org: str, ns: str, *, budget: int, **_: Any) -> Any:
+        seen.append(budget)
+        return next(outcomes)
+
+    monkeypatch.setattr(dependents, "drain_pending", drain)
+    staged = dependents.drain_staged(
+        object(),
+        "o",
+        "n",
+        head="h",
+        git_dir="/g",
+        budget=10,
+        show_file=None,
+        ingest_file=None,
+        embedding_model="m",
+        **kw,
+    )
+    return seen, asyncio.run(staged)
+
+
 @pytest.mark.parametrize(
-    ("heal", "drains", "budgets", "drained"),
+    ("rounds", "drains", "budgets", "drained"),
     [
         # an empty page counts as one path; the third drain leaves paths queued
         (
-            10,
+            None,
             [DrainResult(4, scans=2), DrainResult(scans=1), DrainResult(3, remaining=5, scans=1)],
             [10, 6, 5],
             7,
         ),
-        # the heal budget runs out with lookups left
-        (5, [DrainResult(3, scans=2), DrainResult(2, scans=1)], [5, 2], 5),
+        # the budget runs out with lookups left
+        (
+            None,
+            [DrainResult(3, scans=2), DrainResult(2, scans=1), DrainResult(5, scans=1)],
+            [10, 7, 5],
+            10,
+        ),
         # paths skipped or failed spend the budget too
         (
-            10,
+            None,
             [DrainResult(2, skipped=3, errors=1, scans=1), DrainResult(scans=1), DrainResult(3)],
             [10, 4, 3],
             5,
         ),
+        # the bootstrap's cap on drains
+        (2, [DrainResult(4, scans=2), DrainResult(1, scans=1)], [10, 6], 5),
     ],
 )
-def test_the_drain_leg_drains_again_while_a_drain_empties_the_queue_with_lookups_left(
+def test_a_staged_drain_drains_again_while_a_drain_empties_the_queue_with_lookups_left(
     monkeypatch: pytest.MonkeyPatch,
-    heal: int,
+    rounds: int | None,
     drains: list[DrainResult],
     budgets: list[int],
     drained: int,
 ) -> None:
-    from server.embedding import embedder
+    seen, got = _drain_staged(monkeypatch, drains, stop_after=1e12, rounds=rounds)
+    assert seen == budgets and got == drained
 
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", heal)
-    outcomes = iter(drains)
-    seen: list[int] = []
 
-    async def drain(_repo: Any, cfg: Any, head: str, *, budget: int, **kw: Any) -> Any:
-        seen.append(budget)
-        return next(outcomes)
-
-    monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
-    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
-    result = ingest_budget.CodeIngestResult()
-    turn = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
-    asyncio.run(w._drain_leg(_plan(_PendingRepo([])), result, turn))
-    assert seen == budgets and result.dependents_drained == drained
+def test_a_staged_drain_past_its_deadline_drains_no_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter([0.0, 5.0])  # the first drain runs past the deadline
+    monkeypatch.setattr(dependents, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    seen, got = _drain_staged(monkeypatch, [DrainResult(1, scans=2)], stop_after=1.0)
+    assert seen == [10] and got == 1
 
 
 def test_a_spent_budget_cuts_the_drain_leg_where_the_next_pass_starts_it() -> None:

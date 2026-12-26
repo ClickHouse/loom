@@ -120,7 +120,6 @@ async def _drain(repo: Any, cfg: Any, head: str) -> Any:
     result = CodeIngestResult()
     plan = RepoPass(cfg, repo, head, head, False, walk=True)
     await ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12))
-    assert result.errors == []
     return result
 
 

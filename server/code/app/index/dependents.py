@@ -856,9 +856,9 @@ async def drain_pending(
     load_rules: Any = None,
     stop_after: float | None = None,
 ) -> DrainResult:
-    """Re-extract up to `budget` queued paths at `head` and write the rest
-    back. Reconciliation shares its budget with stale-path healing.
-    Bootstrap drains before indexing the next slice."""
+    """Re-extract up to `budget` queued paths at `head` and write the rest back. A drain
+    that starts on an empty path queue first stages the next saved lookup's page;
+    `drain_staged` drains again while lookups remain."""
     paths, detail = await read_pending(repo, org, ns)
     out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
@@ -912,3 +912,48 @@ async def drain_pending(
         )
     out.remaining = len(rest)
     return out
+
+
+async def drain_staged(
+    repo: Any,
+    org: str,
+    ns: str,
+    *,
+    head: str,
+    git_dir: str,
+    budget: int,
+    show_file: Any,
+    ingest_file: Any,
+    embedding_model: str,
+    load_rules: Any = None,
+    stop_after: float | None = None,
+    rounds: int | None = None,
+) -> int:
+    """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
+    drains ran, again only while a drain emptied the path queue and lookups remain. Every
+    path a drain tried spends the budget, skipped or failed too, and a drain that tried
+    none, such as one whose page held no paths, spends one. Returns the paths
+    re-extracted."""
+    drained = done = 0
+    while budget > 0 and (rounds is None or done < rounds):
+        if stop_after is not None and time.monotonic() >= stop_after:
+            break
+        result = await drain_pending(
+            repo,
+            org,
+            ns,
+            head=head,
+            git_dir=git_dir,
+            budget=budget,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model=embedding_model,
+            load_rules=load_rules,
+            stop_after=stop_after,
+        )
+        drained += result.files
+        budget -= max(1, result.files + result.skipped + result.errors)
+        done += 1
+        if result.remaining or not result.scans:
+            break
+    return drained

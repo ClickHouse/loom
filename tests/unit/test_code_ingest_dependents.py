@@ -1509,7 +1509,7 @@ async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the
     with (
         patch("server.code.app.index.reconcile.find_stale_paths", new=find),
         patch("server.code.app.index.reconcile.heal", new=do_heal),
-        patch("server.code.app.index.reconcile.drain_dependents_pending", new=drain),
+        patch("server.code.app.index.dependents.drain_pending", new=drain),
         patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
@@ -1543,7 +1543,7 @@ async def test_reconcile_retries_an_owed_record_and_leaves_the_queue_to_the_drai
         raise AssertionError("the owed branch drains nothing")
 
     monkeypatch.setattr(w, "_retry_owed", retry)
-    with patch("server.code.app.index.reconcile.drain_dependents_pending", new=drain):
+    with patch("server.code.app.index.dependents.drain_pending", new=drain):
         await w._maybe_reconcile(repo, cfg, "b" * 40, ingest_budget.CodeIngestResult())
     assert retried == [(SHA, ["src/a.cpp"])]
     assert "reconcile" not in repo.state, "the run is not stamped: the next pass retries"
