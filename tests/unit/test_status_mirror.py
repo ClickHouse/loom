@@ -99,6 +99,7 @@ def _existing(status: str = "active") -> Any:
         tombstoned_at=None,
         conflict_with=[],
         invalid_at=None,
+        capture_demote_days=None,
         version=1,
     )
 
@@ -488,7 +489,12 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
         return None
 
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_by_ids)
-    monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **kw: {"status": ""})
+    ident = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    monkeypatch.setattr(
+        lifecycle,
+        "build_memory_version_row",
+        lambda row, **kw: {**{c: getattr(row, c) for c in ident}, "status": ""},
+    )
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     ids = [f"m{i}" for i in range(40)]
     n = await lifecycle.write_versions_by_ids("o", [*ids, "m3", "", "gone"], update, namespace="n")

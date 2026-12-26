@@ -182,7 +182,15 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
         existing=None,
         expires_at=None,
         new_sha="sha",
-        memory_row={"version": 2},
+        memory_row={
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k",
+            "version": 2,
+        },
         memory_id="m1",
         had_existing_row=revised,
     )
