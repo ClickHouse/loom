@@ -2997,7 +2997,7 @@ async def test_a_delta_at_other_stamps_is_refused_and_a_complete_snapshot_record
     snapshot = _ship(env, 3, [_file("src/b.py", "g", commit=B)], commit_sha=B, **header)
     assert await _apply(env, snapshot) == "applied"
     after = _recorded(env)
-    assert after == apply.header_stamps(kit.header(_cfg(), **header), {})
+    assert after == kit.recorded_stamps(kit.header(_cfg(), **header))
     assert after != before
     later = _ship(env, 4, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B, **header)
     assert await _apply(env, later) == "applied"
@@ -3037,7 +3037,8 @@ async def test_a_complete_snapshot_records_the_stamps_a_local_pass_wrote_over_ag
     monkeypatch.setattr(env.store, "set_state", recording)
     assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B))
     assert index_state.stamps_shipped(await env.store.all_state(ORG, NS))
-    stamps = [k for k in written if k.startswith("extractor_stamp") or k in apply._DECIDING]
+    shipment = ("index_shipment_stamps", "index_shipment_settings")
+    stamps = [k for k in written if k.startswith("extractor_stamp") or k in shipment]
     assert stamps[-1] == "extractor_stamp" and "index_shipment_stamps" in stamps
 
 
