@@ -26,19 +26,22 @@ from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
-# The reason a person erasure's scrub of a version of a decision it keeps stores: its
-# replay after a restore purges only the records stating the version's text (`stated_only`
-# in `records_of_versions`), as the erasure did. A caller of `memory.redact` may not send
-# it (`caller_redaction_reason`), so no other redaction is replayed by that rule.
+# The reason a person erasure's scrub of a version of a decision it keeps stores.
 ERASURE_SCRUB_REASON: Final = "person erasure"
+# The reason the decision cascade's scrub of a version stores when a removal of one of the
+# decision's sources purges that version and keeps others.
+SOURCE_REMOVAL_SCRUB_REASON: Final = "source removal"
+# The reasons of the scrubs that judged each record of a decision by its own texts: their
+# replay after a restore purges only the records stating the version's text (`stated_only`
+# in `records_of_versions`), as the scrub did. A caller of `memory.redact` may send none
+# of them (`caller_redaction_reason`), so no other redaction is replayed by that rule.
+STATED_ONLY_REASONS: Final = (ERASURE_SCRUB_REASON, SOURCE_REMOVAL_SCRUB_REASON)
 
 
 def caller_redaction_reason(reason: str) -> str:
     """`reason` when a caller of `memory.redact` may store it; raises otherwise."""
-    if reason == ERASURE_SCRUB_REASON:
-        raise ValueError(
-            f"`reason` may not be {ERASURE_SCRUB_REASON!r}: a person erasure stores it"
-        )
+    if reason in STATED_ONLY_REASONS:
+        raise ValueError(f"`reason` may not be {reason!r}: a scrub of an erasure step stores it")
     return reason
 
 

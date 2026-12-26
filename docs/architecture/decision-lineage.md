@@ -358,6 +358,10 @@ whatever its row cites now, since the row's words may repeat the removed text. A
 written by an agent other than the extractor under the same key (`other_writer`) is
 never revived over.
 
+Once every live server keeps one record per mined decision, a served decision that a
+removal reached in part is judged version by version before these rules act on the
+whole decision ([a removal, version by version](#a-removal-version-by-version)).
+
 ### Causes
 
 Each gone edge gets one cause (`decision_causes.py`), first match: the edge's own privacy
@@ -1333,6 +1337,80 @@ leaves the decision, its versions and the document's edge as they are: the docum
 states the decision, so the retire step neither drops its edge nor deletes the decision,
 and the next mining places the change.
 
+## A removal, version by version
+
+A decision with several sources holds versions that different documents stated, so a
+removal of one document takes only what that document gave. Once every live server keeps
+one record per mined decision (`decision_gates.versions_ready`), the cascade judges a
+served decision version by version (`decision_cascade_acts.by_version`) when a privacy
+removal took one of its own documents, or when some of its own documents are gone with
+no privacy cause and another is left. A decision with an own `refused` edge, or whose
+earlier edge a privacy removal marks, is judged whole by the rules above, and so is one
+whose every document went with no privacy cause. Before the mark every edge supports
+the active version, and the rules above decide the whole decision.
+
+The plan is pure (`decision_removal.decide_versions`). A version's sources are the own
+edges that support it (`decision_versions.supports`). Its author is a source whose stance
+is `states` or `changes`, or '' (an edge an earlier build wrote, which supports the
+active version); every source of a version derived again from its remaining sources
+(`rederived_from` set on its record) counts as its author. A version is live while a
+source at a document that is left is `live`, `kept` or `retired`. A person or process
+stands behind the active version as [the frozen rule](#the-frozen-rule) says for its
+row, and behind any version whose record holds a recorded outcome, as for the per-edge
+retire. A provider's terms (`TERMS_CAUSES`) do not hear that for a version they strip.
+
+| Version                                                                                 | Action                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A person stands behind it, and it lost its last live source or its author               | `keep_source_gone`: it stays, marked `source_gone` once no live source is left, without the people fields its removed author's source gave it (basis `stated` or `field`) |
+| A person stands behind it otherwise                                                     | `keep`                                                                                                                                                                    |
+| Not live, and a removed source supported it, or a privacy removal found no source of it | `purge`                                                                                                                                                                   |
+| Not live, its documents gone with no privacy cause                                      | `retire`: its record is tombstoned and the history keeps it                                                                                                               |
+| Live, its author removed                                                                | `rederive`: purged as `purge` is, since its words came from the removed source                                                                                            |
+| Live, only restating or folded sources removed                                          | `keep`: its text and people fields stay, since none came from them                                                                                                        |
+
+The current version is the one said latest among those that stay, write time breaking a
+tie, never the one written last. With none left the decision goes whole: `delete` under
+a privacy cause, else `retire`.
+
+The plan is applied under the decision's review lease, never waited for, once the head
+and the own edges read again stand as the batch read them (`act_versions`,
+`decision_purge.purge_versions`). A provider's terms first purge the rows derived from
+the decision ([terms causes](#terms-causes)). Then:
+
+1. The records of the versions that stay and change are restamped
+   (`records.restamp_records`): an emptied people field in the erasure form, which
+   deletes the record's lower rows, and the `source_gone` mark alone by an insert, so
+   that record's history stays.
+2. The versions are settled (`decision_current.retire_versions`): a retired version is
+   tombstoned, a purged active one superseded until its purge, the latest-said version
+   left made active with a revision above the ordinal read while the purged records
+   still stand, so it never falls back to a revision a confirmation holds, the
+   intervals re-tiled, and the memory row moved to it unless a person stands behind
+   the active version.
+3. The people tags of what goes leave the extractor's row, and no other writer's row at
+   the key.
+4. The memory versions that held only the text of a version that goes are redacted
+   (`curation.redact_version`, past any lock, as an erasure step), with the reason
+   `source removal`, which `memory.redact` refuses from a caller: replayed after a
+   restore, such a redaction purges only the records that state the redacted text.
+5. The records of the versions that go are deleted (`redaction.purge_kind_records`,
+   the Postgres heads and pending record publishes first), and so are the proposals a
+   removed document stated.
+6. The edges at a removed or gone document that support a version kept with no live
+   source left are written `kept` with its reason and the document's cause, their
+   quotes, check flags, speaker and person keys emptied under a privacy cause; every
+   other edge at such a document is deleted; a `kept` or `retired` edge at a document
+   that is left goes `live`.
+7. The lineage link set is sent with `erase` under a privacy cause
+   ([lineage links](#lineage-links)).
+
+The edges come last, so a pass that stops earlier finds the key again and runs the plan
+once more; a step whose rows are gone or already settled writes nothing. A head or edge
+moved since the read, a busy lease or a failed step leaves the key for the next pass.
+Each applied plan writes one `decision.cascade` audit subject with the action
+`versions` and the counts `versions_purged` and `versions_retired`, which the pass's
+outcome also counts.
+
 ## Lineage links
 
 A mined decision's lineage is also a set of links in `loom.item_links`
@@ -1401,5 +1479,6 @@ ClickHouse under both authorities; the removal records, the document purge and t
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
 brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
 (rule 368). The version columns, the proposals table, the record keys and the people tags
-are N's (rule 537); placement, folding and the `email` and `issue` origins wait for every
-live server to keep one record per mined decision (rule 915).
+are N's (rule 537); placement, folding, the `email` and `issue` origins and the cascade's
+judgment version by version wait for every live server to keep one record per mined
+decision (rule 915).

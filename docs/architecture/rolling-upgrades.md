@@ -22350,6 +22350,11 @@ in ClickHouse as before.
      and keeps the decision, which N-1 deletes; otherwise it deletes the decision as N-1
      does, first dropping every live edge of the decision, another document's naming a
      proposal included, so no edge left live reads the tombstone as a person's delete.
+     N's decision cascade judges a decision a removal reached in part version by version
+     only once the same gate holds; before it every edge supports the active version and
+     the cascade decides the whole decision, as N-1 does. An older cascade still running
+     beside N deletes under a privacy removal a decision N keeps in part: it removes only
+     the extractor's own rows, and no version N keeps holds the removed document's words.
      **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
      and its next mining of a source of a decision with several sources acts on that
      decision as on one with a single source. An edge N wrote with origin `email` or

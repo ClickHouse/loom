@@ -31,7 +31,7 @@ from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
-from server.memory.app import curation, decision_purge, decision_versions_read
+from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decisions import parse_record_json
@@ -61,7 +61,6 @@ from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
     MemoryRow,
-    find_history_target,
     insert_versions_over_heads,
     memory_rows_by_identity_keys,
     pg_memory,
@@ -677,27 +676,10 @@ async def scrub_versions(
     await store.stamp_versions(org, key, ids, active_id=active_id, cause=ERASURE_CAUSE)
     with decision_reads():
         left = await store.unstamped(org, key, ids, active_id=active_id)
-        targets = sorted({(key, v) for versions in scrub.values() for v in versions})
-        memory_ids = await purge_store.version_ids(org, targets)
-    for (_key, version), memory_id in sorted(memory_ids.items()):
-        # A decision statement: a version it reads as absent or redacted is left as it is.
-        with decision_reads():
-            target = await find_history_target(org, memory_id, version)
-        if target is None or target.redacted_at is not None:
-            continue
-        out = await curation.redact_version(
-            org,
-            target,
-            version,
-            memory_id=memory_id,
-            reason=ERASURE_SCRUB_REASON,
-            redacted_by=redacted_by,
-            gated=False,
-            stated_only=True,
-        )
-        if out.refused_head:
-            left += 1
-    return left
+    versions = {v for held in scrub.values() for v in held}
+    return left + await decision_purge.redact_versions(
+        org, key, versions, reason=ERASURE_SCRUB_REASON, redacted_by=redacted_by
+    )
 
 
 async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]) -> int:
@@ -717,15 +699,20 @@ async def delete_proposals(org: str, key: MemoryKey, proposal_ids: Sequence[str]
     return 0
 
 
-async def clear_people(org: str, key: MemoryKey, person_keys: Collection[str]) -> int:
-    """The person's people tags out of every live row of the decision's key: one memory
-    version over each head with the head's content and said time, so no decision version
-    is added. Under the Postgres authority a head written since its read answers a
-    contention, and the heads are read and written again. Answers the rows written."""
+async def clear_people(
+    org: str, key: MemoryKey, person_keys: Collection[str], *, own_row: bool = False
+) -> int:
+    """The person's people tags out of every live row of the decision's key, or with
+    `own_row` out of the row of the key's writer alone: one memory version over each head
+    with the head's content and said time, so no decision version is added. Under the
+    Postgres authority a head written since its read answers a contention, and the heads
+    are read and written again. Answers the rows written."""
     tags = set(key_tags(sorted(set(person_keys))))
     # A decision statement: a row it misses keeps the person's tags.
     with decision_reads():
         idents = await purge_store.tagged_heads(org, key[0], [key[4]], sorted(person_keys))
+    if own_row:
+        idents = [i for i in idents if i[1:] == key]
     if not idents:
         return 0
     version = next_version()

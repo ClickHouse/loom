@@ -30,6 +30,14 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT
 PEOPLE_FIELDS: Final = ("decision_maker", "owner", "due")
 # The decision extractor: a decision maker it stored is no person, and reads as none.
 MINING_PROCESS: Final = EXTRACTOR_AGENT
+# The bases of a people field a source gave: quoted from it, or read from its own field.
+SOURCE_BASES: Final = ("stated", "field")
+# The record keys of each people field: its value and the keys beside it.
+FIELD_KEYS: Final = {
+    "decision_maker": ("decision_maker", "decision_maker_ref", "decision_maker_basis"),
+    "owner": ("owner", "owner_ref", "owner_basis"),
+    "due": ("due", "due_basis", "due_text"),
+}
 # The record keys beside a decision maker's name, which an emptied maker holds no value of.
 _MAKER_EXTRAS: Final = ("decision_maker_basis", "decision_maker_ref")
 # not a setting: the longest name a ref keeps, as quoted or sent
@@ -182,6 +190,32 @@ def to_record(people: People) -> dict[str, Any]:
     out["due_basis"] = people.due_basis if people.due is not None else None
     out["due_text"] = people.due_text if people.due is not None and people.due_text else None
     return out
+
+
+def sourced_fields(people: People) -> tuple[str, ...]:
+    """The people fields of `people` a source gave (`SOURCE_BASES`), in field order."""
+    bases = {
+        "decision_maker": people.decision_maker_basis,
+        "owner": people.owner_basis,
+        "due": people.due_basis,
+    }
+    return tuple(f for f in PEOPLE_FIELDS if bases[f] in SOURCE_BASES)
+
+
+def field_keys(people: People, fields: Collection[str]) -> list[str]:
+    """The person keys of the people fields `fields` of `people`, each once."""
+    refs = [
+        ref
+        for name, ref in (("decision_maker", people.decision_maker), ("owner", people.owner))
+        if name in fields and ref is not None
+    ]
+    return list(dict.fromkeys(k for ref in refs for k in ref.keys))
+
+
+def without_fields(record: Mapping[str, Any], fields: Collection[str]) -> dict[str, Any]:
+    """`record` with the people fields `fields` empty: no value, ref or basis, which a
+    record write stores as absent."""
+    return {**record, **{k: None for f in fields for k in FIELD_KEYS[f]}}
 
 
 def key_tags(person_keys: Sequence[str], prefixes: Sequence[str] = PEOPLE_FAMILY) -> list[str]:

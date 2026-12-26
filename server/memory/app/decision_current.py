@@ -63,14 +63,17 @@ def settled_changes(
     retire: Collection[str],
     *,
     ordinal: int,
+    purging: Collection[str] = (),
 ) -> tuple[str | None, dict[str, RecordChange]]:
     """The current record id and the changes that settle a key's `held` versions (active
-    and superseded) once `retire` is tombstoned: the version said latest (ingest time
-    breaking ties) becomes active and takes the revision `ordinal` + 1 when it was not
-    active, an active one it replaces is superseded, and each remaining version's
-    `valid_to` becomes the next one's start, None for the latest. A change is made only
-    where a value moves. None and no change when no version would remain."""
-    left = [r for r in held if r.record_id not in retire]
+    and superseded) once `retire` is tombstoned and `purging` (the versions its caller
+    purges next) is left out: the version said latest (ingest time breaking ties) becomes
+    active and takes the revision `ordinal` + 1 when it was not active, an active one it
+    replaces is superseded (an active version of `purging` too, held until its purge),
+    and each remaining version's `valid_to` becomes the next one's start, None for the
+    latest. A change is made only where a value moves. None and no change when no
+    version would remain."""
+    left = [r for r in held if r.record_id not in retire and r.record_id not in purging]
     if not left:
         return None, {}
     ordered = decision_versions.oldest_first([stamp_of(r) for r in left])
@@ -82,6 +85,13 @@ def settled_changes(
         changes[rid] = RecordChange(
             svc.parse_record_json(r.record_json), read_version=r.version, status="tombstoned"
         )
+    for rid in sorted((set(purging) - set(retire)) & by_id.keys()):
+        if (gone := by_id[rid]).status == "active":
+            changes[rid] = RecordChange(
+                svc.parse_record_json(gone.record_json),
+                read_version=gone.version,
+                status="superseded",
+            )
     for n, stamp in enumerate(ordered):
         r = by_id[stamp.record_id]
         after = ordered[n + 1] if n + 1 < len(ordered) else None
@@ -121,7 +131,13 @@ async def held_versions(org: str, namespace: str, key: str) -> list[KindRecord]:
 
 
 async def retire_versions(
-    org: str, namespace: str, key: str, record_ids: Collection[str], *, move_row: bool = True
+    org: str,
+    namespace: str,
+    key: str,
+    record_ids: Collection[str],
+    *,
+    move_row: bool = True,
+    purging: Collection[str] = (),
 ) -> str | None:
     """Tombstone the versions `record_ids` of `key` (no scrub: the history keeps them),
     which no live or kept edge supports any more and no person stood behind, and settle
@@ -129,14 +145,17 @@ async def retire_versions(
     with the key's ordinal + 1 when it was not active, the intervals re-tiled by said
     time, so a version gone from the middle leaves no world-time gap, and the memory row
     states it with its people tags, or keeps its text when `move_row` is False (a person
-    or a process stands behind it). A settle that writes leaves a `decision.version`
-    audit row. Answers the current record id; None, with nothing written, when no
-    version would remain: the caller deletes the row."""
+    or a process stands behind it). `purging` names the versions the caller purges once
+    this returns: they are left out of the settle, an active one superseded, and the
+    ordinal is read while their records stand, so it never falls back to a revision one
+    of them holds. A settle that writes leaves a `decision.version` audit row. Answers
+    the current record id; None, with nothing written, when no version would remain:
+    the caller deletes the row."""
     held = await held_versions(org, namespace, key)
     with own_write_reads():
         history = await records.held_decision_record_history(org, namespace, [key])
     ordinal = history[key].ordinal if key in history else 0
-    chosen, changes = settled_changes(held, set(record_ids), ordinal=ordinal)
+    chosen, changes = settled_changes(held, set(record_ids), ordinal=ordinal, purging=set(purging))
     if chosen is None:
         return None
     if changes:
@@ -161,17 +180,16 @@ async def retire_versions(
     )
     if changes or moved:
         retired = sorted(rid for rid, c in changes.items() if c.status == "tombstoned")
-        await audit_version(
-            org,
-            namespace,
-            {
-                "memory_key": key,
-                "action": "settled",
-                "record_id": chosen,
-                "retired_record_ids": retired,
-                "row_moved": moved,
-            },
-        )
+        subject: dict[str, Any] = {
+            "memory_key": key,
+            "action": "settled",
+            "record_id": chosen,
+            "retired_record_ids": retired,
+            "row_moved": moved,
+        }
+        if purging:
+            subject["purged_record_ids"] = sorted(set(purging))
+        await audit_version(org, namespace, subject)
     return chosen
 
 

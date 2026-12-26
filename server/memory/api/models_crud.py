@@ -2269,8 +2269,9 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    # Short justification; the audit row keeps its length alone. "person erasure" is
-    # refused: a person erasure's own scrub stores it.
+    # Short justification; the audit row keeps its length alone. "person erasure" and
+    # "source removal" are refused: the scrubs of a person erasure and of a decision
+    # source's removal store them.
     reason: str = ""
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 

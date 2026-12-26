@@ -73,16 +73,16 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
     the correction that published it, which the restored copy may hold. That scrub runs
     inside the removal path `memory.redact` (`curation.redaction_removal`), which writes
     its record first, as the scrub of a version below the head does. A person erasure's
-    scrub of a version of a decision it keeps purges only the typed records that state the
-    redacted text, as when it was made: the erasure, run again before the redactions,
-    emptied the records it scrubbed and keeps the others as written. Its reason is one
-    `memory.redact` refuses from a caller, so no other redaction is replayed by that
-    rule."""
+    scrub of a version of a decision it keeps, and the decision cascade's of a version a
+    source removal purged, purge only the typed records that state the redacted text, as
+    when they were made: each judged every record of the decision by its own texts and
+    keeps the others as written. Their reasons are ones `memory.redact` refuses from a
+    caller, so no other redaction is replayed by that rule."""
     import server.memory.store as memory_repo
     from server.core.datetimes import naive_utc_now
     from server.memory.app.curation import redact_version, redaction_removal
     from server.memory.domain.delete_marks import correction_of
-    from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
+    from server.memory.domain.redaction_lineage import STATED_ONLY_REASONS
 
     org, memory_id, version = entry["org"], str(entry["memory_id"]), int(entry["version"])
     blob = str(entry.get("redaction_reason") or "")
@@ -98,7 +98,7 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
         reason=reason,
         redacted_by=by,
         gated=False,
-        stated_only=reason == ERASURE_SCRUB_REASON,
+        stated_only=reason in STATED_ONLY_REASONS,
     )
     if out.redacted:
         return "redacted"

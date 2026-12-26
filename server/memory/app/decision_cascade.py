@@ -42,14 +42,13 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
-from server.knowledge.domain.removals import PRIVACY_CAUSES, Removal
+from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import json_object
 from server.memory.app import (
     decision_backfill,
     decision_causes,
     decision_gates,
     decision_lineage,
-    decision_lineage_links,
     decision_purge,
     decision_review,
 )
@@ -57,6 +56,10 @@ from server.memory.app.decision_cascade_acts import (
     Batch,
     act,
     act_deletes,
+    act_versions,
+    by_version,
+    frozen_of,
+    relink,
     retire_for_privacy,
     verdict_of,
 )
@@ -113,6 +116,8 @@ PUBLIC: Final = frozenset(
         "backfilled",
         "namespaces",
         "review_records_backfilled",
+        "versions_purged",
+        "versions_retired",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -676,42 +681,36 @@ async def _decide_batch(
     res: SweepResult,
 ) -> None:
     """Decide each key and act; the deletes run their phase 1 together, then their purge
-    unless the mutation tables are behind."""
+    unless the mutation tables are behind. Once every live server keeps one record per
+    mined decision, a served decision some of whose documents a removal took is judged
+    version by version first (`act_versions`), and the whole decision's verdict runs only
+    when no version stays."""
     now = utc_now()
     deletes = []
+    versions_ready: bool | None = None
     for row in rows:
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
         verdict = verdict_of(batch, row.memory_key, authors, others, now)
+        if verdict is not None and by_version(batch, row.memory_key):
+            if versions_ready is None:
+                versions_ready = await decision_gates.versions_ready()
+            if versions_ready:
+                frozen = frozen_of(batch, row.memory_key, authors) or ""
+                verdict = await act_versions(batch, row.memory_key, verdict, frozen, now)
         if verdict is None:
-            res.leave([row])  # a served row whose author was not read
+            res.leave([row])  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":
             deletes.append((row, verdict))
         elif not await act(batch, row.memory_key, verdict):
             res.leave([row])
         elif verdict.action in RELINKED:
-            await _relink(batch, row.memory_key, verdict)
+            await relink(batch, row.memory_key, verdict.cause)
     if not deletes:
         return
     # What is mined goes with a source its owner took away, whoever stands behind it.
     with protection.exempt("source_purge"):
         await _delete_batch(batch, deletes, now, res)
-
-
-async def _relink(batch: Batch, memory_key: str, verdict: Verdict) -> None:
-    """The key's lineage link set once its act changed what its lineage keeps: without a
-    retired source and, when a privacy removal reached one of its sources, with
-    `erase`, so no link row names the removed item. A set not sent (a busy lease, a
-    failure) waits for the key's next lineage event."""
-    edges = batch.edges[memory_key]
-    causes = {verdict.cause, *(e.cause for e in edges)}
-    causes.update(batch.cause_of(memory_key, e) for e in edges)
-    try:
-        await decision_lineage_links.assert_set(
-            batch.org, batch.namespace, memory_key, erase=not causes.isdisjoint(PRIVACY_CAUSES)
-        )
-    except Exception as e:  # noqa: BLE001 — one key's links must not stop the batch
-        log.warning("decision_cascade: lineage links of %s not sent: %s", memory_key, e)
 
 
 async def _delete_batch(

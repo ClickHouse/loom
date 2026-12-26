@@ -28,6 +28,10 @@ rows go once, after the groups, so one writer's never keeps the next waiting. It
 check alone confirms a row, and it writes no lineage edge: a derived extractor decision's
 are its own cascade's. A group that fails is the next pass's, and a stopped pass starts no
 further group.
+
+`purge_versions` applies a removal's plan for one decision that keeps some of its versions
+(`decision_removal.decide_versions`): the versions that go are purged, the others settled
+and kept without what the removed sources gave them.
 """
 
 from __future__ import annotations
@@ -37,32 +41,48 @@ import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import (
     ch_params,
     content_deliveries,
     governance_journal,
     lease_writes,
+    namespace_write_marks,
     pg,
     rmt_carry,
 )
 from server.core.ch import decision_reads, write_limit_s
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+from server.core.errors import PreconditionFailedError
 from server.erasure.app import entity_names
-from server.memory.app import decision_lineage_links, graph_write_marks, webhooks
+from server.memory.app import (
+    curation,
+    decision_current,
+    decision_lineage_links,
+    graph_write_marks,
+    webhooks,
+)
+from server.memory.app.decisions import parse_record_json
+from server.memory.app.records import RecordChange, restamp_records
+from server.memory.domain.decision_people import without_fields
+from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import ERASURE_CAUSE, MemoryKey
+from server.memory.domain.lineage import CASCADE_ACTOR, ERASURE_CAUSE, MemoryKey
+from server.memory.domain.provenance import pipeline_actor
+from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import decision_purge as store
 from server.memory.store import (
     decision_reviews,
     decision_sources,
+    find_history_target,
     memory_rows_by_identity_keys,
     pg_memory,
     pg_records,
     pg_shared,
+    purge_kind_records,
     refusals,
 )
 from server.memory.store.lifecycle import downgrade_consolidated_dependents
@@ -180,6 +200,123 @@ async def purge_decisions(
                     await _focus_resting(org, namespace, done)
             confirmed += len(done)
     return confirmed
+
+
+async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> str:
+    """Apply `plan` to the extractor's decision `key` while a version stays (`plan.current`
+    set); the caller holds the decision's review lease and writes the plan's edges after.
+    Each step is one a replay finds again: the kept versions are restamped first, without
+    the people fields their removed author's source gave them (the erasure form, which
+    deletes their lower rows) and marked `source_gone` once no live source is left; then
+    the settle (`decision_current.retire_versions`) tombstones the retired versions, makes
+    the latest said of the rest the active record, its revision above the ordinal read
+    while the purged versions' records still stand, and moves the memory row to it; the
+    people tags the row may hold of what goes leave it; the memory versions that held only
+    the text of a version that goes are redacted; then those versions' records and the
+    proposals a removed source stated are deleted. A record or row moved since the plan's
+    read raises PreconditionFailedError, and the next pass plans again. Answers the
+    current record id."""
+    from server.memory.app.speaker_decisions import clear_people
+
+    namespace, memory_key = key[0], key[4]
+    await _restamp_kept(org, namespace, memory_key, plan)
+    current = await decision_current.retire_versions(
+        org, namespace, memory_key, plan.retired, move_row=plan.move_row, purging=plan.purged
+    )
+    if current is None:
+        raise PreconditionFailedError(f"decision {memory_key!r} holds no version to keep")
+    if plan.untagged:
+        await clear_people(org, key, plan.untagged, own_row=True)
+    # The redactions' removal records name the cascade; the row move above stays the
+    # extractor's own write, which no frozen rule reads as a person's edit.
+    with pipeline_actor(CASCADE_ACTOR):
+        left = await redact_versions(
+            org, key, plan.scrub, reason=SOURCE_REMOVAL_SCRUB_REASON, redacted_by=CASCADE_ACTOR
+        )
+    if left:
+        raise PreconditionFailedError(f"decision {memory_key!r} serves a version to purge")
+    with governance_journal.not_journalled("decision.purge"):
+        if plan.purged:
+            await purge_kind_records(org, namespace, memory_key, plan.purged, (SCHEMA_NAME,))
+            # A delete moves no write mark: a record read answered before it is not reused.
+            await namespace_write_marks.bump(org, namespace, "record")
+        await store.delete_proposals(org, key, plan.proposals)
+    return current
+
+
+async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: VersionPlan) -> None:
+    """The kept versions' records without the people fields their removed author's source
+    gave them, in the erasure form, which deletes their lower rows, and marked
+    `source_gone` once no live source supports them, by an insert alone when only the mark
+    changes, so their record-time history stays; each over the version read, and one that
+    moved raises."""
+    if not plan.restamped:
+        return
+    stored = await decision_current.held_versions(org, namespace, memory_key)
+    held = {r.record_id: r for r in stored}
+    scrubbed: dict[str, RecordChange] = {}
+    marked: dict[str, RecordChange] = {}
+    for step in plan.restamped:
+        r = held.get(step.record_id)
+        if r is None:
+            continue
+        record = parse_record_json(r.record_json)
+        emptied = without_fields(record, step.cleared)
+        kept = {**emptied, "source_gone": True} if step.source_gone else emptied
+        if _set(kept) == _set(record):
+            continue
+        into = scrubbed if _set(emptied) != _set(record) else marked
+        into[step.record_id] = RecordChange(kept, read_version=r.version)
+    for changes, scrub in ((scrubbed, True), (marked, False)):
+        if not changes:
+            continue
+        with governance_journal.not_journalled("decision.purge"):
+            landed = await restamp_records(
+                org, namespace, SCHEMA_NAME, memory_key, changes, scrub=scrub
+            )
+        if landed < len(changes):
+            raise PreconditionFailedError(
+                f"decision {memory_key!r} changed while its versions were kept"
+            )
+
+
+def _set(record: Mapping[str, Any]) -> dict[str, Any]:
+    """`record`'s keys that hold a value: an absent key and an emptied one read alike."""
+    return {k: v for k, v in record.items() if v is not None}
+
+
+async def redact_versions(
+    org: str, key: MemoryKey, versions: Collection[int], *, reason: str, redacted_by: str
+) -> int:
+    """Redact each of the memory `versions` of the decision `key` as `memory.redact` leaves
+    a version, past any lock (an erasure step), purging only the typed records that state
+    its text (`stated_only`): the caller judged each record of the decision by its own
+    texts and keeps the others as written. A version gone or already redacted is left as
+    it is. Answers the versions refused as the row's live head, which only a head written
+    since the caller's read can be: the caller runs it again."""
+    if not versions:
+        return 0
+    with decision_reads():
+        memory_ids = await store.version_ids(org, [(key, v) for v in sorted(set(versions))])
+    left = 0
+    for (_key, version), memory_id in sorted(memory_ids.items()):
+        # A decision statement: a version it reads as absent or redacted is left as it is.
+        with decision_reads():
+            target = await find_history_target(org, memory_id, version)
+        if target is None or target.redacted_at is not None:
+            continue
+        out = await curation.redact_version(
+            org,
+            target,
+            version,
+            memory_id=memory_id,
+            reason=reason,
+            redacted_by=redacted_by,
+            gated=False,
+            stated_only=True,
+        )
+        left += bool(out.refused_head)
+    return left
 
 
 async def purge_derived(

@@ -1,6 +1,7 @@
 """The key's revision a decision version is stamped with: read inside the write's own
-consistency (`ch.sequential_reads_active`) by `decision_current.retire_versions` and by a
-history version's write, which keeps the ordinal where it is."""
+consistency (`ch.sequential_reads_active`) by `decision_current.retire_versions`, by a
+removal's version purge before it deletes a record, and by a history version's write,
+which keeps the ordinal where it is."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision, decision_current
 from server.memory.app import records as records_app
 from server.memory.domain.decision_people import People, PersonRef, people_tags, read_people
+from server.memory.domain.decision_removal import VersionPlan, VersionStep
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import WriterRecord, records
 from server.memory.store.records import KindRecord, RecordHistory
@@ -383,3 +385,90 @@ async def test_a_history_version_the_blacklist_refuses_writes_nothing(
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert refused.value.status_code == 422
     assert reads.restamps == [] and reads.closed == []
+
+
+def _purge_plan(**kw: Any) -> VersionPlan:
+    """A removal's plan that purges the active v2 and keeps v1 as the current version."""
+    steps = (VersionStep("v1", "keep", True), VersionStep("v2", "purge", False))
+    fields: dict[str, Any] = {
+        "cause": "retention",
+        "terms": False,
+        "steps": steps,
+        "current": "v1",
+        "move_row": True,
+        "scrub": (7,),
+        "untagged": (),
+        "proposals": ("p1",),
+        "kept": (),
+        "dropped": (),
+        "released": (),
+    }
+    return VersionPlan(**{**fields, **kw})
+
+
+def _purge_steps(monkeypatch: pytest.MonkeyPatch, reads: _Reads) -> list[tuple[Any, ...]]:
+    """The writes `purge_versions` makes after the settle, each with how many ordinal
+    reads came before it."""
+    from server.memory.app import decision_purge
+
+    steps: list[tuple[Any, ...]] = []
+
+    async def purge(org: str, ns: str, key: str, ids: Any, schemas: Any, **kw: Any) -> None:
+        steps.append(("records", list(ids), len(reads.ordinal_scopes)))
+
+    async def redact(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        steps.append(("redact", sorted(versions), len(reads.ordinal_scopes)))
+        return 0
+
+    async def proposals(org: str, key: Any, ids: Any, **kw: Any) -> None:
+        steps.append(("proposals", list(ids), len(reads.ordinal_scopes)))
+
+    async def bump(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(decision_purge, "purge_kind_records", purge)
+    monkeypatch.setattr(decision_purge, "redact_versions", redact)
+    monkeypatch.setattr(decision_purge.store, "delete_proposals", proposals)
+    monkeypatch.setattr(decision_purge.namespace_write_marks, "bump", bump)
+    return steps
+
+
+async def test_a_version_purge_reads_its_floor_inside_the_scope_before_the_purge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the purge of a removal's versions reads the key's ordinal outside the
+    write's own consistency, or after it deleted the record holding the highest revision:
+    the current version would then take a revision a confirmation already holds."""
+    from server.memory.app import decision_purge
+
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
+    steps = _purge_steps(monkeypatch, reads)
+    key = ("ns", *ME, KEY)
+    assert await decision_purge.purge_versions("o", key, _purge_plan()) == "v1"
+    assert reads.ordinal_scopes == [True]
+    (changes,) = reads.restamps
+    assert (changes["v1"].status, changes["v1"].record_json["revision"]) == ("active", 5)
+    assert changes["v2"].status == "superseded"
+    # The row's versions go before their records, and every write after the ordinal read.
+    assert steps == [("redact", [7], 1), ("records", ["v2"], 1), ("proposals", ["p1"], 1)]
+    ((_event, subject),) = reads.audits
+    assert subject["purged_record_ids"] == ["v2"] and subject["retired_record_ids"] == []
+
+
+async def test_a_version_purge_that_finds_the_row_s_head_left_purges_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the records of a version still served by the row's head are purged: the
+    head was written since the plan's read, and the next pass plans again."""
+    from server.memory.app import decision_purge
+
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=2), _held("v2", 2, "active")], ordinal=4)
+    steps = _purge_steps(monkeypatch, reads)
+
+    async def head_left(org: str, key: Any, versions: Any, **kw: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(decision_purge, "redact_versions", head_left)
+    with pytest.raises(PreconditionFailedError):
+        await decision_purge.purge_versions("o", ("ns", *ME, KEY), _purge_plan())
+    assert steps == []
