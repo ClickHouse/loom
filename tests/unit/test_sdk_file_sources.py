@@ -882,3 +882,13 @@ async def test_preview_pair_cannot_ignore_a_named_declaration_in_another_file(ta
 async def test_preview_pair_does_not_identify_a_missing_definition(word: str) -> None:
     question = _TWO_STEPS.replace("does checkout", f"is {word} defined for checkout")
     assert not await _select(_preview(), question)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["refund()", "refund(order)", "refund2()", '"refund"', "'refund'", "“refund”", "‘refund’"],
+)
+async def test_a_call_or_quoted_name_is_not_a_prose_handoff(spelling: str) -> None:
+    name = "refund2" if "2" in spelling else "refund"
+    sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
+    assert not await _select(_preview(), _TWO_STEPS.replace("checkout", spelling), sources)

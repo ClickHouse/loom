@@ -135,11 +135,12 @@ def _stages(query: str) -> tuple[str, str] | None:
     """Two location requests, or a trace from one operation to another."""
     if (
         len(query) > 256
-        or not query.isprintable()
+        # A call or quoted literal can name a target absent from both files.
+        # Accept ordinary prose and apostrophes within words.
+        or not re.fullmatch(r"(?:[a-zA-Z0-9_ ,.?-]|(?<=[A-Za-z])['’](?=[A-Za-z]))+", query)
         or "?" in query[:-1]
         or _EXCLUSION.search(query)
         or _DEFINITION.search(query)
-        or "`" in query
         or re.search(
             r"\b(?:not|never|neither|nor|unless|instead|except|excluding)\b|n't\b"
             r"|\b(?:and|or)\s+(?:which|why|who|how|what)\b",

@@ -283,6 +283,7 @@ Use the same authorized reader, repository and checkout throughout.
 
 For example, “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
+This check handles plain prose. It skips calls and quoted expressions.
 The rankings must agree on the first two files. The live reply must match
 the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
