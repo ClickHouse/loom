@@ -24,6 +24,13 @@ Two more gates stand at the end: no read of a team tells of a person's private n
 it, and no agent's call changes a memory a person pinned or verified. The second names
 every op the protection rule judges in one of two tables: `_CHANGES`, a call that changes
 a memory, or `_NO_CHANGE`, why the op changes nothing that only a person may change.
+
+The vector class graph tables (`loom.<class>_hnsw`) hold the copies of every namespace's
+and every agent's rows. That a read through them of one namespace, or of one agent's
+conversation, gets no row of another is checked in
+tests/integration/test_class_index_methods.py (`test_class_index_namespace`,
+`test_class_index_agent`): a graph serves only once its build is `ready`, so those cases
+run the build's turns and the read sites' own statements in the test's process.
 """
 
 from __future__ import annotations
@@ -25769,9 +25776,11 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
     reader of `t` who holds no grant on `n` is not served the row by key, by id, by search
     and in the list's count as a reader who holds one is (but under the default label,
     which refuses `t` to that reader); when that reader then finds the row any of those
-    ways, or its text in any reply; when the reader who holds `n` loses it; or, for a
-    revoke, when its dry run names `t` to an admin of `n` who does not read `t`, or leaves
-    it out for one who does (tests/integration/test_label_lapse.py)."""
+    ways, or its text in any reply; when the reader who holds `n` loses it; where the reads
+    are for the public, when the public is not served a row of `t` that carries no removal,
+    or a member who reads for no audience loses the row; or, for a revoke, when its dry run
+    names `t` to an admin of `n` who does not read `t`, or leaves it out for one who does
+    (tests/integration/test_label_lapse.py)."""
     from tests.integration import test_label_lapse as lapse
 
     with lapse.lapsed_world(change, control_plane_url, mint_test_token, ch_client) as w:

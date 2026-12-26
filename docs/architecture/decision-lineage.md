@@ -721,9 +721,11 @@ that fits one form field:
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
    since. On a whole purge a job created before the removal goes, open or finished, and
-   a run of a deleted job stops at its next read or save of it; the per-item labels'
-   references to the address go too, each item set that held one retired in the same
-   statement (step 6).
+   a run of a deleted job stops at its next read or save of it, or at the read that
+   follows a lease renewal that found no row, and deletes the chunk version it saved as
+   its own clock stamp and sent no document row for (a version numbered one past the row
+   the run read is left as it is stored); the per-item labels' references to the address
+   go too, each item set that held one retired in the same statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).

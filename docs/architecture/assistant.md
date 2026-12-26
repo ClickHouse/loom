@@ -436,6 +436,16 @@ the version whose quote it states, to name a decision maker or owner only as a
 and never to infer either. The server builds the line once, so a client shows it and
 never composes one.
 
+Over MCP, the fields a citation copies of the item it matched (`title`, `snippet`,
+`topic`, `tags` and `origin`) and its decision's `source_title`, `speaker`,
+`decision_maker`, `owner` and `line` are fenced as data whatever the class
+([provenance](../features/provenance.md#copied-text-reaching-a-model)): the citation names
+no class of the item or of the row it read the people from, and a decision's title and
+speaker are its source document's words. That covers a document's title taken from its
+live row when the read carried none, and a decision's statement, which is the `snippet`
+when a memory read's row is the item. A decision's `line` is fenced whole, the origin and
+date Loom writes into it included. Over HTTP they are served as built.
+
 ### Citing a document-set statement
 
 An answer cites a SQL result as a fenced `sql` block. A statement that reads document sets

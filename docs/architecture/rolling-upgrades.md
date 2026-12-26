@@ -20851,10 +20851,14 @@ in ClickHouse as before.
      deletes it, after which the original-blob GC deletes what nothing names once the
      namespace has no active hold. A worker of either build whose job a purge of N deleted
      reads no row at its next read or save and stops, as both do for a job an erasure
-     deleted. Under the ClickHouse authority both builds delete those jobs. A rollback
-     needs no step of its own. `tests/integration/test_document_purge_pg.py` and
-     `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
-     runs no purge by N-1.
+     deleted. A worker of N then deletes the chunk version it saved as its own clock stamp
+     and sent no document row for (a version numbered one past the row the run read is
+     left as it is stored); one of N-1 deletes none, the purge's residue read counts the
+     chunk rows stored at that read, the record stays `removed`, and the next pass deletes
+     them. Under the ClickHouse authority both builds delete those jobs. A rollback needs
+     no step of its own. `tests/integration/test_document_purge_pg.py`,
+     `tests/integration/test_document_purge.py` and `tests/unit/test_knowledge_ingest.py`
+     check N's side; the mixed-version gate runs no purge by N-1.
 
 859. **A source worker puts originals** (`425_worker_originals_gate.sql`, no statement;
      `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
@@ -21902,8 +21906,11 @@ in ClickHouse as before.
      type and holds no check: N serves it with no `type_check` and accepts a later page of
      it sent with the same type. The next page call N names in a `search.query` memory
      section carries the type: N-1 serves that page as parked and names the field in
-     `ignored_args`. A rollback needs no step: N-1 ignores the `type_check` key of a page N
-     parked, and the page expires with its TTL.
+     `ignored_args`. A `search.query` page of the hits a reply budget cut from a typed
+     answer holds the check beside its memory rows: a build that knows the field but parks
+     no check on such a page serves the rows without it, and N answers no check on a page
+     that build parked. A rollback needs no step: N-1 ignores
+     the `type_check` key of a page N parked, and the page expires with its TTL.
      `tests/unit/test_memory_search_entity_type.py` checks N's side; the mixed-version gate
      does not check this rule.
 
@@ -22262,6 +22269,34 @@ in ClickHouse as before.
      or an erasure drops the namespace's index. `tests/unit/test_vector_index_worker.py`
      checks N's sweep and `tests/unit/test_vector_methods.py` its reading of N-1's row;
      the mixed-version gate does not check this rule.
+
+913. **The vector classes code, conversations, entities, tracker and other take a graph
+     index** (`454_class_index_tables.sql`: `loom.<class>_hnsw`,
+     `loom.<class>_hnsw_staging` and `loom.<class>_vector_state` for each;
+     `classes.CLASS_INDEX_MIGRATION`, every class's `IndexSpec.migration` and
+     `staging_migration`): N's workers `<class>_vector_index` build a namespace's graph
+     of a class once its `method` row there says `hnsw`, N's writers of the classes'
+     base tables send the index rows of a namespace whose `build` row names a model and
+     a width, N's searches read a ready graph's candidates, and N's erasure drops the
+     tables' partitions. N-1 knows none of the tables: its writers send no index row,
+     its searches scan every class, and its erasure drops none of them. So N begins no
+     class build while `loom.instances` holds a live process below migration 454, as
+     rule 886 says of the staging tables: until then no `build` row names a model, no
+     writer sends an index row and every search of the classes scans, and
+     `knowledge.vector_search_set` refuses to queue a class graph (`rollout_incomplete`).
+     N keeps each class's `method` and `build` rows in the class's own state table, where
+     N-1 keeps them in `loom.chunk_vector_state` under `method/<class>/<scope>` and
+     `build/<class>/<scope>`, and no step copies them: during the roll neither build
+     reads the other's rows, so a scope reads its own build's override or its class
+     default, a scan on both, since N-1 serves no graph of these classes and N builds
+     none yet. Once the roll is done, an admin sets again each override N-1 wrote; its
+     row stays in `loom.chunk_vector_state`, where no reader of N looks. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for the class graph tables and
+     their staging tables to hold no row, as rule 886 asks of the other index tables:
+     N-1's writes would leave a ready graph short of their rows, and its erasure would
+     leave their copies. `tests/unit/test_class_index_keys.py` checks that the gate names
+     the migration that creates the tables, and the mixed-version gate does not check
+     this rule.
 
 913. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`454_memory_actor_subject_index.sql`, Postgres migrations

@@ -933,7 +933,7 @@ class _Src:
         return self.populated
 
     async def similar_vector_local(
-        self, org, ns, *, vector, dim, kinds, before, exclude, limit=50, repo=None
+        self, org, ns, *, vector, dim, kinds, before, exclude, limit=50, repo=None, model=""
     ):
         self.calls.append(
             (
