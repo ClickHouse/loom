@@ -931,6 +931,35 @@ def redaction_removal(
     )
 
 
+def _key_identity(org: str, target: HistoryTarget) -> Identity:
+    return Identity(
+        org=org,
+        namespace=target.namespace,
+        agent=target.agent,
+        user_id=target.user_id,
+        session_id=target.session_id,
+    )
+
+
+async def live_head(org: str, target: HistoryTarget) -> MemoryRow | None:
+    """The live head of `target`'s key, as a redaction reads the head it refuses: the
+    target is found over every version, so the head is too, whatever the caller may read,
+    seen fresh and at its latest version. A head left out here would let a redact hit
+    live data."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.get_by_key_for_write(
+        _key_identity(org, target), target.memory_key, fresh=True, strong=True
+    )
+
+
+def refuses_head(head: MemoryRow | None, version: int) -> bool:
+    """Whether a redaction of `version` refuses the key's live `head`: all versions of a
+    memory share one memory_id, so it is a version comparison, and scrubbing the head's
+    version would destroy live data."""
+    return head is not None and head.version == version
+
+
 async def redact_version(
     org: str,
     target: HistoryTarget,
@@ -949,28 +978,12 @@ async def redact_version(
     allowed when it was made. The live head is refused either way."""
     import server.memory.store as memory_repo
 
-    # All versions of a memory share one memory_id, so "is this the live head"
-    # is a VERSION comparison, not a memory_id one. Refuse only when the caller
-    # targets the head's version — scrubbing that would destroy live data.
-    identity = memory_repo.Identity(
-        org=org,
-        namespace=target.namespace,
-        agent=target.agent,
-        user_id=target.user_id,
-        session_id=target.session_id,
-    )
+    identity = _key_identity(org, target)
     # A hashed search row stamped after this is a newer write's, unless it carries the
     # redacted text.
     through = memory_repo.next_version()
-    # The target is found over every version, so the head is too, whatever the caller may
-    # read: a head left out here would let a redact hit live data.
-    head = await memory_repo.get_by_key_for_write(
-        identity,
-        target.memory_key,
-        fresh=True,  # the head must be seen
-        strong=True,  # ... and so must its latest version
-    )
-    if head is not None and head.version == version:
+    head = await live_head(org, target)
+    if refuses_head(head, version):
         return MemoryRedactOutput(redacted=False, refused_head=True)
     if head is not None and gated:
         # Scrubbing a historical version of a locked key is a deletion of its
