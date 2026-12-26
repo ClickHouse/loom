@@ -171,6 +171,12 @@ async def _sync(org: str, ns: str, uri: str, *, link: str = "", content: str = P
     return bool(written)
 
 
+def _stored(ch_client: Any, org: str, ns: str, uri: str) -> bool:
+    """Whether `ns` stores a live copy of the document at `uri`."""
+    params = {"org": org, "ns": ns, "uri": uri}
+    return bool(ch_client.query(_LIVE, parameters=params).result_rows)
+
+
 def _bypassed(url: str, token: str, org: str) -> list[dict[str, Any]]:
     """The server's writes of the entries' table outside the governance journal, as the
     platform admin's `ops.health` check lists them."""
@@ -217,10 +223,6 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
     scope = {"org": org, "namespace": ns}
 
-    def stored(uri: str) -> bool:
-        params = {"org": org, "ns": ns, "uri": uri}
-        return bool(ch_client.query(_LIVE, parameters=params).result_rows)
-
     def listed() -> dict[str, dict[str, Any]]:
         answer = _post(url, admin, "erasure.suppressions_list", scope)
         return {e["entry_id"]: e for e in answer["entries"]}
@@ -241,7 +243,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
 
     for uri in (typed, checked, shared, held):
         assert not run(lambda u=uri: _sync(org, ns, u)), uri
-        assert not stored(uri)
+        assert not _stored(ch_client, org, ns, uri)
     assert run(lambda: _sync(org, ns, copy, link=view, content=COPY))
     entries = listed()
     assert {e: entry["documents_held_out"] for e, entry in entries.items()} == {mine: 4, other: 1}
@@ -272,7 +274,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     assert (done.json()["removed"], done.json()["address"]) == (True, checked)
     for uri in (typed, checked):
         assert run(lambda u=uri: _sync(org, ns, u)), uri
-        assert stored(uri)
+        assert _stored(ch_client, org, ns, uri)
     assert held_out() == {mine: 2, other: 1}
     after = located(checked)
     assert (after["state"], after["holders"]) == ("indexed", [])
@@ -281,7 +283,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     done = let_back(mine, shared)
     assert done.status_code == 200, done.text[:500]
     assert not run(lambda: _sync(org, ns, shared))
-    assert not stored(shared)
+    assert not _stored(ch_client, org, ns, shared)
     assert [h["entry_id"] for h in located(shared)["holders"]] == [other]
     assert held_out() == {mine: 1, other: 1}
 
@@ -298,7 +300,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     assert done.status_code == 200, done.text[:500]
     assert (done.json()["removed"], done.json()["address"]) == (True, held)
     assert run(lambda: _sync(org, ns, held))
-    assert stored(held) and stored(copy)
+    assert _stored(ch_client, org, ns, held) and _stored(ch_client, org, ns, copy)
     assert held_out() == {mine: 0, other: 1}
     _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, ns)
 
@@ -350,10 +352,6 @@ def test_a_kept_out_rows_link_lets_it_back_once_its_link_pattern_is_approved(
         _ended(url, worker, org, turn["claim"])
         return answer["status"], answer["source_uri"]
 
-    def stored() -> bool:
-        params = {"org": org, "ns": HOME, "uri": row}
-        return bool(ch_client.query(_LIVE, parameters=params).result_rows)
-
     qualify_revision(
         url,
         admin,
@@ -383,7 +381,7 @@ def test_a_kept_out_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     assert [(h["entry_id"], h["whole"]) for h in found["holders"]] == [(entry, True)]
     # The row names the person, so the entry keeps its sync on the approved spec out.
     assert synced() == ("unchanged", row)
-    assert not stored()
+    assert not _stored(ch_client, org, HOME, row)
     assert held_out() == [(entry, 1)]
 
     done = _post(url, admin, "erasure.suppressions_remove", body)
@@ -391,7 +389,7 @@ def test_a_kept_out_rows_link_lets_it_back_once_its_link_pattern_is_approved(
 
     # The row's next sync stores it.
     assert synced() == ("stored", row)
-    assert stored()
+    assert _stored(ch_client, org, HOME, row)
     [after] = located()["matches"]
     assert (after["state"], after["address"], after["holders"]) == ("indexed", row, [])
     assert held_out() == [(entry, 0)]

@@ -528,14 +528,14 @@ def _scoped_admins_preview_and_export_their_reach(
 
 def _receipt_lines(receipt: dict[str, Any], out: str) -> None:
     """The receipt as `loom erasure status` prints it: the namespaces reached, the view's
-    fixed sentence, the accounts matched by kind, nothing left, and every store it reached
-    counted on one line as having nothing left."""
+    fixed sentence, the accounts matched by kind, nothing left, and the three stores it
+    reached (`_stores()`), each with nothing left, folded onto one line."""
     kinds = sorted(m["kind"] for m in receipt["matched_ids"])
     assert f"Namespaces reached: {', '.join(receipt['reached_namespaces'])}" in out, out
     assert receipt["scope_sentence"] in out.splitlines()
     assert f"Accounts matched: {len(kinds)} ({', '.join(kinds)})" in out, out
     assert "Left behind: nothing" in out and "Residue found" not in out, out
-    assert f"  {len(receipt['copies_reached'])} more stores with nothing left" in out, out
+    assert "  3 more stores with nothing left" in out, out
 
 
 def _erase_and_read_the_receipt(
