@@ -29,11 +29,12 @@ from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import pg_tasks
-from server.tasks.store.rows import TASK_FIELDS
+from server.tasks.store.rows import NONE_LEFT_OUT, TASK_FIELDS
 from tests.unit import test_task_claims_model, test_task_stamp_model
 
 MIGRATION = Path(__file__).parents[2] / "schemas/pg_migrations/075_tasks.sql"
 QUESTIONS = MIGRATION.with_name("089_task_questions.sql")
+LINE = MIGRATION.with_name("177_task_per_item.sql")
 ORG = "acme"
 NOW = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -71,6 +72,8 @@ def _record(**over: Any) -> dict[str, Any]:
         "created_at": NOW,
         "updated_at": NOW,
         "version": 1_893_553_445_000_000,
+        "item_set_id": 0,
+        "kept_person": "",
         "stamp_lag_us": 0,
     }
     row.update(over)
@@ -152,7 +155,10 @@ def test_the_table_holds_clickhouse_onlys_columns_and_statuses() -> None:
     sql = MIGRATION.read_text()
     table = sql.split("CREATE TABLE IF NOT EXISTS loom.tasks (", 1)[1].split("PRIMARY KEY", 1)[0]
     columns = re.findall(r"^    ([a-z_]+) ", table, re.M)
-    assert columns == [*pg_tasks.COLUMNS, "escalated_at", "ended_at"]
+    # A row's line came later, added at the table's end.
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS ([a-z_]+) ", LINE.read_text())
+    assert columns == [*pg_tasks.COLUMNS[:-2], "escalated_at", "ended_at"]
+    assert pg_tasks.COLUMNS[-2:] == tuple(added)
     assert "is_deleted" not in columns
     statuses = re.search(r"CHECK \(status IN \(([^)]*)\)\)", table)
     assert statuses is not None
@@ -190,7 +196,15 @@ async def test_a_pull_is_one_update_over_rows_no_other_pull_holds(store: _Store)
     store.answer = lambda sql, args: [first, second]
     async with pg_tasks.writing() as w:
         got = await pg_tasks.pull(
-            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="a", kinds=["fix"]
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="a",
+            kinds=["fix"],
+            admitted=None,
         )
     [sql] = store.writes()
     _one_update(sql)
@@ -203,10 +217,38 @@ async def test_a_pull_is_one_update_over_rows_no_other_pull_holds(store: _Store)
     assert [g["task_id"] for g in got] == [second["task_id"], first["task_id"]]
 
 
+@pytest.mark.parametrize(
+    ("admitted", "bound"), [(None, None), ((), []), ((3, 2**63), [3, -(2**63)])]
+)
+async def test_a_pull_claims_only_the_labelled_lines_its_caller_admits(
+    store: _Store, admitted: tuple[int, ...] | None, bound: list[int] | None
+) -> None:
+    """An allow-list: a labelled line whose set the caller's check did not admit, one that
+    reached todo after the check included, is not claimed; None (no check) claims all."""
+    async with pg_tasks.writing() as w:
+        await pg_tasks.pull(
+            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="a", admitted=admitted
+        )
+    [(sql, args)] = [s for s in store.txns[0][0].sent if "lock_timeout" not in s[0]]
+    assert (
+        "AND ($9::bigint[] IS NULL OR item_set_id = 0 OR kept_person <> '' "
+        "OR item_set_id = ANY($9::bigint[])) "
+    ) in sql
+    assert len(args) == 9 and args[8] == bound
+
+
 async def test_a_pull_for_a_kind_no_task_can_hold_sends_nothing(store: _Store) -> None:
     async with pg_tasks.writing() as w:
         got = await pg_tasks.pull(
-            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="a", kinds=["a\x00"]
+            w,
+            ORG,
+            "work",
+            limit=5,
+            owner="bot",
+            lease_seconds=60,
+            actor="a",
+            kinds=["a\x00"],
+            admitted=None,
         )
     assert got == [] and store.writes() == []
 
@@ -465,7 +507,7 @@ async def _list_sql(store: _Store, monkeypatch: pytest.MonkeyPatch, **kwargs: An
         return []
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    await pg_tasks.list_tasks(ORG, **kwargs)
+    await pg_tasks.list_tasks(ORG, **kwargs, left_out=NONE_LEFT_OUT)
     [sql] = sent
     return sql
 
@@ -487,7 +529,7 @@ async def test_each_list_walks_bounded_ranges(
     sql = await _list_sql(store, monkeypatch, from_subject="Carol@example.com")
     assert "lower(from_subject) = lower($3::text) AND from_subject = $3" in sql
     with pytest.raises(ValueError):
-        await pg_tasks.list_tasks(ORG)
+        await pg_tasks.list_tasks(ORG, left_out=NONE_LEFT_OUT)
 
 
 async def test_a_list_or_count_with_unstorable_text_reads_nothing(
@@ -497,7 +539,7 @@ async def test_a_list_or_count_with_unstorable_text_reads_nothing(
         raise AssertionError(sql)
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_tasks.list_tasks(ORG, inbox="a\x00") == []
+    assert await pg_tasks.list_tasks(ORG, inbox="a\x00", left_out=NONE_LEFT_OUT) == []
     assert await pg_tasks.inbox_counts(ORG, inbox="a\x00") == []
     assert await pg_tasks.fetch_task(ORG, "not a uuid") is None
 
@@ -517,7 +559,14 @@ async def test_a_write_guard_with_unstorable_text_sends_nothing(store: _Store) -
             assert beat is None and owned is None
         for org, inbox in ((ORG, "work\x00"), ("acme\x00", "work")):
             pulled = await pg_tasks.pull(
-                w, org, inbox, limit=5, owner="bot", lease_seconds=60, actor="a"
+                w,
+                org,
+                inbox,
+                limit=5,
+                owner="bot",
+                lease_seconds=60,
+                actor="a",
+                admitted=None,
             )
             assert pulled == []
         claimed = await pg_tasks.claim(
@@ -543,11 +592,13 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ...]]]:
 async def test_a_list_drops_only_the_kinds_no_task_can_hold(
     sent: list[tuple[str, tuple[Any, ...]]],
 ) -> None:
-    await pg_tasks.list_tasks(ORG, inbox="work", kinds=["fix", "x\x00"])
+    await pg_tasks.list_tasks(ORG, inbox="work", kinds=["fix", "x\x00"], left_out=NONE_LEFT_OUT)
     [(sql, args)] = sent
     assert "kind = ANY($2::text[])" in sql and args[1] == ["fix"]
     sent.clear()
-    assert await pg_tasks.list_tasks(ORG, inbox="work", kinds=["x\x00"]) == []
+    assert (
+        await pg_tasks.list_tasks(ORG, inbox="work", kinds=["x\x00"], left_out=NONE_LEFT_OUT) == []
+    )
     assert sent == []
 
 
@@ -560,6 +611,20 @@ async def test_a_namespaces_count_finds_the_oldest_task_of_the_namespace(
     assert "t.namespace = $2" in team.split("LEFT JOIN LATERAL", 1)[1]
     assert team_args == (ORG, "team", [])
     assert "namespace" not in inbox
+
+
+async def test_only_the_per_set_read_of_the_labelled_lines_is_bounded(
+    sent: list[tuple[str, tuple[Any, ...]]],
+) -> None:
+    """The per-group read, taken past the bound, reads every group as `inbox_counts` does:
+    a group it cut would keep its refused lines in the count."""
+    await pg_tasks.labelled_counts(ORG, inbox="work")
+    await pg_tasks.labelled_counts(ORG, inbox="work", per_set=False)
+    (by_set, by_set_args), (by_group, by_group_args) = sent
+    assert by_set.endswith("GROUP BY 1, 2, 3, 4, 5 LIMIT $4")
+    assert by_set_args[-1] == pg_tasks.TASK_COUNT_SETS_MAX + 1
+    assert "LIMIT" not in by_group and "0::bigint AS set_id" in by_group
+    assert by_group_args == by_set_args[:-1]
 
 
 async def test_a_count_sums_the_counter_rows_above_zero(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -90,6 +90,10 @@ RUN_COLUMNS = (
     # it read them, or a grade or a close would clear them.
     "summary",
     "requirements",
+    # The line `final_response` and `summary` were stored with (migration 458), carried
+    # with them by every write of the row.
+    "item_set_id",
+    "kept_person",
 )
 _RUN_SELECT = ", ".join(RUN_COLUMNS)
 # The columns a read that only answers selects (`run.list`, the session-run probe): all
@@ -109,6 +113,8 @@ _COLUMN_DEFAULTS: dict[str, Any] = {
     "used_versions": [],
     "summary": "",
     "requirements": "[]",
+    "item_set_id": 0,
+    "kept_person": "",
 }
 _SYNC_INSERT = {"async_insert": 0, "wait_for_async_insert": 1}
 
@@ -195,7 +201,8 @@ async def runs_by_id(
 
 # What `run_heads` reads of each run by default: its head, the goal cut to 200
 # characters, the working directory its client recorded, and its summary and
-# requirements as stored. A caller that may serve no free text passes its own list.
+# requirements as stored, with the summary's line. A caller that may serve no free text
+# passes its own list.
 RUN_HEAD_COLUMNS: tuple[str, ...] = (
     "namespace",
     "run_id",
@@ -208,6 +215,8 @@ RUN_HEAD_COLUMNS: tuple[str, ...] = (
     "JSONExtractString(metadata, 'cwd') AS cwd",
     "requirements",
     "summary",
+    "item_set_id",
+    "kept_person",
     "version",
 )
 # What `run.active` reads of each run: its head, the goal cut to 200 characters and the

@@ -22,6 +22,7 @@ from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
+from server.memory.api.models_labels import PerItemOutcome
 from server.memory.api.models_procedure import ProcedureRecordRunInput
 from server.memory.app import ops as memory_ops
 from server.memory.app import procedure as procedure_handlers
@@ -400,26 +401,29 @@ async def write_reflection(
     tags: list[str],
     confidence: float,
     ttl_seconds: int | None,
+    per_item_outcome: PerItemOutcome,
 ) -> None:
     """The run's `reflection` memory, through the normal memory.set path
-    (blacklist, embedding, provenance) under the run's own identity."""
-    await write_mod.handle_memory_set(
-        MemorySetInput(
-            org=org,
-            namespace=namespace,
-            agent=agent,
-            user_id=user_id,
-            session_id=session_id,
-            run_id=run_id,
-            memory_key=memory_key,
-            memory_type="reflection",
-            value=value,
-            tags=tags,
-            confidence=confidence,
-            source_trace=f"run:{run_id}",
-            ttl_seconds=ttl_seconds,
-        )
+    (blacklist, embedding, provenance) under the run's own identity, labelled as a
+    memory.set over the wire is (`labelled`): a lesson drawn from restricted items is kept
+    or labelled as the run's other text is, with `per_item_outcome`."""
+    body = MemorySetInput(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        run_id=run_id,
+        memory_key=memory_key,
+        memory_type="reflection",
+        value=value,
+        tags=tags,
+        confidence=confidence,
+        source_trace=f"run:{run_id}",
+        ttl_seconds=ttl_seconds,
+        per_item_outcome=per_item_outcome,
     )
+    await write_mod.handle_memory_set(body, labelled=True)
 
 
 async def link_derived_from(

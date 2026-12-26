@@ -25,7 +25,7 @@ from server.memory.app.decision import decisions_for_runs
 from server.observability import degradations
 from server.settings import settings
 from server.tasks.api.models_run import LinkedRun, RunSummary
-from server.tasks.app import run_visibility
+from server.tasks.app import per_item, run_visibility
 from server.tasks.domain.run_states import (
     CheckSummary,
     check_summaries,
@@ -104,6 +104,9 @@ async def views_for_links(
     presence_pairs = [pair for pair in pairs if tier_by_pair[pair] is Tier.PRESENCE]
     ch, causes = get_client(), list[str]()
     heads = await _heads(ch, org, full_pairs, presence_pairs)
+    # Their summaries as the caller reads their line.
+    refused = await per_item.refused_sets(org, heads.values())
+    heads = {pair: per_item.as_read(h, refused, per_item.RUN_TEXT) for pair, h in heads.items()}
     # None when the read failed: the runs then carry no `checks`, and no requirement
     # reads as covered.
     checks: dict[Pair, list[CheckSummary]] | None = {}
