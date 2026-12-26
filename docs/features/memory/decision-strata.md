@@ -166,8 +166,9 @@ and each pair names the same decision maker and owner, the same due date, and po
 the same other items. A span of an item's whole text counts the characters of the text a
 read serves, without the passages reads leave out
 ([hidden text](../knowledge.md#hidden-text)). A span in a turn counts the stored text by
-the turn map's offsets, with those passages read as blanks. A name a span marks is read
-from that text, so none is read from a hidden passage, and a copy the reads withhold
+the turn map's offsets, the offsets of the turn ranges `knowledge.get` serves, with those
+passages read as blanks: where a read leaves a passage out before a turn, its `content`
+no longer lines up with those ranges. A name a span marks is read from that text, so none is read from a hidden passage, and a copy the reads withhold
 holds no text here. An item's settled gold is its adjudication, else the first of two
 labels that agree. Each item reads `claimed`, `labelled` (the caller's label is in),
 `agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
