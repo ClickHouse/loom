@@ -144,6 +144,63 @@ test("a script the agent runs from its shell sends neither the field nor the mar
   assert.equal(sent[0].headers["x-loom-read"], undefined);
 });
 
+test(
+  "a plugin script the agent runs flags the session its shell names when an answer served per-item content",
+  POSIX,
+  async (t) => {
+    const seen = [];
+    const server = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        const op = req.url.replace(/^\/v1\//, "");
+        seen.push({ op, read: req.headers["x-loom-read"], body: JSON.parse(body || "null") });
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(op === "run.active" ? { mirrored: true, runs: [] } : { rows: [] }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const made = (prefix) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+    const script = fileURLToPath(new URL("../bin/loom-runs.mjs", import.meta.url));
+    /** `loom-runs.mjs list` run from a shell whose environment holds `roots`, in `home`. */
+    const listRuns = (home, roots) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: made("loom-script-tmp-"),
+        LOOM_API_KEY: "t",
+        LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+        LOOM_ORG: "acme",
+        LOOM_NAMESPACE: "dev",
+        LOOM_AUTO_SIGNUP: "off",
+        ...roots,
+      });
+      return new Promise((resolve) =>
+        execFile(process.execPath, [script, "list"], { cwd: home, env, timeout: 10000 }, resolve),
+      );
+    };
+    // A Claude Code session's shell names its root: what the script prints lands in its transcript.
+    const home = made("loom-script-home-");
+    const root = createProtectionRoot({ base: path.join(home, ".loom", "session-protection", "v1") });
+    await listRuns(home, { [PROTECTION_ENV]: root.id });
+    assert.equal(sessionIsProtected(root), true);
+    // The script's reads stay the agent's own: neither the field nor the mark.
+    assert.ok(
+      seen.some((r) => r.op === "run.active"),
+      JSON.stringify(seen),
+    );
+    for (const r of seen) {
+      assert.equal(r.read, undefined, r.op);
+      assert.equal("include_per_item" in r.body, false, r.op);
+    }
+    // A shell that names no session has no state to flag, and none is made.
+    const bare = made("loom-script-home-");
+    await listRuns(bare, {});
+    assert.equal(fs.existsSync(path.join(bare, ".loom", "session-protection")), false);
+  },
+);
+
 test("the MCP headers helper the host runs looks the checkout up as the plugin's own read", async (t) => {
   const seen = [];
   const server = http.createServer((req, res) => {
@@ -608,6 +665,29 @@ test("a Loom tool's mirrored answer stops the session's sends, and its next prom
     assert.equal(told.length, 1, `${label}: ${JSON.stringify(told)}`);
   }
 });
+
+test(
+  "a prompt that is only a switch answers a flagged session with the line, which no later prompt says",
+  POSIX,
+  async () => {
+    const loomCall = {
+      tool: "mcp__loom__loom_search",
+      input: { query: "f1" },
+      response: [{ type: "text", text: '{"mirrored": true, "items": []}' }],
+    };
+    for (const [label, run] of [
+      ["claude-code", {}],
+      ["codex", { codex: true, owned: false }],
+    ]) {
+      const prompts = ["Fix f1.", "loom: save", "Now f2."];
+      const session = await runSession({ ...run, helper: false, loomCall, prompts });
+      const told = session.outputs.filter((o) => o.stdout.includes(PROTECTED_LINE));
+      assert.equal(told.length, 1, `${label}: ${JSON.stringify(told)}`);
+      assert.equal(told[0].event, "UserPromptSubmit", label);
+      assert.equal(session.promptContexts[2].includes(PROTECTED_LINE), false, label);
+    }
+  },
+);
 
 /** A seed for a session whose state was bound long ago and never flagged, and no
  *  sweep since: the day's first start resumes it, and its sweep is due. */

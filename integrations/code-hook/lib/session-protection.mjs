@@ -303,9 +303,12 @@ export const protectionKept = (platform = process.platform) =>
 
 const identityOf = (session) => String(session ?? "").toLowerCase();
 
+/** The name of the root `env` names (PROTECTION_ENV), "" for none. */
+export const envRootName = (env = process.env) => String(env?.[PROTECTION_ENV] ?? "").trim();
+
 /** The root `env` names, or null; a value that is no root reads as damaged state. */
 function envRoot(env, base) {
-  const id = String(env?.[PROTECTION_ENV] ?? "").trim();
+  const id = envRootName(env);
   return id ? Object.freeze({ base, id }) : null;
 }
 
@@ -501,7 +504,7 @@ const nameProtected = (name, base) => Boolean(name) && sessionIsProtected(Object
 
 /** Whether the root `env` names is flagged; false where it names none. */
 export function envProtected(env = process.env, { base = defaultBase() } = {}) {
-  return nameProtected(String(env?.[PROTECTION_ENV] ?? "").trim(), base);
+  return nameProtected(envRootName(env), base);
 }
 
 /** Flag the root that `name`, a value PROTECTION_ENV held, names. True once it reads

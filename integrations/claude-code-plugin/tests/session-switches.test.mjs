@@ -89,6 +89,13 @@ test("a session the session rule flags reads off; nothing typed lifts it, and it
   );
   // The tool hold reads the person's switch alone.
   assert.equal(view({ protection: false }).off, false);
+  const first = offStartAnswer(flagged, { systemMessage: true });
+  assert.deepEqual([first.section, first.notice], ["", PROTECTED_LINE]);
+  assert.equal(offStartAnswer(flagged, { systemMessage: true }).notice, "");
+  // A further notice comes once the flagged line is said.
+  const unshared = unsharedNotice("kept-1");
+  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, unshared.text);
+  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, "");
   for (const prompt of ["loom: on-record", "loom: save", 'loom: save "keep this"', "loom: work api"]) {
     const answer = b.apply(prompt, { sid: "kept-1" });
     assert.equal(answer.person, PROTECTED_LINE, prompt);
@@ -97,13 +104,6 @@ test("a session the session rule flags reads off; nothing typed lifts it, and it
   }
   assert.equal(b.read("kept-1").state, "missing");
   assert.match(b.apply("loom: help", { sid: "kept-1" }).person, /This session: keeping nothing automatically\./);
-  const first = offStartAnswer(flagged, { systemMessage: true });
-  assert.deepEqual([first.section, first.notice], ["", PROTECTED_LINE]);
-  assert.equal(offStartAnswer(flagged, { systemMessage: true }).notice, "");
-  // A further notice comes once the flagged line is said.
-  const unshared = unsharedNotice("kept-1");
-  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, unshared.text);
-  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, "");
   // Off the record as well: the off-record start, whose agent line holds the tools.
   b.apply("loom: off-record", { sid: "kept-1" });
   const both = view();
@@ -124,21 +124,34 @@ test("a flagged session's prompt says the rule's line once, and a switch that an
   skip: WINDOWS,
 }, (t) => {
   const b = box(t);
-  const root = createProtectionRoot({ base: path.join(os.homedir(), ".loom", "session-protection", "v1") });
-  bindProtectionAlias(root, "claude-code", "kept-2");
-  protectSession(root);
-  assert.equal(protectedPromptNotice({ protected: false }, "kept-2", "", { systemMessage: true }), null);
-  for (const prompt of ["loom: save\nfix the bug", "loom: on-record\nfix the bug"]) {
-    const switched = b.apply(prompt, { sid: "kept-2" });
-    assert.equal(switched.person, PROTECTED_LINE, prompt);
-    assert.equal(protectedPromptNotice(switched.view, "kept-2", switched.person, { systemMessage: true }), null);
+  const flag = (sid) => {
+    const root = createProtectionRoot({ base: path.join(os.homedir(), ".loom", "session-protection", "v1") });
+    bindProtectionAlias(root, "claude-code", sid);
+    protectSession(root);
+  };
+  const notice = (sid) => protectedPromptNotice({ protected: true }, sid, { systemMessage: true });
+  assert.equal(protectedPromptNotice({ protected: false }, "kept-2", { systemMessage: true }), null);
+  // A switch with a prompt after it, and one alone, which the hooks answer with its line
+  // and nothing else: either says it, so no later prompt says it again.
+  b.apply("loom: off-record", { sid: "kept-6" });
+  const prompts = [
+    ["kept-2", "loom: save\nfix the bug", false],
+    ["kept-3", "loom: on-record\nfix the bug", false],
+    ["kept-4", "loom: save", true],
+    ["kept-5", "loom: work api", true],
+    // Off by the person's own switch too: `on-record` lifts it and answers with the line.
+    ["kept-6", "loom: on-record", true],
+  ];
+  for (const [sid, prompt, alone] of prompts) {
+    flag(sid);
+    const switched = b.apply(prompt, { sid });
+    assert.deepEqual([switched.person, switched.block], [PROTECTED_LINE, alone], prompt);
+    assert.equal(notice(sid), null, prompt);
   }
-  // Said by the switch: no later prompt says it again.
-  assert.equal(protectedPromptNotice({ protected: true }, "kept-2", "", { systemMessage: true }), null);
   // Another session's first prompt says it, once.
-  const first = protectedPromptNotice({ protected: true }, "kept-3", "", { systemMessage: true });
-  assert.deepEqual(first, { systemMessage: PROTECTED_LINE });
-  assert.equal(protectedPromptNotice({ protected: true }, "kept-3", "", { systemMessage: true }), null);
+  flag("kept-7");
+  assert.deepEqual(notice("kept-7"), { systemMessage: PROTECTED_LINE });
+  assert.equal(notice("kept-7"), null);
 });
 
 // --- the grammar ---------------------------------------------------------------

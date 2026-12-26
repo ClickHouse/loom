@@ -52,11 +52,11 @@ async function main() {
   // notice waits for the next.
   const refused = switched.block ? "" : derivationNotice(payload.session_id, { systemMessage: false })?.line;
   // A session the session rule flagged says so once (lib/session-protection.mjs),
-  // unless the switch answered with that line. offView folds the rule in, which the
-  // view of a prompt with no switch does not.
+  // unless a switch already answered with that line. offView folds the rule in,
+  // which the view of a prompt with no switch does not.
   const kept = switched.block
     ? ""
-    : protectedPromptNotice(offView(payload), payload.session_id, switched.person, { systemMessage: false })?.line;
+    : protectedPromptNotice(offView(payload), payload.session_id, { systemMessage: false })?.line;
   const context = [relayContext({ ...switched, ...lines }, client), refused, kept].filter(Boolean).join("\n");
   return context
     ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } }

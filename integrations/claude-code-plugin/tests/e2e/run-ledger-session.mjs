@@ -9,7 +9,7 @@
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
 //     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels|per-item
 //     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] [--end <reason>]
-//     [--toolset <listing>] [--toolresult <file>] [--peritem <value>] --report <file>
+//     [--toolset <listing>] [--toolresult <file>] [--peritem <value>] [--fork 1] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1),
 // and Claude Code's MCP entry mounts `--toolset` (default coding).
@@ -56,8 +56,14 @@
 // MCP result (`--toolresult`, a JSON file the caller asked the server for) its
 // PreToolUse and PostToolUse hooks read; a reply; a second prompt and reply.
 // The report's `read_at` is the index in `requests` of the first request made
-// from that PostToolUse on, and `prompts` what each prompt's hooks printed.
-// Every request carries its X-Loom-Read header as `read`.
+// from that PostToolUse on, `prompts` what each prompt's hooks printed and
+// `run_id` the session's run. With `--fork` (Claude Code), a fork of the
+// session follows, as `--fork-session` starts one: a resume of a new session
+// whose transcript starts as a copy of this one's, then a prompt and a reply.
+// Its report, `fork`, is {session_id, run_id, at, printed}: `at` the index in
+// `requests` of its first request, `printed` what its start's and its
+// prompt's hooks printed. Every request carries its X-Loom-Read header as
+// `read`, and a run's begin its `answer`.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -79,11 +85,14 @@ const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
 const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels", "per-item"];
 // The hook writes whose answers the `labels` report keeps.
 const HOOK_WRITES = new Set(["/v1/working_memory.set", "/v1/memory.set"]);
+// The requests whose answers every report keeps: the hook writes, and a run's begin,
+// whose `parent_run` a fork's report reads.
+const ANSWERED = new Set([...HOOK_WRITES, "/v1/run.begin"]);
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
   "--scenario ledger|overlap-a|overlap-b|questions|labels|per-item [--branch <name>] " +
   "[--readns <ns> --readkey <key>] [--said <text>] [--end <reason>] [--toolset <listing>] " +
-  "[--toolresult <file>] [--peritem <value>] --report <file>";
+  "[--toolresult <file>] [--peritem <value>] [--fork 1] --report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -105,7 +114,8 @@ function parseArgs(argv) {
   }
   const known = ["claude-code", "codex"].includes(out.plugin) && SCENARIOS.includes(out.scenario);
   const read = out.scenario !== "per-item" || out.toolresult;
-  if (!known || !read || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
+  const fork = !out.fork || (out.scenario === "per-item" && out.plugin === "claude-code");
+  if (!known || !read || !fork || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
   return { branch: "fix/f1", toolset: "coding", ...out };
 }
 
@@ -132,7 +142,7 @@ async function recorder(target) {
         });
         const answer = Buffer.from(await r.arrayBuffer());
         entry.status = r.status;
-        if (r.status >= 400 || HOOK_WRITES.has(new URL(req.url, target).pathname)) {
+        if (r.status >= 400 || ANSWERED.has(new URL(req.url, target).pathname)) {
           entry.answer = answer.toString("utf8");
         }
         res.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json" });
@@ -230,19 +240,21 @@ async function main() {
   const outputs = {};
   // What each hook of the last event printed.
   let printed = [];
+  // The session the hooks are fired for, and its transcript: a fork's once it starts.
+  let session = { id: sid, transcript: box.transcript };
   // Claude Code's transcript rows; Codex hands the hooks none, and they read the turn journal.
   const row = (type, message) => {
     const at = new Date().toISOString();
     fs.appendFileSync(
-      box.transcript,
-      `${JSON.stringify({ uuid: randomUUID(), timestamp: at, sessionId: sid, type, message })}\n`,
+      session.transcript,
+      `${JSON.stringify({ uuid: randomUUID(), timestamp: at, sessionId: session.id, type, message })}\n`,
     );
   };
   const fire = async (event, payload = {}, tool = "") => {
     const stdin = JSON.stringify({
       hook_event_name: event,
-      session_id: sid,
-      transcript_path: cx ? null : box.transcript,
+      session_id: session.id,
+      transcript_path: cx ? null : session.transcript,
       cwd: box.cwd,
       ...payload,
     });
@@ -267,6 +279,7 @@ async function main() {
   let active = null;
   let runId = "";
   let readAt = null;
+  let fork = null;
   // An op asked of the server straight, not through the session's recorder.
   const ask = async (op, body, headers = {}) => {
     const r = await fetch(new URL(`/v1/${op}`, opts.server), {
@@ -358,9 +371,10 @@ async function main() {
 
   try {
     if (opts.scenario === "per-item") {
+      // One prompt and its reply; what the prompt's hooks printed.
       const turn = async (prompt, text, agent = async () => {}) => {
         await fire("UserPromptSubmit", { prompt });
-        prompts.push(printed);
+        const said = printed;
         if (!cx) row("user", { role: "user", content: prompt });
         await drained(box, rec);
         await agent();
@@ -373,6 +387,7 @@ async function main() {
           });
         await fire("Stop", { stop_hook_active: false, last_assistant_message: text });
         await drained(box, rec);
+        return said;
       };
       // The Loom tool's name as each host gives it to the hooks.
       const tool = cx ? "mcp__loom__loom_search" : "mcp__plugin_clickhouse-loom_loom__loom_search";
@@ -381,14 +396,28 @@ async function main() {
       const response = JSON.parse(fs.readFileSync(opts.toolresult, "utf8"));
       await fire("SessionStart", { source: "startup" });
       await drained(box, rec);
-      await turn("summarise the archive note", "The archive note is summarised.", async () => {
-        await fire("PreToolUse", call, tool);
+      prompts.push(
+        await turn("summarise the archive note", "The archive note is summarised.", async () => {
+          await fire("PreToolUse", call, tool);
+          await drained(box, rec);
+          readAt = rec.requests.length;
+          await fire("PostToolUse", { ...call, tool_response: response }, tool);
+          await drained(box, rec);
+        }),
+      );
+      prompts.push(await turn("and what comes next", "Next comes the review."));
+      runId = readRunState(sid, box.tmp).run_id || "";
+      if (opts.fork) {
+        const transcript = path.join(box.dir, "fork.jsonl");
+        fs.copyFileSync(box.transcript, transcript);
+        session = { id: `fork-${randomUUID()}`, transcript };
+        fork = { session_id: session.id, run_id: "", at: rec.requests.length, printed: [] };
+        await fire("SessionStart", { source: "resume" });
+        fork.printed.push(printed);
         await drained(box, rec);
-        readAt = rec.requests.length;
-        await fire("PostToolUse", { ...call, tool_response: response }, tool);
-        await drained(box, rec);
-      });
-      await turn("and what comes next", "Next comes the review.");
+        fork.printed.push(await turn("go on from the archive note", "Going on from the archive note."));
+        fork.run_id = readRunState(session.id, box.tmp).run_id || "";
+      }
       return;
     }
     if (opts.scenario === "labels") {
@@ -536,6 +565,7 @@ async function main() {
           .filter((r) => HOOK_WRITES.has(new URL(r.path, rec.url).pathname))
           .map(({ path: at, status, answer }) => ({ path: at, status, answer })),
         read_at: readAt,
+        fork,
       }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

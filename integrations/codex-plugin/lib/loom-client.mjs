@@ -46,7 +46,7 @@ import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
-import { armProtection, envProtected, keepFlag } from "./session-protection.mjs";
+import { armProtection, envProtected, envRootName, keepFlag } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1402,11 +1402,13 @@ export async function requestJson(
       /* an error body may not be JSON */
     }
     // An answer that served per-item content flags the session before its caller
-    // reads it, and holds this process's sends; one whose flag could not be kept is
-    // withheld, as an answer whose outcome is unknown: the server did the work.
-    if (automatic && parsed?.mirrored === true) {
+    // reads it: in an automatic process, which then holds its sends, and in a script
+    // the agent runs from a shell that names the session's root, whose output the
+    // transcript keeps. One whose flag could not be kept is withheld, as an answer
+    // whose outcome is unknown: the server did the work.
+    if (parsed?.mirrored === true && (automatic || envRootName())) {
       const kept = keepFlag(_hookCall.payload);
-      holdProtected();
+      if (automatic) holdProtected();
       if (!kept)
         return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
     }
