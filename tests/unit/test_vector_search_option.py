@@ -51,7 +51,6 @@ from server.knowledge.app import (
     copy_freshness,
     knowledge_search,
     search,
-    vector_copy_backfill,
     vector_index_read,
     vector_ivf_build,
 )
@@ -913,7 +912,7 @@ async def test_the_scope_serves_the_graph_when_the_read_path_does(
 
     scope = _scope(await _status())
 
-    assert (scope.serving == "hnsw") is (NS in plan.indexed) is (reason == "")
+    assert (scope.serving == "hnsw") is (plan.leg(NS).method == "hnsw") is (reason == "")
     assert (scope.reason, scope.phase) == (reason, phase)
     assert scope.detail == rules.detail(reason, serving=scope.serving, limit=over.get("limit", ""))
     assert scope.budget_limit == over.get("limit", "")
@@ -1127,45 +1126,37 @@ def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
     return {"slot": "copy/documents", "value": value, "detail": detail}
 
 
-@pytest.fixture
-def gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    held = [True]
-
-    async def gate_open() -> bool:
-        return held[0]
-
-    monkeypatch.setattr(vector_copy_backfill, "gate_open", gate_open)
-    return held
-
-
-async def test_the_copy_lives_on_its_class_with_the_one_progress_figure(
-    world: World, gate: list[bool]
-) -> None:
+async def test_the_copy_lives_on_its_class_ready_with_the_namespaces_rows(world: World) -> None:
+    """Every chunk vector of the namespace is in its copy: the block says `ready` and
+    counts the live chunk rows, with the times its row of the serving model records."""
     world.generation = [
         _copy_row(
-            vi.BACKFILLING,
+            vi.READY,
             model=MODEL,
-            copied=1_234_567,
-            total=2_939_445,
             started_at="2026-12-01 10:00:00.000",
+            ready_at="2026-12-01 11:00:00.000",
         )
     ]
     block = (await _status()).classes[0].vector_copy
     assert block is not None
     assert (block.state, block.copied, block.total, block.progress) == (
-        vi.BACKFILLING,
-        1_234_567,
-        2_939_445,
-        rules.progress(1_234_567, 2_939_445),
+        vi.READY,
+        world.chunks,
+        world.chunks,
+        100,
     )
     assert block.started_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert block.ready_at == datetime(2026, 12, 1, 11, tzinfo=UTC)
+    assert block.reason == ""
 
 
-async def test_a_copy_not_begun_is_queued_and_none_without_rows(
-    world: World, gate: list[bool]
+async def test_a_copy_counted_for_another_model_has_no_times_and_none_without_rows(
+    world: World,
 ) -> None:
+    world.generation = [_copy_row(vi.READY, model="other", started_at="2026-12-01 10:00:00.000")]
     block = (await _status()).classes[0].vector_copy
-    assert block is not None and (block.state, block.total) == (vi.QUEUED, world.chunks)
+    assert block is not None and (block.state, block.total) == (vi.READY, world.chunks)
+    assert block.started_at is None and block.ready_at is None
     world.chunks = 0
     assert (await _status()).classes[0].vector_copy is None
 

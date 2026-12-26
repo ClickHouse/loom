@@ -161,10 +161,15 @@ stops the team vocabulary alone.
 
 With `LOOM_PROMPT_PLAN=compact`, `LOOM_PROMPT_FOCUS=on` lets up to eight
 recently read or edited paths break search ties in the checkout's own index.
-A shell read never suppresses another lookup. `LOOM_PROMPT_CONNECTIVITY=support`
+Set `LOOM_PROMPT_OVERLAP=on` to break close ties locally using verified
+inline output from single-file `cat` or `sed` reads. Set `LOOM_PROMPT_REUSE=on`
+to skip the automatic lookup for a bare edit at a line verified in a completed
+turn. Explicit reads and requests to check again still run. For a disposable
+session, `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer size
+locally without prompt or source text. `LOOM_PROMPT_CONNECTIVITY=support`
 requests graph ranking for structural searches.
 [What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
-covers both options and the local state they use.
+covers these independent options and the local state they use.
 
 ## What differs from the Claude Code build
 

@@ -393,6 +393,49 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_code_rank_keeps_the_requested_method_separate_from_observed_work() -> None:
+    from server.code.api.models_search import CodeSearchInput
+    from server.observability.event_args import _CODE_RANK_COUNTS, _SESSION_RANK_COUNTS
+
+    def requested(method: Any) -> str | None:
+        return project_args({"connectivity": method}, CodeSearchInput).get("connectivity")
+
+    assert requested("weighted") == "weighted"
+    assert requested("src/private") is None and requested({"path": "secret"}) is None
+    assert "connectivity" not in project_args({"connectivity": "support"}, None)
+    work = {
+        "connectivity_support": 1,
+        "connectivity_candidates": 3,
+        "focus_paths": 0,
+        "delivered_ranges": 2,
+        "overlap_swaps": 0,
+        "connectivity_secret": 8,
+        "path": "secret",
+    }
+    answer = {"retrieval_work": work}
+    projected = project_result(answer, op_name="code.search", names=False)
+    assert projected["out_code_rank"] == (
+        "connectivity_candidates=3,connectivity_support=1,observed=1"
+    )
+    assert projected["out_session_rank"] == ("delivered_ranges=2,focus_paths=0,overlap_swaps=0")
+    assert "out_code_rank" not in project_result(answer, op_name="memory.search")
+    all_counts = dict.fromkeys((*_CODE_RANK_COUNTS, *_SESSION_RANK_COUNTS), 2**32 - 1)
+    packed = project_result({"retrieval_work": all_counts}, op_name="code.search")
+    assert len(packed["out_code_rank"].split(",")) == len(_CODE_RANK_COUNTS) + 1
+    assert len(packed["out_session_rank"].split(",")) == len(_SESSION_RANK_COUNTS)
+
+
+def test_code_rank_never_turns_missing_or_malformed_work_into_a_skip() -> None:
+    def packed(work: Any) -> str | None:
+        return project_result({"retrieval_work": work}, op_name="code.search").get("out_code_rank")
+
+    assert packed({}) == "observed=1"
+    assert packed(None) is None
+    assert packed({"connectivity_partial": 1}) == "connectivity_partial=1,observed=1"
+    for value in (True, 1.2, -1, 2**32, "path", ["file"]):
+        assert packed({"connectivity_edges": value, "connectivity_support": 1}) is None
+
+
 def test_a_read_records_what_it_served_whatever_it_abstained_on() -> None:
     from server.memory.api.models_loom_search import SearchOutput
     from server.observability.event_args import project_result
@@ -707,6 +750,54 @@ def test_a_marked_row_keeps_neither_key() -> None:
 
     args = {"out_pack_tokens": "910", "out_pack_sections": "memories=310", "out_ch_statements": "4"}
     assert marked_request_args(args) == {"out_ch_statements": "4"}
+
+
+def test_a_locate_answer_projects_its_entry_count_and_states() -> None:
+    """Fails when `out_entries` is not the number of entries answered, when `out_states`
+    leaves out a match's state, a match answered by its listing state alone (`listing`) or
+    an entry that names nothing (`unrecognised`), or when the row holds a link, an address
+    or a keep-out entry's id."""
+    from server.knowledge.api.models_source_locate import (
+        KnowledgeSourceLocateEntry,
+        KnowledgeSourceLocateHolder,
+        KnowledgeSourceLocateMatch,
+        KnowledgeSourceLocateOutput,
+        KnowledgeSourceLocateUnrecognised,
+    )
+    from server.observability.event_args import project_result
+
+    held = KnowledgeSourceLocateHolder(entry_id="sx_1", created_at="2026-03-04", whole=True)
+    answer = KnowledgeSourceLocateOutput(
+        entries=[
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/a",
+                matches=[
+                    KnowledgeSourceLocateMatch(state="indexed", address="notion:a"),
+                    KnowledgeSourceLocateMatch(
+                        state="excluded", address="notion:b", reason="person", holders=[held]
+                    ),
+                    KnowledgeSourceLocateMatch(source="drive", listing_state="fresh"),
+                ],
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/b",
+                matches=[],
+                unrecognised=KnowledgeSourceLocateUnrecognised(
+                    message="link not recognised", kinds_not_reading=[]
+                ),
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="notion:c", matches=[KnowledgeSourceLocateMatch(state="indexed")]
+            ),
+        ]
+    )
+    out = project_result(answer, op_name="knowledge.source.locate")
+    assert out["out_entries"] == "3"
+    assert out["out_states"] == "indexed=2,excluded=1,listing=1,unrecognised=1"
+    stored = json.dumps(out)
+    for trace in ("example.com", "notion:", "sx_1", "drive"):
+        assert trace not in stored, trace
+    assert "out_states" not in project_result(answer, op_name="knowledge.source.list")
 
 
 def test_another_ops_result_is_unchanged() -> None:

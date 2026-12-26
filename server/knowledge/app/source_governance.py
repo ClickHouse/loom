@@ -256,7 +256,7 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
     tally = Tally()
     await _retired_links(budget.phase(1.0 - RETIRED_LINKS_SHARE), tally, reads)
     now = utc_now()
-    found = [s for s in await reads.active_sources() if domain.served(s)]
+    found = [s for s in await reads.active_sources() if domain.retention_governed(s)]
     last = await gov_store.pass_order()
     # A source with an active rule is rechecked as one whose controls can delete: a rule's
     # sweep and its stale copies are found by the visit.
@@ -887,6 +887,7 @@ async def _rewrite_threads(
             participants=_unheard(d.turn_map, expired),
             retitle_at=None,
             placeholder="",
+            unfurled=d.unfurled,
         )
         cuts.append((d, r))
     if cuts:
@@ -1032,7 +1033,10 @@ async def _purge_owed(
     """The purges earlier visits' thread rewrites still owe: each runs once ClickHouse has
     its rewrite (no delivery of the head owed) and no hold covers the thread. Settled:
     those that ran, and those with nothing to purge, a document gone whole or a rewrite
-    that never committed (a head below its revision). Answers what stays owed."""
+    that never committed (a head below its revision). Under the Postgres authority the
+    step is refused (`HeadMoved`, 409) before it purges or settles while an address it
+    would settle with nothing purged has a head above the row the facts read answered,
+    or a head and no row there. Answers what stays owed."""
     if not owed:
         return {}
     uris = sorted(owed)
@@ -1048,6 +1052,8 @@ async def _purge_owed(
             settled[uri] = revision
         elif uri not in unpublished and not held.covers(source_names_of(head.tags), uri):
             due[uri] = revision
+    # Asked before the visit purges or drops: `settled` holds only what nothing is purged for.
+    await document_removals.refuse_unpublished(src.org, src.namespace, sorted(settled), heads)
     settled |= _except(due, await _purge_below(src, due))
     await _owe(src, drop=settled)
     return _except(owed, settled)
@@ -1153,7 +1159,9 @@ async def _store_leg(
     """The `store_deleted` candidates of each change id, a batch at a time: a document
     whose head is gone already, or that is still the source's copy (tagged with it, and
     the same document the record names), is removed; any other is cancelled (written
-    again since, which the sync does only when Zoom listed the transcript). Answers
+    again since, which the sync does only when Zoom listed the transcript). Under the
+    Postgres authority a batch is refused (`HeadMoved`, 409) before it cancels while an
+    address it would cancel has a head above the row the facts read answered. Answers
     whether every id was drained; the controls moving stops the leg."""
     tag = domain.source_tag(src.name)
     pass_id = new_pass_id()
@@ -1199,6 +1207,9 @@ async def _store_leg(
                 else:
                     cancel.append(r)
             if cancel:
+                await document_removals.refuse_unpublished(
+                    src.org, src.namespace, [r.source_uri for r in cancel], heads
+                )
                 await document_removals.set_state(src.org, src.namespace, cancel, "cancelled")
             if remove:
                 out = await document_removals.privacy_remove(
@@ -1453,17 +1464,24 @@ async def _stale_copies(
 ) -> None:
     """Each stored copy noted in `rule_stale` (by a turn's exclusion or refused write, or
     by the thread leg's cut) under a swept, active rule: deleted when its head is still
-    the source's; then the handled entries leave the sync state (`_edit_stale`)."""
+    the source's; then the handled entries leave the sync state (`_edit_stale`). Under
+    the Postgres authority the step is refused (`HeadMoved`, 409) before it removes a
+    copy or drops an entry while an address it would drop without a removal has a head
+    above the row the facts read answered, or a head and no row there."""
     ours = {a: r for a, r in stale.items() if rules.active(r) and r in leg.done}
     if not ours or await _rules_moved(src, version):
         return
     heads = await document_state.head_facts(src.org, src.namespace, sorted(ours))
     tag = domain.source_tag(src.name)
     by_rule: dict[str, list[str]] = {}
+    dropped: list[str] = []  # the addresses whose entries leave with no removal
     for address, rule_id in sorted(ours.items()):
         head = heads.get(address)
         if head is not None and not head.deleted and tag in head.tags:
             by_rule.setdefault(rule_id, []).append(address)
+        else:
+            dropped.append(address)
+    await document_removals.refuse_unpublished(src.org, src.namespace, dropped, heads)
     by_id = {r.rule_id: r for r in rules.rules}
     for rule_id, uris in sorted(by_rule.items()):
         await _remove(src, by_id[rule_id], uris, held, result, leg, pass_id)
@@ -1522,8 +1540,9 @@ async def _settle(
 
 
 async def _settle_orphan(org: str, ns: str, name: str, tally: Tally) -> None:
-    """A governance row with no active served source and `unsettled` ids: cancel each id's
-    candidates by the id itself, outside any lease, then drop the ids from the row."""
+    """A governance row with no active source that takes retention and `unsettled` ids:
+    cancel each id's candidates by the id itself, outside any lease, then drop the ids
+    from the row."""
     with customer.for_org(org, namespace=ns), pipeline_actor(SYNC_WORKER_ACTOR):
         set_worker_identity(WORKER, org=org, namespace=ns)
         with sequential_reads():
@@ -1694,7 +1713,7 @@ async def retention_verdicts(
     """A released deferral of cause `retention`: remove while the source's retention still
     says so on the head now, cancel once it does not, keep while the controls cannot be
     read."""
-    if src is None or not src.active or not domain.served(src):
+    if src is None or not src.active or not domain.retention_governed(src):
         return {r.removal_id: "cancel" for r in removals}
     try:
         controls = await source_controls.controls_of(src)
@@ -1812,7 +1831,7 @@ async def hold_conflicts(
         return {key: HoldConflicts(revocation_purge=revoked[key]) for key in targets}
     with sequential_reads():
         found = await store.active_sources_in(org, sorted({ns for ns, _ in names | ruled}))
-    live = {(s.namespace, s.name): s for s in found if domain.served(s)}
+    live = {(s.namespace, s.name): s for s in found if domain.retention_governed(s)}
     wanted = sorted(k for k in names if k in live)
     rows = await store_controls.read_controls_across(org, wanted) if wanted else {}
     states = await gov_store.read_states_across(org, wanted) if wanted else {}

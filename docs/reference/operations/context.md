@@ -104,6 +104,7 @@ Retrieve task context by passing the task as `query`.
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
 | `namespace_scope` | `Literal['taken_up'] \| None` | `None` | 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller took up; at most 300 tokens on top of token_budget. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
+| `startup_pins_only` | `bool` | `False` | In a startup pack without a query, load only pins in memories and private notes. |
 | `include_knowledge` | `bool` | `False` | Add a `knowledge` section of matching document chunks; needs a `query`. |
 | `include_conversations` | `bool` | `False` | Add a `conversations` section of past-session turns that match the query's rare words (two in one turn, one with `history_cue`); needs a `query`. |
 | `history_cue` | `bool` | `False` | The query asks about past sessions ("why did we", "last time"): the `conversations` section drops the cue's own words and needs one rare word in a turn, not two. |
@@ -149,7 +150,7 @@ Retrieve task context by passing the task as `query`.
 | `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
 | `scoped_ended` | `ScopedEnded \| None` | The caller's session and branch memories that ended since `scoped_ended_since`; None when the request sent no such time, is not a startup pack, or the count was not read in time. |
 | `out_of_date` | `OutOfDateSlot \| None` | Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise. |
-| `coverage` | `Coverage \| None` | What the pack covers, in the summary view: one leg per section the request asked for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the error code, or skipped by the request), the sources of the namespaces its… |
+| `coverage` | `Coverage \| None` | What the pack covers, in the summary view: one leg per section the request asked for, in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet, `unavailable` with the error code, or skipped by the request), the… |
 | `vocabulary_manifest` | `VocabularyManifest \| None` | Startup with vocabulary_manifest: the compiled team vocabulary for local matching; null when the namespace delivers no entry or delivery is off. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked: the `include_per_item` entry, with how many mirrored documents the caller may read that the knowledge section and the memory stack left out. |
 

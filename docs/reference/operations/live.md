@@ -8,6 +8,33 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `live.catalogue.confirm`
+
+Confirm a held partition of a live source's entity catalogue.
+
+`POST /v1/live.catalogue.confirm` · not served over MCP · role `admin` · write · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `source_name` | `str` | required | The live source whose spec declares the catalogue. |
+| `operation` | `str` | required | The catalogue's operation in that spec. |
+| `partition` | `str` | `''` | The held partition; '' for a catalogue that declares no partition column. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 a dry run of this confirmation answered; without it the call is that dry run and confirms nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `source_name` | `str` | The live source whose spec declares the catalogue. |
+| `operation` | `str` | The catalogue's operation in that spec. |
+| `partition` | `str` | The request's partition, echoed. |
+| `accepted_rows` | `int` | The partition's last accepted count, before the confirmation. |
+| `proposed_rows` | `int` | The held count the confirmation accepts. |
+| `would_retire` | `int` | An estimate of the records the next refresh retires; that refresh decides. |
+| `preview_sha256` | `str` | Send this back as `preview_sha256` to confirm; it changes with the proposal or the accepted count. |
+| `confirmed` | `bool` | False for the dry run, which changed nothing. |
+| `refresh_requested` | `bool` | True once confirmed: the catalogue refreshes at the worker's next check. |
+
 ## `live.query`
 
 Run approved live operations and get current rows from a namespace's live sources.
@@ -33,10 +60,10 @@ Run approved live operations and get current rows from a namespace's live source
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `coverage` | `Coverage \| None` |  |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
-| `truncated` | `bool` |  |
-| `cut` | `Cut \| None` |  |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
 | `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
 | `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
@@ -45,7 +72,7 @@ Run approved live operations and get current rows from a namespace's live source
 
 ## `live.source.add`
 
-Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for live reads, or re-add one to change it.
+Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a mapped source whose operations the source worker runs, for live reads, or re-add one to change it.
 
 `POST /v1/live.source.add` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -55,8 +82,8 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `engine` | `Literal['clickhouse', 'postgres', 'promql']` | `'clickhouse'` | The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. |
-| `credential_mode` | `Literal['service', 'connected', 'obo', 'none']` | `'service'` | Whose credential the source reads with; default service. |
+| `engine` | `Literal['clickhouse', 'postgres', 'promql', 'mapped']` | `'clickhouse'` | The engine: clickhouse or postgres for a database, promql for a Prometheus-compatible query API, or mapped for operations the source worker runs; default clickhouse. |
+| `credential_mode` | `Literal['service', 'connected', 'obo', 'none']` | `'service'` | Whose credential the source reads with, default service; a mapped source's operations each run under the mode they name (service when none), and `connected` or `obo` here makes the add check the account profile. |
 | `host` | `str \| None` | `None` | The database's host name or IP literal. |
 | `port` | `int \| None` | `None` | The port: ClickHouse's HTTP interface, default 8443, Postgres's, default 5432, or a PromQL API's, default 443. |
 | `secure` | `bool` | `True` | Whether the connection uses TLS; default true. |
@@ -72,6 +99,12 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `required_filters` | `dict[str, str] \| None` | `None` | `{table: column}` every statement over the table must filter on; the table must be one of `objects`. |
 | `ad_hoc_sql` | `bool \| None` | `None` | Let readers run read-only SQL, or PromQL on a promql source, on the source; left out keeps the stored value, null turns it off. |
 | `promql` | `PromqlOptions \| None` | `None` | A promql source's options; required on its first add, kept when a re-add leaves it out. |
+| `worker_id` | `UUID \| None` | `None` | A mapped source's source worker, by worker id. |
+| `profile_digest` | `str \| None` | `None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | `None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | `None` | The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. |
+| `tier` | `Literal['', 'production', 'staging', 'development'] \| None` | `None` | The source's environment tier: production, staging or development, or '' to take the deployment's. |
+| `tier_override_reason` | `str \| None` | `None` | Why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when and shown to namespace admins; used only when the tiers differ. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -83,7 +116,7 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -93,6 +126,8 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -107,6 +142,10 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -115,6 +154,7 @@ Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for 
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.approve`
 
@@ -140,7 +180,7 @@ Approve a live source's pending spec by its digest.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -150,6 +190,8 @@ Approve a live source's pending spec by its digest.
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -164,6 +206,10 @@ Approve a live source's pending spec by its digest.
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -172,6 +218,7 @@ Approve a live source's pending spec by its digest.
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.check`
 
@@ -196,7 +243,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -206,6 +253,8 @@ Run a live source's checklist again with its stored credential, and store what i
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -220,6 +269,10 @@ Run a live source's checklist again with its stored credential, and store what i
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -228,6 +281,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.list`
 
@@ -301,7 +355,7 @@ Replace a live source's credential.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -311,6 +365,8 @@ Replace a live source's credential.
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -325,6 +381,10 @@ Replace a live source's credential.
 | `hop_grant_public_key` | `str \| None` | On an `obo` source, the Ed25519 public key (PEM) its upstream pins to verify the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `hop_grant_issuer` | `str \| None` | On an `obo` source, the issuer (`iss`) of the grant each call sends; null on any other source and for readers who are not namespace admins. |
 | `promql` | `PromqlOptions \| None` | A promql source's options as stored. |
+| `worker_id` | `str \| None` | The source worker that runs a mapped source's operations, by worker id. |
+| `profile_digest` | `str \| None` | The live profile a mapped source's operations run from, by its digest. |
+| `account_profile_digest` | `str \| None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
+| `placement_values` | `list[str] \| None` | The values of a mapped operation's placement column whose rows the source returns. |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
 | `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
@@ -333,6 +393,7 @@ Replace a live source's credential.
 | `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "&lt;state>" or "&lt;state>:&lt;reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
 | `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
 | `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
+| `catalogues` | `list[LiveCatalogueState]` | The entity catalogues the source's spec declares, with each one's state, filled only in `live.source.list`: the approved spec's for a reader, the spec waiting for approval, else the approved one, for a namespace admin, who also sees each… |
 
 ## `live.source.set_spec`
 
@@ -345,7 +406,8 @@ Set a live source's spec, its named operations, for approval.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; at most 256 KiB of JSON. |
+| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, at most 256 KiB of JSON; for a mapped source, `live_ops`, the live profile's… |
+| `attest_read_posts` | `list[str]` | *(computed)* | A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -357,6 +419,7 @@ Set a live source's spec, its named operations, for approval.
 | `removed` | `list[str]` |  |
 | `changes` | `list[LiveOpChange]` | What approving the digest would change, field by field. |
 | `header` | `LiveHeaderChange \| None` |  |
+| `catalogue_changes` | `list[LiveCatalogueChange]` | The entity catalogues approving the digest would add, change or remove. |
 | `hosts_added` | `list[str]` | The source's hosts that approving the digest adds to those listed for the org's live calls, sorted (none under `enforce` or while `outbound_hosts_implicit` is false, when an approval lists none): read for each answer, never stored. |
 
 <!-- prettier-ignore-end -->

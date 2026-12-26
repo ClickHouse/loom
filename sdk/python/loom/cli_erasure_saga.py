@@ -372,8 +372,9 @@ def _by_kind(counts: object) -> str:
 
 def _derived_lines(s: Mapping[str, Any]) -> list[str]:
     """A speaker erasure's derived rows: erased and scrubbed by kind, those out of its
-    reach, the held documents still waiting where the caller administers, and the
-    receipt's fixed lines. Nothing from a server a release behind."""
+    reach, the held documents still waiting where the caller administers, those behind
+    each mirror (a platform admin's receipt alone carries them), and the receipt's fixed
+    lines. Nothing from a server a release behind."""
     if s.get("derived_erased") is None and not s.get("derived_line"):
         return []
     lines = [
@@ -390,7 +391,30 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
             f"{_line(h.get('namespace'))}/{_escaped(h.get('source_uri'))}" for h in held
         )
         lines.append(f"Derived documents waiting on legal holds: {where}")
+    if behind := [m for m in s.get("mirror_lines") or [] if m.get("derived")]:
+        counted = ", ".join(f"{_escaped(m.get('code'))} {int(m['derived']):,}" for m in behind)
+        lines.append(f"Derived rows behind mirrors: {counted}")
     lines += [_line(s[k]) for k in ("held_sentence", "derived_line") if s.get(k)]
+    return lines
+
+
+def _owner_lines(s: Mapping[str, Any]) -> list[str]:
+    """One line for each table or push source whose owner the erasure told: the source,
+    its copies reached, the channel and how far the notice got. The owner keeps the raw
+    records the source copied. Then one for the sources past the notices an erasure sends,
+    whose owners were not told."""
+    lines = []
+    for n in s.get("owner_notices") or []:
+        copies = n.get("documents")
+        reached = "" if copies is None else f", {_plural(int(copies), 'copy', 'copies')}"
+        why = f" ({_line(n.get('reason'))})" if n.get("reason") else ""
+        lines.append(
+            f"Owner of {_line(n.get('namespace'))}/{_line(n.get('source'))}{reached}: "
+            f"{_line(n.get('channel'))}, {_line(n.get('state'))}{why}; raw records owner managed"
+        )
+    if cut := int(s.get("owner_notices_cut") or 0):
+        sources = _plural(cut, "source", "sources")
+        lines.append(f"Owners not told: {sources} past the notices one erasure sends")
     return lines
 
 
@@ -419,6 +443,7 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
         lines.append("Residue found: " + ", ".join(f"{_line(t)} {c:,}" for t, c in left))
     if waits := _waits(s):
         lines.append(waits)
+    lines += _owner_lines(s)
     lines += _written_left_lines(s)
     if copies:
         lines.append("Stores reached:")

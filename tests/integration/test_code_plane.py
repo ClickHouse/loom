@@ -165,7 +165,10 @@ async def test_read_returns_exact_indexed_ranges(code_env, monkeypatch) -> None:
     ]
 
 
-async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeypatch) -> None:
+@pytest.mark.parametrize("numbered", [False, True])
+async def test_a_budgeted_edit_continues_at_the_files_revision(
+    code_env, monkeypatch, numbered
+) -> None:
     from server.code.api.models_read import CodeReadInput
     from server.code.api.models_symbol import CodeEditContextInput
     from server.code.app import read
@@ -197,6 +200,7 @@ async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeyp
 
     monkeypatch.setattr(read, "present_dir", mirror)
     monkeypatch.setattr(read.gitrepo, "show_file", show_file)
+    mode = {"source_mode": "numbered"} if numbered else {}
     answer = await handle_code_edit_context(
         CodeEditContextInput(
             org=org,
@@ -205,6 +209,7 @@ async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeyp
             token_budget=400,
             include_lessons=False,
             include_related_source=False,
+            **mode,
         )
     )
     (unit,) = answer.definitions
@@ -219,7 +224,14 @@ async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeyp
     )
     result = await read.handle_code_read(follow)
     left, right = result.results
-    assert left.windows[0].text + unit.body + right.windows[0].text == body
+    middle = unit.body
+    if numbered:
+        parts = middle.splitlines(keepends=True)
+        assert [line.split("\t", 1)[0] for line in parts] == [
+            str(i) for i in range(unit.start_line, unit.end_line + 1)
+        ]
+        middle = "".join(line.split("\t", 1)[1] for line in parts)
+    assert left.windows[0].text + middle + right.windows[0].text == body
 
     by_clue = await handle_code_edit_context(
         CodeEditContextInput(
@@ -230,6 +242,7 @@ async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeyp
             token_budget=400,
             include_lessons=False,
             include_related_source=False,
+            **mode,
         )
     )
     (matched,) = by_clue.definitions
@@ -912,6 +925,94 @@ async def test_edit_context_reads_the_source_lines_a_diff_changes(code_env, monk
     assert [unit.symbol for unit in out.definitions] == ["pkg.io.reader::Reader::load"]
     assert [target.name for target in out.edit_targets] == ["pkg/io/reader.py:3"]
     assert "names_not_read" not in out.model_dump()
+
+
+async def test_numbered_symbol_and_edit_follow_file_lines(code_env, monkeypatch) -> None:
+    from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolInput
+    from server.code.app.symbol import handle_code_edit_context, handle_code_symbol
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    source = b"# file header\n\ndef total(items):\n    amount = sum(items)\n\n    return amount\n"
+    await _ingest(repo, org, ns, source=source, path="src/cart.py")
+    fields = dict(org=org, namespace=ns, name="src/cart.py:4", include_lessons=False)
+    direct = await handle_code_symbol(
+        CodeSymbolInput(**fields, lead=False, include_history=False, source_mode="numbered")
+    )
+    edit = await handle_code_edit_context(CodeEditContextInput(**fields, source_mode="numbered"))
+    lines = source.decode().splitlines(keepends=True)
+    for answer in (direct, edit):
+        (unit,) = answer.definitions
+        assert (unit.start_line, unit.end_line) == (3, 6)
+        assert unit.body == "".join(f"{i}\t{lines[i - 1]}" for i in range(3, 7))
+
+
+async def test_numbered_batch_compacts_current_compiler_overrides(code_env, monkeypatch):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path, head = "src/stores.cpp", "a" * 40
+    source = b"""struct Store {
+    virtual int count() { return 0; }
+};
+struct A: Store {
+    int count() override { return 1; }
+};
+struct B: Store {
+    int count() override { return 2; }
+};
+struct C: Store {
+    int count() override { return 3; }
+};
+"""
+    await _ingest(repo, org, ns, path=path, source=source, sha=head)
+    await repo.set_state(org, ns, "git_head", head)
+    names = ["Store::count", "A::count", "B::count", "C::count"]
+    symbols = [
+        dict(qualified_name=name, kind="method", signature="()", line_start=n, line_end=n)
+        for name, n in zip(names, (2, 5, 8, 11), strict=True)
+    ]
+    edges = [
+        dict(
+            edge_kind="overrides",
+            from_qualified_name=s["qualified_name"],
+            from_signature="()",
+            to_qualified_name=names[0],
+            to_signature="()",
+            line=s["line_start"],
+        )
+        for s in symbols[1:]
+    ]
+    delta = ScipDelta.model_validate(
+        dict(commit=head, files=[dict(path=path, symbols=symbols, edges=edges)])
+    )
+    await apply_delta(repo, org, ns, delta, tier="clang")
+    await repo.set_state(org, ns, "scip_commit", head)
+    for count in [2, 3]:
+        request = CodeEditContextInput(
+            org=org,
+            namespace=ns,
+            names=names[1 : count + 1],
+            source_mode="numbered",
+            include_lessons=False,
+            include_related_source=False,
+        )
+        units = (await handle_code_edit_context(request)).definitions
+        assert [u.symbol for u in units] == request.names
+        assert units[0].body.startswith("5\t    int count() override")
+        for unit in units[1:]:
+            assert bool(unit.body) == (count == 2)
+            if count == 3:
+                assert unit.elided and unit.signature and unit.next
 
 
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
@@ -2400,6 +2501,9 @@ def start():
 
 def send(table):
     return table["orders"]()
+
+def submit(table):
+    return send(table)
 """
     await _ingest(repo, org, ns, source=source, path=path)
     await repo.set_state(org, ns, "git_head", "a" * 40)
@@ -2418,6 +2522,17 @@ def send(table):
     assert gap.flow["boundaries"][0]["form"] == "keyed_dispatch"
     assert gap.flow["boundaries"][0]["key"] == "orders"
     assert gap.flow["boundaries"][0]["line"] == 11
+    # A verified static prefix reaches the dispatch but cannot prove the final hop.
+    prefix = await handle_code_edit_context(
+        request.model_copy(update={"name": "submit", "source_mode": "numbered"})
+    )
+    assert prefix.flow["status"] == "no_path" and not prefix.flow["hops"]
+    (frontier,) = prefix.flow["frontier"]
+    assert frontier["id"] == gap.flow["symbols"][0]["id"]
+    assert prefix.flow["symbols"][0]["source"].splitlines()[-1] == "14\t    return send(table)"
+    (site,) = prefix.flow["boundaries"]
+    assert site["owner"] == frontier["id"]
+    assert (site["line"], site["form"], site["key"]) == (11, "keyed_dispatch", "orders")
     for scope in (dict(org=unique_org("other")), dict(namespace=ns + "-other")):
         other = request.model_copy(update=scope)
         await repo.set_state(other.org, other.namespace, "git_head", "a" * 40)

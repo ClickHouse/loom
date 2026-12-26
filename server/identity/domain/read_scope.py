@@ -263,6 +263,18 @@ def request_read_narrowed(auth: Any) -> bool:
         return True
 
 
+def token_read_narrowed(auth: Any) -> bool:
+    """Whether the token alone reads below the whole namespace, whatever scope the request
+    bound: a narrowed audience binds one of its own (`gates.read_scope`). A scope that
+    does not resolve counts as narrowed (fail closed)."""
+    try:
+        return resolve_read_filters(
+            requested=None, user_id=None, session_id=None, auth=auth
+        ).narrowed
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return True
+
+
 def pin_read_filters[M: BaseModel](input: M, auth: Any) -> tuple[M, bool]:
     """`input` with `resolve_read_filters`' predicates pinned on its
     `user_id` / `session_id` / `read_scope`, and whether pinning changed

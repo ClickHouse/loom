@@ -74,7 +74,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_transcribe": (
             "unlabelled",
             "stores a recording's transcript as the document knowledge.ingest names, which "
-            "computes no label yet",
+            "computes no label yet; a source worker's recording carries the label its put "
+            "computed",
         ),
         "namespace_gc": ("no_content", _SWEEP),
         "projection_repair": (
@@ -99,10 +100,15 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
-            "unlabelled",
-            "copies a rule's source rows, read in the source namespace and never in its "
-            "derived shadow, into the rule's namespace with no label; a source with a default "
-            "label stands restricted and is not read",
+            "union",
+            "copies a rule's source rows, read in the source namespace, each labelled as its "
+            "owner's write citing the row (labels.label_for_copy): its label, the removals it "
+            "carries and its namespace's default label, with the namespace itself unless the "
+            "owner's reach stands in for it",
+        ),
+        "label_upkeep": (
+            "no_content",
+            "recounts the label removal summary, an estimate beside the rows",
         ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),

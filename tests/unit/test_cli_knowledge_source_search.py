@@ -292,7 +292,9 @@ def test_a_call_refused_for_session_protection_prints_the_hint_and_exits_one(
     ]
     # Any command of the group, through the same call.
     _, err = _streams(monkeypatch, out=False)
-    listing = argparse.Namespace(namespace="docs", org="acme", server_url="http://x", token="t")
+    listing = argparse.Namespace(
+        namespace="docs", org="acme", server_url="http://x", token="t", progress=False, unread=False
+    )
     assert cli._cmd_list(listing) == 1
     assert err.getvalue().splitlines()[1:] == [HINT]
     _, err = _streams(monkeypatch, out=True)

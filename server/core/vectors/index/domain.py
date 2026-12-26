@@ -42,6 +42,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
@@ -131,8 +132,8 @@ READY: Final = "ready"
 FAILED: Final = "failed"
 OFF: Final = "off"
 # What an `ivf` build's row says while it trains and fills (`clustering`) and while it
-# checks recall (`verifying`), and what a coded copy's `copy` row says while its fill
-# walks (`backfilling`).
+# checks recall (`verifying`), and what a coded copy's `copy` row an earlier build's
+# back-fill wrote says while it walked (`backfilling`), which the copy's count replaces.
 CLUSTERING: Final = "clustering"
 VERIFYING: Final = "verifying"
 BACKFILLING: Final = "backfilling"
@@ -193,14 +194,14 @@ STATE_CACHE_SECONDS: Final = 30.0
 # start. The statement itself is stopped sooner than this, by a margin the store names.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
-# How long a training of the copy back-fill may run past the latest time its sample's
-# read may end.
+# How long a training of an earlier build's copy back-fill may run past the latest time
+# its sample's read may end.
 # not a setting: with that read it bounds the training's start to its write
 COPY_TRAIN_SECONDS: Final = 60
 # How long after a start that a coded copy's `copy/documents` row records, of a batch or
-# of a training of its back-fill, it can still write: the fill limit, and a training's
-# own time on top of the sample's read. An erasure waits it out before it deletes copy
-# rows or forgets clusters.
+# of a training of an earlier build's back-fill, it can still write: the fill limit, and
+# a training's own time on top of the sample's read. An erasure waits it out before it
+# deletes copy rows or forgets clusters.
 # not a setting: derived from those two
 COPY_FILL_LIMIT_SECONDS: Final = FILL_TIME_LIMIT_SECONDS + COPY_TRAIN_SECONDS
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
@@ -224,10 +225,8 @@ RECALL_FLOOR: Final = 0.97
 # The recall@10 an `ivf` build must reach before reads route through its clusters.
 RECALL_FLOOR_METHOD: Final = 0.95
 
-# What a candidate read asks for at the default page, and the candidate list the graph
-# keeps while it is searched.
+# What a candidate read asks for at the default page.
 CANDIDATE_COUNT: Final = 160
-SEARCH_CANDIDATE_LIST: Final = 256
 # The rows ClickHouse reads at full precision from a part with a graph: sixteen for
 # each candidate, the granule a candidate's row is in.
 # not a setting: the table's granule and the candidate count give it.
@@ -246,12 +245,9 @@ AUDIT_SECONDS: Final = 3600
 # not a setting: the build's reads of the graph share it.
 VERIFY_READ_SECONDS: Final = 60
 
-# What a search reads through an index. Its candidate read asks for this many rows for
-# each row of the page, and at least the floor.
-CANDIDATES_PER_ROW: Final = 8
+# The fewest candidates a search's read through an index asks for, whatever its page:
+# `vector_hnsw_rescore_multiplier` per row of the page sets the rest.
 CANDIDATE_FLOOR: Final = 60
-# Above this many candidates ClickHouse scans the partition and does not say so.
-CANDIDATE_CEILING: Final = 1000
 # The time limit of a search's candidate read.
 # not a setting: a search that passes it is answered by the scan.
 SEARCH_READ_SECONDS: Final = 1
@@ -264,22 +260,31 @@ SEARCH_HOLD_SECONDS: Final = STATE_CACHE_SECONDS + SEARCH_READ_SECONDS
 # not a setting: it bounds the searches a broken index slows.
 INDEX_SKIP_SECONDS: Final = 30.0
 
-# Why a search ranked a namespace whose method is `hnsw` by brute force. The build is
-# not ready, or is of another reset, model or width.
+# Why a search ranked a namespace other than by its method: a namespace whose method is
+# `hnsw` or `ivf` by its scan, or any namespace by the exact scan. The build or the
+# coded copy is not ready, or the build is of another reset, model or width.
 SKIP_BUILDING: Final = "building"
 # The indexes' parts hold too many rows to rescore for the request's candidates.
 SKIP_MERGING: Final = "merging"
-# The request narrows the rows, a source of the namespace is withheld or the caller's
-# label condition leaves rows of it out, the request asks for more rows than a candidate
-# read returns, or it asks for brute force.
+# The request's filters leave too small a share of the namespace's rows for its graph,
+# or narrow a namespace read through its clusters; a source of the namespace is
+# withheld, the caller's label condition leaves rows of a clustered namespace out, the
+# request reads hidden chunks, or a filtered read of the graph came back short.
 SKIP_FILTERED: Final = "filtered"
+# The request asks for more candidates than a read through an index asks for.
 SKIP_PAGE_SIZE: Final = "page_size"
+# The request asks for brute force.
 SKIP_REQUESTED: Final = "requested"
 # No `ready` row vouches for the index: its stamp is stale or older than the beat of a
 # process below the migration, or the state or the fleet could not be read.
 SKIP_UNVERIFIED: Final = "unverified"
 # A read of the index failed, passed its time limit or returned a short page.
 SKIP_FAILED: Final = "failed"
+# The request reads the chunks live at a past record time, which no index holds.
+SKIP_VERSION_RESOLVED: Final = "version_resolved"
+# The label removals the request does not hold leave too small a share of the
+# namespace's rows for the graph, or a read under them alone came back short.
+SKIP_PERMISSION: Final = "permission"
 SKIP_REASONS: Final = (
     SKIP_BUILDING,
     SKIP_MERGING,
@@ -288,6 +293,8 @@ SKIP_REASONS: Final = (
     SKIP_REQUESTED,
     SKIP_UNVERIFIED,
     SKIP_FAILED,
+    SKIP_VERSION_RESOLVED,
+    SKIP_PERMISSION,
 )
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
@@ -295,9 +302,9 @@ NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
 # each with its rows: every namespace but a derived shadow (which the copy never holds,
 # `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
-# that carry a vector. The copy back-fill walks these namespaces, and a check of the
-# upgrade lists the same ones, so the statement is one constant. It reads narrow columns
-# only: no vector.
+# that carry a vector. The daily count of the copies reads these namespaces, and a check
+# of the upgrade lists the same ones, so the statement is one constant. It reads narrow
+# columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
@@ -507,9 +514,10 @@ def neighbours_found(found: Mapping[Any, float], exact: Mapping[Any, float]) -> 
     return len(nearer & found.keys()) + min(len(exact) - len(nearer), tied), len(exact)
 
 
-def candidate_count(limit: int) -> int:
-    """The candidates a search of `limit` rows asks the index for."""
-    return max(CANDIDATE_FLOOR, CANDIDATES_PER_ROW * limit)
+def candidate_count(limit: int, per_row: float) -> int:
+    """The candidates a search of `limit` rows asks the index for: `per_row` per row
+    (`vector_hnsw_rescore_multiplier`), at least `CANDIDATE_FLOOR`."""
+    return max(CANDIDATE_FLOOR, math.ceil(limit * per_row))
 
 
 def rescored_by(estimate: int, candidates: int) -> float:

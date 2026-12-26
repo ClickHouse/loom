@@ -45,9 +45,12 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from server.code.domain import pr_links
 from server.core import authority_copy, ch_params, pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, decision_settings, sequential_reads
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.key_range import key_range_where
+from server.core.label_scope import RETIRED_ITEM
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tombstone_purge import TOMBSTONE_DAYS, purge_tombstones
@@ -134,7 +137,8 @@ async def purge_page(
     page's start (None once a page came back short) and the keys purged. With `holds`,
     the hold parameters of the namespaces with an active legal hold
     (`legal_holds.held_params_of`, read once for the walk), a held document's keys stay;
-    a hold target of a kind this build does not know fails the statement."""
+    a hold target of a kind this build does not know fails the statement. The page is
+    read as a decision statement at sequential consistency."""
     ch = ch or _default_client()
     key = DOCUMENT_KEYS[table]
     names = [c for c, _ in key]
@@ -143,12 +147,13 @@ async def purge_page(
     if holds:
         since += f" AND (namespace, source_uri) NOT IN ({HELD_DOCUMENTS_SQL})"
         params |= holds
-    rows = await ch.query_all(
-        f"SELECT {', '.join(names)} FROM {table}"
-        f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"
-        f" ORDER BY {', '.join(names)} LIMIT {{lim:UInt32}}",
-        params,
-    )
+    with sequential_reads(), decision_reads():
+        rows = await ch.query_all(
+            f"SELECT {', '.join(names)} FROM {table}"
+            f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"
+            f" ORDER BY {', '.join(names)} LIMIT {{lim:UInt32}}",
+            params,
+        )
     keys = [tuple(r[c] for c in names) for r in rows]
     purged = await purge_tombstones(ch, table, key, keys)
     # the next start is stored as JSON: an edge id as its text
@@ -170,6 +175,8 @@ PURGED_TABLES: Final = (
     "pg:loom.knowledge_published",
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
+    "pg:loom.label_item_sets",
+    "pg:loom.run_read_items",
     "loom.chunks",
     "loom.chunk_ivf",
     "loom.chunk_terms",
@@ -197,6 +204,8 @@ PURGED_TABLES: Final = (
     "loom.document_facets",
     "loom.document_facet_items",
     "loom.item_derivations",
+    "loom.label_item_sets",
+    "loom.run_reads",
     "loom.link_audit_labels",
     "loom.document_blobs",
     "loom.documents",
@@ -234,14 +243,20 @@ REV: Final = "revision < " + _REV_FLOOR
 VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
+# The items per-item labels carry (docs/architecture/labels.md, "Per-item entries"): one
+# row per (item set, item), keyed by the item's mirror and address.
+LABEL_ITEMS_TABLE: Final = "loom.label_item_sets"
+# A run's reads of an item (docs/architecture/labels.md, "Per-item reads and
+# attribution"): `namespace` the item's mirror, `item` its address (`item_bloom`).
+RUN_READS_TABLE: Final = "loom.run_reads"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
 # only a whole purge deletes their rows. A purge below a live head's revision keeps the
-# live document's ingestions, marks, links and drafts, and every decision proposal that
-# quotes the address, one mined from a purged revision too: a proposal stores no
-# revision. The tables of RETRACTED_BELOW also lose, below a floor, the keys their owner
-# no longer asserts, and `loom.item_derivations`, which holds digests and counts and no
-# text, is kept below a head. Each owner-keyed table comes after the table holding its
-# rows in another order, as in RETRACTED_BELOW.
+# live document's ingestions, marks, links and drafts, the per-item labels' references to
+# it, and every decision proposal that quotes the address, one mined from a purged
+# revision too: a proposal stores no revision. The tables of RETRACTED_BELOW also lose,
+# below a floor, the keys their owner no longer asserts, and `loom.item_derivations`,
+# which holds digests and counts and no text, is kept below a head. Each owner-keyed
+# table comes after the table holding its rows in another order, as in RETRACTED_BELOW.
 WHOLE_ONLY: Final = (
     "loom.knowledge_ingestions",
     "loom.document_open_marks",
@@ -259,13 +274,55 @@ WHOLE_ONLY: Final = (
     FACET_TABLE,
     FACET_ITEMS_TABLE,
     DERIVATION_TABLE,
+    LABEL_ITEMS_TABLE,
+    RUN_READS_TABLE,
 )
 # The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a
-# link, its target check or an alias row belongs to the item that asserts it.
+# link, its target check or an alias row belongs to the item that asserts it, a run's read
+# to the item read.
 _OWNER_COLUMN: Final[Mapping[str, str]] = MappingProxyType(
-    dict.fromkeys(
-        (ENDS_TABLE, CHECKS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri"
-    )
+    {
+        **dict.fromkeys(
+            (ENDS_TABLE, CHECKS_TABLE, LINK_TABLE, ALIAS_OWNERS_TABLE, ALIAS_TABLE), "owner_uri"
+        ),
+        RUN_READS_TABLE: "item",
+    }
+)
+# The code plane's rows at a change's closing owner (`pr_links.OWNER_PREFIX`), where no
+# caller's write stores a document but an import or an earlier build may have stored
+# one: the closing extractor's links (`pr_links.ASSERTER_CLASS`) with their ends and
+# their targets' checks, and the change's derivation record (`pr_links.CODE_SOURCE_KEY`).
+# A whole purge of that document leaves them. The closing catch-up wrote them from the
+# change's ledger row, and they hold the change's and its issues' addresses, no text of
+# the document; every row the document's own writes left still goes, so the purge stays
+# complete for what the document wrote. A namespace's erasure deletes them with the rest.
+# The record table keeps one row per address, so the document's record and the change's
+# are versions of one row: the change's versions stay only where none of the document's
+# is newer (`_closing_records`). Where an earlier build's wave of the document wrote the
+# newest, the change's versions up to it go too, as the merge would otherwise serve the
+# change's older record again and the closing catch-up would read the change as derived;
+# a version the catch-up writes since the read stays.
+_CLOSING_LINK: Final = (
+    " AND NOT (startsWith(owner_uri, {closing_owner:String})"
+    " AND startsWith(asserter, {closing_asserter:String}))"
+)
+_KEEPS_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        **dict.fromkeys((ENDS_TABLE, CHECKS_TABLE, LINK_TABLE), _CLOSING_LINK),
+        DERIVATION_TABLE: (
+            " AND NOT (startsWith(source_uri, {closing_owner:String})"
+            " AND source_name = {closing_source:String}"
+            " AND version > transform(source_uri, {closing_uris:Array(String)},"
+            " {closing_tops:Array(UInt64)}, toUInt64(0)))"
+        ),
+    }
+)
+_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "closing_owner": pr_links.OWNER_PREFIX,
+        "closing_asserter": pr_links.ASSERTER_CLASS,
+        "closing_source": pr_links.CODE_SOURCE_KEY,
+    }
 )
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
@@ -280,6 +337,13 @@ _BEFORE_REMOVAL: Final = (
 # `doc_namespace`, and a proposal of a decision in any namespace may quote it.
 _QUOTING_SCOPE: Final = (
     "org = {org:String} AND doc_namespace = {ns:String} AND source_uri IN {full:Array(String)}"
+)
+# A per-item label's reference names the item by its mirror, the namespace that holds the
+# document. Each item set that holds it is first retired (`_retire_item_sets`), so no label
+# set that carried it reads again, even once a document is written at the address and a
+# write cites it: that write stores its items under another id.
+_ITEM_SCOPE: Final = (
+    "org = {org:String} AND mirror = {ns:String} AND source_uri IN {full:Array(String)}"
 )
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
@@ -364,6 +428,8 @@ _MUTATED: Final = (
     "document_facet_items",
     "document_facets",
     "item_derivations",
+    "label_item_sets",
+    "run_reads",
     "link_audit_labels",
     "documents",
     "document_blobs",
@@ -453,12 +519,18 @@ def _slices(uris: Sequence[str]) -> Iterator[list[str]]:
 
 
 def _whole_only(
-    org: str, namespace: str, full: list[str], removed_at: Mapping[str, datetime]
+    org: str,
+    namespace: str,
+    full: list[str],
+    removed_at: Mapping[str, datetime],
+    closing: Mapping[str, int],
 ) -> Iterator[tuple[str, str, str, dict[str, Any]]]:
     """Each table of `WHOLE_ONLY` with the column naming its owner document, its predicate
     over the whole addresses `full` and its parameters: a table of `WRITTEN_FIRST` only
-    below each address's removal time, and the decision proposals by the document they
-    quote."""
+    below each address's removal time, the decision proposals by the document they quote,
+    the label items by their mirror, and the code plane's closing rows left out
+    (`_KEEPS_CLOSING`), the change's records but those at or below `closing`'s version for
+    their address (`_closing_records`)."""
     scope = {"org": org, "ns": namespace, "full": full}
     before = {**scope, "removed_at": [removed_at[u] for u in full]}
     for table in WHOLE_ONLY:
@@ -466,9 +538,40 @@ def _whole_only(
             yield table, "source_uri", _WHOLE_SCOPE + _BEFORE_REMOVAL, before
         elif table == "loom.decision_proposals":
             yield table, "source_uri", _QUOTING_SCOPE, scope
+        elif table == LABEL_ITEMS_TABLE:
+            yield table, "source_uri", _ITEM_SCOPE, scope
+        elif table in _KEEPS_CLOSING:
+            col = _OWNER_COLUMN.get(table, "source_uri")
+            where = f"{_NS} AND {col} IN {{full:Array(String)}}{_KEEPS_CLOSING[table]}"
+            params: dict[str, Any] = {**scope, **_CLOSING}
+            if table == DERIVATION_TABLE:
+                params |= {"closing_uris": list(closing), "closing_tops": list(closing.values())}
+            yield table, col, where, params
         else:
             col = _OWNER_COLUMN.get(table, "source_uri")
             yield table, col, f"{_NS} AND {col} IN {{full:Array(String)}}", scope
+
+
+async def _closing_records(
+    org: str, namespace: str, full: Sequence[str], ch: _CHClient
+) -> dict[str, int] | None:
+    """Of the whole addresses `full` at a change's closing owner (`pr_links.OWNER_PREFIX`),
+    each whose newest derivation record is not the change's (`pr_links.CODE_SOURCE_KEY`),
+    with that record's version: the purge deletes the change's records up to it
+    (`_KEEPS_CLOSING`). None when no address is a closing owner, and nothing is read. Read
+    as a decision with sequential consistency, before the deletes it bounds."""
+    if not (owners := [u for u in full if u.startswith(pr_links.OWNER_PREFIX)]):
+        return None
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT source_uri, argMax(source_name, version) AS newest, max(version) AS top"
+            f" FROM {DERIVATION_TABLE} WHERE {_WHOLE_SCOPE} GROUP BY source_uri",
+            {"org": org, "ns": namespace, "full": owners},
+            settings=decision_settings(),
+        )
+    return {
+        str(r["source_uri"]): int(r["top"]) for r in rows if r["newest"] != pr_links.CODE_SOURCE_KEY
+    }
 
 
 def floor_of(
@@ -767,7 +870,12 @@ async def _purge_slice(
     since |= await _written_since(org, namespace, plan, ch)
     sent += 1 if plan.whole else 0
     if full := [u for u in plan.whole if u not in since]:
-        for table, _, where, params in _whole_only(org, namespace, full, removed_at):
+        closing = await _closing_records(org, namespace, full, ch)
+        sent += 0 if closing is None else 1
+        for table, _, where, params in _whole_only(org, namespace, full, removed_at, closing or {}):
+            if table == LABEL_ITEMS_TABLE:
+                sent += await _retire_item_sets(where, params, ch)
+                continue
             await ch.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
             sent += 1
     # 8c: below a floor, the links, aliases and facet values the owner no longer asserts
@@ -781,6 +889,38 @@ async def _purge_slice(
     await ch.execute(f"DELETE FROM {AUDIT_TABLE} WHERE {_AUDIT_BELOW}{_SYNC}", bound)
     await ch.execute(f"DELETE FROM loom.documents WHERE {_SCOPE} AND {REV}{_SYNC}", bound)
     return sent + 2
+
+
+async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -> int:
+    """Retire each item set holding one of the addresses, read as a decision with
+    sequential consistency, then delete their items: one waited insert of the retired
+    marker (`label_scope.RETIRED_ITEM`) per set the read found, before a delete bound to
+    those sets, one per part of them that fits a form field (`ch_params.chunks`), so an
+    item of a set first stored since the read stays for `residue` to count and the next
+    pass to retire. The statements sent."""
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT item_set_id FROM {LABEL_ITEMS_TABLE} WHERE {where}",
+            params,
+            settings=decision_settings(),
+        )
+    if not (sets := sorted(int(r["item_set_id"]) for r in rows)):
+        return 1
+    retired = {"mirror": RETIRED_ITEM.mirror, "source_uri": RETIRED_ITEM.source_uri}
+    await ch.insert(
+        LABEL_ITEMS_TABLE,
+        [{"org": params["org"], "item_set_id": s, **retired} for s in sets],
+        settings=sequential_quorum_insert_settings(),
+    )
+    sent = 2
+    for part in ch_params.chunks(sets):
+        await ch.execute(
+            f"DELETE FROM {LABEL_ITEMS_TABLE} WHERE {where}"
+            f" AND item_set_id IN {{sets:Array(UInt64)}}{_SYNC}",
+            {**params, "sets": part},
+        )
+        sent += 1
+    return sent
 
 
 def _retracted_sql(owned: _Owned) -> str:
@@ -906,7 +1046,8 @@ async def residue_by_uri(
                 (AUDIT_TABLE, "owner_uri", _AUDIT_BELOW, plan.bind(org, namespace, "revs"))
             )
             if plan.whole:
-                counted += _whole_only(org, namespace, plan.whole, times)
+                closing = await _closing_records(org, namespace, plan.whole, client)
+                counted += _whole_only(org, namespace, plan.whole, times, closing or {})
             for table, column, where, params in counted:
                 uri = "source_uri" if column == "source_uri" else f"{column} AS source_uri"
                 for r in await client.query_all(

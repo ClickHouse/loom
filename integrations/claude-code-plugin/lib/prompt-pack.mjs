@@ -123,6 +123,20 @@ const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
 const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
+export const bareEdit = (text) => /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(text);
+
+// Rechecks keep the ordinary ranking even when the question doesn't name a file.
+export function requestsRecheck(text) {
+  // A file named check.py is still an edit target.
+  if (bareEdit(text)) return false;
+  return /\b(?:verify|verification|confirm|check|validate|re-?(?:check|read|view|visit|verify|inspect)|read|inspect|again|repeat|independent(?:ly)?|(?:fresh|another|second) look)\b/i.test(
+    text,
+  );
+}
+
+const TEST_REQUEST =
+  /^(?:and|then) (?:find|show|locate|identify|suggest)(?: me)? (?:the |a |its )?(?:closest |nearest |relevant |related |covering )?tests?[.!?]?$/i;
+
 function compactLookup(prompt, query, token) {
   if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
   const flow = FLOW.exec(query);
@@ -133,13 +147,18 @@ function compactLookup(prompt, query, token) {
   }
   // A filename in a traceback or an instruction may have nothing to do with the edit.
   const target =
-    /^(?:fix|edit|change|inspect|explain|review|read|open|update|locate)(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(
+    /^(?:please )?(?:fix|edit|change|inspect|explain|review|read|open|update|locate|verify|check|double[- ]check|re-?(?:read|check|visit|inspect|verify))(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(
       query,
     );
   if (target) {
     const name = target[1].replace(/^`|`$/g, "").replace(/[.,!?]$/, "");
     if (name.length <= 256 && LOCATION.test(name)) {
       if (redactSecrets(name, token) !== name) return null;
+      if (
+        /^(?:please )?(?:fix|edit|change|update) /i.test(query) &&
+        TEST_REQUEST.test(query.slice(target[0].length).trim())
+      )
+        return { op: "code.edit_context", name, localRead: true, compact: true };
       return { op: "code.symbol", name, includeBody: false, compact: true };
     }
   }
@@ -148,7 +167,13 @@ function compactLookup(prompt, query, token) {
 
 /** Select only explicit named lookups; unclear code questions retain semantic search. */
 export function codeLookup(prompt, token, { compact = false } = {}) {
-  if (!shouldAsk(prompt)) return null;
+  if (!shouldAsk(prompt)) {
+    // A short file and line can still be an unambiguous edit or recheck.
+    const brief = String(prompt || "").trim();
+    if (compact && brief.length < MIN_PROMPT_CHARS && brief.includes(":"))
+      return compactLookup(brief, brief, token) ?? null;
+    return null;
+  }
   const text = searchQuery(prompt);
   const query = text.slice(0, 2000);
   if (compact) {
@@ -193,7 +218,10 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     return request;
   }
   const name = String(lookup.name || "");
-  const location = lookup.compact && lookup.op === "code.symbol" && name.length <= 256 && LOCATION.test(name);
+  const localRead = lookup.compact && lookup.op === "code.edit_context" && lookup.localRead;
+  const location =
+    lookup.compact && (lookup.op === "code.symbol" || localRead) && name.length <= 256 && LOCATION.test(name);
+  if (localRead && !location) return null;
   if (!(location ? redactSecrets(name, token) === name : validName(name, token))) return null;
   const body = {
     org: repo.org,
@@ -202,6 +230,7 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
   if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
     return { ...body, flow_to: lookup.flowTo, token_budget: 900, include_related_source: false };
   if (lookup.op === "code.symbol")
@@ -631,11 +660,11 @@ const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether `text` names a unit's definition: the last segment of its name,
  *  four characters or more, is a whole word of the text. A shorter name is a
  *  word of too many prompts. */
-function namesDefinition(text, unit) {
+function namesDefinition(text, unit, minimum = 4) {
   const name = String(unit.symbol || "")
     .split(/::|\./)
     .pop();
-  return name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
+  return name.length >= minimum && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
 }
 
 /** Whether `text` names the file at `path`, as the path spells it: by the
@@ -813,6 +842,53 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
+// Compact search ordinarily asks for one candidate. A verified read
+// can move the second ahead only when both would be independent places.
+// Scale the five percent penalty by the fraction of distinct lines seen.
+function compactChoice(body, res, prompt, overlap) {
+  const [first, next] = res.results;
+  const revision = res.as_of;
+  if (
+    !first ||
+    !next ||
+    res.route !== "hybrid" ||
+    res.pick_confidence ||
+    res.partial ||
+    res.epistemic === "partial" ||
+    revision?.commit !== overlap.commit ||
+    revision.stale ||
+    revision.memo_stale ||
+    revision.page_stale ||
+    (revision.memo_commit != null && revision.memo_commit !== overlap.commit) ||
+    (revision.page_commit != null && revision.page_commit !== overlap.commit)
+  )
+    return first;
+  for (const unit of [first, next]) {
+    if (
+      !Number.isFinite(unit.score) ||
+      unit.score <= 0 ||
+      !Number.isSafeInteger(unit.start_line) ||
+      !Number.isSafeInteger(unit.end_line) ||
+      unit.start_line < 1 ||
+      unit.end_line < unit.start_line ||
+      typeof unit.path !== "string" ||
+      !unit.path ||
+      namesDefinition(prompt, unit, 1) ||
+      namesFile(prompt, unit.path)
+    )
+      return first;
+  }
+  if (places({ results: [first, next] }, { query: body.query, text: prompt, cap: 2 }).length !== 2) return first;
+  const adjusted = (unit) => {
+    let count = 0;
+    for (const n of overlap.spans.get(unit.path) || []) {
+      if (n >= unit.start_line && n <= unit.end_line) count++;
+    }
+    return unit.score * (1 - (0.05 * count) / lineCount(unit));
+  };
+  return next.score <= first.score && adjusted(next) > adjusted(first) ? next : first;
+}
+
 /**
  * The pointer block of a search answer for the prompt: `pointers`, the units
  * sent (none unless the answer passes the gates, then its places to edit),
@@ -848,12 +924,15 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
  * word leave the block as it is.
  */
-export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
+export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null, overlap } = {}) {
   const word = res?.pick_confidence;
   const picked = word === "high" || word === "medium";
   // the label holds the answer back: where it is sent, the model's word alone admits it
   const onWord = picked && !accept(res, minConfidence);
   const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
+  if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
+    res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
+  }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"
       ? places(res, { query: body.query, text: prompt, cap, picked })
@@ -876,6 +955,61 @@ export function checkPointer(pointers, prompt) {
   const named = (pointers || []).find((unit) => namesDefinition(text, unit));
   const path = String(named?.path || "");
   return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+}
+
+// Only a local-read card can supply a range. An older server might
+// ignore source_mode and send a body. Never forward that response.
+export function editPointer(name, response, token) {
+  const [file, number] = name.split(":");
+  const line = Number(number);
+  const unit = response.definitions?.[0];
+  const plan = response.edit_budget;
+  const span = plan?.read_lines;
+  if (
+    response.definitions?.length !== 1 ||
+    response.ambiguous ||
+    response.partial ||
+    response.abstain ||
+    response.epistemic === "partial" ||
+    response.as_of?.stale ||
+    unit?.path !== file ||
+    unit?.granularity !== "card" ||
+    !unit.elided ||
+    unit.body ||
+    plan?.source_mode !== "local_read" ||
+    plan.source_unverified ||
+    !/^[a-f0-9]{40}$/.test(plan.indexed_commit) ||
+    !Array.isArray(span) ||
+    span.length !== 2 ||
+    !span.every(Number.isSafeInteger) ||
+    !Number.isSafeInteger(unit.start_line) ||
+    !Number.isSafeInteger(unit.end_line) ||
+    unit.start_line < 1 ||
+    span[0] < unit.start_line ||
+    span[1] > unit.end_line ||
+    span[0] > line ||
+    span[1] < line ||
+    span[1] - span[0] >= 7
+  )
+    return "";
+  const lead =
+    "Loom index pointers for this prompt, candidates: read locally and check against " +
+    plan.indexed_commit.slice(0, 12) +
+    ":\n- " +
+    file +
+    ":" +
+    span.join("-");
+  const test = unit.examples?.[0];
+  if (
+    typeof test?.path !== "string" ||
+    !Number.isSafeInteger(test.line) ||
+    test.line < 1 ||
+    !LOCATION.test(test.path + ":" + test.line) ||
+    redactSecrets(test.path, token) !== test.path
+  )
+    return lead + " (no test location returned)";
+  const withTest = lead + " (test candidate " + test.path + ":" + test.line + ")";
+  return Buffer.byteLength(withTest) <= 480 ? withTest : lead + " (test location omitted)";
 }
 
 export function packPayload(text) {

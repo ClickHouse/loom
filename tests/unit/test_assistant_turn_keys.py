@@ -91,7 +91,7 @@ async def _ask(
 ) -> tuple[runtime.Ticket, runtime.Answer]:
     """One whole answer, opened and ended as `runtime.ask` opens and ends it."""
     ticket = await runtime.open_answer(auth or _caller(), org, NS, turn_key=key)
-    answer = runtime.Answer()
+    answer = runtime.Answer(ticket.answer_set)
     try:
         async for _ in runtime.stream(ticket, QUESTION, answer):
             pass
@@ -263,7 +263,7 @@ def test_a_streamed_answer_is_marked_before_its_citations_go_out(
     async def run() -> None:
         with cluster.on(a):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             chunks = runtime.stream(ticket, QUESTION, answer, live=True)
             try:
                 async for chunk in chunks:
@@ -457,7 +457,7 @@ def test_a_marker_is_written_past_the_requests_write_deadline(
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
             monkeypatch.setattr(write_deadline, "DEADLINE_S", -1.0)
             write_deadline.start()  # drawn at admission, and passed by the answer's end
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             try:
                 async for _ in runtime.stream(ticket, QUESTION, answer, live=True):
                     pass
@@ -501,7 +501,7 @@ def test_a_deadline_while_the_marker_is_written_fails_no_answer(
     async def run() -> list[bytes]:
         with cluster.on(cluster.replica("a")):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             try:
                 return [c async for c in runtime.stream(ticket, QUESTION, answer, live=True)]
             finally:

@@ -94,6 +94,7 @@ def test_a_session_counts_its_heads_extraction_jobs_and_run_reads() -> None:
         "pg:loom.conversation_states": "pg_conversation_states.delete",
         "pg:loom.jobs": "pg_cell_jobs.delete",
         "pg:loom.run_reads": "pg_run_reads.delete",
+        "pg:loom.run_read_items": "pg_run_read_items.delete",
     }
 
 
@@ -276,6 +277,7 @@ def test_a_session_census_of_a_name_postgres_cannot_store_counts_zero(
         "pg:loom.conversation_states": 0,
         "pg:loom.jobs": 0,
         "pg:loom.run_reads": 0,
+        "pg:loom.run_read_items": 0,
     }
 
 

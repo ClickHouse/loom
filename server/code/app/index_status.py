@@ -48,7 +48,7 @@ from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
-    DEPENDENTS_SCANS_KEY,
+    REPAIR_KEYS,
     SHIPMENT_KEY,
     IndexState,
     shipment_unfinished,
@@ -758,14 +758,7 @@ async def _index_quality(
         return _s((state.get(key) or {}).get("value"))
 
     warnings: list[str] = []
-    if any(
-        value(key) not in ("", "0")
-        for key in (
-            "dependents_owed",
-            "dependents_pending",
-            DEPENDENTS_SCANS_KEY,
-        )
-    ):
+    if any(value(key) not in ("", "0") for key in REPAIR_KEYS):
         warnings.append(
             "Dependent files still need repair. Caller and impact results can contain "
             "stale links or miss callers."

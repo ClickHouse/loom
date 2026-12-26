@@ -2215,7 +2215,12 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   lookup in either coding plugin. The code hook skips ordinary conversation, requests
   about earlier sessions and self-contained fenced snippets. A request such as
   `Fix src/cart.py:80` asks for one definition without its body. A named caller or
-  impact request reads one hop. `Trace the call path from checkout to persist`
+  impact request reads one hop. `Fix src/cart.py:80 and find the nearest test`
+  asks `code.edit_context` for a `local_read` plan with a 600-token budget.
+  It suggests up to seven lines to read locally and a test location if one
+  fits. The hook skips ambiguous answers and answers without a verified
+  plan, including those from a server without `local_read` support.
+  It never includes the source in this pointer. `Trace the call path from checkout to persist`
   asks for a static path and points at its first call site if the server returns one.
   A code question without a clear target can still run a search with an embedding.
   The search asks for one candidate without a model pick or a cause sentence.
@@ -2246,12 +2251,42 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   and the last 128 KiB of the session transcript, including the assistant turn
   that follows the result. A missing transcript, a cut result, a shell read
   or a request to check again keeps the lookup. Explicit tools still run.
+- **Reusing a read across turns.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_REUSE=on` to skip the automatic lookup for a bare edit such
+  as `Fix src/cart.py:80` when a completed turn already supplied that line.
+  The hook checks inline numbered `Read` output or, in Codex, the successful
+  output of a single-file `cat` or `sed`. It applies the same checkout, scope,
+  expiry and file checks as active files and keeps at most four reads per
+  file. The latest read covering the line must match in full. A cut result,
+  an edit, a context reset or a compaction calls for a fresh lookup. So do
+  requests such as `Please double-check src/cart.py:80`. The option works
+  without sending active paths and never blocks a tool call.
+  To observe decisions in a disposable session, set `LOOM_PROMPT_RECEIPTS=on`.
+  A private file under the temporary directory records the client, route,
+  outcome, whether the prompt asks for a read or recheck and the pointer
+  size in bytes. The filename contains a hash of the session ID. These
+  records stay local and contain no prompts, paths or tool output.
+- **Overlap in compact searches.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_OVERLAP=on` to prefer a range the session has seen less of.
+  A verified read lets the hook ask for two candidates without bodies and
+  show one. For each candidate, the hook reduces its score locally by up to
+  5%, in proportion to the lines already seen. Intersecting reads count each
+  line once. Only two independent locations in a complete hybrid answer for
+  the same commit can change places. Named targets and requests to check
+  again keep their order. The option never skips a lookup or a local read.
+  The hook uses the same private file and expiry checks as active files.
+  It keeps up to four read receipts per file for eight files and checks
+  the inline results on the completed conversation branch in the last
+  128 KiB of transcript. Each range must match the local file and the indexed
+  Git blob. Files over 256 KiB, truncated results and results saved elsewhere
+  do not qualify. The ranges stay local. Only `LOOM_PROMPT_FOCUS=on` sends
+  active paths to the index.
 - **Graph ranking in compact searches.** Set `LOOM_PROMPT_CONNECTIVITY` to
   `support`, `pagerank` or `weighted` with `LOOM_PROMPT_PLAN=compact` to try
   graph ranking on structural questions such as “Which functions connect
   checkout to order dispatch?” The server needs independent matches to start
   the walk. A partial search keeps its label. The result is a candidate to
-  inspect. Use the call path request above for a directed path. Both compact
+  inspect. Use the call path request above for a directed path. All compact
   search options are off by default and work independently.
 - **The search starts no model call but the query's embedding and, for a bug report,
   the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a

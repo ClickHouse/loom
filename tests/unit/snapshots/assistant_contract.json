@@ -50,6 +50,8 @@
       "history_used",
       "id",
       "model",
+      "namespaces_read",
+      "namespaces_unread_count",
       "not_checked",
       "object",
       "searched",
@@ -200,6 +202,25 @@
         "namespace": {
           "title": "Namespace",
           "type": "string"
+        },
+        "namespaces": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
+          "title": "Namespaces"
         },
         "org": {
           "title": "Org",
@@ -415,7 +436,7 @@
           "type": "object"
         },
         "AssistantCompletion": {
-          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.\n\nSent once the answer ended and its checks passed.",
+          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
           "properties": {
             "cost_status": {
               "description": "reported, estimated (part of the cost is a reservation) or unknown.",
@@ -450,6 +471,19 @@
               "default": false,
               "description": "Whether a model turn was sent with a reasoning effort; false where none was.",
               "title": "Effort Applied",
+              "type": "boolean"
+            },
+            "feedback_note_chars": {
+              "default": 0,
+              "description": "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the run takes no label or the server takes no note.",
+              "minimum": 0,
+              "title": "Feedback Note Chars",
+              "type": "integer"
+            },
+            "feedback_recorded": {
+              "default": false,
+              "description": "Whether the answer's record was stored, so assistant.feedback.submit can label its run.",
+              "title": "Feedback Recorded",
               "type": "boolean"
             },
             "model": {
@@ -1026,6 +1060,7 @@
                   "acl_stale",
                   "audience",
                   "label",
+                  "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
                   "recheck_unavailable"
@@ -1700,6 +1735,34 @@
           "title": "Model",
           "type": "string"
         },
+        "namespaces_read": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Read"
+        },
+        "namespaces_unread_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespaces Unread Count"
+        },
         "not_checked": {
           "description": "The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default.",
           "items": {
@@ -1808,6 +1871,10 @@
         [
           "OVERLOADED",
           "answer_slots"
+        ],
+        [
+          "OVERLOADED",
+          "rollout_incomplete"
         ]
       ]
     },
@@ -1899,6 +1966,10 @@
         ],
         [
           "ASSISTANT_UPSTREAM_FAILED",
+          "namespace_not_in_set"
+        ],
+        [
+          "ASSISTANT_UPSTREAM_FAILED",
           "tool_failed"
         ],
         [
@@ -1959,19 +2030,6 @@
         [
           null,
           "audience_unresolved"
-        ]
-      ]
-    },
-    {
-      "category": "configuration",
-      "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
-      "outcome": "misconfigured",
-      "retryable": false,
-      "row": "assistant_audience_unsupported",
-      "when": [
-        [
-          "AUTH_INSUFFICIENT",
-          "assistant_audience_unsupported"
         ]
       ]
     },
@@ -2068,6 +2126,19 @@
         [
           "VALIDATION_FAILED",
           "namespaces_over_limit"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "This namespace's default answer set is longer than the limit of {limit}; an admin must shorten it.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "default_namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "default_namespaces_over_limit"
         ]
       ]
     },
@@ -2322,6 +2393,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [],
         "object": "loom.citations",
         "searched": [
@@ -2363,6 +2438,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "no_answer",
           "queue_ms": 0,
@@ -2623,6 +2700,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [],
         "object": "loom.citations",
         "searched": [
@@ -2673,6 +2754,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "ok",
           "queue_ms": 0,
@@ -2995,6 +3078,10 @@
           "read": 0
         },
         "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
         "not_checked": [
           {
             "label": "Searching memories",
@@ -3058,6 +3145,8 @@
           "cost_usd": 0.0,
           "duration_ms": 0,
           "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
           "model": "fake-echo-1",
           "outcome": "ok_partial",
           "queue_ms": 0,

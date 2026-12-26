@@ -148,14 +148,14 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # registrations, the approvals of skill revisions, the sources' exclusion rules, the
     # speaker suppression entries, the rows person erasures left outside their reach, the
     # live sources' approved operations, the pages of cut live results, the catalogue's
-    # counts and clocks of each source, the links, aliases,
+    # counts and clocks of each source, the record of each source pass, the links, aliases,
     # facet values, derivation records and audit samples derived from its items, the
     # catalogue's index lines, the vocabulary refs anchored in a code namespace, the staged
     # shipments of an index another Loom instance built, the records of its entity kinds,
-    # the label sets and removal entries of the namespace and its derived shadow, the
-    # consents that let a bot read the namespace as a person, the centroids of its clustered
-    # copies, and the runs' reads of the namespace
-    assert len(out) == 179 and sum(out.values()) == 0
+    # the label sets and removal entries of the namespace and its derived shadow, the items
+    # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
+    # person, the centroids of its clustered copies, and the runs' reads of the namespace
+    assert len(out) == 181 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -166,7 +166,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
-        assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
+        # a label's items belong to the namespace of their mirror
+        scoped = "mirror" if "FROM loom.label_item_sets" in sql else "namespace"
+        assert f"{scoped} = {{ns:String}}" in sql and params["ns"] == "ns"
 
 
 def test_the_census_counts_every_row_of_the_scope_without_final() -> None:
@@ -299,6 +301,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.label_sets" in out and "loom.label_removals" not in out
     # the consents the user gave a bot, or revoked
     assert "loom.delegation_consents" in out
+    assert "loom.label_item_sets" not in out  # an item names no person
     # the runs' reads the user made or that were made for them
     assert "loom.run_reads" in out
     # the entity pair rows the user decided or revoked

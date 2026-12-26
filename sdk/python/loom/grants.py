@@ -40,6 +40,8 @@ class GrantsClient:
         field_classes: Sequence[str] | None = None,
         expires_at: datetime | None = None,
         reason: str = "",
+        dry_run: bool = False,
+        preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Grant `subject` `role` on this client's bound namespace.
 
@@ -56,6 +58,10 @@ class GrantsClient:
         then, and `reason` (at most 500 characters) says why it is given. Over a live grant
         a create that sends no expiry or no reason keeps the grant's, so a rerun never makes
         a grant that ends last for good; ``replace=True`` writes them as sent.
+
+        A grant of a collection to ``public`` (viewer only, with no field classes) takes
+        two calls: ``dry_run=True`` answers what it opens as ``preview``, and the same
+        call with ``preview_sha256=preview["preview_sha256"]`` grants it.
         """
         body: dict[str, Any] = {
             "org": self._agent.org,
@@ -71,6 +77,10 @@ class GrantsClient:
             body["expires_at"] = expires_at.isoformat()
         if reason:
             body["reason"] = reason
+        if dry_run:
+            body["dry_run"] = True
+        if preview_sha256:
+            body["preview_sha256"] = preview_sha256
         return await self._agent.transport.post("/v1/grants.create", body)
 
     async def list(self, *, limit: int = 100, max_pages: int = 100) -> list[dict[str, Any]]:
@@ -115,14 +125,16 @@ class GrantsClient:
         )
         return builtins.list(page["rows"])
 
-    async def revoke(self, subject: str) -> dict[str, Any]:
+    async def revoke(self, subject: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Revoke `subject`'s grant on this namespace. Idempotent: returns
-        `revoked=False` if there was nothing to revoke."""
-        return await self._agent.transport.post(
-            "/v1/grants.revoke",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-            },
-        )
+        `revoked=False` if there was nothing to revoke. `dry_run` changes nothing and,
+        for `everyone` or `public`, lists each place the caller reads whose rows the
+        revoke would withhold (`withheld`)."""
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+        }
+        if dry_run:
+            body["dry_run"] = True
+        return await self._agent.transport.post("/v1/grants.revoke", body)

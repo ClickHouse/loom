@@ -51,7 +51,7 @@ from server.erasure.api.erasure import (
     _ErasureStepResult,
 )
 from server.erasure.app import backends as erasure_backends
-from server.erasure.app import label_reach, speaker_saga
+from server.erasure.app import label_reach, owner_notices, speaker_saga
 from server.erasure.app.backends import ErasureBackendError, ExternalEraseBackend, StubBackend
 from server.erasure.app.saga_steps import (
     DOCUMENT_PEOPLE_STEP,
@@ -717,8 +717,8 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
 # a Postgres copy), the attribution opt-out adder's (the registry row it rewrites is a
 # head) and the label reach's (the heads of other namespaces labelled with an erased name),
 # which a Postgres restore undoes, and a speaker saga's that write through the memory and
-# knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either authority
-# runs the three named here, and none marks the ledger row: each runs again after a
+# knowledge funnels (`speaker.suppress` is ClickHouse only). Sagas of either authority
+# run the three named here, and none marks the ledger row: each runs again after a
 # restore of either store, the label reach's ClickHouse half finding what it took gone. A
 # run again of an abandoned saga runs those its ledger row does not record
 # (`_run_steps`); a reconcile after a restore replays them or takes them off a checkpoint
@@ -738,8 +738,8 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     if run.resumes_abandoned and pg.enabled():
         # The erasure's record before this run's first write. Then the marks: a Postgres
         # step commits its mark with its writes or after its last one, before a checkpoint
-        # names it, so one the ledger row does not record runs in this run, as do the two
-        # that mark nothing.
+        # names it, so one the ledger row does not record runs in this run, as do those
+        # of `PG_STEPS` that mark nothing.
         await record_erasure_again(input, erasure_id, row["actor"])
         run.completed -= PG_STEPS - await erasure_pg_ledger.pg_steps(input.org, erasure_id)
     if pg.enabled():
@@ -1333,7 +1333,13 @@ async def _record_waits(
     org: str, scope_type: str, scope: str | Sequence[str], row: RequestRow
 ) -> int:
     stored = str(row.get("scope_type") or scope_type)
-    return await record_held_waits(org, stored, scope, erasure_id=str(row.get("id") or ""))
+    return await record_held_waits(
+        org,
+        stored,
+        scope,
+        erasure_id=str(row.get("id") or ""),
+        reference=str(row.get("reference") or ""),
+    )
 
 
 async def _saga_namespace(
@@ -1366,6 +1372,12 @@ async def _saga_namespace(
 
         return run
 
+    # Before the sources retire: what each table and push source's owner is told.
+    await _step(
+        owner_notices.CAPTURE_STEP,
+        _marked,
+        lambda o, scope: owner_notices.capture_namespace(o, scope, row),
+    )
     with label_reach.request_scope(row):
         for name, fn in authority_steps(NAMESPACE_STEPS):
             if name == MEDIA_JOBS_CUT and name not in completed and completed & JOB_DELETE_STEPS:
@@ -1374,6 +1386,16 @@ async def _saga_namespace(
                 await _step(name, _marked, _held(fn))
             else:
                 await _step(name, _marked, fn)
+    # Once Loom's own deletes are done, the outbox's among them: each owner told, and what
+    # was sent checkpointed even when the call's deadline stops the step. The external
+    # backends below hold no source copies.
+    await _step(
+        owner_notices.NOTIFY_STEP,
+        owner_notices.notify_namespace,
+        org,
+        row,
+        lambda: _checkpoint_running(row, completed),
+    )
 
     # External backends fail closed — see _saga_user_id. A namespace_list erasure may
     # run loom-only (`external=false`): the backends erase per namespace — Langfuse
@@ -1445,6 +1467,9 @@ async def _saga_speaker(
         steps: list[tuple[str, Callable[[], Awaitable[int]]]] = [
             (name, functools.partial(fn, run)) for name, fn in speaker_saga.SPEAKER_STEPS
         ]
+        # Once its documents are rewritten and removed: each owner told.
+        steps.append((owner_notices.CAPTURE_STEP, lambda: owner_notices.capture_speaker(run)))
+        steps.append((owner_notices.NOTIFY_STEP, lambda: owner_notices.notify_speaker(run)))
         steps.append(("verify.residue", lambda: speaker_saga.step_verify(run, verify)))
         async with speaker_saga.beating(save):
             for name, fn in steps:

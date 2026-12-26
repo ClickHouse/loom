@@ -82,6 +82,14 @@ class ReachView:
     live_creator: str = ""
 
 
+def account_owner(reach: ReachView) -> str:
+    """Whose own account a request reads, by login handle: its person, or the creator of
+    their personal agent token that carries `live_accounts`; '' for neither. A mapped
+    operation reads each caller's own account, so its legs ask `identity_for` with this
+    as the owner."""
+    return reach.person or reach.live_creator
+
+
 def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegIdentity:
     """How a leg of credential mode `mode` runs for `reach`; `owner` is a `connected`
     account's owner, by login handle. First match wins:

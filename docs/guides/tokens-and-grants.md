@@ -1216,12 +1216,12 @@ loom namespace set research classification=restricted --apply  # asks you to typ
   `approval`. The change writes a `namespace.classification` audit row naming the person.
 - After it, grants that are not direct (a group's or one a service account inherits),
   tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace:
-  at once on the server process that made the change, and on the others within 30 s,
-  when they next read the org's classifications. A process that cannot read them keeps
-  the ones it last read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by
-  default). Past that, until a read succeeds, it refuses every call on a namespace of the
-  org that the restricted check decides (any but a collection), a direct grant's holder
-  included.
+  at once on the server process that made the change, and on the others within 30 s, when
+  they next read the org's classifications. A process that cannot read them, or whose read
+  takes longer than 5 s, keeps the ones it last read for up to
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by default). Past that, until a read
+  succeeds, it refuses every call on a namespace of the org that the restricted check
+  decides (any but a collection), a direct grant's holder included.
   The dry run counts the people who hold a direct grant there.
 - Nothing returns a namespace to standard. A person who loses access asks an admin of the
   namespace who holds a direct grant for a direct grant of their own, then uses a token
@@ -1329,7 +1329,9 @@ the person sign up again, under a new subject.
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
 signed in by their own issuer. So is the reserved subject `public`, under which no grant
-is written either. So is one spelled `unmapped:`, which
+is written but a collection's confirmed
+[public grant](../features/namespaces-and-sharing.md#public-grants). So is one spelled
+`unmapped:`, which
 [a read receipt](../architecture/read-receipts.md#an-unmapped-person) keeps for a person
 with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
@@ -1544,7 +1546,10 @@ per org. A token of no one org (`*`) is refused by its subject's revocation in a
 end user's key (`<org>/user:<id>`) names its org, and an `sa:` name is unique in the
 deployment, so neither takes `--org` ([revocation](../architecture/security.md#tokens)).
 `--org -` and an org the deployment does not know are refused, since a revocation there
-would refuse no token.
+would refuse no token. It knows an org its configuration names or that holds a registered
+namespace, and with no router under the ClickHouse authority one its org directory holds
+in any state, so a deleted org's subjects can be revoked before a switch to the Postgres
+authority ([deployment moves](../operations/deployment-moves.md)).
 A subject's row from before revocations named their org still holds in every org; to free
 another org's account of that name, revoke the subject in the org meant, then narrow the old
 row with `loom revoke-token --jti <subject> --issued-before <now>`

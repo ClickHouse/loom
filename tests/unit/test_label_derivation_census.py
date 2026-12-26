@@ -277,6 +277,7 @@ NOT_STORING: dict[str, str] = {
         "queues an archive import; the sync turn writes its documents under live sync's label"
     ),
     "knowledge.source.list_org": _READS,
+    "knowledge.source.locate": _READS,
     "knowledge.source.push_confirm": _SOURCE,
     "knowledge.source.remove": "removes a source; its copies are tombstoned with their columns",
     "knowledge.source.rotate": _SOURCE,
@@ -407,6 +408,10 @@ NOT_STORING: dict[str, str] = {
     "tracker.source.set_mapping": _TRACKER,
     "ui.vitals": "counts dashboard timings; stores no row of a labelled table",
     "usage.month": _READS,
+    "webhook.register": (
+        "stores a webhook's URL, secret variable name, event types and tag filter in "
+        "loom.memory_webhooks, no labelled table"
+    ),
 }
 
 # Ops that store content in a labelled table with no label computed from the writer's
@@ -485,13 +490,19 @@ DERIVES: dict[str, str] = {
         "so the shared copy names nothing its row did not"
     ),
     "memory.copy_to": (
-        "unlabelled:copies a memory into another namespace with no label; a source with a default label is refused"
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
     "memory.copy_rule.run": (
-        "unlabelled:copies a rule's source memories into its namespace with no label; a source with a default label is refused"
+        "carries:each copy is labelled as its owner's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless the owner's reach stands in for it"
     ),
     "memory.cross_promote": (
-        "unlabelled:copies a memory into another namespace with no label; a source with a default label is refused"
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
     "procedure.fork": (
         "unlabelled:adopts a procedure from another namespace with no label; a source with a default label is refused"

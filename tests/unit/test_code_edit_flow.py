@@ -56,9 +56,9 @@ class Graph(EditRepo):
         self.generation += 1
         return self.generation if self.drift else 1
 
-    async def get_state(self, org, ns, key):
-        assert key == "git_head"
-        return SHA
+    async def get_states(self, org, ns, keys):
+        assert (org, ns) == ("o", "n") and "git_head" in keys
+        return {"git_head": SHA}
 
     async def symbols_by_name(self, org, ns, name, **kwargs):
         rows = await super().symbols_by_name(org, ns, name, **kwargs)
@@ -83,7 +83,10 @@ class Graph(EditRepo):
     async def scip_stale_paths(self, org, ns, paths):
         return self.stale.intersection(paths)
 
-    async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds, limit, with_revision):
+    async def edges_for_symbols(
+        self, org, ns, ids, *, direction, edge_kinds, limit, with_revision, with_sites
+    ):
+        assert with_sites == (direction == "callees" and edge_kinds == ["calls"])
         assert with_revision and (org, ns) == ("o", "n")
         self.reads.append((direction, ids))
         key = "from_symbol_id" if direction == "callees" else "to_symbol_id"
@@ -332,7 +335,7 @@ async def test_stale_compiler_definition_keeps_the_live_parser_symbol(graph, com
     assert result["status"] == "found", result
     assert [sym["id"] for sym in result["symbols"]] == ["start", "middle", "sink"]
     assert all("stale" not in sym["signature"] for sym in result["symbols"])
-    assert graph.file_reads == []
+    assert graph.file_reads == ["src/middle.py", "src/sink.py", "src/start.py"]
 
 
 async def test_stale_compiler_rows_do_not_suppress_current_parser_evidence(graph):
@@ -591,7 +594,7 @@ async def test_single_tier_incoming_call_can_continue_on_the_other_tier(graph, e
     result = await run()
     assert result["status"] == "found", result
     assert [h["tier"] for h in result["hops"]] == [e["tier"] for e in graph.edges]
-    assert graph.file_reads == ["src/middle.py"]
+    assert graph.file_reads == ["src/middle.py", "src/middle.py", "src/sink.py", "src/start.py"]
 
 
 async def test_compiler_overloads_cannot_borrow_the_same_parser_span(graph):
@@ -677,3 +680,352 @@ async def test_local_read_flow_preserves_all_hop_witnesses_without_the_previews(
     for entry in plan["symbols"]:
         assert "source" not in entry
         assert entry["omitted_lines"] == [[entry["start_line"], entry["end_line"]]]
+
+
+@pytest.mark.parametrize("tier", ["scip", "treesitter"])
+@pytest.mark.parametrize("code", ["    return sink(), sink()", "    return sink(sink())"])
+async def test_repeated_direct_calls_need_complete_matching_sites(graph, tier, code):
+    graph.node("start", code)
+    graph.link("start", "sink", tier=tier)
+    src = code.encode()
+    first, second = src.index(b"sink"), src.rindex(b"sink")
+    end = len(src) if src.endswith(b"))") else first + 6
+    spans = [(500 + first, 500 + end), (500 + second, 500 + second + 6)]
+    for incomplete in ([], spans[:1], [spans[0], (spans[1][0], spans[1][1] + 1)]):
+        graph.edges[0]["site_ranges"] = incomplete
+        assert (await run())["status"] == "no_path"
+    graph.edges[0]["site_ranges"] = spans
+    result = await run()
+    assert result["status"] == "found"
+    assert len(result["hops"]) == 1
+
+
+async def test_same_line_binding_prefers_the_compiler_only_for_the_covered_call(graph):
+    graph.node("start", "    return a.sink(), b.sink()")
+    graph.node("other", name="B.sink")
+    graph.node("wrong", name="C.sink")
+    graph.link("start", "other", tier="scip")
+    graph.edges[-1].update(to_qualified_name="B.sink", site_ranges=[(211, 219)])
+    graph.link("start", "wrong")
+    graph.edges[-1].update(to_qualified_name="C.sink", site_ranges=[(211, 219)])
+    graph.link("start", "sink")
+    graph.edges[-1]["site_ranges"] = [(221, 229)]
+    result = await run()
+    assert result["status"] == "found"
+    assert result["hops"][0]["tier"] == "treesitter"
+    graph.edges[1]["site_ranges"] = [(221, 229)]
+    assert (await run())["status"] == "no_path"
+
+
+async def test_approximate_compiler_overload_never_proves_a_path(graph):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink", tier="scip", confidence=0.8)
+    assert (await run())["status"] == "no_path"
+
+
+async def test_unrelated_references_still_block_repeated_calls(graph):
+    graph.node("start", "    return sink, sink(), sink()")
+    graph.link("start", "sink", tier="scip")
+    graph.edges[-1]["site_ranges"] = [(305, 311), (313, 319)]
+    assert (await run())["status"] == "no_path"
+
+
+@pytest.mark.parametrize(
+    ("code", "ranges"),
+    [
+        ("    return sink()", [(500, 506), (516, 522)]),
+        ("    return sink(), (lambda: sink())", [(500, 506)]),
+        ("    return sink()", [(500, 505)]),
+        ("    return sink()", [(500 + 8 * i, 506 + 8 * i) for i in range(33)]),
+        ("    return sink(), sink()", [(0, 6), (8, 14)]),
+    ],
+)
+async def test_inconsistent_source_and_indexed_locations_do_not_prove_a_path(graph, code, ranges):
+    graph.node("start", code)
+    graph.link("start", "sink", tier="scip")
+    graph.edges[0]["site_ranges"] = ranges
+    result = await run()
+    assert result["status"] == "no_path"
+    assert result["boundaries"][0]["form"] == "invocation_unverified"
+
+
+@pytest.mark.parametrize("queue", ["dependents_owed", "dependents_pending", "dependents_scans"])
+async def test_pending_repair_at_a_stable_head_withholds_even_a_direct_hop(graph, queue):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    states = {"git_head": SHA, queue: "1"}
+
+    async def read_states(org, ns, keys):
+        assert (org, ns) == ("o", "n")
+        assert set(keys) == {
+            "git_head",
+            "dependents_pending",
+            "dependents_scans",
+            "dependents_owed",
+        }
+        return states
+
+    graph.get_states = read_states
+    assert await run() == {"status": "drift", "stop": "repair_pending"}
+    assert not graph.reads
+    states[queue] = "0"
+    assert (await run())["status"] == "found"
+
+
+async def test_unread_repair_state_cannot_prove_a_flow(graph):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+
+    async def fail(org, ns, keys):
+        raise OSError("no state")
+
+    graph.get_states = fail
+    assert await run() == {"status": "drift", "stop": "repair_state_unread"}
+    assert not graph.reads
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("head", "index_changed"),
+        ("queue", "repair_pending"),
+        ("unread", "repair_state_unread"),
+    ],
+)
+async def test_flow_rechecks_publication_after_reading_files(graph, change, reason):
+    """A lagging replica may report a different state even at the same version sum."""
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    initial = graph.get_states
+
+    async def states(org, ns, keys):
+        state = await initial(org, ns, keys)
+        if graph.reads:
+            if change == "head":
+                state["git_head"] = OTHER
+            elif change == "queue":
+                state["dependents_scans"] = "1"
+            else:
+                raise OSError("state unavailable after traversal")
+        return state
+
+    graph.get_states = states
+    assert await run() == {"status": "drift", "stop": reason}
+
+
+async def test_local_flow_read_keeps_sequential_consistency_scoped_to_walk(graph):
+    from server.core.ch import sequential_reads_active
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    observed = []
+    original = graph.edges_for_symbols
+
+    async def edges(*args, **kwargs):
+        observed.append(sequential_reads_active())
+        return await original(*args, **kwargs)
+
+    graph.edges_for_symbols = edges
+    before = sequential_reads_active()
+    assert (await run())["status"] == "found"
+    assert observed and all(observed)
+    assert sequential_reads_active() == before
+
+
+@pytest.mark.parametrize(
+    "change", ["tombstone", "competitor", "definition", "site", "stale", "other"]
+)
+async def test_same_head_update_after_walk_rechecks_selected_path(graph, monkeypatch, change):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink", tier="scip")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        if change == "tombstone":
+            graph.edges.pop()
+        elif change == "competitor":
+            graph.link("middle", "other", tier="scip")
+            graph.edges[-1]["to_qualified_name"] = "other::sink"
+        elif change == "definition":
+            graph.rows[0]["end_line"] += 1
+        elif change == "site":
+            graph.edges[-1]["site_ranges"] = [(60, 68)]
+        elif change == "stale":
+            graph.stale.add("src/middle.py")
+        else:
+            graph.link("unrelated", "sink")
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    result = await run(source_mode="local_read")
+    if change == "other":
+        assert result["status"] == "found"
+    else:
+        assert result == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_path_check_shares_walk_budget(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(flow, "MAX_EDGES", 2)
+    assert await run() == {"status": "limit", "stop": "edge_limit"}
+    monkeypatch.setattr(flow, "MAX_EDGES", 3)
+    assert (await run())["status"] == "found"
+
+
+async def test_flow_batches_endpoint_metadata_and_rechecks_both_ends(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    load = graph.symbols_by_ids
+    batches = []
+
+    async def load_batch(org, ns, ids, **kwargs):
+        batches.append(sorted(ids))
+        return await load(org, ns, ids, **kwargs)
+
+    monkeypatch.setattr(graph, "symbols_by_ids", load_batch)
+    assert (await run())["status"] == "found"
+    assert batches == [["sink", "start"]]
+    assert graph.file_reads == ["src/sink.py", "src/start.py"]
+
+
+@pytest.mark.parametrize("name", ["start", "src/start.py::start"])
+async def test_new_compiler_id_can_change_a_previously_verified_site(graph, monkeypatch, name):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        graph.rows.append(
+            dict(graph.rows[-1], tier="scip", symbol_id="c_start", qualified_name=name, end_line=10)
+        )
+        graph.link("start", "other", tier="scip")
+        graph.edges[-1].update(
+            from_symbol_id="c_start", from_qualified_name=name, to_qualified_name="other::sink"
+        )
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    assert await run() == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_definition_check_cannot_certify_a_truncated_file(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+
+    async def cut(*args, limit, **kwargs):
+        return [graph.rows[0]] * limit
+
+    monkeypatch.setattr(graph, "functions_for_paths", cut)
+    assert await run() == {"status": "limit", "stop": "node_limit"}
+
+
+@pytest.mark.parametrize("members", [2, 3, 4])
+async def test_numbered_bundle_keeps_the_first_current_override_and_unrelated_bodies(
+    graph, members
+):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in reversed(range(members)):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    graph.node("unrelated")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert out[0].body.startswith(f"10\tdef variant{members - 1}") and out[-1].body
+    for unit in out[1:-1]:
+        assert bool(unit.body) == (members < 3)
+        if members >= 3:
+            assert unit.signature and unit.elided and unit.granularity == "card"
+            assert unit.next
+    assert all(unit.body.startswith("def") for unit in units)
+
+
+@pytest.mark.parametrize(
+    "gap", ["stale", "stale_base", "weak", "name", "missing", "parser", "revision", "second_base"]
+)
+async def test_uncertain_override_family_keeps_every_numbered_body(graph, gap):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in range(3):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    if gap == "stale":
+        graph.stale.add("src/variant2.py")
+    if gap == "stale_base":
+        graph.stale.add("src/sink.py")
+    if gap == "weak":
+        graph.edges[-1]["confidence"] = 0.5
+    if gap == "name":
+        graph.edges[-1]["from_qualified_name"] = "elsewhere"
+    if gap == "missing":
+        graph.rows.pop(0)
+    if gap == "parser":
+        graph.edges[-1]["tier"] = "treesitter"
+    if gap == "revision":
+        graph.edges[-1]["indexed_commit"] = OTHER
+    if gap == "second_base":
+        graph.node("other")
+        graph.link("variant2", "other", 10, kind="overrides", tier="scip")
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert all(u.body.startswith("10\tdef") and not u.elided for u in out)
+
+
+async def test_batch_retains_requested_override_order_and_card_locations(graph, monkeypatch):
+    from server.code.app.symbol import symbol
+
+    for i in range(3):
+        graph.node(f"variant{i}", "    return " + repr("x" * 512))
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+
+    async def body(repo, org, ns, row):
+        return graph.sources[row["symbol_id"]]
+
+    monkeypatch.setattr(symbol, "symbol_body", body)
+    monkeypatch.setattr(symbol, "CodeRepo", lambda: graph)
+    monkeypatch.setattr(symbol, "schedule_code_trace", lambda **kw: graph.traces.append(kw))
+    names = ["variant2", "variant0", "variant1"]
+    req = CodeEditContextInput(
+        names=names, token_budget=4000, include_lessons=False, include_related_source=False
+    )
+    raw = await handle_code_edit_context(req)
+    out = await handle_code_edit_context(req.model_copy(update={"source_mode": "numbered"}))
+    assert all(u.body for u in raw.definitions)
+    assert [u.symbol for u in out.definitions] == names
+    assert [t.definition_indices for t in out.edit_targets] == [[0], [1], [2]]
+    assert out.definitions[0].body.startswith("10\tdef variant2")
+    for unit in out.definitions[1:]:
+        assert not unit.body and unit.elided and unit.signature
+        assert unit.next == f"code.symbol symbol_id={unit.unit_id}"
+    assert out.tokens_returned < raw.tokens_returned
+
+
+@pytest.mark.parametrize("members", [3, 4])
+@pytest.mark.parametrize("parent", ["missing", "stale", "outside"])
+async def test_unavailable_second_base_still_protects_its_implementation(graph, members, parent):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in range(members):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    if parent == "outside":
+        graph.node("other", path="private/other.py")
+    if parent == "stale":
+        graph.node("other")
+        graph.stale.add("src/other.py")
+    graph.link(f"variant{members - 1}", "other", 10, kind="overrides", tier="scip")
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert out[0].body and out[-1].body
+    assert all(bool(u.body) == (members == 3) for u in out[1:-1])
+    assert not graph.bodies

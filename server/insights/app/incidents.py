@@ -43,6 +43,7 @@ from server.core.errors import LoomServerError, caller_text, error_kind
 from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
     OpsFailingSource,
+    OpsHeldCatalogue,
     OpsIncident,
     OpsIncidentsInput,
     OpsIncidentSources,
@@ -421,23 +422,28 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsInc
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits, how many and the latest few, and its Slack sources whose oldest followed
-    channel has waited `knowledge_source_pending_notice_incident_days` or longer for its
-    notice, how many and the longest waiting."""
+    admits, how many and the latest few, its Slack sources whose oldest followed channel
+    has waited `knowledge_source_pending_notice_incident_days` or longer for its notice,
+    how many and the longest waiting, and its entity catalogue partitions the removal
+    guard holds, how many and the longest held."""
+    from server.knowledge.app.entity_catalog import held_catalogues
     from server.knowledge.app.sources import failing_sources, notice_waiting_sources
 
     cutoff = utc_now() - timedelta(days=settings.knowledge_source_pending_notice_incident_days)
-    (failing, sample), (waiting, waits) = await asyncio.gather(
+    (failing, sample), (waiting, waits), (held, holds) = await asyncio.gather(
         failing_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
         notice_waiting_sources(
             org, sample=MAX_SOURCE_SAMPLE, cutoff=cutoff, scope=scope, scope_params=params
         ),
+        held_catalogues(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
     )
     return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource.model_validate(row) for row in sample],
         notice_waiting=waiting,
         notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
+        catalogues_held=held,
+        catalogues_held_sample=[OpsHeldCatalogue.model_validate(row) for row in holds],
         read="read",
     )
 

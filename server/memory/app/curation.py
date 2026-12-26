@@ -84,6 +84,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
@@ -98,6 +99,7 @@ from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
+from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
 from server.memory.store.rows import Identity, MemoryRow
@@ -512,7 +514,9 @@ def _served_sha256(r: HistoryVersion) -> str:
     return served_hash({"value": r.value, "value_json": column})
 
 
-def history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
+def history_row(r: HistoryVersion, guard: HistoryGuard, readable: set[str]) -> _MemoryHistoryRow:
+    """`r` as memory.history lists it: its text as `guard` serves it, and the ids its
+    `conflict_with` holds among `readable`, those the caller may read."""
     import server.memory.store as memory_repo
 
     withheld = guard.withholds(r)
@@ -543,7 +547,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         rejection_reason=(r.rejection_reason or None)
         if r.status == "rejected" and text_served
         else None,
-        conflict_with=list(r.conflict_with),
+        conflict_with=[p for p in r.conflict_with if str(p) in readable],
         tags=list(r.tags),
         verified_at=r.verified_at,
         verified_by=r.verified_by,
@@ -700,8 +704,19 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
     await _audit_high_history(input, listed, guard)
+    # A row a revision names in `conflict_with` that the caller may not read is not named,
+    # as conflicts.list leaves it out.
+    readable = await conflicts_repo.ids_in_scope(
+        get_client(),
+        input.org,
+        input.namespace,
+        [str(p) for r in listed for p in r.conflict_with],
+        request_scope(),
+    )
     return MemoryHistoryOutput(
-        rows=[history_row(r, guard) for r in listed], next_cursor=next_cursor
+        rows=[history_row(r, guard, readable) for r in listed],
+        next_cursor=next_cursor,
+        coverage=present_read_coverage(len(listed)),
     )
 
 
@@ -1410,6 +1425,7 @@ async def handle_memory_import_curated(
             tags=base_tags + [f"section:{heading[:80]}"],
             confidence=1.0,
             source_trace=f"curated_doc://{source_uri}#{heading}",
+            wait_for_verdict=True,  # a section is counted by whether it deduped
         )
 
         try:

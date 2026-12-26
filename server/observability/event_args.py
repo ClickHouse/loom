@@ -780,7 +780,7 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
 # the field a fixed set of words (`memory.outcome`'s `outcome`). Under another op the same
 # name holds the caller's text (`decision.record`'s `outcome`), kept as a text is, or an
 # object (`task.complete`'s), which is not rendered.
-_VOCABULARY_KEYS: Final = frozenset({"outcome"})
+_VOCABULARY_KEYS: Final = frozenset({"outcome", "connectivity"})
 
 
 @functools.cache  # by the model class: its fields are fixed once it is defined
@@ -1006,7 +1006,16 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 break
             value = stripped[key]
             rendered: str | None
-            if key == "links":
+            if key == "connectivity":
+                # A refused request can still have an arbitrary string under this name.
+                rendered = (
+                    value
+                    if key in _vocabulary_fields(model)
+                    and isinstance(value, str)
+                    and value in ("off", "support", "pagerank", "weighted")
+                    else None
+                )
+            elif key == "links":
                 rendered = _links_arg(value)
             elif key == "expand":  # a search's links request, under `links`
                 rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
@@ -1115,6 +1124,50 @@ def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
             return text + _MORE_ERRORS
         text += "; " + part
     return text
+
+
+_CODE_RANK_COUNTS = (
+    "connectivity_support",
+    "connectivity_pagerank",
+    "connectivity_weighted",
+    "connectivity_seeds",
+    "connectivity_reads",
+    "connectivity_nodes",
+    "connectivity_edges",
+    "connectivity_compiler",
+    "connectivity_candidates",
+    "connectivity_ms",
+    "connectivity_sampled",
+    "connectivity_partial",
+)
+_SESSION_RANK_COUNTS = (
+    "focus_paths",
+    "focus_swaps",
+    "delivered_ranges",
+    "overlap_units",
+    "overlap_swaps",
+    "overlap_unavailable",
+)
+
+
+def _code_rank_columns(work: Any) -> dict[str, str]:
+    """Preserve a skipped ranking separately from an answer with no instrumentation."""
+    if not isinstance(work, dict):
+        return {}
+    graph = {key: work[key] for key in _CODE_RANK_COUNTS if key in work}
+    session = {key: work[key] for key in _SESSION_RANK_COUNTS if key in work}
+    if any(
+        type(n) is not int or not 0 <= n <= 2**32 - 1 for n in (*graph.values(), *session.values())
+    ):
+        return {}
+    out = {}
+    for label, counters in (("code_rank", {"observed": 1, **graph}), ("session_rank", session)):
+        if counters:
+            packed = _numeric_map(counters)
+            if not packed or packed.endswith("…"):
+                return {}
+            out[RESULT_PREFIX + label] = packed
+    return out
 
 
 def _retrieval_work_columns(work: Any) -> dict[str, str]:
@@ -1439,12 +1492,17 @@ def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "deferred": str(deferred)}
 
 
+# The scheme of an entity address, whose fresh reads `out_fresh` counts apart.
+_ENTITY_SCHEME: Final = "entity:"
+
+
 def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
     of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
     `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
-    source was not read. Counts only, never a value the source sent; nothing for a read
-    without `fresh`."""
+    source was not read; an entity address's as `entity:ok` when its live call answered,
+    rows or none, else `entity:` and why it did not. Counts only, never a value the source
+    sent; nothing for a read without `fresh`."""
     items = result.get("items")
     answers = items if isinstance(items, list) else [result]
     counts: dict[str, int] = {}
@@ -1452,12 +1510,16 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
         if not isinstance(answer, dict):
             continue
         live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        entity = str(answer.get("source_uri") or "").lower().startswith(_ENTITY_SCHEME)
         if isinstance(live, dict):
-            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+            state, changed = str(live.get("state") or ""), bool(live.get("changed"))
+            outcome = "ok" if entity else fresh_outcome(state, changed)
         elif isinstance(reason, str):
             outcome = reason
         else:
             continue
+        if entity:
+            outcome = _ENTITY_SCHEME + outcome
         counts[outcome] = counts.get(outcome, 0) + 1
     rendered = _numeric_map(counts)
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
@@ -1562,6 +1624,29 @@ def _held(
     return rows if span is None else rows[span[0] : span[1]]
 
 
+def _locate_columns(result: dict[str, Any]) -> dict[str, str]:
+    """What a `knowledge.source.locate` answer found: `out_entries`, how many entries it
+    answered, and `out_states`, its matches by state as `state=count`, a match in an item
+    the caller is not admitted to as `listing` and an entry that names nothing as
+    `unrecognised`. Counts and state codes only: never a link, an address or an entry id."""
+    entries = result.get("entries")
+    if not isinstance(entries, list):
+        return {}
+    states: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        found = [
+            m.get("state") or "listing" for m in entry.get("matches") or [] if isinstance(m, dict)
+        ]
+        for state in found or (["unrecognised"] if entry.get("unrecognised") else []):
+            states[str(state)] = states.get(str(state), 0) + 1
+    out = {RESULT_PREFIX + "entries": str(len(entries))}
+    if (packed := _numeric_map(states)) is not None:
+        out[RESULT_PREFIX + "states"] = packed
+    return out
+
+
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
@@ -1599,6 +1684,7 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
 
 _TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
 _APPLIED = "the request options served otherwise than sent"
+_IGNORED = "the request fields the answer did not apply"
 _SKIPPED = "the parts of the read that did not run, each with why"
 _COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
@@ -1687,10 +1773,11 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "hold_ids": "the holds that preserve the document",
         "facet_explain": "the rule and source of each of the document's facet values",
         "applied": _APPLIED,
-        "ignored_args": "the request fields the answer did not apply",
+        "ignored_args": _IGNORED,
     },
     "search.query": {
         "applied": _APPLIED,
+        "ignored_args": _IGNORED,
         **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
         **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
         **{
@@ -1721,11 +1808,15 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "insights.query": {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
         "incomplete": "why the result may not cover the source, one reason per dataset",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
     "grants.list": {
         "defined_field_classes": "the field classes the deployment defines, built in and "
@@ -1851,6 +1942,17 @@ def _fetched_hash_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "content_sha256": _clip(sha)} if isinstance(sha, str) and sha else {}
 
 
+# The ops with columns of their own read from their answer alone, and what reads them.
+_ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = MappingProxyType(
+    {
+        "context.pack": _pack_size_columns,
+        "knowledge.source.locate": _locate_columns,
+        "memory.for_file": _documents_columns,
+        "search.query": _catalog_column,
+    }
+)
+
+
 def project_result(
     result: Any,
     *,
@@ -1883,11 +1985,13 @@ def project_result(
             return {}
         out: dict[str, str] = {}
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
+        if op_name == "code.search":
+            out.update(_code_rank_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))
-        if op_name == "memory.for_file":
-            out.update(_documents_columns(result))
+        if (columns := _ANSWER_COLUMNS.get(op_name)) is not None:
+            out.update(columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
@@ -1895,8 +1999,6 @@ def project_result(
             out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
-        if op_name == "search.query":
-            out.update(_catalog_column(result))
         if op_name == "skill.get" and names:
             out.update(_fetched_hash_column(result))
         if op_name == "knowledge.get":
@@ -1904,8 +2006,6 @@ def project_result(
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
             out.update(_graph_columns(result.get("graph")))
-        if op_name == "context.pack":
-            out.update(_pack_size_columns(result))
         if op_name == "insights.query":
             out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.

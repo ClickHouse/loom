@@ -193,7 +193,8 @@ async def canonical_keys_for(org: str, namespace: str, canonical_ids: list[str])
     """`duplicate_of` id → the canonical's memory_key, for the ids whose row
     is live, active and inside the request's read scope; a missing id means
     the canonical is gone to this read (the orphan case
-    `memory.resolve_orphan_duplicates` re-activates, or another user's row)."""
+    `memory.resolve_orphan_duplicates` re-activates, or another user's row), or
+    is itself conflicted or a duplicate."""
     ids = sorted({str(i) for i in canonical_ids if i})
     if not ids:
         return {}

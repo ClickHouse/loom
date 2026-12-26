@@ -369,6 +369,7 @@ def test_local_read_keeps_the_verified_location_without_duplicating_the_body(mon
         unit = out.definitions[0]
         assert not unit.body and not unit.body_hash and unit.elided
         assert unit.granularity == "card"
+        assert unit.test_link_state == "unlinked"
         assert not out.read_sources
         assert out.edit_budget == {
             "source_mode": "local_read",
@@ -449,3 +450,31 @@ def test_declaration_clues_trace_the_served_cards(monkeypatch):
     (trace,) = [r for r in repo.traces if r["trace_run_id"] == out.trace_run_id]
     assert trace["args"]["source_mode"] == "local_read"
     assert trace["tokens_returned"] == out.tokens_returned
+
+
+def test_a_second_spelling_adds_only_the_cost_of_its_test_links():
+    from server.code.app.symbol.symbol import _cut_to_budget, _placed_definitions
+    from server.code.domain.units import estimate_unit_tokens
+
+    unit = CodeUnit(unit_id="fn", path="lib.py", symbol="run", body="code\n" * 200)
+    linked = unit.model_copy(
+        update={
+            "test_link_state": "linked",
+            "tests": [{"test_path": "tests/test_run.py", "why": "static_call"}],
+        }
+    )
+    names = ["lib.py:1", "run"]
+    reads = {
+        name: CodeSymbolOutput(definitions=[record])
+        for name, record in zip(names, (unit, linked), strict=True)
+    }
+    keys = {name: name for name in names}
+    limit = estimate_unit_tokens(linked) + 2 * estimate_json_tokens([])
+    kept, unread, cut = _cut_to_budget(names, keys, names, [], reads, limit - 1)
+    assert kept == names[:1] and unread == names[1:]
+    assert not cut[names[0]].definitions[0].tests
+    kept, unread, cut = _cut_to_budget(names, keys, names, [], reads, limit)
+    assert kept == names and not unread
+    placed, targets = _placed_definitions(names, cut)
+    assert len(placed) == 1 and len(targets) == 2
+    assert placed[0].test_link_state == "linked" and placed[0].tests == linked.tests

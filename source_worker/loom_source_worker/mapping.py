@@ -3,8 +3,9 @@
 A mapping pins each tool by the digest of its advertised definition, builds every call
 from an argument template, and says how a result is read. Version 2 adds HTTP calls,
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
-states, a link pattern, live operations, pacing, the `conformance` block and a field
-profile (`fields`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
+states, a link pattern, live operations, pacing, the `conformance` block, a field
+profile (`fields`) and the upstream API version the mapping was reviewed against
+(`api_version`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
 mapping without them. `load` checks the complexity budget (`mapping_budget`) before the
 model, and admits nothing the format does not name.
 """
@@ -38,7 +39,7 @@ PLACEHOLDER = "$value"
 # A live operation's parameter, `{"$param": name}`.
 PARAM = "$param"
 Placeholder = Literal[
-    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size"
+    "document_id", "cursor", "since", "scope", "parent", "offset", "page", "page_size", "mailbox"
 ]
 DateFormat = Literal["iso8601", "epoch_s", "epoch_ms"]
 MediaType = Literal["text/plain", "text/markdown", "text/html"]
@@ -73,6 +74,8 @@ PathSpec = _Path | _JsonPath
 # The list of items in a result: empty, or `$`, when the result is itself the list.
 _ItemsPath = Annotated[tuple[_Name, ...], Field(max_length=8)] | _JsonPath
 _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+# An HTTP header's name.
+_Header = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 
 
 class _Model(BaseModel):
@@ -312,6 +315,38 @@ class ErrorState(_Model):
     def _coherent(self) -> ErrorState:
         if self.action and self.state != "upstream_disabled":
             raise ValueError("only upstream_disabled names an action")
+        return self
+
+
+class ApiVersion(_Model):
+    """The upstream API version the mapping was reviewed against, in its digest, and
+    where the upstream reports the version it serves: an answer header of every HTTP
+    request (`header`), a JSON path of the first success of the listing or the fetch in a
+    turn (`path` and `binding`), or a protocol server's `serverInfo.version` when its
+    session opens (`server_info`). A report of another version ends the turn
+    `api_version_changed`. With `request_header`, every HTTP request asks for the
+    version in that header."""
+
+    # The alphabet a qualification report writes an API version in, so the version
+    # a report names is the mapping's own.
+    value: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
+    request_header: _Header | None = None
+    header: _Header | None = None
+    path: _JsonPath | None = None
+    binding: Literal["list", "fetch"] | None = None
+    server_info: bool = False
+
+    @model_validator(mode="after")
+    def _one_report(self) -> ApiVersion:
+        if (self.path is None) != (self.binding is None):
+            raise ValueError("api_version: a path is read in its binding's answer, and only it")
+        if (self.header is not None) + (self.path is not None) + self.server_info != 1:
+            raise ValueError("api_version: one of header, path and server_info reports it")
+        named = self.request_header
+        if named is not None and named.lower() in _CREDENTIAL_HEADERS:
+            raise ValueError("api_version: a request header names no credential")
+        if self.server_info and named is not None:
+            raise ValueError("api_version: a protocol server's session sends no version header")
         return self
 
 
@@ -557,8 +592,8 @@ class Listing(_Bound):
     @model_validator(mode="after")
     def _coherent(self) -> Listing:
         named = self._call_placeholders()
-        if named & {"document_id", "parent"}:
-            raise ValueError("a listing names no document")
+        if named & {"document_id", "parent", "mailbox"}:
+            raise ValueError("a listing names no document and no mailbox")
         _paged(
             named,
             self.items_path,
@@ -587,6 +622,51 @@ class Removed(_Model):
         return self
 
 
+MailboxType = Literal["shared", "group", "list", "resource", "user"]
+CredentialScope = Literal["mailboxes", "wider", "unscoped"]
+_Address = Annotated[
+    str, StringConstraints(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+$")
+]
+
+
+class Mailboxes(_Model):
+    """A mail source's mailboxes and how the worker reads each one's evidence: one call a
+    mailbox, its `mailbox` placeholder the address, its result read as `result` says. The
+    type, whether it was converted from a user mailbox and what the credential reaches are
+    read through their paths and named through their tables. A type or scope no table
+    names, or whose path the mapping leaves out, reads as unreported: the server then reads
+    the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
+    Without `converted_path`, or at a value `converted_from_user` does not name, the
+    mailbox reads as not converted."""
+
+    addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
+    call: ToolCall
+    result: Literal["structured", "json_text"] = "structured"
+    type_path: PathSpec | None = None
+    types: dict[_Word, MailboxType] = Field(default_factory=dict, max_length=64)
+    converted_path: PathSpec | None = None
+    # The values at `converted_path` that say the mailbox was a user mailbox.
+    converted_from_user: tuple[_Word, ...] = Field((), max_length=16)
+    scope_path: PathSpec | None = None
+    scopes: dict[_Word, CredentialScope] = Field(default_factory=dict, max_length=16)
+
+    @model_validator(mode="after")
+    def _coherent(self) -> Mailboxes:
+        if any(a != a.lower() for a in self.addresses) or len(set(self.addresses)) != len(
+            self.addresses
+        ):
+            raise ValueError("mailboxes: each address is written lower-cased, once")
+        names = named(self.call)
+        if "mailbox" not in names or not names <= {"mailbox", "scope"}:
+            raise ValueError("mailboxes: the call names the mailbox placeholder, and scope at most")
+        for path, table in (("type_path", self.types), ("scope_path", self.scopes)):
+            if (getattr(self, path) is None) != (not table):
+                raise ValueError(f"mailboxes: {path} goes with its table of values")
+        if (self.converted_path is None) != (not self.converted_from_user):
+            raise ValueError("mailboxes: converted_path goes with converted_from_user")
+        return self
+
+
 class Mapping(_Model):
     version: Literal[1, 2]
     link_origins: Annotated[tuple[str, ...], Field(max_length=32)]
@@ -605,6 +685,9 @@ class Mapping(_Model):
     # What of a fetched record may leave the worker: the keep and redact paths it is
     # read through before any path of the fetch is.
     fields: FieldsSpec | None = None
+    api_version: ApiVersion | None = None
+    # A mail source's mailboxes, whose evidence each turn reads and reports.
+    mailboxes: Mailboxes | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mapping:
@@ -632,17 +715,49 @@ class Mapping(_Model):
                 raise ValueError("a JSON result without a field profile names its text path")
         else:
             _profiled(self.fetch, self.fields)
+        if self.api_version is not None:
+            self._version_reported()
         return self
+
+    def _version_reported(self) -> None:
+        """Refuse an API version the mapping's transport does not report: a header or a
+        JSON path of an HTTP answer, a protocol server's `serverInfo`, a listing's answer
+        only in a mapping that lists, and a path only in an answer read as JSON."""
+        version = self.api_version
+        assert version is not None
+        http = {isinstance(call, HttpCall) for call in self.calls()}
+        if (True in http and version.server_info) or (False in http and not version.server_info):
+            raise ValueError(
+                "api_version: an HTTP request reports it in a header or a JSON path, a "
+                "protocol server in its serverInfo"
+            )
+        if version.binding is None:
+            return
+        if version.binding == "fetch":
+            bound = self.fetch.call()
+        elif self.listing is not None:
+            bound = self.listing.call()
+        else:
+            raise ValueError("api_version: a mapping with no listing reads it in the fetch")
+        if isinstance(bound, HttpCall) and bound.result != "json":
+            raise ValueError("api_version: a path is read in its binding's JSON answer")
+
+    @property
+    def approved_api_version(self) -> str:
+        """The API version the mapping was reviewed against; '' for none named."""
+        return self.api_version.value if self.api_version is not None else ""
 
     def calls(self) -> Iterator[Call]:
         """Every call the mapping makes: the fetch and its follow-ups, the listing and
-        its levels, and the live operations."""
+        its levels, the live operations, and the mailboxes' evidence call."""
         yield self.fetch.call()
         yield from (follow_up.call for follow_up in self.fetch.follow_ups)
         if self.listing is not None:
             yield self.listing.call()
             yield from (level.call for level in self.listing.levels)
         yield from (op.call for op in self.live_ops)
+        if self.mailboxes is not None:
+            yield self.mailboxes.call
 
 
 def _steps(path: PathSpec) -> tuple[Step, ...]:
@@ -724,6 +839,8 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "pacing": None,
         "conformance": None,
         "fields": None,
+        "api_version": None,
+        "mailboxes": None,
     }
 )
 # The version 1 fetch keys a mapping is hashed without when it does not name them, so a

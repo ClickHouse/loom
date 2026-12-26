@@ -8,7 +8,6 @@ Skips unless the server runs the fake model: the merge preview makes one model c
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 from datetime import UTC, datetime
@@ -22,7 +21,6 @@ from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
 from tests.integration._guide_commands import LoomCall, filled, printed_commands
 from tests.integration._migration_guide import (
-    EXAMPLE,
     GUIDE,
     GUIDE_PAGE,
     REPORT_CHARS,
@@ -35,6 +33,7 @@ from tests.integration._migration_guide import (
     report_body,
 )
 from tests.unit._docs_tables import section
+from tests.unit._migration_example import load_example
 
 pytestmark = pytest.mark.slow
 
@@ -65,14 +64,6 @@ def _saved_notes(folder: Path) -> dict[str, dict[str, Any]]:
 def _clusters(path: Path) -> list[dict[str, Any]]:
     """The clusters of the preview `loom memory consolidate --out` wrote to `path`."""
     return list(json.loads(path.read_text(encoding="utf-8"))["consolidated"])
-
-
-def _example() -> Any:
-    spec = importlib.util.spec_from_file_location("migrate_agent_framework_example", EXAMPLE)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 @pytest.mark.usefixtures("require_fake_llm")
@@ -146,7 +137,7 @@ async def test_the_worked_example_runs_as_printed(
     await eventually(_merged, max_wait=30, description="the merged memory alone")
 
     # The report is published twice and stored once, with an empty label.
-    example, body = _example(), report_body()
+    example, body = load_example("migrate_agent_framework_example"), report_body()
     source_uri = "reports/nightly-export.md"
     async with Agent(
         world.org, world.namespace, world.agent, api_key=world.token, base_url=world.base

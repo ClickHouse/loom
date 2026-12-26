@@ -2666,6 +2666,97 @@ async def test_a_privacy_removal_before_the_reconcile_is_refused_and_records_not
     )
 
 
+@pytest.mark.parametrize(
+    ("row", "closed"),
+    [("", "removed"), ("deleted", "removed"), ("live", "cancelled")],
+    ids=["no row, removed", "a deleted row, removed", "a live row, cancelled"],
+)
+async def test_a_hold_release_before_the_reconcile_is_refused_and_leaves_its_record_deferred_over_a_head_a_restored_clickhouse_lacks(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    row: str,
+    closed: str,
+) -> None:
+    """A document written after the point ClickHouse is restored to, at an address
+    ClickHouse holds no row of, a deleted row of or a live row of, under a `deferred`
+    privacy record: the head is live at a version ClickHouse lacks. Before the reconcile
+    the release step that closes the record by the record alone, marking it removed where
+    the address answers no live document or cancelling it, raises `HeadMoved` (409),
+    leaves the record `deferred`, counts nothing and leaves the head and the org's
+    document count. The reconcile then publishes the head and the same step goes on: the
+    removal removes the document under the record, which names the document the head
+    holds, and the cancel leaves the document live. Fails when the release closes the
+    record before it asks whether its address has such a head."""
+    from server.knowledge.app import document_removals, hold_release
+    from server.knowledge.domain.legal_holds import HeldSet
+    from server.knowledge.domain.removals import Decided, Removal
+    from server.knowledge.store import pg_documents
+
+    d = await _restored_before_a_write(
+        control_plane_url, mint_test_token, ch_client, "restorechrel", row_before=row
+    )
+    api, late, pass_id = d.api, d.late, f"p_{d.ns}"
+
+    async def records(state: str) -> list[Removal]:
+        return await document_removals.removals_where(
+            d.org, d.ns, state=state, cause="retention", limit=10
+        )
+
+    written = await document_removals.record_candidates(
+        d.org,
+        d.ns,
+        [late],
+        cause="retention",
+        source=None,
+        change_id=f"c_{d.ns}",
+        deletes_at=None,
+        decided=Decided("retention"),
+    )
+    assert written == 1
+    await document_removals.set_state(
+        d.org, d.ns, await records("candidate"), "deferred", hold_ids=[1]
+    )
+    result = hold_release.LegResult()
+
+    async def release() -> None:
+        (record,) = await records("deferred")
+        assert record.source_uri == late
+        if closed == "cancelled":
+            await hold_release._cancel(d.org, d.ns, [record], pass_id, result)
+        else:
+            await hold_release._remove_for_privacy(
+                d.org, d.ns, [record], {}, HeldSet({}, {}), pass_id, result
+            )
+
+    with pytest.raises(pg_documents.HeadMoved) as refused:
+        await release()
+    assert (refused.value.status_code, refused.value.source_uri) == (409, late)
+    assert [r.source_uri for r in await records("deferred")] == [late]
+    assert (result.released, result.cancelled) == (0, 0)
+    assert api.live(late) == (row == "live")
+    assert await d.unchanged()
+
+    rc = await _reconcile_clickhouse(d.point, stores, d.org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    await release()
+    assert await records("deferred") == []
+    if closed == "cancelled":
+        assert [r.source_uri for r in await records("cancelled")] == [late]
+        assert api.live(late)
+    else:
+        found = await document_removals.removed_records_of(d.org, d.ns, [late])
+        (record,) = [r for r in found[late] if r.kind == "privacy"]
+        assert (record.cause, record.state, record.doc_id) == (
+            "retention",
+            "removed",
+            d.written["doc_id"],
+        )
+        assert not api.live(late)
+    assert api.live(d.early)
+
+
 def _chunks_without_a_document(ch_sync: Any, org: str, ns: str, of: str, uri: str) -> int:
     """Chunks stored at `uri`, which holds no document: those of the source `of`, under a
     version old enough for a delete to retire them. How many."""
@@ -2744,6 +2835,7 @@ async def _purged_then_restored(
     text_written_again: bool = False,
     written_since_the_purge: str = "",
     before_the_restore: Any = None,
+    published_copies: bool = False,
 ) -> tuple[Any, str, str, str, datetime, tuple[Any, int]]:
     """(admin, org, namespace, address, point, head and count): a Postgres restore drill
     of one org, to a point before its one document was removed for privacy and purged.
@@ -2754,7 +2846,9 @@ async def _purged_then_restored(
     restore brings back carries the earlier one. With `written_since_the_purge`, a
     document of that text was written at the address after the purge: ClickHouse holds
     its row, above the head the restore brings back. `before_the_restore` is awaited with
-    the point once the purge and that write are done, before the rows are put back."""
+    the point once the purge and that write are done, before the rows are put back. With
+    `published_copies` the restore brings the published copy of the head's version back
+    too, which holds its text."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
@@ -2762,6 +2856,8 @@ async def _purged_then_restored(
     ns, uri = f"rr-{tag}", f"doc://removed-{tag}.md"
     # The restore puts the org's document count back with its heads.
     tables = (*_PG_TABLES, "org_usage_counts")
+    if published_copies:
+        tables = (*tables, "knowledge_published")
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(uri)
     owed = await pg.fetchval(
@@ -3345,6 +3441,101 @@ async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_read
     assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
     got = api.ok("knowledge.get", source_uri=live)
     assert got["found"] and got["content"] == written["content"]
+
+
+@pytest.mark.parametrize("head", [_NAMED, _EARLIER_TEXT])
+async def test_a_read_serves_no_owed_head_of_a_document_whose_removal_reads_purged(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    head: str,
+) -> None:
+    """The head of a document whose privacy removal record reads `purged`, still owed to
+    ClickHouse, which holds no row of its address, beside a live document of the
+    namespace. The head carries the id the record names or the id of an earlier text,
+    and its delivery holds its text. `knowledge.get` of the address answers no document,
+    a metadata edit 404, and a delete, a delete of both addresses and a text write 409;
+    a delete or a text write that names a revision answers `conflict`. After each,
+    ClickHouse holds no row of the address, Postgres holds the head, its delivery, its
+    content key and the org's document count as they were, and the live document reads
+    as written. The reconcile of a Postgres restore, with `--apply`, then deletes the
+    head and its delivery, and a text write of the address is stored. Fails when a read
+    serves the head, or a request stores a row built from it."""
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    api, org, ns, uri, point, _ = await _purged_then_restored(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        "restorepurgedread",
+        text_written_again=head == _EARLIER_TEXT,
+        published_copies=True,
+    )
+    live = "doc://made-up/two"
+    api.add(live)
+    written = api.ok("knowledge.get", source_uri=live)
+    assert written["found"]
+    await _owed_and_due(org, ns, uri)
+    before = await _head_and_count(org, ns, uri)
+    held = await _source_rows(org, ns, uri)
+    assert before[0] is not None and before[1] == 2
+    assert (held["knowledge_heads"], held["knowledge_deliveries"]) == (1, 1)
+    (delivery,) = await _deliveries(org, ns, uri)
+    assert not delivery[0]  # owed: due, or parked by a publication
+
+    text = {"source_uri": uri, "title": uri, "content": "A text written over it."}
+    revision = int(before[0][1])
+    # Each call, and the fields of its answer the case reads.
+    calls: list[tuple[str, dict[str, Any], tuple[str, ...]]] = [
+        ("knowledge.get", {"source_uri": uri}, ("found",)),
+        ("knowledge.update_metadata", {"source_uri": uri, "description": "edited"}, ()),
+        ("knowledge.delete", {"source_uri": uri}, ()),
+        (
+            "knowledge.delete",
+            {"source_uri": uri, "expected_revision": revision},
+            ("outcome", "deleted"),
+        ),
+        ("knowledge.bulk_delete", {"source_uris": [uri, live]}, ()),
+        ("knowledge.upsert", text, ()),
+        ("knowledge.upsert", {**text, "expected_revision": 0}, ("outcome", "written")),
+    ]
+    answered = []
+    for op, body, fields in calls:
+        got = api.call(op, **body)
+        answered.append(
+            (
+                op,
+                got.status_code,
+                {f: got.json().get(f) for f in fields},
+                _rows(ch_client, "loom.documents", org, ns, uri),
+                await _head_and_count(org, ns, uri) == before,
+                await _source_rows(org, ns, uri) == held,
+                api.live(live),
+            )
+        )
+    # No row of the address in ClickHouse; the head, the count, the delivery and the
+    # key as they were; the document beside it live.
+    unchanged = (0, True, True, True)
+    assert answered == [
+        ("knowledge.get", 200, {"found": False}, *unchanged),
+        ("knowledge.update_metadata", 404, {}, *unchanged),
+        ("knowledge.delete", 409, {}, *unchanged),
+        ("knowledge.delete", 200, {"outcome": "conflict", "deleted": False}, *unchanged),
+        ("knowledge.bulk_delete", 409, {}, *unchanged),
+        ("knowledge.upsert", 409, {}, *unchanged),
+        ("knowledge.upsert", 200, {"outcome": "conflict", "written": False}, *unchanged),
+    ]
+    assert _rows(ch_client, "loom.document_removals", org, ns, live) == 0
+    got = api.ok("knowledge.get", source_uri=live)
+    assert got["found"] and got["content"] == written["content"]
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    left = await _source_rows(org, ns, uri)
+    assert (left["knowledge_heads"], left["knowledge_deliveries"]) == (0, 0)
+    assert api.ok("knowledge.upsert", **text)["written"]
+    got = api.ok("knowledge.get", source_uri=uri)
+    assert got["found"] and got["content"] == text["content"]
 
 
 _THE_RETRY = "the retry statement of the Postgres page"

@@ -1,5 +1,5 @@
-"""Statement builders for the additive pool arms (anchor pool, key match, digest
-descent): each arm's identity predicates and its statement text."""
+"""Statement builders for the additive pool arms (anchor pool, key match, replaced facts,
+digest descent): each arm's identity predicates and its statement text."""
 
 from __future__ import annotations
 
@@ -114,7 +114,9 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
     returns the rows its codes kept: of rows that hold one value any number can be missing,
     wherever they rank, as on every codes-first read."""
     codes = codes_first_applies(table="loom.memory_embeddings")
-    settings_sql = vector_search_settings(limit=limit, quantized=codes)
+    settings_sql = vector_search_settings(
+        limit=limit, quantized=codes, table="loom.memory_embeddings"
+    )
     if not codes:
         return f"""
                 SELECT e.memory_key AS memory_key,
@@ -176,6 +178,29 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                 ORDER BY distance ASC, agent, user_id, session_id, memory_key
                 {settings_sql}
             """
+
+
+# What `key_match._key_match_hit` reads of a row of `loom.memory_embeddings AS e`; the query's
+# vector is bound as `qv`.
+_HIT_COLUMNS = """e.memory_key AS memory_key,
+               e.memory_type AS memory_type,
+               e.content_excerpt AS content_excerpt,
+               1.0 - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity,
+               toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
+               e.temporal_confidence AS temporal_confidence,
+               toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
+               e.agent AS agent,
+               e.user_id AS user_id,
+               e.session_id AS session_id,
+               e.namespace AS namespace,
+               e.version AS version,
+               e.status AS status,
+               e.content_sha256 AS content_sha256,
+               ifNull(e.source_resource_id, '') AS source_resource_id,
+               e.source_class AS source_class,
+               e.verified AS verified,
+               toString(e.created_at) AS created_at,
+               e.tags AS tags"""
 
 
 def key_match_precheck_sql(names: str) -> str:
@@ -240,25 +265,7 @@ def key_match_sql(where_sql: str, names: str) -> str:
     """
     return f"""
         WITH{_key_stats(names)}
-        SELECT e.memory_key AS memory_key,
-               e.memory_type AS memory_type,
-               e.content_excerpt AS content_excerpt,
-               1.0 - cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS similarity,
-               toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
-               e.temporal_confidence AS temporal_confidence,
-               toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
-               e.agent AS agent,
-               e.user_id AS user_id,
-               e.session_id AS session_id,
-               e.namespace AS namespace,
-               e.version AS version,
-               e.status AS status,
-               e.content_sha256 AS content_sha256,
-               ifNull(e.source_resource_id, '') AS source_resource_id,
-               e.source_class AS source_class,
-               e.verified AS verified,
-               toString(e.created_at) AS created_at,
-               e.tags AS tags,
+        SELECT {_HIT_COLUMNS},
                matched, key_parts,
                arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
@@ -328,6 +335,51 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
         ORDER BY strength DESC, e.memory_key
         LIMIT 1 BY e.memory_key
         LIMIT {{limit:UInt32}}
+    """
+
+
+def replaced_facts_sql(where_sql: str, names: str) -> str:
+    """The rows that the rows of `{page}` replaced: in the page's order of the rows that
+    replaced them, newest first, so the cap keeps what the best ones replaced. `where_sql` is
+    the fact leg's own (`_build_where`), so a row the search's filters leave out is not among
+    them; `names` holds the namespace's names alone, over bare columns.
+
+    The link is the successor's `memory_id`, stored on the replaced row of `loom.memory`.
+    The two inner reads take no `FINAL`: they only pick keys. The outer one judges the newest
+    version of each row, and the read that names the successor confirms the link
+    (`served_superseded.annotate_pool_superseded`). It takes the keys as a set: `IN` over the
+    array itself does not use the primary key. The reads take one snapshot of the parts, and
+    the condition cache is off: it keeps granules by part name, while the sets' rows change."""
+    page = "{page:Array(Tuple(String, String, String, String, String))}"
+    key = "(namespace, agent, user_id, session_id, memory_key)"
+    hit_key = "(e.namespace, e.agent, e.user_id, e.session_id, e.memory_key)"
+    return f"""
+        WITH (
+            SELECT groupArray(id)
+            FROM (
+                SELECT toString(memory_id) AS id
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {key} IN {page}
+                ORDER BY indexOf({page}, {key})
+            )
+        ) AS successors, (
+            SELECT groupArray(replaced_key)
+            FROM (
+                SELECT {key} AS replaced_key
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {names}
+                  AND superseded_by IN (SELECT arrayJoin(successors))
+                ORDER BY indexOf(successors, superseded_by), version DESC, replaced_key
+            )
+        ) AS replaced
+        SELECT {_HIT_COLUMNS}
+        FROM loom.memory_embeddings AS e FINAL
+        WHERE {where_sql}
+          AND e.status = 'superseded'
+          AND {hit_key} IN (SELECT arrayJoin(replaced))
+        ORDER BY indexOf(replaced, {hit_key})
+        LIMIT {{top_k:UInt32}}
+        SETTINGS enable_shared_storage_snapshot_in_query = 1, use_query_condition_cache = 0
     """
 
 

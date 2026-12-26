@@ -1,7 +1,7 @@
 // A namespace's declared structure: typed-record schemas and their records, the profile
 // schema, the graph's ontology and the category registry.
 import { post } from "../api";
-import type { Coverage, Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, ReadCoverage, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
 import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
@@ -86,12 +86,13 @@ export const RECORD_LIMIT = 100;
 
 /** The records of a schema: the active ones, or with a time the records of then.
  *  `known_as_of` is a record time and `as_of` a world time; an answer for a time carries
- *  `coverage`, and one without it is not an answer for the time asked. */
+ *  the past-time `coverage`, and one without it is not an answer for the time asked
+ *  (`pastCoverage`). Every answer carries a block. */
 export async function queryRecords(
   id: Scope,
   schemaName: string,
   opts: RequestOpts & { known_as_of?: string | null; as_of?: string | null } = {},
-): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | null }> {
+): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | ReadCoverage | null }> {
   return post(
     "/v1/memory.record.query",
     {
@@ -248,6 +249,16 @@ export interface EntityMatchKey {
   contact: boolean;
 }
 
+/** The approved live operation that reads an entity kind's record's current state, with
+ *  the record's key as its `key_param` (`server/memory/domain/entity_kinds.py::LiveBinding`):
+ *  a read of a record carries it as the call to make. */
+export interface EntityLiveBinding {
+  /** A live source's name in the kind's namespace. */
+  registration: string;
+  operation: string;
+  key_param: string;
+}
+
 /** An entity kind's identity spec, on an entity type
  *  (`server/memory/domain/entity_kinds.py::EntitySpec`): patterns and field names, never a
  *  value. */
@@ -267,6 +278,8 @@ export interface EntitySpec {
   suggest_min_score: number;
   /** The kind's records are people. */
   person: boolean;
+  /** Set through the API; null: none. A spec sent without it keeps the stored one. */
+  live?: EntityLiveBinding | null;
 }
 
 /** One refusal of a spec, as a 422 lists them in `refusals`: `field` is the spec's path

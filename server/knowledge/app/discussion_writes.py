@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import batched
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
@@ -234,22 +234,15 @@ async def write_item(
     none), carrying `item.metadata` and tagged with its kind's own tags (`kind_tags`). `f`
     stays the listing item, so its revision key is kept byte for byte; its `createdTime`
     (else the meeting's start) and `author` are stamped with the item's type, the author only
-    while their turns survive the speaker suppression. A meeting map then reads each person
-    on the namespace's attribution opt-out list as `Participant` (`turn_optout`): after the
-    suppression, so an erased person's words go rather than being relabelled. The
-    participants left are stamped with their person identities (`stamp`). `description`,
-    when given, is stored instead of one taken from the text. False, writing nothing, as
-    `write_document` answers; its exceptions go on, HoldsUnreadable as `_turn_held` and
-    OptOutUnreadable as `turn_optout`."""
-    # source_sync imports writes, which imports this module
-    from server.knowledge.app import source_sync
+    while their turns survive the speaker suppression and the attribution opt-out
+    (`suppressed_for_write`). The participants left are stamped with their person
+    identities (`stamp`). `description`, when given, is stored instead of one taken from
+    the text. False, writing nothing, as `write_document` answers; its exceptions go on, as
+    do those of `suppressed_for_write`."""
+    from server.knowledge.app import source_sync  # source_sync imports writes
 
-    suppress = await turn_suppressor(src)
-    address = item.meta.address
-    result, hold_ids = await _suppressed(src, suppress, item)
-    item = result.item
-    if item.turn_map.kind == "meeting":
-        item, _ = relabel(item, await turn_optout(src))
+    suppressed = await suppressed_for_write(src, item)
+    item, address = suppressed.result.item, item.meta.address
     item = replace(item, turn_map=(await stamp(src, [item.turn_map]))[0])
     when, starts = modified_at or item.meta.item_time, item.meta.starts_at
     stamped = {
@@ -273,19 +266,10 @@ async def write_item(
         description=description,
         item_meta=item.meta,
         kind_tags=kind_tags,
-        suppressor=suppress,
+        suppressor=suppressed.suppressor,
     )
     if written:
-        await suppression.after_write(
-            src.org,
-            home(src)[0],
-            address,
-            result,
-            hold_ids=hold_ids,
-            source_name=src.name,
-            source_id=src.source_id,
-            actor=SYNC_WORKER_ACTOR,
-        )
+        await after_written(src, address, suppressed)
     return written
 
 
@@ -337,6 +321,48 @@ async def as_stored(src: KnowledgeSource, item: DiscussionItem) -> tuple[str | N
     if await suppress.kept_out_by(stored.meta.address, stored.title, text):
         return None, 0
     return text, result.dropped
+
+
+class Suppressed(NamedTuple):
+    """An item made ready for its write by `suppressed_for_write`: the suppression's
+    result, whose item is the one to store, the ids of the legal holds that kept turns of
+    it, and the suppressor the write applies to its text again."""
+
+    result: suppression.SuppressionResult
+    hold_ids: list[int]
+    suppressor: suppression.Suppressor
+
+
+async def suppressed_for_write(src: KnowledgeSource, item: DiscussionItem) -> Suppressed:
+    """`item` of `src` as a write stores it: its suppressed speakers' turns dropped, or
+    kept while a legal hold on its address keeps them, and then, for a meeting map
+    whatever the source's kind, each person on the namespace's attribution opt-out list
+    read as `Participant` (`turn_optout`), so an erased person's words go rather than
+    being relabelled. Every write of a discussion item from a source runs it, a sync
+    pass's and a source worker's copy alike. Raises SuppressionUnreadable, HoldsUnreadable
+    and OptOutUnreadable; the write then stores nothing and its item waits."""
+    suppress = await turn_suppressor(src)
+    result, hold_ids = await _suppressed(src, suppress, item)
+    if result.item.turn_map.kind == "meeting":
+        relabelled, _ = relabel(result.item, await turn_optout(src))
+        result = replace(result, item=relabelled)
+    return Suppressed(result, hold_ids, suppress)
+
+
+async def after_written(src: KnowledgeSource, address: str, suppressed: Suppressed) -> None:
+    """After the write of a `suppressed_for_write` item landed at `address`: the audit rows
+    of the turns it dropped and the wait rows of the turns a hold kept
+    (`suppression.after_write`, which raises when the wait rows cannot be written)."""
+    await suppression.after_write(
+        src.org,
+        home(src)[0],
+        address,
+        suppressed.result,
+        hold_ids=suppressed.hold_ids,
+        source_name=src.name,
+        source_id=src.source_id,
+        actor=SYNC_WORKER_ACTOR,
+    )
 
 
 def _doc(row: DocumentInsertRow | DocumentRow) -> DocumentRow:
@@ -433,7 +459,9 @@ async def carried_map(
 
 
 __all__ = [
+    "Suppressed",
     "TurnMapDeferred",
+    "after_written",
     "as_stored",
     "carried_map",
     "carried_maps",
@@ -442,6 +470,7 @@ __all__ = [
     "record_turn_map",
     "record_turn_maps",
     "stamp",
+    "suppressed_for_write",
     "turn_optout",
     "write_item",
 ]

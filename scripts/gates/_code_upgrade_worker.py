@@ -152,25 +152,26 @@ async def interrupt(repo: CodeRepo) -> None:
 
 
 REPAIRS = ["src/aa.py", "src/bb.py"]
+BURST = [f"src/task{i}.py" for i in range(8)]
 REPAIR_SOURCE = b"def task(): return unbound_call()\n"
 
 
-async def queue(repo: CodeRepo) -> None:
+async def queue(repo: CodeRepo, paths: list[str]) -> None:
     from server.code.app.index.dependent_pages import Scan
 
-    for path in REPAIRS:
+    for path in paths:
         await ingest_file(
             repo, *SCOPE, path=path, source=REPAIR_SOURCE, commit_sha=COMMIT, embedding_model=MODEL
         )
-    page = await Scan("misses", ("unbound_call",)).read(repo, *SCOPE, limit=2)
-    assert page.paths == REPAIRS, page
+    [page] = await Scan("misses", ("unbound_call",)).read(repo, *SCOPE, limit=len(paths))
+    assert page.paths == paths, page
     counts = await dependents.enqueue_pending(
         repo, *SCOPE, page.paths, head=COMMIT, pending_max=1, pages=[page]
     )
     assert counts == (1, 1, 1), counts
 
 
-async def drain(repo: CodeRepo) -> None:
+async def drain(repo: CodeRepo, paths: list[str], index: int) -> None:
     seen = []
 
     async def source(git_dir: str, commit: str, path: str, *, max_bytes: int) -> bytes:
@@ -178,12 +179,11 @@ async def drain(repo: CodeRepo) -> None:
         seen.append(path)
         return REPAIR_SOURCE
 
-    paths, detail = await dependents.read_pending(repo, *SCOPE)
-    legacy = path_snapshot.FORMAT_VERSION == 2
-    if legacy:
-        assert paths == REPAIRS[:1]
+    pending, detail = await dependents.read_pending(repo, *SCOPE)
+    if index == 0:
+        assert pending == paths[:1], pending
     else:
-        assert not paths and detail["scans"][0].after == REPAIRS[0]
+        assert not pending and detail["scans"][0].after == paths[index - 1], detail
     result = await dependents.drain_pending(
         repo,
         *SCOPE,
@@ -194,10 +194,27 @@ async def drain(repo: CodeRepo) -> None:
         ingest_file=ingest_file,
         embedding_model=MODEL,
     )
-    assert seen == [REPAIRS[0 if legacy else 1]], seen
+    assert seen == [paths[index]], seen
     assert result.files == 1 and not result.errors and not result.remaining, result
-    if not legacy:
-        assert not result.scans
+    if path_snapshot.FORMAT_VERSION == 3:
+        assert result.scans == int(index + 1 < len(paths)), result
+
+
+async def recovery_index(repo: CodeRepo, action: str) -> None:
+    from server.code.domain.index.state import REPAIR_KEYS
+
+    if action != "recover":
+        await publish(repo)
+    await check(repo, ranged=True)
+    if action == "recover":
+        for index in range(len(BURST)):
+            await drain(repo, BURST, index)
+        pending, detail = await dependents.read_pending(repo, *SCOPE)
+        assert not pending and not detail["scans"], (pending, detail)
+    state = await repo.get_states(*SCOPE, list(REPAIR_KEYS))
+    assert all(state.get(key, "") in ("", "0") for key in REPAIR_KEYS), state
+    if action == "burst":
+        await queue(repo, BURST)
 
 
 async def step(action: str) -> None:
@@ -225,9 +242,11 @@ async def step(action: str) -> None:
         await publish(repo)
         await check(repo, ranged=True)
     elif action == "queue":
-        await queue(repo)
+        await queue(repo, REPAIRS)
     elif action == "drain":
-        await drain(repo)
+        await drain(repo, REPAIRS, 0 if path_snapshot.FORMAT_VERSION == 2 else 1)
+    elif action in {"burst", "publish", "recover"}:
+        await recovery_index(repo, action)
     elif action == "rollback":
         await check(repo, ranged=True)
         await retire(repo)
@@ -247,8 +266,9 @@ async def step(action: str) -> None:
         await check(repo, ranged=True)
         replay = await scip_delta.apply_delta(repo, *SCOPE, compiler_delta(), tier="clang")
         assert replay.symbols_new == replay.edges_new == 0
-    elif action == "revoke":
-        await revocation.revoke("sa:code-upgrade-reader", org=SCOPE[0])
+    elif action in {"revoke", "revoke-peer"}:
+        subject = "sa:code-upgrade-reader" if action == "revoke" else "sa:peer-reader"
+        await revocation.revoke(subject, org=SCOPE[0])
     else:
         raise ValueError(action)
 

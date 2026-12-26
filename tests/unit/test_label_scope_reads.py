@@ -52,6 +52,11 @@ _SHARED_COUNT = (
     "a count kept once per namespace and served to each of its readers: it counts only "
     "rows that carry no removal entry, which every reader of the namespace reads"
 )
+_SHARED_REPORT = (
+    "the clean-up report's groups, kept once per namespace and served to each of its "
+    "readers: each statement lists only the heads `_heads` keeps, which carry no removal "
+    "entry, and reads other rows only to date those heads or to leave keys out"
+)
 _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
     "the decision cascade read every row"
@@ -122,8 +127,9 @@ _PAIR = (
 )
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
-    "`admits` and none served: a write's pair read for supersession, and stewardship's "
-    "test of a target `live_revisions` served no row for (`stewardship._unserved`)"
+    "`admits` and none served: a write's pair read for supersession, stewardship's test of "
+    "a target `live_revisions` served no row for (`stewardship._unserved`), and the note of "
+    "an assign's or a review's target (`stewardship._label_rows`)"
 )
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
@@ -141,12 +147,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.identity.store.skills:held_namespace_acts",
             "server.identity.store.skills:held_skill_acts",
+            "server.knowledge.domain.vector_copy:keyed_copy_sql",
             "server.knowledge.store.archive_imports:import_copies",
             "server.knowledge.store.archive_imports:removed_since",
             "server.knowledge.store.archive_imports:undo_figures",
             "server.knowledge.store.chunks:_of_live_chunks",
             "server.knowledge.store.chunks:_record_supersessions",
-            "server.knowledge.store.chunks:_vectors_sql",
             "server.knowledge.store.chunks:copy_revision",
             "server.knowledge.store.chunks:copy_revisions",
             "server.knowledge.store.chunks:count_active_by_uri",
@@ -176,6 +182,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:tombstone_embedding_if_message_gone",
             "server.knowledge.store.conversations:unsave_message",
             "server.knowledge.store.conversations:untitle_emptied_threads",
+            "server.knowledge.store.document_purge:_closing_records",
             "server.knowledge.store.document_purge:_plan",
             "server.knowledge.store.document_purge:_purge_slice",
             "server.knowledge.store.document_purge:_written_since",
@@ -196,7 +203,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.restore:retired_by_delete",
             "server.knowledge.store.session_lexical:session_writers",
             "server.knowledge.store.thread_turns:live_threads",
-            "server.knowledge.store.vector_copy:_from_chunks",
+            "server.knowledge.store.vector_copy:_chunk_vectors_sql",
+            "server.knowledge.store.vector_copy:_copy_vectors_sql",
+            "server.knowledge.store.vector_copy:_revision_copy",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
             "server.memory.app.edge_links:_restore_kept_links",
@@ -342,11 +351,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.lexical_leg:_page",
             "server.knowledge.app.lexical_leg:_prune",
             "server.knowledge.app.lexical_leg:_ranked_postings",
+            "server.knowledge.app.lexical_leg:_read_rows",
             "server.knowledge.app.lexical_leg:_rows",
             "server.knowledge.app.lexical_leg:group",
             "server.knowledge.app.lexical_leg:next",
             "server.knowledge.app.lexical_leg:read",
+            "server.knowledge.app.lexical_leg:read_both",
             "server.knowledge.app.lexical_leg:tie_group",
+            "server.knowledge.app.search:_broad",
+            "server.knowledge.app.search:_held",
+            "server.knowledge.app.search:_nearest_in_copy",
+            "server.knowledge.app.vector_index_read:_hit_rows",
             "server.knowledge.domain.live_chunks:has_live_chunks_sql",
             "server.knowledge.domain.live_chunks:live_chunk_keys_sql",
             "server.knowledge.store.chunk_terms:_candidates",
@@ -366,17 +381,30 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.facet_query:compile_facet_plan",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
+            "server.knowledge.store.lexical:nearest",
+            "server.knowledge.store.lexical:nearest_sql",
+            "server.knowledge.store.lexical:ranked_sql",
             "server.knowledge.store.lexical:ranked",
             "server.knowledge.store.lexical:tie_group",
             "server.knowledge.store.near_duplicates:_checked_out",
+            "server.knowledge.store.near_duplicates:_page_chunks",
+            "server.knowledge.store.near_duplicates:_page_keys",
+            "server.knowledge.store.near_duplicates:_section_chunks",
+            "server.knowledge.store.near_duplicates:_section_keys",
             "server.knowledge.store.past_time:other_model_ingestions",
             "server.knowledge.store.session_lexical:_conversation_turns",
             "server.knowledge.store.source_candidates:answered_statement",
             "server.knowledge.store.source_candidates:chunks_at",
             "server.knowledge.store.source_candidates:recent_statement",
+            "server.knowledge.store.source_candidates:rows_at",
             "server.knowledge.store.source_candidates:statement",
+            "server.knowledge.store.vector_copy:_run_end_sql",
+            "server.knowledge.store.vector_copy:ranked",
+            "server.knowledge.store.vector_copy:ranked_in_runs",
+            "server.knowledge.store.vector_copy:ranked_within",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
+            "server.memory.app.for_file:_naming_file",
             "server.memory.app.for_file:_own_sql",
             "server.memory.app.for_file:_select",
             "server.memory.app.for_file:_taken_up_sql",
@@ -410,6 +438,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.sql:key_match_component_sql",
             "server.memory.app.search.sql:key_match_precheck_sql",
             "server.memory.app.search.sql:key_match_sql",
+            "server.memory.app.search.sql:replaced_facts_sql",
             "server.memory.store.conflict_candidates:_peer_candidates_sql",
             "server.memory.store.conflict_candidates:pinned_peers_sql",
             "server.memory.store.lexical_pool:level_nearest",
@@ -449,6 +478,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
+            "server.knowledge.store.vector_index:filter_matches",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
@@ -478,6 +508,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunk_terms:batch_end",
             "server.knowledge.store.chunk_terms:fill",
             "server.knowledge.store.chunk_terms:missing",
+            "server.knowledge.store.chunk_vector_clear:pending_partitions",
             "server.knowledge.store.conversations:saved_page",
             "server.knowledge.store.conversations:saved_row_count",
             "server.knowledge.store.document_drafts:expired",
@@ -495,19 +526,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:chunk_rows",
             "server.knowledge.store.vector_copy:cluster_sizes",
             "server.knowledge.store.vector_copy:copy_namespaces",
-            "server.knowledge.store.vector_copy:copy_rows",
             "server.knowledge.store.vector_copy:copy_side_b",
             "server.knowledge.store.vector_copy:delete_copies",
             "server.knowledge.store.vector_copy:delete_moved",
             "server.knowledge.store.vector_copy:delete_rewritten",
             "server.knowledge.store.vector_copy:erased_namespaces",
             "server.knowledge.store.vector_copy:exact_copy_neighbours",
-            "server.knowledge.store.vector_copy:fill_copy",
-            "server.knowledge.store.vector_copy:fill_rows",
-            "server.knowledge.store.vector_copy:fill_uris",
             "server.knowledge.store.vector_copy:held_keys",
-            "server.knowledge.store.vector_copy:missing_copy",
-            "server.knowledge.store.vector_copy:missing_since",
             "server.knowledge.store.vector_copy:moved_keys",
             "server.knowledge.store.vector_copy:recall_sample",
             "server.knowledge.store.vector_copy:recall_vectors",
@@ -558,6 +583,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.graph_relink:values_of",
             "server.memory.store.graph_support:_backed_sql",
             "server.memory.store.instructions:_drop_refs_of_erased",
+            "server.memory.store.label_removals:count_carriers",
+            "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
             "server.memory.store.pg_memory:_parked_exists",
@@ -642,7 +669,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:documents_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
-            "server.knowledge.store.sources:source_documents",
             "server.knowledge.store.sources:summaries_moved",
             "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
@@ -652,12 +678,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _SOURCE,
     ),
+    "server.knowledge.store.sources:source_documents": (
+        "a source's sync and retirement read every copy the source wrote, which they keep or "
+        "delete whatever a reader may see; inspect, which names them to every reader of the "
+        "namespace, applies the label test (`documents.label_hidden`) to the rows it returns"
+    ),
     **dict.fromkeys(
         (
             "server.knowledge.store.source_access:count_named",
             "server.knowledge.store.source_access:metadata",
             "server.knowledge.store.source_documents:chunk_candidates",
             "server.knowledge.store.source_documents:contents",
+            "server.knowledge.store.source_documents:link_copies",
             "server.knowledge.store.source_documents:list_candidates",
             "server.knowledge.store.source_documents:list_chunk_count",
             "server.knowledge.store.source_documents:list_projection",
@@ -690,6 +722,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.core.pg_profile:_require_authority",
+            "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
             "server.memory.store.integrity:integrity_counts_sql",
@@ -706,6 +739,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.identity.store.namespace_census:unregistered_live",
+            "server.insights.store.analytics_export:_hashed",
             "server.knowledge.store.pg_threads:removal_heads",
             "server.knowledge.app.state_restore:_remove_released",
             "server.knowledge.app.state_restore:_tombstone_namespace",
@@ -790,6 +824,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _UPKEEP,
     ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.store.reads:shadow_set_rows": (
+        "counts a shadow's rows per label set, less those the request's removal entries "
+        "leave out (`removals_and`), which its caller sums over the sets its request's "
+        "label scope admits"
+    ),
     # An item's links, facets and derivation record, which copy the owner head's label
     # columns: the reads that serve them go through the owner's head, and the rest belong
     # to the writes, the sources and the workers that keep them.
@@ -823,9 +862,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _SOURCE,
     ),
+    "server.knowledge.store.item_links:owned_end_rows": (
+        "one writer class's live links at an end (`item_links_read.owned_ends`): a github "
+        "source's board step rewrites or retracts its rows, which carry their owner head's "
+        "label columns, and serves none of them; the code plane's closure readers serve "
+        "rows owned under `code:closing/`, which carry no label columns and where a "
+        "caller's write stores no document (`document_review.refuse_reserved_address`)"
+    ),
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:co_mentions",
+            # the code plane's closing catch-up (`closing.catch_up`, in the PR history
+            # worker), over records under `code:closing/` that carry no label columns
+            "server.knowledge.store.item_links:derivation_totals",
+            "server.knowledge.store.item_links:derivations_by_prefix",
             "server.knowledge.store.item_links:mention_forms_since",
         ),
         _BACKGROUND,
@@ -886,6 +936,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.session_lexical:session_source",
+            "server.knowledge.store.near_duplicates:_copied",
+            "server.knowledge.store.vector_copy:distances",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
             "server.memory.store.record_query:record_field_states",
@@ -896,11 +948,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
-            "server.memory.store.clean_up:_heads",
             "server.memory.store.names_replaced:_live_rows_sql",
             "server.memory.store.protected_reads:counts",
         ),
         _SHARED_COUNT,
+    ),
+    **dict.fromkeys(
+        ("server.memory.store.clean_up:_heads", "server.memory.store.clean_up:group_rows"),
+        _SHARED_REPORT,
     ),
     **dict.fromkeys(
         (
@@ -1001,6 +1056,7 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
+    "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
     "server.memory.store.records:held_decision_record_history": (
         "the decision extraction reads every record of a key it may write over, so a hidden "
         "record never reopens a decision a person deleted"
@@ -1316,3 +1372,40 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}
     assert kept == {"converted_keeping_its_term", "converted_joining_a_directory_read"}
+
+
+_LISTED_FIXTURE = """
+_DOCUMENTS = "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String}"
+_CHUNKS = "SELECT 1 FROM loom.chunks WHERE org = {org:String}"
+_STATEMENTS = (_DOCUMENTS, _CHUNKS)
+_LISTED = [_CHUNKS]
+_BY_KIND: dict[str, str] = {"documents": _DOCUMENTS, "chunks": _CHUNKS}
+
+
+async def through_a_tuple(ch, org):
+    for sql in _STATEMENTS:
+        await ch.query_all(sql, {"org": org})
+
+
+async def through_a_list(ch, org):
+    return [await ch.query_all(sql, {"org": org}) for sql in _LISTED]
+
+
+async def through_a_dict(ch, org, kind):
+    return await ch.query_all(_BY_KIND[kind], {"org": org})
+"""
+
+
+def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
+    """Fails when a read through a module-level tuple, list or dict of statement names is
+    not seen as a read of each statement's table, so a read with no condition would
+    pass."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _LISTED_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "through_a_tuple": {"documents", "chunks"},
+        "through_a_list": {"chunks"},
+        "through_a_dict": {"documents", "chunks"},
+    }
+    assert not any(fn.guarded for fn in reads.values())

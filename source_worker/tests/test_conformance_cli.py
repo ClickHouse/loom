@@ -116,7 +116,8 @@ def test_a_table_profile_is_qualified_as_the_source_its_assignment_names(
     )
     breaks = str(profiles["breaks"])
     assert _qualify(monkeypatch, "--offline", "--profile", breaks, "--namespace", "team") == 1
-    assert f"{'listing':<22} failed duplicate_id  (fixtures)" in capsys.readouterr().out
+    # Its table holds an id twice, which the turn's check refuses before the listing.
+    assert f"{'listing':<22} failed reader:protocol  (fixtures)" in capsys.readouterr().out
 
 
 def test_a_per_document_table_profile_is_qualified_as_a_mirrored_source(

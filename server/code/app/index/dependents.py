@@ -57,7 +57,11 @@ from server.code.domain.extract.edges_treesitter import (
     candidates_for_call,
 )
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
-from server.code.domain.index.state import DEPENDENTS_SCANS_KEY
+from server.code.domain.index.state import (
+    DEPENDENTS_OWED_KEY,
+    DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_SCANS_KEY,
+)
 from server.code.store.index import CodeRepo, build_row
 from server.core import leases
 from server.core.ch import own_write_reads
@@ -71,7 +75,7 @@ logger = logging.getLogger("loom.code_index.dependents")
 
 _BINDING_EXTS = (*PYTHON_EXTS, *IMPORT_EXTS)
 
-PENDING_KEY = "dependents_pending"
+PENDING_KEY = DEPENDENTS_PENDING_KEY
 # Bound the detail every namespace state reader can receive. An overfull
 # record leaves the commit owed until the drain frees space.
 _SCAN_BYTES = 2 * 1024 * 1024
@@ -81,7 +85,7 @@ _SCAN_BYTES = 2 * 1024 * 1024
 # is all that tells the next reconcile the step is still owed. It has its own row: the
 # queue's writers, this build's and the previous one's, rewrite `PENDING_KEY` whole from
 # what they read before they worked.
-OWED_KEY = "dependents_owed"
+OWED_KEY = DEPENDENTS_OWED_KEY
 
 
 @dataclass
@@ -239,6 +243,18 @@ def _reserve(scan: Scan) -> int:
 
 def _scan_cost(scan: Scan) -> int:
     return len(json.dumps((scan.kind, scan.keys, scan.after))) + 2 + _reserve(scan)
+
+
+def _earliest(scans: list[Scan]) -> list[Scan]:
+    """One cursor per target set, in the place of the first: the one furthest back, since
+    the later one would skip the paths between them. A drain that splits a lookup for the
+    ceiling can save its readable targets as a set another cursor already holds."""
+    kept: dict[tuple[str, tuple[str, ...]], Scan] = {}
+    for scan in scans:
+        key = scan.kind, scan.keys
+        if key not in kept or scan.after < kept[key].after:
+            kept[key] = scan
+    return list(kept.values())
 
 
 def _admit_scans(
@@ -777,31 +793,37 @@ class DrainResult:
     scans: int = 0
 
 
-async def _stage_scan(repo: Any, org: str, ns: str, head: str) -> tuple[list[str], dict[str, Any]]:
-    """Publish the next page to the path queue before advancing its cursor.
-    A crash between writes can repeat paths, never skip them."""
+async def _stage_scan(
+    repo: Any, org: str, ns: str, head: str, detail: dict[str, Any]
+) -> tuple[list[str], dict[str, Any]]:
+    """Publish the next page to the path queue before advancing its cursor. A crash between
+    writes can repeat paths, never skip them. The page of the first lookup in `detail`, the
+    record the drain read with an empty queue, is read outside the claim, which cuts its
+    block at 12 of its 30 seconds and each statement at 4.5, while a read split for a
+    ceiling runs several statements. It is published only if the queue is still empty and
+    the same lookup is still first."""
     from server.settings import settings
 
+    scans: list[Scan] = detail["scans"]
+    size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
+    with own_write_reads():
+        pages = await scans[0].read(repo, org, ns, size)
     async with _record_claim(org, ns, PENDING_KEY):
         paths, detail = await read_pending(repo, org, ns)
-        scans: list[Scan] = detail["scans"]
-        if paths or not scans:
+        if paths or detail["scans"][:1] != scans[:1]:
             return paths, detail
-        size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
-        with own_write_reads():
-            page = await scans[0].read(repo, org, ns, size)
-        if page.paths:
+        scans = detail["scans"]
+        if staged := [path for page in pages for path in page.paths]:
             await write_pending(
                 repo,
                 org,
                 ns,
-                page.paths,
+                staged,
                 head=head,
                 dropped_total=int(detail.get("dropped_total") or 0),
             )
-        rest = scans[1:]
-        if cursor := page.resume(set()):
-            rest.append(cursor)
+        cursors = [cursor for page in pages if (cursor := page.resume(set()))]
+        rest = _earliest([*scans[1:], *cursors])
         await _write_scans(repo, org, ns, rest, detail["since"], detail["resume"])
         return await read_pending(repo, org, ns)
 
@@ -828,7 +850,7 @@ async def drain_pending(
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
-        paths, detail = await _stage_scan(repo, org, ns, head)
+        paths, detail = await _stage_scan(repo, org, ns, head, detail)
         out.scans = len(detail["scans"])
     if not paths:
         return out

@@ -158,7 +158,12 @@ async def readable_namespaces(org: str, namespaces: set[str]) -> set[str]:
     return set(await readable_among(org, namespaces, unverified="code_links_unverified"))
 
 
-def guidance_link_state(links: Sequence[Mapping[str, Any]], readable: set[str]) -> str:
+def guidance_link_state(
+    links: Sequence[Mapping[str, Any]],
+    readable: set[str],
+    *,
+    require_stable_dependencies: bool = False,
+) -> str:
     """Of a memory's links as they stand (`standing`). An observed problem outweighs
     incomplete coverage."""
     visible = [a for a in links if a["code_namespace"] in readable]
@@ -168,6 +173,10 @@ def guidance_link_state(links: Sequence[Mapping[str, Any]], readable: set[str]) 
     if not settings.memory_code_links_enabled or len(visible) != len(links):
         return "unknown"
     if not visible or any(not a["complete"] or a["state"] == "pending" for a in visible):
+        return "unknown"
+    # A lesson can concern several symbols. A change under any of them leaves the
+    # lesson's applicability unverified even when the linked definitions are unchanged.
+    if require_stable_dependencies and any(a["deps_changed"] or a["deps_more"] for a in visible):
         return "unknown"
     return state or "unknown"
 
@@ -276,8 +285,16 @@ def guidance_candidates(
     return candidates
 
 
-async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Classify every readable link made from the evidence in the served memory revision."""
+async def guidance_code_states(
+    org: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    verified_at: tuple[str, str] | None = None,
+) -> list[str]:
+    """Classify every readable link made from the evidence in the served memory revision.
+    A verified symbol read names its code namespace and revision. Its trunk checkpoint
+    must still cover that exact head when the symbol is on trunk. On another branch,
+    the symbol read checks the branch's own definition against the link."""
     states = ["unknown"] * len(rows)
     candidates = guidance_candidates(org, rows, states)
     if not candidates:
@@ -315,6 +332,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         index: guidance_link_state(
             code_change.standing(by_revision.get(key, []), *code_change.clear_times(rows[index])),
             readable,
+            require_stable_dependencies=verified_at is not None,
         )
         for index, key in candidates.items()
     }
@@ -326,6 +344,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
         if states_by_index[index] in {"fresh", "moved"}
         and (proof := proofs.get(key[2])) is not None
         and proof[0]
+        and (verified_at is None or key[2] != verified_at[0] or proof[0] == verified_at[1])
     }
     with sequential_reads():
         indexed = await _guidance_indexed_heads(org, sorted({key[2] for key in served.values()}))

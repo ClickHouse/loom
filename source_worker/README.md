@@ -1441,6 +1441,14 @@ are the same for every reader:
   under the rules of the token file. It needs an `https` `origin`. The worker reads
   it before each request and sends it only to `origin`, following no redirect.
 
+A `table` profile that reads a manifest of bucket objects (`body_format: object`) names
+a second file in its `objects` block: the bucket's credential, a JSON object with
+`access_key_id`, `secret_access_key` and an optional `session_token`, under the rules of
+the token file. The worker reads it at each turn and again when the bucket refuses the
+credential it read, signs each `GET` to the profile's endpoint with it and sends it
+nowhere else; Loom never receives it
+([a manifest of bucket objects](../docs/guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+
 A `profiles_dir` that cannot be listed, a file that is not a profile, more than
 64 profiles or 16 reader names, and a profile its reader does not admit stop the
 process when it starts. A profile whose reader this build has no class for is
@@ -1478,15 +1486,39 @@ is found, 1 with a finding and 2 for a usage error or a file it cannot read.
 `qualify` runs the same checks first and exits 2 on a finding
 ([draft and check a spec](../docs/guides/document-worker-as-a-service.md#draft-and-check-a-spec)).
 
+`loom-source-sync table-check --profile FILE [--item ID]` proves that a table
+profile's table and database user meet the table contract before the profile is
+approved: it connects with the profile's user and password file and prints one
+`PASS`, `FAIL` or `INFO` line a check (the profile, the connection, `readonly = 2`,
+the grants, the mapped columns' types and the columns `fields` keep, the access
+columns, the clock, unique ids, a snapshot table's count and a per-document table's
+access freshness). For a profile of objects it checks the object columns' types
+beside the mapped columns', then the bucket hosts and the credential file, and reads
+the objects of the newest current rows (`--rows N`, 20 by default) or of the rows
+`--row ID` names, each whole and checked against its row, up to `--max-bytes` (1 GiB
+by default), with an indented line under that check's line for each row that failed.
+A failed profile, connection, `readonly` or grant check runs no further one. It reads
+no settings file and calls no Loom op, and no line holds a row's value but a failed
+row's id, or a credential. It exits 0 when no check fails, 1
+when one does, and 2 when the profile file cannot be read or `--item` is not one of
+the profile's items
+([check the table](../docs/guides/document-worker-as-a-service.md#check-the-table)).
+
 **The loop.** After a turn that ended, the next claim follows at once. When
 nothing is due, or a rate limit of Loom ended the turn, the worker waits what
 that answer asked, `poll_seconds` at most and up to a tenth longer, so workers
 started together spread out. A server that does not serve the turn ops is asked
 again every `poll_seconds` and logged about once a day. A claim that fails is
 sent again after `poll_seconds` at most and logged as
-`source claim failed: code=<CODE>`, once a day for each code. With no profile
-the worker sends no claim. A document whose upload is over the request cap of
-Loom, or of a proxy in front of it, is counted `too_large` and the turn goes on.
+`source claim failed: code=<CODE>`, once a day for each code. A turn that an
+error from Loom ended is logged as
+`source turn failed: source='<namespace>/<name>' code=<CODE>`, and one whose
+last commit failed as
+`source turn not committed: source='<namespace>/<name>' code=<CODE>`; a turn
+that reads users and groups logs `identity turn failed` and
+`identity turn not committed` the same way. With no profile the worker sends no
+claim. A document whose upload is over the request cap of Loom, or of a proxy in
+front of it, is counted `too_large` and the turn goes on.
 
 **Stopping.** `SIGTERM` stops the process. A request to Loom in flight is
 awaited to its answer and none is sent after it; a wait a rate limit asked for
@@ -1495,8 +1527,9 @@ request to Loom, within the turn's lease. The turn's lease ends by its age and
 the next claim resumes from the committed checkpoint.
 
 The worker logs one line a turn, with the source's namespace and name, the
-outcome and the counts, and never a claim, a title or a document's text. It
-exposes no health endpoint: a source's status is read in Loom.
+outcome and the counts, beside the lines above for a claim or a turn that
+failed, and never a claim, a title or a document's text. It exposes no health
+endpoint: a source's status is read in Loom.
 
 A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
 claims a source of its own: the turn lease a claim takes holds a source to one

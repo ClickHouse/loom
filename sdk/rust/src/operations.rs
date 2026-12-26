@@ -2475,6 +2475,25 @@ impl crate::Client {
         self.call("knowledge.source.parse_links", &request, options)
             .await
     }
+    /// Call `knowledge.source.locate`.
+    pub async fn knowledge_source_locate(
+        &self,
+        request: crate::KnowledgeSourceLocateInput,
+    ) -> Result<crate::KnowledgeSourceLocateOutput, crate::Error> {
+        self.knowledge_source_locate_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.locate` with per-request options and metadata.
+    pub async fn knowledge_source_locate_with_options(
+        &self,
+        request: crate::KnowledgeSourceLocateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceLocateOutput>, crate::CallFailure> {
+        self.call("knowledge.source.locate", &request, options)
+            .await
+    }
     /// Call `knowledge.source.check`.
     pub async fn knowledge_source_check(
         &self,
@@ -3840,6 +3859,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.approve", &request, options).await
     }
+    /// Call `live.catalogue.confirm`.
+    pub async fn live_catalogue_confirm(
+        &self,
+        request: crate::LiveCatalogueConfirmInput,
+    ) -> Result<crate::LiveCatalogueConfirmOutput, crate::Error> {
+        self.live_catalogue_confirm_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.catalogue.confirm` with per-request options and metadata.
+    pub async fn live_catalogue_confirm_with_options(
+        &self,
+        request: crate::LiveCatalogueConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveCatalogueConfirmOutput>, crate::CallFailure> {
+        self.call("live.catalogue.confirm", &request, options).await
+    }
     /// Call `live.query`.
     pub async fn live_query(
         &self,
@@ -5026,6 +5063,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AssistantAskOutput>, crate::CallFailure> {
         self.call("assistant.ask", &request, options).await
+    }
+    /// Call `assistant.feedback.submit`.
+    pub async fn assistant_feedback_submit(
+        &self,
+        request: crate::AssistantFeedbackSubmitInput,
+    ) -> Result<crate::AssistantFeedbackSubmitOutput, crate::Error> {
+        self.assistant_feedback_submit_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `assistant.feedback.submit` with per-request options and metadata.
+    pub async fn assistant_feedback_submit_with_options(
+        &self,
+        request: crate::AssistantFeedbackSubmitInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AssistantFeedbackSubmitOutput>, crate::CallFailure> {
+        self.call("assistant.feedback.submit", &request, options)
+            .await
     }
     /// Call `decision.record`.
     pub async fn decision_record(
@@ -6561,6 +6617,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
         self.call("instance.import", &request, options).await
     }
+    /// Call `instance.absorb`.
+    pub async fn instance_absorb(
+        &self,
+        request: crate::InstanceAbsorbInput,
+    ) -> Result<crate::Transfer, crate::Error> {
+        self.instance_absorb_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `instance.absorb` with per-request options and metadata.
+    pub async fn instance_absorb_with_options(
+        &self,
+        request: crate::InstanceAbsorbInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::Transfer>, crate::CallFailure> {
+        self.call("instance.absorb", &request, options).await
+    }
     /// Call `instance.transfer.get`.
     pub async fn instance_transfer_get(
         &self,
@@ -6653,6 +6727,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::BundlePart>, crate::CallFailure> {
         self.call("instance.bundle.get_part", &request, options)
             .await
+    }
+    /// Call `deployment.status`.
+    pub async fn deployment_status(
+        &self,
+        request: crate::DeploymentStatusInput,
+    ) -> Result<crate::DeploymentStatusOutput, crate::Error> {
+        self.deployment_status_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `deployment.status` with per-request options and metadata.
+    pub async fn deployment_status_with_options(
+        &self,
+        request: crate::DeploymentStatusInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DeploymentStatusOutput>, crate::CallFailure> {
+        self.call("deployment.status", &request, options).await
     }
     /// Call `org.create`.
     pub async fn org_create(

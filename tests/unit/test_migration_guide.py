@@ -4,9 +4,10 @@ where the table says, each setting is in the settings catalog, each SDK name res
 Agent built without a server or is an option of its constructor, each command parses, and
 each field is in its op's input or answer. Every dotted name, setting and command the prose
 names is a row, each step ends with the surface it uses, the prose names no product, and
-the worked example's code is the example file's. docs/guides/headless-bots.md gives each
-credential the writer rule `writer_of` computes from the claims this test states for that
-credential's token; no token is minted. Pure: no server, no network."""
+the code of steps 11 and 12 and of the worked example is the example file's.
+docs/guides/headless-bots.md gives each credential the writer rule `writer_of` computes
+from the claims this test states for that credential's token; no token is minted. Pure: no
+server, no network."""
 
 from __future__ import annotations
 
@@ -31,13 +32,13 @@ from server.settings import Settings
 from server.transport.mcp_tools import listed_tool_names
 from tests.unit._docs_tables import cells, section, table
 from tests.unit._docs_tables import code_spans as spans_in
+from tests.unit._migration_example import EXAMPLE
 from tests.unit.cli_commands import console_faults
 from tests.unit.markdown_links import FENCE, HEADING, links
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/migrate-agent-framework.md"
 HEADLESS = ROOT / "docs/guides/headless-bots.md"
-EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
 TS_SDK = ROOT / "sdk/typescript/src"
 # Where the TypeScript Agent takes a constructor option: its own options, or its client's.
 TS_OPTIONS = ("AgentOptions", "TransportOptions")
@@ -461,12 +462,19 @@ def test_the_product_check_reads_link_text_and_skips_sentence_starts() -> None:
     assert capitalised(page) == ["Loom", "Acme", "Acme"]
 
 
-def test_the_worked_example_code_is_the_example_file() -> None:
+# The steps whose Python blocks are the example file's, beside the worked example.
+EXAMPLE_STEPS = (11, 12)
+
+
+def test_the_guide_code_is_the_example_file() -> None:
     example = EXAMPLE.read_text(encoding="utf-8")
-    blocks = re.findall(r"^```python\n(.*?)^```", section(GUIDE, "## Worked example"), re.M | re.S)
-    assert blocks
-    for block in blocks:
-        assert textwrap.dedent(block) in example
+    shown = {"the worked example": section(GUIDE, "## Worked example")}
+    shown |= {f"step {n}": SECTIONS[n] for n in EXAMPLE_STEPS}
+    for where, body in shown.items():
+        blocks = re.findall(r"^```python\n(.*?)^```", body, re.M | re.S)
+        assert blocks, f"{where} shows no Python block"
+        for block in blocks:
+            assert textwrap.dedent(block) in example, f"{where}: {block[:60]!r}"
 
 
 def test_the_guide_is_linked() -> None:

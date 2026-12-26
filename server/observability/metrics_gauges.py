@@ -339,6 +339,12 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "1",
     ),
     (
+        "loom.knowledge.entity_catalog_held_partitions",
+        "entity_catalog_held",
+        "Entity catalogue partitions held by the removal guard across the deployment; 0 when none",
+        "{partition}",
+    ),
+    (
         "loom.budget.rollup_missed_usd",
         "budget_rollup_missed_usd",
         "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "
@@ -1188,20 +1194,6 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         unit="{build}",
     )
 
-    def _copy_cb(_options: Any) -> Any:
-        from server.core.vectors.index.budget import copy_counts
-
-        return [Observation(n, attributes={"state": k}) for k, n in copy_counts().items()]
-
-    meter.create_observable_gauge(
-        name="loom.vector_index.copy_namespaces",
-        callbacks=[_copy_cb],
-        description="Document namespaces by the state of their coded copy's back-fill after "
-        "the last pass: waiting for the upgrade gate, queued for a build slot, backfilling, "
-        "or ready, when searches rescore from the copy",
-        unit="{namespace}",
-    )
-
     def _fresh_cb(_options: Any) -> Any:
         from server.core.vectors.index.budget import fresh_rows
 
@@ -1447,9 +1439,9 @@ def _register_worker_gauges(meter: Any) -> None:
         "for its transcript was queued, as the knowledge_transcribe pass last read it, aged "
         "since, by format (audio, video) and route: up when a route the format can go to "
         "declared it at that reading, down when none did or none could be read. 0 with none; "
-        "mirrors, quota and spend waits in force and the jobs of an org the passes refuse "
-        "left out. Reported by its process until two of the pass's longest gaps between "
-        "readings have passed, ten minutes at least.",
+        "mirrors, quota, spend and source_busy waits in force and the jobs of an org the "
+        "passes refuse left out. Reported by its process until two of the pass's longest "
+        "gaps between readings have passed, ten minutes at least.",
         unit="s",
     )
 
@@ -2028,8 +2020,8 @@ def _register_health_gauges(meter: Any) -> None:
         ("restamp_pending_pairs", "Retention changes a table has not restamped yet", "1"),
         (
             "restamp_oldest_change_time_seconds",
-            "When the oldest retention change a table has not restamped was made "
-            "(Unix seconds; 0 with none pending)",
+            "When the oldest retention change a table has not restamped was made, once it is "
+            "older than two of its restamp intervals (Unix seconds; 0 until then or with none)",
             "s",
         ),
         ("restamp_orgs_waiting", "Orgs with a retention change a table has not restamped", "1"),

@@ -69,6 +69,10 @@ class Labels:
     # what each principal reads, by its audience's wire name
     reach: dict[str, set[str]] = field(default_factory=dict)
     removals: list[Removal] = field(default_factory=list)
+    incarnations: dict[str, int] = field(default_factory=dict)
+    # the collections with a grant of their own to everyone in the org, and to the public
+    everyone: set[str] = field(default_factory=set)
+    public: set[str] = field(default_factory=set)
     group_roles: dict[tuple[str, str], Role] = field(default_factory=dict)
     # the reach reads a dry run made: each principal's, and the caller's gate checks
     reach_reads: int = 0
@@ -90,8 +94,17 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
         w.puts.append((ns, set_by, new))
         w.stored[ns] = new
 
-    async def removals_now(org: str, target: str) -> tuple[Removal, ...]:
-        return tuple(r for r in w.removals if r.target == target)
+    async def entries_of(org: str, targets: Any) -> tuple[Removal, ...]:
+        return tuple(r for r in w.removals if r.target in set(targets))
+
+    async def primitives(org: str, names: Any) -> label_scope.Primitives:
+        return label_scope.Primitives(
+            incarnations=w.incarnations,
+            everyone_direct=frozenset(w.everyone),
+            public_direct=frozenset(w.public),
+            default_label={n: f.default_label for n, f in w.stored.items()},
+            working_for=frozenset(n for n, f in w.stored.items() if f.working_for),
+        )
 
     real_fleet = machines.fleet_at
 
@@ -112,12 +125,12 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     async def members_by_group(org: str, groups: Any) -> dict[str, list[str]]:
         return {g: w.members.get(g, []) for g in groups if g.startswith("group:")}
 
-    async def lineage_reach(org: str, names: list[str], **_: Any) -> dict[str, int]:
-        ranks: dict[str, int] = {}
-        for ns in names:
-            for subject, role in w.grants.get(ns, {}).items():
-                ranks[subject] = max(grant_rank(role), ranks.get(subject, 0))
-        return ranks
+    async def lineage_grants(org: str, names: list[str], **_: Any) -> list[tuple[str, str, int]]:
+        return [
+            (ns, subject, grant_rank(role))
+            for ns in names
+            for subject, role in w.grants.get(ns, {}).items()
+        ]
 
     async def audience_namespaces(org: str, audience: reach.Audience) -> frozenset[str]:
         w.reach_reads += 1
@@ -134,14 +147,15 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(namespace_labels, "settings_of", settings_of)
     monkeypatch.setattr(namespace_labels, "put_settings", put_settings)
-    monkeypatch.setattr(namespace_labels, "removals_now", removals_now)
+    monkeypatch.setattr(namespace_labels, "entries_of", entries_of)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(machines, "get", get_bot)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
     monkeypatch.setattr(sharing, "granted_role", granted_role)
     monkeypatch.setattr(sharing, "members_by_group", members_by_group)
-    monkeypatch.setattr(label_settings.grants_repo, "lineage_reach", lineage_reach)
+    monkeypatch.setattr(label_settings.grants_repo, "lineage_grants", lineage_grants)
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
     monkeypatch.setattr(namespace_labels, "holds", holds)
     monkeypatch.setattr(label_settings.audit, "emit", emit)
@@ -441,6 +455,7 @@ async def test_a_namespace_registered_by_the_call_counts_its_caller_alone(
 
 async def test_a_namespace_taken_out_counts_the_rows_it_withholds(labels: Labels) -> None:
     labels.stored["t"] = NamespaceLabelFacts(default_label=("k", "m"))
+    labels.incarnations["k"] = 2
     labels.removals = [
         Removal("t", "k", 2, "default_label", est_rows=340),
         Removal("t", "k", 1, "default_label", est_rows=9, cleared=True),
@@ -455,6 +470,22 @@ async def test_a_namespace_taken_out_counts_the_rows_it_withholds(labels: Labels
         labels={"default_label": ["k", "m"], "working_for": []},
         removals=[("k#2", "default_label")],
     )
+
+
+async def test_making_a_namespace_a_working_one_counts_what_the_public_reach_lapses(
+    labels: Labels, tallies: Tallies
+) -> None:
+    """Fails when the dry run of `working_for` reads the default label alone: `t` made a
+    working namespace whose default label the public reaches whole is reached by the
+    public, so its `everyone` entries lapse."""
+    labels.stored["t"] = NamespaceLabelFacts(default_label=("k",))
+    labels.everyone, labels.public = {"e"}, {"k"}
+    labels.removals = [Removal("t", "e", 0, "everyone", est_rows=12)]
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None and plan.counts["rows_withheld"] == 12
+    labels.public = set()
+    plan = await _plan(working_for=["x"], dry_run=True)
+    assert plan is not None and plan.counts["rows_withheld"] == 0
 
 
 async def test_the_hash_ignores_counts_and_follows_grants_and_lapsing_entries(

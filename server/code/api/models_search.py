@@ -23,15 +23,17 @@ from server.code.api.models_common import (
     _lead_namespaces,
     _LessonsOut,
     _NamedNamespace,
+    _relative_hint,
     _ResultLessons,
     _trim_namespaces,
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 # ============================================================
@@ -41,6 +43,24 @@ from server.operations.reply_shape import ReplyChars
 
 # Longest code.search query kept; longer text is clipped, not refused.
 QUERY_MAX_CHARS = 20000
+
+
+class CodeDeliveredRange(ClosedModel):
+    """One inline source range the caller still has in its current session."""
+
+    path: str = Field(min_length=1, max_length=1024)
+    start_line: int = Field(strict=True, ge=1, lt=2**32)
+    end_line: int = Field(strict=True, ge=1, lt=2**32)
+    commit: str = Field(pattern="^[0-9a-f]{40}$")
+    blob_sha: str = Field(pattern="^[0-9a-f]{40}$")
+
+    @model_validator(mode="after")
+    def _check_range(self) -> CodeDeliveredRange:
+        if not _relative_hint(self.path):
+            raise ValueError("expected a repository-relative path")
+        if not 0 <= self.end_line - self.start_line < 2000:
+            raise ValueError("expected a range of 1 to 2000 lines")
+        return self
 
 
 class CodeSearchInput(
@@ -55,6 +75,17 @@ class CodeSearchInput(
     query: str = Field(
         min_length=1,
         description="Issue, task, behavior question or identifier to locate in indexed code.",
+    )
+
+    delivered_ranges: Annotated[list[CodeDeliveredRange], LEDGER_HIDDEN] = Field(
+        default_factory=list,
+        max_length=16,
+        fail_fast=True,
+        description=(
+            "Break close ties away from up to 16 inclusive line ranges still visible at the "
+            "given Git head and blob, empty by default."
+        ),
+        json_schema_extra=MCP_HIDDEN,
     )
 
     # The whole text, with its line breaks, when `query` is only its opening (a bug
@@ -78,7 +109,8 @@ class CodeSearchInput(
     # At most this many results per page (1-25).
     top_k: int = Field(default=5, ge=1, le=25)
     # Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET
-    # (default 0). Whole unit bodies that exceed a finite budget are elided.
+    # (default 0). Whole unit bodies that exceed a finite budget are elided, and `lessons`
+    # take at most what the page leaves of it.
     token_budget: int | None = Field(default=None, ge=0)
     # Keep only units whose path starts with this prefix; "" = the whole namespace. A prefix
     # outside the indexed prefixes abstains with `abstain_code=not_covered`.

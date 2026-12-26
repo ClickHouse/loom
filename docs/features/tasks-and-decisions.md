@@ -371,9 +371,9 @@ extract it again, which reads every row's stage afresh.
   namespace the caller took up prints on one capped line headed `Decision (namespace "<namespace>", by <author>, …)`.
 - **Source**: `source_resource_id` and `source_class` set those columns as on `memory.set`; `source_resource_id`
   cites the document the decision was taken from.
-- **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags. It drops the
-  `decision:proposed` tag, sets the `decision` tags again and works out the server's `sensitivity:` and `attribute:`
-  labels again.
+- **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags, and stores
+  `imported` over a row that stores no class or one Loom does not know. It drops the `decision:proposed` tag, sets
+  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again.
 
 A decision is identified by its key, not its text. The write-time conflict check never merges a decision into another
 decision's row, files it as a duplicate of one, lets one replace it or lets a pinned one refuse it, however alike they
@@ -1933,7 +1933,11 @@ repository's trunk), each once the handler has admitted the caller there; a call
 handler's own answer, and no rule is read. A `knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
-as a missing document, and no rule is read for it.
+as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
+of the namespace that holds the record it serves, when that is another than the one it names, once the record is
+found: a read of one address before the record is served, and a call of several before any item is read, for every
+entity item it names, served or deferred alike. A record the caller cannot read answers as a missing address, and no
+rule is read for it.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether

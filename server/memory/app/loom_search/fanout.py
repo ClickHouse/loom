@@ -35,6 +35,7 @@ from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
+    LEG_CHARS,
     SERVED_STATES,
     Applied,
     Coverage,
@@ -44,6 +45,7 @@ from server.core.read_envelope import (
     LegState,
     NextCall,
     RerankLeg,
+    VectorLeg,
     WithheldReason,
     audience_marked,
     coverage_add_leg,
@@ -51,6 +53,7 @@ from server.core.read_envelope import (
     coverage_trim,
     coverage_withhold,
     fanout_leg,
+    live_leg_name,
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
@@ -367,9 +370,9 @@ class _Knowledge(NamedTuple):
     serves, with those that held no creation date under `date: "created"`, why the
     reranker did not run, the passages `collapse_documents` folded into each of its
     hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
-    repository's documents were dropped from it (`_repo_dropped`), and the first search's
-    facet counts leg and whether they lost the mirrored copies; the section carries none
-    of them."""
+    repository's documents were dropped from it (`_repo_dropped`), the first search's
+    facet counts leg and whether they lost the mirrored copies, and how the served
+    search's vector leg ranked each namespace; the section carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -385,6 +388,7 @@ class _Knowledge(NamedTuple):
     repo_dropped: bool = False
     facet_leg: LegCoverage | None = None
     facet_mirrors_unread: bool = False
+    vector: tuple[VectorLeg, ...] = ()
 
 
 async def _filtered_knowledge(
@@ -451,6 +455,7 @@ async def _filtered_knowledge(
         served._repo_dropped,
         first._facet_leg,
         first._facet_mirrors_unread,
+        tuple(served._vector),
     )
 
 
@@ -664,7 +669,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
-    asked._private_notes = asked._names_replaced = True
+    asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
     return asked
@@ -893,6 +898,7 @@ async def _knowledge_result(
         repo_dropped,
         facet_leg,
         mirrors_unread,
+        vector,
     ) = knowledge
     leg = knowledge_leg(
         lexical,
@@ -902,6 +908,7 @@ async def _knowledge_result(
         tier=tier,
     )
     leg.rerank = rerank
+    leg.vector = list(vector) or None
     result = SectionResult(
         "knowledge",
         section,
@@ -1197,31 +1204,24 @@ def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
     return legs[0].state, legs[0].reason
 
 
-# not a setting: the coverage leg name's length bound (`LegCoverage.leg`)
-_LEG_NAME_MAX = 80
-
-
 def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
     """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
     two legs share, the namespace cut from the left to fit the leg name's bound. Names
     the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
     shared = Counter(r.source_name for r in legs)
-    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    names = [
+        live_leg_name(r.namespace, r.source_name)
+        if shared[r.source_name] > 1
+        else f"live:{r.source_name}"[:LEG_CHARS]
+        for r in legs
+    ]
     equal = Counter(names)
     seen: Counter[str] = Counter()
     for i, (r, name) in enumerate(zip(legs, names, strict=True)):
         if equal[name] > 1:
             seen[name] += 1
-            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
+            names[i] = live_leg_name(r.namespace, r.source_name, f"#{seen[name]}")
     return names
-
-
-def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
-    name = f"live:{r.source_name}"
-    if qualified:
-        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
-        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
-    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (

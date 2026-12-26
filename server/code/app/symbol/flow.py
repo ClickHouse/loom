@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
@@ -19,10 +20,12 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.gitrepo import SOURCE_BYTES_PER_REQUEST
 from server.code.app.read import fill_verified_ranges
 from server.code.app.spans import code_span, set_code_span_attributes
+from server.code.app.symbol.coverage import repair_state
 from server.code.app.symbol.edit_budget import _price, _too_small
 from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
 from server.code.app.symbol.edit_reads import _revision
 from server.code.app.symbol.edit_reads_gate import gather_edit_reads
+from server.code.app.symbol.flow_evidence import FlowEvidence
 from server.code.app.symbol.resolve import (
     _parse_location,
     _resolve_symbols,
@@ -39,6 +42,7 @@ from server.code.domain.flow import (
     Facts,
     Row,
     Walk,
+    call_groups,
     inspect_body,
 )
 from server.code.domain.index.repos import repo_for_namespace
@@ -52,11 +56,11 @@ from server.core.errors import ValidationError
 from server.observability.budgets import effective_budget_ms
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
-# Bound source reads independently of the graph. Each caller is parsed at most once.
-# Past a bound the trace answers with what it read, so none is a capacity to raise.
+# Bound source reads and peer lookups independently of the graph. Each caller is parsed at
+# most once. Past a bound the trace answers with what it read, so none is a capacity to raise.
 _MAX_BODIES = 24  # not a setting: a bound on one trace's source reads and peer lookups
-_MAX_SOURCE_CHARS = 64 * 1024  # not a setting: the same bound, in characters of one body
-_MAX_SOURCE_LINES = 4000  # not a setting: the same bound, in lines of one body
+_MAX_SOURCE_CHARS = 64 * 1024  # not a setting: a bound on one body read, in characters
+_MAX_SOURCE_LINES = 4000  # not a setting: a bound on one body read, in lines
 
 
 def _pairs(rows: list[Row]) -> dict[str, str]:
@@ -80,6 +84,7 @@ def _pairs(rows: list[Row]) -> dict[str, str]:
 class _Read:
     def __init__(self, repo: CodeRepo, org: str, ns: str) -> None:
         self.repo, self.org, self.ns = repo, org, ns
+        self.evidence = FlowEvidence(repo, org, ns)
         cfg = repo_for_namespace(org, ns)
         self.prefixes = cfg.path_prefixes if cfg else ()
         self.nodes: dict[str, Row] = {}
@@ -100,7 +105,7 @@ class _Read:
     def allowed(self, path: str) -> bool:
         return _safe_path(path) and "\0" not in path and under_prefixes(self.prefixes, path)
 
-    async def endpoint(self, name: str) -> list[str]:
+    async def candidates(self, name: str) -> list[Row]:
         rows = await _resolve_symbols(self.repo, self.org, self.ns, symbol_id="", name=name)
         candidates = [r for r in rows if r["kind"] in FUNCTION_KINDS and self.allowed(r["path"])]
         location = _parse_location(name)
@@ -108,10 +113,24 @@ class _Read:
             a, b = candidates[:2]
             if a["end_line"] - a["start_line"] < b["end_line"] - b["start_line"]:
                 candidates = [a]
+        return candidates
+
+    async def endpoints(self, names: list[str]) -> list[list[str]]:
+        # Resolve independently, then load both ends through the same bounded read.
+        unique = list(dict.fromkeys(names))
+        batches = await gather_edit_reads(unique, self.candidates)
+        selected = dict(zip(unique, batches, strict=True))
+        groups = {
+            name: [[str(s) for s in r.get("tier_ids") or [r["symbol_id"]]] for r in rows]
+            for name, rows in selected.items()
+        }
+        await self.load([sid for ends in groups.values() for group in ends for sid in group])
+        return [self.endpoint(name, selected[name], groups[name]) for name in names]
+
+    def endpoint(self, name: str, candidates: list[Row], groups: list[list[str]]) -> list[str]:
+        location = _parse_location(name)
         # A joined definition can have a distinct parser ID. Never use the
         # compiler IDs lent to every overload by a location lookup.
-        groups = [[str(s) for s in r.get("tier_ids") or [r["symbol_id"]]] for r in candidates]
-        await self.load([sid for group in groups for sid in group])
         found = []
         for group, candidate in zip(groups, candidates, strict=True):
             matches = self.endpoint_ids(group, candidate)
@@ -167,6 +186,7 @@ class _Read:
                 )
             )
         rows = [r for r in rows if r["kind"] in FUNCTION_KINDS and self.allowed(r["path"])]
+        self.evidence.remember_definitions(rows)
         paths = sorted({r["path"] for r in rows} - self.files.keys())
         if paths:
             self.files.update(await self.repo.file_rows_for_paths(self.org, self.ns, paths))
@@ -329,6 +349,7 @@ class _Read:
                     edge_kinds=[kind],
                     limit=room - len(rows),
                     with_revision=True,
+                    with_sites=kind == "calls" and not side,
                 )
             )
             if len(rows) == room:
@@ -341,6 +362,8 @@ class _Read:
         # A truncated call list can hide a competing binding at the same site.
         if kind == "calls" and len(rows) == room:
             return []
+        if kind == "calls" and not side:
+            self.evidence.remember_calls(ids, rows)
         if expand:
             # The bindings in this very layer can introduce the two IDs of
             # one definition. Resolve them before selecting the compiler edge.
@@ -394,14 +417,18 @@ class _Read:
             key = row["from_symbol_id"], row["line"], bare_name(row["to_qualified_name"])
             sites[key].append(row)
         hops = []
-        for (owner, line, name), group in sites.items():
-            # Prefer the compiler at one site only. Conflicting bindings at
-            # that tier cannot be disambiguated by a line number.
+        groups = (
+            (owner, line, group, witnessed)
+            for (owner, line, name), same_line in sites.items()
+            for group, witnessed in call_groups(self.facts.get(owner), (line, name), same_line)
+        )
+        for owner, line, group, witnessed in groups:
+            # Resolve compiler precedence separately for each verified invocation.
             best = [r for r in group if r["tier"] == "scip"] or group
             edge = best[0]
             if side and edge["to_symbol_id"] not in walk.front[side]:
                 continue
-            reason = self.gap(best, owner, line, name)
+            reason = self.gap(best, owner, witnessed)
             if reason:
                 self.gaps[owner].append(
                     dict(owner=owner, path=edge["path"], line=line, form=reason)
@@ -419,19 +446,20 @@ class _Read:
                 )
         return hops
 
-    def gap(self, rows: list[Row], owner: str, line: int, name: str) -> str:
+    def gap(self, rows: list[Row], owner: str, witnessed: bool) -> str:
         if len({r["to_symbol_id"] for r in rows}) != 1:
             return "conflicting_targets"
         row = rows[0]
         target = self.nodes.get(row["to_symbol_id"])
         if not target or target["qualified_name"] != row["to_qualified_name"]:
             return "unresolved"
-        if row["tier"] not in {"scip", "treesitter"} or row["confidence"] < CALLEE_MIN_CONFIDENCE:
+        minimum = 1.0 if row["tier"] == "scip" else CALLEE_MIN_CONFIDENCE
+        if row["tier"] not in {"scip", "treesitter"} or row["confidence"] < minimum:
             return "weak_binding"
         facts = self.facts.get(owner)
         if facts is None or not facts.parsed:
             return "source_unverified"
-        return "" if (line, name) in facts.calls else "invocation_unverified"
+        return "" if witnessed else "invocation_unverified"
 
     async def siblings(self, ids: list[str]) -> list[Row]:
         """One family per exact base declaration. Never traverse overrides as calls."""
@@ -521,7 +549,7 @@ class _Read:
         return flow
 
     async def find(self, input: CodeEditContextInput) -> Row:
-        endpoints = [await self.endpoint(name.strip()) for name in (input.name, input.flow_to)]
+        endpoints = await self.endpoints([input.name.strip(), input.flow_to.strip()])
         for role, ids in zip(("name", "flow_to"), endpoints, strict=True):
             if len(ids) != 1:
                 return dict(
@@ -597,16 +625,17 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
     _price(answer)
 
 
-async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
+async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
-            return await _stable_read(read, input)
+            with sequential_reads():
+                return await _stable_read(read, operation)
         before = shipment.watch(ns)
         if before.unread or before.unfinished:
             return dict(status="drift", stop="shipment_unfinished")
         with sequential_reads():
-            flow = await _stable_read(read, input)
+            flow = await _stable_read(read, operation)
         await shipment.settle([ns])
         after = shipments.watch_of(shipment.latest(ns))
         if after.unread or before.moved(after) or ("head" in flow and flow["head"] != after.head):
@@ -614,15 +643,31 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
         return flow
 
 
-async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
+async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
-    generation = await repo.state_generation(org, ns)
-    head = await repo.get_state(org, ns, "git_head")
+    generation, (head, gap) = await asyncio.gather(
+        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+    )
+    if gap:
+        return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
-    flow = await read.find(input)
+    flow = await operation()
+    stop = await read.evidence.check(
+        flow, read.aliases, read.checked, read.stale, read.remaining_edges
+    )
+    if stop:
+        return dict(status="drift" if stop == "index_changed" else "limit", stop=stop)
     files = await repo.file_rows_for_paths(org, ns, sorted(read.files))
-    if files != read.files or await repo.state_generation(org, ns) != generation:
+    if files != read.files:
+        return dict(status="drift", stop="index_changed")
+    # Two replicas can hold different head or queue values at the same version sum.
+    settled, (latest, gap) = await asyncio.gather(
+        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+    )
+    if gap:
+        return dict(status="drift", stop=gap)
+    if settled != generation or latest != head:
         return dict(status="drift", stop="index_changed")
     return dict(flow, head=head, epistemic="lower_bound")
 
@@ -653,7 +698,7 @@ async def edit_flow(input: CodeEditContextInput) -> CodeSymbolOutput:
     try:
         with code_span("edit_context.flow"):
             async with asyncio.timeout(remaining):
-                flow = await _snapshot(read, input)
+                flow = await _snapshot(read, lambda: read.find(input))
                 if input.source_mode == "local_read" and "symbols" in flow:
                     flow["source_mode"] = "local_read"
                 answer = CodeSymbolOutput(

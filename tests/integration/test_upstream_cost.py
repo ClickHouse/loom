@@ -95,7 +95,14 @@ async def _set(namespace: str, key: str, value: str) -> None:
     from server.memory.app.write import handle_memory_set
 
     await handle_memory_set(
-        MemorySetInput(org=ORG, namespace=namespace, agent=AGENT, memory_key=key, value=value)
+        MemorySetInput(
+            org=ORG,
+            namespace=namespace,
+            agent=AGENT,
+            memory_key=key,
+            value=value,
+            wait_for_verdict=True,
+        )
     )
 
 

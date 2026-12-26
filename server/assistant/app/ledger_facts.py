@@ -15,6 +15,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from server.assistant.api.models import AssistantCompletion
+from server.assistant.domain.answer_set import AnswerSet
+from server.auth.reach import AudienceKind
 from server.core.read_envelope import Coverage
 from server.core.request_work import RequestWork
 from server.observability.event_args import RESULT_PREFIX, coverage_columns
@@ -26,8 +28,8 @@ log = logging.getLogger(__name__)
 
 
 class AnswerFacts(TypedDict, total=False):
-    """What an answer reports that its facts count: what its searches covered, and how
-    it ran once it ended."""
+    """What an answer reports that its facts count: what it read, what its searches
+    covered, and how it ran once it ended."""
 
     searched: Sequence[str]
     coverage: Coverage | None
@@ -35,6 +37,9 @@ class AnswerFacts(TypedDict, total=False):
     # Its turn key's claim: whether it was checked (None for no key), and its state.
     turn_key_checked: bool | None
     turn_key_state: str
+    # Its set, and the kind of audience it read for (`self` for the asker alone).
+    answer_set: AnswerSet
+    audience: AudienceKind
 
 
 def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
@@ -60,6 +65,10 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     - With a completion: its `cost_status` and `outcome`.
     - With a turn key: `turn_key_checked` (`true` or `false`) and `turn_key_state`
       (`claimed`, or `unchecked` when the claim store could not answer), never the key.
+    - With its set: `namespaces_read`, how many namespaces it read, home included, and
+      `namespaces_skipped`, how many it was asked to read and left out, never a name.
+    - With an audience kind: `audience`, the kind alone (`self`, `user`, `group`,
+      `everyone`, `public`), never who; the ledger's own audience column names it.
     """
     out: dict[str, str] = {}
     if state is not None:
@@ -89,6 +98,11 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     if (checked := answer.get("turn_key_checked")) is not None:
         out["turn_key_checked"] = "true" if checked else "false"
         out["turn_key_state"] = answer.get("turn_key_state", "")
+    if (answer_set := answer.get("answer_set")) is not None:
+        out["namespaces_read"] = str(len(answer_set.namespaces))
+        out["namespaces_skipped"] = str(answer_set.unread_count)
+    if audience := answer.get("audience"):
+        out["audience"] = audience
     return out
 
 

@@ -95,7 +95,7 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 | `purge` | `bool` | `False` | Removed, as every erasure deletes its scope's rows and none tombstones them: accepted, unused and named in `ignored_args`, as is a `purge` key of a namespace list's object. |
 | `external` | `bool` | `True` | External backends (Langfuse traces by tag, ClickStack OTel rows, …) run for every namespace of the scope and fail the saga closed. |
 | `preview_sha256` | `str` | `''` | For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. |
-| `reference` | `str` | `''` | The request's ticket id, shown in erasure.list; never a name or an email. |
+| `reference` | `str` | `''` | The request's ticket id, never a name or an email: erasure.list shows it, and a legal hold that keeps a document of the erasure shows it to its admins. |
 | `report_id` | `str` | `''` | For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. |
 
 | Output field | Type | Meaning |
@@ -226,7 +226,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `left_out` | `int \| None` |  |
 | `code_rows_stripped` | `int \| None` |  |
 | `matched_ids` | `list[SpeakerReceiptId] \| None` | The upstream ids the preview matched, each as its hash, never in clear. |
-| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left. |
+| `mirror_lines` | `list[SpeakerReceiptMirror] \| None` | One line per mirror the request named, included or left; for a platform admin, also one `leave` line for each mirror it did not name whose line counts a derived row. |
 | `upstream_holders` | `list[str] \| None` | The kinds of the sources the erasure covered, whose upstream system keeps its own original of what Loom erased. |
 | `held_outside` | `list[str] \| None` | The copies of the person's words Loom keeps no record of, which no erasure reaches: a table source owner's raw copy, a chat app's posted answers, conversations a browser assistant keeps, results a caller kept. |
 | `unattributed` | `str \| None` | What the erasure leaves inside a message, comment or block credited to another author; the same words on every receipt. |
@@ -246,6 +246,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 | `user_erasure_sentence` | `str \| None` | A `speaker` erasure's words for what a user erasure erases, which no person erasure does: the same bytes on every person receipt and export, and on `erasure.list`. |
+| `owner_notices` | `list[OwnerNotice]` | The owners of the table and push sources whose copies a `namespace`, `namespace_list` or `speaker` erasure reached, one entry a source, each told the raw records it keeps are its own to erase; [] when it reached none. |
+| `owner_notices_cut` | `int` | The sources it reached past the 1000 an erasure tells, whose owners were not told; 0 for none. |
 
 ## `erasure.suppressions_list`
 

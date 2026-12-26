@@ -80,6 +80,7 @@ class _Existing:
         self.org, self.namespace, self.memory_id = "o", "n", "m1"
         self.agent, self.user_id, self.session_id = "a", "-", "-"
         self.memory_key = "fact"
+        self.tags = ["review"]
         self.version = 1
 
 

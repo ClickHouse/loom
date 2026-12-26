@@ -1193,6 +1193,7 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        wait_for_verdict: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
         private: bool = False,
@@ -1247,33 +1248,32 @@ class MemoryClient:
         class from the token; a request may only downgrade.
 
         Returns the full server response — `version`, `pinned`, `memory_id`,
-        `content_sha256`. The content_sha256 is the SHA-256 of the value
-        just written; pass it back as `if_match_sha256` on the next write
-        to that key for guaranteed-no-clobber updates. On precondition
-        failure the server raises an `IdempotentConflict` you can catch
-        and decide whether to re-read + retry. From the third set of one
-        identity inside 200 ms the SDK coalesces sets into one
-        `memory.bulk_set`, and such a result carries `coalesced: true` and no
-        `memory_id` / `content_sha256`: read the hash with `get()` (a set
-        with `if_match_sha256` is never coalesced). A blacklisted value raises
-        the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned
-        key, or a close write against a pinned row, the `PreconditionFailed`
-        (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
-        with code `LOCKED` (423); coalesced or not. Where the namespace
-        requires proposals from this writer or independent review of a service
-        account's writes, a new shared fact is stored as a proposal
-        (`status: "proposed"` and a `review_required:`
-        line in `advisories`), and its set over a key that holds a fact
-        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
-        not.
+        `content_sha256`. The content_sha256 is the SHA-256 of the value just written; pass
+        it back as `if_match_sha256` on the next write to that key for guaranteed-no-clobber
+        updates. On precondition failure the server raises an `IdempotentConflict` you can
+        catch and decide whether to re-read + retry. From the third set of one identity
+        inside 200 ms the SDK coalesces sets into one `memory.bulk_set`, and such a result
+        carries `coalesced: true` and no `memory_id` / `content_sha256`: read the hash with
+        `get()` (a set with `if_match_sha256` is never coalesced). A blacklisted value
+        raises the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned key, or
+        a close write against a pinned row, the `PreconditionFailed` (`PINNED_CONFLICT`,
+        409; a close write answered `pending` is flagged `conflicted` with the row instead);
+        a write to a `read_only` key a `LoomError` with code `LOCKED` (423); coalesced or
+        not. Where the namespace requires proposals from this writer or independent review
+        of a service account's writes, a new shared fact is stored as a proposal
+        (`status: "proposed"` and a `review_required:` line in `advisories`), and its set
+        over a key that holds a fact raises a `LoomError` with code `KEY_HOLDS_FACT` (409),
+        coalesced or not.
 
-        The response also carries the write-time conflict verdict
-        (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
-        the `peers` it was reached against (`memory_id`, `memory_key`,
-        `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
-        reach for (`memory.update(key)` on a conflict, `memory.set` with
-        `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
-        (true when nothing was written).
+        The response also carries the write-time conflict verdict (`conflict_verdict`: clear |
+        merge | duplicate | conflict | refines, or `pending` for a new key whose check runs
+        after the answer and lands on the row's `status`; `wait_for_verdict=True` waits for
+        it), the `peers` it was reached against (`memory_id`, `memory_key`, `excerpt`,
+        `valid_at`, `similarity`), a `next` hint naming the op to reach for
+        (`memory.update(key)` on a conflict, `memory.set` with `pinned=true`, which is
+        `pin()` here, on a repeated merge) and `noop` (true when nothing was written). A
+        `clear` answer to `wait_for_verdict=True` may also list `older`, earlier memories
+        near this one that it may have made untrue, and `next` then says how to end one.
 
         `ontology_notes`, present when there is one, lists each verb in
         `relations` the namespace's vocabulary does not hold as written: an
@@ -1346,6 +1346,7 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            wait_for_verdict=wait_for_verdict,
             proposed=proposed,
             citations=citations,
             private=private,
@@ -1497,9 +1498,10 @@ class MemoryClient:
         stage: str | None = None,
         only_for: str | None = None,
     ) -> MemorySetOutput:
-        """Reinforce: `set` with `pinned=True`, taking the same arguments. A
-        later write close to a pinned row is refused (409 PINNED_CONFLICT)
-        instead of conflicting. A pin decides, so `stage="undecided"` is refused.
+        """Reinforce: `set` with `pinned=True`, taking the same arguments. A later write
+        close to a pinned row is refused (409 PINNED_CONFLICT) instead of conflicting, or,
+        answered `pending`, flagged `conflicted` with it. A pin decides, so
+        `stage="undecided"` is refused.
 
         Returns the server response, as `set` does: a merged or no-op pin
         says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
@@ -1592,6 +1594,7 @@ class MemoryClient:
         *,
         ttl_seconds: int | None = None,
         clear_expiry: bool = False,
+        clear_expiry_at_version: int | str | None = None,
         memory_keys: list[str] | None = None,
         on_expire: Literal["", "tombstone", "demote", "anonymize"] = "",
         expire_reason: str = "",
@@ -1602,14 +1605,18 @@ class MemoryClient:
         entities, conflict state or reinforcement: a new TTL
         (`ttl_seconds`) or none at all (`clear_expiry=True`). Pass one
         `memory_key`, or up to 1,000 `memory_keys` of the same identity in
-        one call.
+        one call. To clear just the version you reviewed, pass one
+        `memory_key` and only `clear_expiry_at_version` with the integer version
+        or its decimal text. A changed or missing row at the read gives a
+        409. A concurrent change during the write can return 503
+        `ADMISSION_CONTENDED`. Both leave the timer alone.
 
         `on_expire` re-declares what the expiry sweep does when the new
         expiry passes: tombstone (default), demote (clear expiry, scale
         confidence down) or anonymize (replace the value with a marker).
 
-        Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key), "touched_count" and
+        Returns the touched flag, version, decimal version_text and expires_at.
+        With `memory_keys`, also "results" (one per key), "touched_count" and
         "skipped_protected" (the keys only a person may end sooner).
         `touched=False` means the key doesn't exist (or is tombstoned), or is one
         of those.
@@ -1619,7 +1626,13 @@ class MemoryClient:
             payload["memory_keys"] = list(memory_keys)
         else:
             payload["memory_key"] = memory_key
-        if clear_expiry:
+        if clear_expiry_at_version is not None:
+            if memory_keys or clear_expiry or ttl_seconds is not None or on_expire or expire_reason:
+                raise ValueError(
+                    "pass only memory_key and clear_expiry_at_version to clear one version"
+                )
+            payload["clear_expiry_at_version"] = clear_expiry_at_version
+        elif clear_expiry:
             payload["clear_expiry"] = True
         else:
             payload["ttl_seconds"] = ttl_seconds

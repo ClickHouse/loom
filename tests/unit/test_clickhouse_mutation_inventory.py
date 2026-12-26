@@ -29,6 +29,9 @@ _MUTATION_RE = re.compile(
 # the inventory honest without trying to parse Python string concatenation.
 _EXPECTED_MUTATIONS = Counter(
     {
+        # The clear pass empties the chunk vectors the coded copy holds, one partition a
+        # pass, not waited for, while the table has no other unfinished mutation.
+        ("server/knowledge/store/chunk_vector_clear.py", "chunks", "UPDATE"): 1,
         # An offline restore clears every raw crawl version's approval, so no restored
         # history reactivates delegated source authority; a root-secret reseal rewrites
         # every raw version's sealed approval, so no old part keeps the retired seal.
@@ -913,6 +916,20 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The twin purge's delete, from the twin its caller passes, a helper whose call is
         # listed in `_UNREAD_HELPER_CALLS`.
         ("server/code/store/index/prefix_twin.py", "purge_sql"): 1,
+        # The tracker feed's deletes, from tables of the record database a feed writes and
+        # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
+        ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # The records of the deployment move and instance absorb commands, in the database
+        # of the store their caller names: an abandoned move's rows of `deployment_moves`;
+        # an abandoned absorb's target row there, and its units, orgs record, abandon mark
+        # and claim in `move_partitions`, whose claim a first pass that refused after
+        # writing it deletes too. Neither table holds memory content or carries a
+        # projection.
+        ("server/cli/consolidate_ch.py", "forget_claim"): 1,
+        ("server/cli/consolidate_ch.py", "forget_units"): 1,
+        ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
+        ("server/cli/deployment_move.py", "forget_moves"): 1,
+        ("server/cli/instance_absorb.py", "_forget_move"): 1,
     }
 )
 
@@ -1465,3 +1482,32 @@ def test_only_the_patch_parts_module_folds_patches() -> None:
         if _FOLD_RE.search(literal.text)
     )
     assert folds == Counter({"server/core/patch_parts.py": 1})
+
+
+# The tracker feed's lightweight deletes, which go to the team's own record database and
+# not to Loom's: the rows of a repository's items past the retention of the knowledge source
+# it follows, their comments, and their documents' versions before the tombstone
+# (docs/architecture/github-feed.md, "Retention").
+_RECORD_DELETE_RE = re.compile(r"DELETE\s+FROM\s+(?P<table>feed_\w+)")
+_EXPECTED_RECORD_DELETES = Counter(
+    {
+        ("server/tracker/store/github_feed.py", "feed_documents"): 1,
+        ("server/tracker/store/github_feed.py", "feed_comments"): 1,
+        ("server/tracker/store/github_feed.py", "feed_issues"): 1,
+        ("server/tracker/store/github_feed.py", "feed_prs"): 1,
+    }
+)
+
+
+def test_the_tracker_record_deletes_are_classified() -> None:
+    """Fails on a `DELETE FROM` a feed record table under server/ that is not listed in
+    `_EXPECTED_RECORD_DELETES`, on a listed one that is gone, and on a record table that
+    declares a projection, which a lightweight delete would leave holding the rows."""
+    from server.tracker.store import github_feed as record
+
+    observed: Counter[tuple[str, str]] = Counter()
+    for path in sorted(Path("server").rglob("*.py")):
+        for match in _RECORD_DELETE_RE.finditer(path.read_text()):
+            observed[(path.as_posix(), match["table"])] += 1
+    assert observed == _EXPECTED_RECORD_DELETES
+    assert not [statement for statement in record.statements() if "PROJECTION" in statement]

@@ -193,6 +193,7 @@ _TABLE = [
     ("tool_not_allowed", "partial", "blocked", "tool_not_allowed"),
     ("server_off", "partial", "blocked", "server_off"),
     ("mapping_changed", "partial", "blocked", "mapping_changed"),
+    ("api_version_changed", "partial", "blocked", "api_version_changed"),
     ("rate_limited", "partial", "failed", "rate_limited"),
     ("upstream_unavailable", "partial", "failed", "upstream_unavailable"),
     ("timeout", "partial", "failed", "timeout"),
@@ -339,14 +340,26 @@ def test_a_turn_that_kept_its_cursor_waits_before_the_next() -> None:
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
     copies the turn retired, the retirement it holds, why documents failed, the reader's
-    own counts or the elements the conversion dropped land under another name than the
-    sync block's, or the copies a held count was measured against are shown when nothing
-    is held."""
+    own counts, the elements the conversion dropped or the links and facet values its
+    uploads left out land under another name than the sync block's, a refused link's
+    count that does not read is shown, or the copies a held count was measured against
+    are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
-            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 2},
+            "counts": {
+                "listed": 9,
+                "uploaded": 4,
+                "too_large": 1,
+                "over_cap": 2,
+                "failed": 2,
+                "links_invalid": 2,
+                "links_capped": 4,
+                "links_refused": {"relation_unknown": 3, "self_link": "1", "endpoint_type": 0},
+                "facets_invalid": 1,
+                "facets_dropped": 2,
+            },
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
@@ -368,6 +381,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
         "last_full_at": "",
+        "first_full_at": "",
         "absent_held": 6,
         "copies": 40,
         "next_due_at": detail["not_before"],
@@ -381,7 +395,15 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "dropped_elements": {"img": 3},
         "profile_changed": False,
         "fields": None,
+        "links_invalid": 2,
+        "links_capped": 4,
+        "links_refused": {"relation_unknown": 3},
+        "facets_dropped": 3,
         "disabled": None,
+        "pending_transcription": None,
+        "objects_audio": 0,
+        "objects_video": 0,
+        "objects_document": 0,
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
@@ -390,6 +412,12 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     listed = _ended({}, listing="complete")
     shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["last_full_at"] == listed["last_full_at"] != ""
+    # When the first full listing completed, as the state holds it past later listings.
+    first = _iso(NOW - timedelta(days=30))
+    assert shown["first_full_at"] == listed["first_full_at"] != ""
+    again = _ended({"first_full_at": first}, listing="complete")
+    shown_again = schedule.shown(again, version=VERSION, interval=INTERVAL, now=NOW)
+    assert (shown_again["first_full_at"], shown_again["last_full_at"]) == (first, _iso(NOW))
     # A state no reader reported counts in, or one whose counts do not read, shows none:
     # a count that does not read is left out, never shown as 0.
     assert shown["reader_stats"] == shown["dropped_elements"] == shown["failed_reasons"] == {}
@@ -947,3 +975,33 @@ def test_a_turn_keeps_the_first_users_status_that_was_not_ok() -> None:
 def test_a_document_turns_end_keeps_the_identity_state() -> None:
     detail = _identity_end(_claimed({}))
     assert _ended(detail)["identities"] == detail["identities"]
+
+
+def test_the_sync_block_shows_what_a_turn_did_with_originals() -> None:
+    """Fails when the originals a worker handed to transcription are not shown as
+    `pending_transcription`, an original it could not read is left out of
+    `unconverted_reasons`, or the object rows it handled are not counted by media type."""
+    detail = _ended(
+        {
+            "turn": "7.ws:abc",
+            "counts": {
+                "listed": 6,
+                "queued": 2,
+                "no_extractor": 1,
+                "object_mismatch": 1,
+                "extraction_failed": 1,
+                "objects_audio": 2,
+                "objects_video": 1,
+                "objects_document": 3,
+            },
+        }
+    )
+    shown = schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["pending_transcription"] == 2
+    assert shown["unconverted_reasons"] == {
+        "no_extractor": 1,
+        "extraction_failed": 1,
+        "object_mismatch": 1,
+    }
+    assert shown["unconverted"] == 3
+    assert (shown["objects_audio"], shown["objects_video"], shown["objects_document"]) == (2, 1, 3)

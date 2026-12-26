@@ -106,6 +106,20 @@ describe("who can see a collection, in words", () => {
     expect(above).toMatchObject({ who: "Everyone in acme", how: "Inherited from top" });
   });
 
+  it("is readable outside the org when the public holds a grant on it, and not through a parent", () => {
+    const here = words([
+      { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("everyone")] },
+      { namespace: "col-top", rows: [grant("bob")] },
+    ]);
+    expect(here).toEqual({ who: "Public: readable outside the org", how: "", onlyYou: false });
+    // A grant to the public opens its own collection alone.
+    const above = words([
+      { namespace: "col-a", rows: [grant("ada")] },
+      { namespace: "col-top", rows: [grant("public")] },
+    ]);
+    expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
+  });
+
   it("says which parents the access comes from, and a parent the person cannot read", () => {
     const w = words(
       [
@@ -644,7 +658,9 @@ describe("the collection header", () => {
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("ada");
     fireEvent.click(within(dialog).getByRole("button", { name: "Add member" }));
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "bob" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /login handle, email/i }), {
+      target: { value: "bob" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(invites.invite).toHaveBeenCalled());
     let answer: (v: unknown) => void = () => {};
@@ -727,7 +743,9 @@ describe("the collection header", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     let dialog = await screen.findByRole("dialog");
     fireEvent.click(await within(dialog).findByRole("button", { name: "Add member" }));
-    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "bob" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /login handle, email/i }), {
+      target: { value: "bob" },
+    });
     fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(invites.invite).toHaveBeenCalled());
     const through = await within(dialog).findByRole("region", { name: "Also can see it, through Engineering" });

@@ -593,9 +593,11 @@ def _own_address(spec: StoreSpec, item: Mapping[str, Any] | None) -> str:
 async def _binding_scope(src: DbSource, spec: StoreSpec) -> ReadScope:
     """The caller's reach over the whole binding `src` read with `spec`, which it may not
     store yet (a switch from an external database): one scope over the union of its
-    namespaces' repositories, as `loom_gate.read_scope` builds every read's. Refused while
-    `tracker_live_serve` is off, as every tracker read is; what is read under it follows the
-    caller's reach, so the unit keeps none of it (`degradations.unkeepable`)."""
+    namespaces' repositories, as `loom_gate.read_scope` builds every read's. The scope is
+    asked for counts: the health statements and the address count select no value, so a
+    request a field class is hidden from reads them. Refused while `tracker_live_serve` is
+    off, as every tracker read is; what is read under it follows the caller's reach, so the
+    unit keeps none of it (`degradations.unkeepable`)."""
     if not bool(settings.tracker_live_serve):
         raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
     repos = sorted({str(r) for e in src.namespaces.values() for r in e.get("repos") or ()})
@@ -607,7 +609,7 @@ async def _binding_scope(src: DbSource, spec: StoreSpec) -> ReadScope:
         store="loom",
         store_spec=spec,
     )
-    scope = await loom_gate.read_scope(cfg)
+    scope = await loom_gate.read_scope(cfg, counts=True)
     degradations.unkeepable()
     return scope
 

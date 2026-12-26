@@ -43,6 +43,11 @@ record. `removed` answers `gone` on them alone. A version 2 mapping's removals a
 listings are evidence only once the conformance harness proved them for its digest
 (`removal_needs_proof`): the turn decides that from its claim. A failure of a follow-up
 call of a fetch is marked as such (`ReaderError.follow_up`).
+
+A mapping that names the upstream API version it was reviewed against (`api_version`)
+has its binder compare it with the version the upstream reports, where the mapping says
+the upstream reports it: another version ends the turn `api_version_changed`
+(`check_version`).
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ from ..mapping import (
     Level,
     Listing,
     LiveOp,
+    Mailboxes,
     Mapping,
     Matcher,
     Pagination,
@@ -122,6 +128,10 @@ if TYPE_CHECKING:
 
 MAX_CHECKPOINT_BYTES = 4096
 _TITLE_BYTES = 4096
+# The characters of a reported API version a refusal carries at most, and what it
+# carries for a version with a character that is no visible ASCII.
+VERSION_SHOWN_MAX: Final = 64
+UNPRINTABLE: Final = "unprintable"
 # A page position of the offset and page number styles: a whole number.
 _NUMBER: Final = re.compile(r"0|[1-9][0-9]{0,8}")
 # The template member a follow-up reads a value of the fetch or the listing with.
@@ -178,6 +188,24 @@ class Binder(Protocol):
         `tool_not_allowed`, and one a binder that spaces its own requests would start
         only at or past `deadline` raises `StepSpent`: neither sends a request."""
         ...
+
+
+def check_version(approved: str, reported: Any) -> None:
+    """Refuse `api_version_changed` when the version the upstream reported is not
+    `approved`, the one the mapping was reviewed against. A number reads as JSON writes
+    it, and a missing or other value as none. The refusal's detail is the reported
+    version cut to VERSION_SHOWN_MAX visible ASCII characters, UNPRINTABLE for one with
+    any other character, '' for none: never more of the upstream's text."""
+    if isinstance(reported, str):
+        text = reported.strip()
+    elif isinstance(reported, int | float) and not isinstance(reported, bool):
+        text = json.dumps(reported)
+    else:
+        text = ""
+    if text == approved:
+        return
+    shown = text[:VERSION_SHOWN_MAX] if all(33 <= ord(c) <= 126 for c in text) else UNPRINTABLE
+    raise ReaderError("api_version_changed", detail=shown)
 
 
 def _resolved(base: str, link: str) -> str | None:
@@ -272,6 +300,28 @@ def refuse(mapping: Mapping, reply: Reply, *, expired: Matcher | None = None) ->
         raise ReaderError("denied")
     if reply.refusal is not None:
         raise reply.refusal
+
+
+# The failures of one mailbox's evidence call that cost only that mailbox.
+_ONE_MAILBOX: Final = frozenset({"denied", "protocol", "too_large"})
+
+
+def _named_value(value: Any, path: PathSpec | None, table: abc.Mapping[str, str]) -> str:
+    """The table's name for the string at `path`; '' for an unmapped path, an absent value
+    or one the table does not name."""
+    return table.get(optional(value, path), "") if path is not None else ""
+
+
+def _evidence(value: Any, block: Mailboxes) -> dict[str, str]:
+    """One mailbox's evidence from the result of its call."""
+    converted = block.converted_path is not None and (
+        optional(value, block.converted_path) in block.converted_from_user
+    )
+    return {
+        "type": _named_value(value, block.type_path, block.types),
+        "converted_from": "user" if converted else "",
+        "credential_scope": _named_value(value, block.scope_path, block.scopes),
+    }
 
 
 def _tombstoned(value: Any, tombstone: Tombstone | None) -> bool:
@@ -1185,6 +1235,34 @@ class MappedReader:
         )
         return True
 
+    async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]:
+        """The evidence of every mailbox the mapping names, one call each, in its order: its
+        type, whether it was converted from a user mailbox and what the credential reaches,
+        each '' when unreported. A mailbox whose answer is a denial, an error, too large or
+        no value is reported `failed`, which keeps the evidence the server holds; any other
+        failure (a timeout, a rate limit, a tool not advertised as pinned) is raised and ends
+        the turn with its error before any document is read, as a failed listing does, and
+        the last commit then carries no evidence, so the server keeps what it holds. Each
+        call waits for the turn's share first, as a removal check's calls do
+        (`sync_types.CallsPerStep`). None named, none read."""
+        block = self._mapping.mailboxes
+        if block is None:
+            return []
+        self._stepped = False
+        reported: list[dict[str, Any]] = []
+        for address in block.addresses:
+            try:
+                reply = await self._call(
+                    block.call, {"mailbox": address, "scope": self._scope}, deadline
+                )
+                refuse(self._mapping, reply)
+                reported.append({"address": address, **_evidence(reply.value(block.result), block)})
+            except ReaderError as e:
+                if e.code not in _ONE_MAILBOX:
+                    raise
+                reported.append({"address": address, "failed": True})
+        return reported
+
     async def removed(
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]:
@@ -1318,6 +1396,12 @@ class MappedSite(ABC):
             if paced
             else Spacing(timeout_s=call_timeout_s, clock=clock)
         )
+
+    @property
+    def api_version(self) -> str:
+        """The upstream API version the mapping was reviewed against, which a
+        qualification report names; '' for none."""
+        return self.mapping.approved_api_version
 
     def _admit(self, profile: Profile) -> Mapping:
         """The mapping `profile` holds (`profiled_mapping`). A subclass with `own_keys`

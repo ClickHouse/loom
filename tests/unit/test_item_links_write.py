@@ -731,6 +731,54 @@ async def test_alias_address_loses_signature_parameters(links: Store) -> None:
     assert counts[owner].reasons == {"signature_stripped": 1}
 
 
+async def test_a_retraction_tombstones_each_owners_aliases_up_to_its_cut(links: Store) -> None:
+    """An expired entity record's aliases go before its rows. Fails when an alias its owner
+    asserted after the cut (a record written again) is tombstoned, one asserted at or
+    before it stays live, a tombstone loses the row's keys or names another actor than
+    the remover, or an owner without a cut is touched."""
+    owners = [f"entity:service/{name}" for name in ("api", "web", "db")]
+    for owner in owners:
+        await assert_aliases(
+            ORG,
+            NS,
+            {owner: [AliasAssertion(f"{owner}-old", owner, AliasReason.EXTERNAL_KEY)]},
+            writer=PERSON,
+            reasons=frozenset({AliasReason.EXTERNAL_KEY}),
+            source_name="catalog:inventory/services",
+        )
+    before = {r["owner_uri"]: r for r in links.newest_aliases().values()}
+    gone, again, other = owners
+    cuts = {gone: before[gone]["version"], again: before[again]["version"] - 1}
+    mark = links.mark()
+    remover = "process:entity-catalog"
+    assert await item_links_write.retract_aliases(ORG, NS, cuts, actor=remover) == 1
+    assert links.since(mark) == ["aliases"]
+    after = {r["owner_uri"]: r for r in links.newest_aliases().values()}
+    assert (after[gone]["removed"], after[gone]["actor"]) == (1, remover)
+    assert after[gone]["version"] > before[gone]["version"]
+    kept = ("alias_key", "alias_address", "canonical_address", "user_id", "source_name")
+    assert {c: after[gone][c] for c in kept} == {c: before[gone][c] for c in kept}
+    assert after[again] == before[again] and after[other] == before[other]
+    # A second retraction finds nothing live up to the cuts, and writes nothing.
+    mark = links.mark()
+    assert await item_links_write.retract_aliases(ORG, NS, cuts, actor=remover) == 0
+    assert links.since(mark) == []
+
+
+async def test_a_retraction_before_the_link_gate_opens_writes_nothing(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def closed() -> bool:
+        return False
+
+    monkeypatch.setattr(item_links_write, "links_open", closed)
+    with pytest.raises(OverloadedError):
+        await item_links_write.retract_aliases(ORG, NS, {"entity:service/api": 7}, actor="x")
+    assert links.calls == []
+    # No owner to retract reads nothing, gate or not.
+    assert await item_links_write.retract_aliases(ORG, NS, {}, actor="x") == 0
+
+
 async def test_cap_keeps_room_for_the_other_classes(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1220,9 +1268,9 @@ async def test_pushed_documents_are_not_derived(
 
 
 async def test_a_worker_copy_derives_no_link_of_its_text(links: Store) -> None:
-    """A worker source takes no profile and its items are its worker's: its copy's text
-    states no link, where a synced item's does under the defaults, and the copy still
-    takes its current record."""
+    """A worker source's items are its worker's: while its source has no profile stored,
+    its copy's text states no link, where a synced item's does under the defaults, and
+    the copy still takes its current record."""
     text = "The guide is at https://docs.example.com/guide."
     synced = doc("kb://docs/n.md", content=text)
     copy = doc(assigned_uri(SID, "doc-1"), content=text, tags=("source:helper",))
@@ -1509,6 +1557,26 @@ async def test_retract_source_keeps_explicit_links(links: Store, contributing: N
     await retract_source(_source())
     assert [asserter for asserter, _, _ in links.live(owner)] == ["person:ada"]
     assert links.live_alias_reasons(owner) == {}
+
+
+async def test_retract_source_retracts_its_own_board_listings_rows_alone(
+    links: Store, contributing: None
+) -> None:
+    """A removal retracts the rows the source's board listings wrote on its items, never
+    the rows another source's listing of the board wrote there, whose name starts alike."""
+    owner = await _synced_and_declared(links, contributing)
+    item = ItemRef(ORG, NS, owner, 1, "docs")
+    for asserter in ("board:docs/acme/7", "board:docs-archive/acme/7"):
+        to = "kb://boards/acme/7.md"
+        await declare(
+            item, assertion(to, from_address=owner, asserter=asserter), asserters=asserter
+        )
+    await on_wave([stored(doc(owner, refs=["kb://docs/b.md"]))])
+    await retract_source(_source())
+    assert sorted(asserter for asserter, _, _ in links.live(owner)) == [
+        "board:docs-archive/acme/7",
+        "person:ada",
+    ]
 
 
 async def test_a_wave_racing_a_source_removal_leaves_no_live_row(

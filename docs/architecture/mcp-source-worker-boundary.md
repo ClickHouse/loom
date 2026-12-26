@@ -126,13 +126,15 @@ a time, ordered by worker and digest. Each entry gives the provisioned modes and
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, whether the stored approval is active even when the
 provision no longer allows any of its modes, the field profile the routes file states
-(`fields`, null for none), and the approval generation as exact decimal text, `0` when
-the collection has none. It returns opaque identifiers only,
-never origins, certificates, keys or upstream credentials. The pages also hold the
-collection's active approvals of profiles the routes file no longer provisions, in the
-same order, with no provisioned or approved modes and their stored generation, so the
-administrator can revoke them. The cursor is the last entry shown, and a next page is
-returned exactly when a provisioned profile or such an approval sorts after it.
+(`fields`, null for none), the approval generation as exact decimal text, `0` when
+the collection has none, and `spec`: what the newest qualification report of the
+digest on a source of the collection proves, null for none. It returns opaque
+identifiers only, never origins, certificates, keys or upstream credentials. The pages
+also hold the collection's active approvals of profiles the routes file no longer
+provisions, in the same order, with no provisioned or approved modes and their stored
+generation, so the administrator can revoke them. The cursor is the last entry shown,
+and a next page is returned exactly when a provisioned profile or such an approval
+sorts after it.
 [`knowledge.source.worker_approve`](../reference/operations/knowledge.md#knowledgesourceworker_approve)
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to
@@ -140,6 +142,8 @@ that generation and answers the new one. When another change landed first it ans
 `stale`, and the caller reads the list again before retrying. The dashboard's **Worker
 profiles** dialog calls both operations for a collection administrator: it sends the
 generation it read as text, asks before each change and adds no check of its own.
+Approving is a person's decision, so `worker_approve` is served over HTTP, to the
+dashboard, the SDKs and the CLI, never over MCP.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so
@@ -341,7 +345,7 @@ read service, because the two hold different things:
 | Who starts a request    | Loom dials it, with a signed grant for one read                   | The worker asks Loom for work; nothing dials it                            |
 | Listener                | A Unix socket behind an mTLS proxy                                | None                                                                       |
 | Credential for Loom     | None: it verifies Loom's grants with a public key                 | A service account's token, in a mounted file                               |
-| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, for a shared upstream                       |
+| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, or the files of its client credentials      |
 | Whose access a read has | The connection of the person the grant names                      | The profile's credential: every reader of the namespace reads every copy   |
 | State                   | None                                                              | None: Loom holds the checkpoint, the status and the turn's lease           |
 | What Loom stores of it  | Opaque worker and connection ids, generations, the profile digest | The worker subject, the reader's name, the profile digest and the item ids |
@@ -375,6 +379,11 @@ write. The refusals, each the turn's last commit:
 - `mapping_changed`: a `profile_digest` the worker does not hold, or a profile whose
   `reader` is not the assignment's.
 - `tool_not_allowed`: a profile whose `reader` the worker has no class for.
+- `api_version_changed`: the upstream reports another API version than the profile's
+  mapping was reviewed against
+  ([the API version](source-mapping.md#the-api-version)), sent with
+  `observed_api_version` to a server that lists `api_version_hold`, and as
+  `mapping_changed` to any other.
 
 A profile's credential leaves through one place, `Upstream.token`: the credential file,
 read before each request and sent as a bearer token to the profile's `origin` alone, in
@@ -383,6 +392,21 @@ the one public address the origin's name resolved to (`upstream_http.PinnedOrigi
 path that names another host is refused before a request, and a redirect is answered to
 the reader as it came and followed by nobody, so the credential reaches no address but
 the profile's own origin.
+
+A profile with a `credential` block names OAuth client credentials instead
+(`client_credentials.py`): the token endpoint's URL, the client's id and the absolute
+path of its secret file or of the private key it signs an assertion with. The block holds
+no secret, so the digest Loom stores covers paths and identifiers only, and a secret
+written in it is refused when the profile loads. The worker mints the token itself and
+holds it in the process's memory alone, in one `TokenSource` per profile that every turn
+shares, until five minutes, or a fifth of its life when that is shorter, before it
+expires; the files are read again at each mint, so a rotation needs no restart. The mint
+is a request like any other the worker sends: to the one public address of the token
+endpoint's name, with no redirect followed, its answer read to a bound and a refusal
+ending the turn with a code alone. Loom receives none of the secret, the key or a token,
+in an op, a log line or an error. An origin that answers `401` is asked once more with a
+token minted again
+([client credentials](../guides/document-worker-as-a-service.md#client-credentials)).
 
 **Pacing.** A turn, here as beside a host, paces its reader's steps, each a page of the
 listing, a fetch, or a removal or move check, to the turn's share of the worker
@@ -445,6 +469,57 @@ the field profile's digest are sent: the revision's reader is not the source's. 
 source's turns go on under the assigned profile until `worker_assign` approves the new
 digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after
 that.
+
+**Originals.** Once a claim's `server_features` lists `originals`, which a server does
+only once every live process takes them, a put may carry a file the worker read instead of
+its text. The worker first puts the file's name, media type, size and SHA-256 with no
+`upload_id`, and the server answers whether it needs the bytes: `unchanged` for a copy
+read from the same bytes (`stored` when the put names a new title, or new tags at another
+revision: the copy's text is written again under them, with no new extraction), `queued`
+while a transcription of them is open, `extraction_failed` with the code of one that ended
+failed or cancelled and is not submitted again yet (a code a raised bound or the day's
+wait lets through is queued again), `no_extractor` or `too_large` for a file this
+deployment cannot read, `over_cap`, else `upload_required`. Only then does the worker send
+the bytes, as the raw body of `POST /v1/knowledge.upload` with `source=<name>` and the
+claim in the `X-Loom-Source-Claim` header; a lost claim is `409 CLAIM_LOST` there as on
+the turn ops. The request line, which an access log or a proxy records, carries no claim
+and no file name: its `filename` names only the format (`original.pdf`, `original.mp3`,
+`original.transcript.json`), and the file's own name goes in the put's `filename`; the
+upload row keeps such a name whatever the query sends. The server stores the upload where
+the source's copies live, a mirrored source's mirror included, and writes nothing of it
+unless the turn still holds its lease once the body has arrived. A put in that same place
+that names the `upload_id`, which is answered to the uploader alone, reads the upload,
+whichever of the namespace's sources it is for. The put with the `upload_id` then extracts
+a document inside the call (`stored`, `extraction_failed` with the extractor's code,
+`extractor_unavailable`), queues an audio or video file as a source media job whose
+transcript the server writes as the copy under the source's turn lease (`queued`), or
+answers `object_mismatch` for an upload whose size or SHA-256 is not the put's, storing
+nothing. A document whose extraction failed is fetched, uploaded and extracted again at
+each listing that names it, until the file or its row is fixed: no job remembers the
+failure. The copy is labelled from the put's `labels` and `derived_from_run` as a text
+put's is; the probe that asks for the bytes refuses a declaration the put would refuse,
+and a recording's copy is stored with the label computed when its put queued the
+transcription. A source's open transcriptions count toward its `max_documents`, so the
+probe and the put answer `over_cap` before a recording past the cap is transcribed. A put
+may also carry a transcript in Loom's JSON form (`payload_kind` `transcript`). A
+transcript, the worker's or a transcriber's, is written after the namespace's speaker
+suppression and attribution opt-out, and its copy keeps no original: the file holds the
+names and turns those took out. A commit that reports a document gone asks an open
+transcription of it to stop. While the source is paused or its environment tier holds
+it, its open transcriptions wait (`source_busy`) and read and write nothing. A worker
+that does not see the word sends text alone, which every server takes.
+
+**Files in a bucket.** The `table` reader with `body_format: object` sends originals: each
+row names a file in an S3-compatible bucket by its key, media type, size and SHA-256
+([a manifest of bucket objects](../guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+The worker alone holds the bucket's credential, in a file the profile names by its path;
+the server never contacts a bucket and never receives the credential, only the bytes the
+worker uploads under its claim. The worker reads an object only after a put answered
+`upload_required`, from a bucket and under a prefix the approved profile lists, and
+checks the bytes against the row's size and SHA-256 as they pass, so the server stores
+nothing of a file that is not the row's. A server whose claim names no `originals`, such
+as one a release behind, gets no original: the worker counts each object row
+`withheld_n1` and sends nothing of it.
 
 **Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
 each one turn at a time, in one process that shares the client, the profiles and their

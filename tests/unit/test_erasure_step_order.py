@@ -396,12 +396,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets and removal entries, then the named ones' label settings.
+    # The namespaces' label sets, removal entries and mirrors' label items, then the named
+    # ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
     ),
@@ -434,6 +436,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
+    ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -539,6 +542,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_composites.delete", ((D, "loom.knowledge_composites"),)),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
+    ("knowledge_source_passes.delete", ((D, "loom.knowledge_source_passes"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
     (
@@ -823,6 +827,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
+    ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     (
         "code_search_trace.delete",
         (
@@ -1004,7 +1009,10 @@ async def test_namespace_saga_trace(
     with it, so a step that takes a lease a namespace takes one for the shadow too."""
     erased = 2 * (1 if scope_type == "namespace" else 2)
     want = [
-        # Each named namespace's new incarnation, first: one insert, no mutation.
+        # Before the sources retire, the owner notices recorded in the ledger row: no
+        # source of the fakes holds an owner's data, so none.
+        ("source_owner.capture", _SILENT),
+        # Each named namespace's new incarnation: one insert, no mutation.
         ("namespace_incarnations.bump", _SILENT),
         # No plan in the request row: no read, no statement.
         ("label_reached.erase", _SILENT),
@@ -1033,7 +1041,8 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
-        *_with_tail(_claims(NS_TRACE, erased), backends),
+        # Once every delete is done, each notice sent: none here.
+        *_with_tail([*_claims(NS_TRACE, erased), ("source_owner.notify", _SILENT)], backends),
     ]
     assert await run(scope_type, scope_value) == want
 

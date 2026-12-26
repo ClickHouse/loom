@@ -35,8 +35,10 @@ from server.memory.api.models_common import (
     IdentityName,
     MemorySetPeer,
     MemoryType,
+    OlderNote,
     PastTimeItem,
     PrivateNoteOptional,
+    ReviewedVersion,
     _Identity,
     version_number,
     without_past_time_fields,
@@ -277,8 +279,8 @@ class MemoryGetOutput(
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
-            without_past_time_fields(data, "coverage")
-        elif self.coverage is None:
+            without_past_time_fields(data)
+        if self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
         if self.use_guidance is None:
@@ -308,8 +310,9 @@ class MemoryGetOutput(
     # The caller's own namespace, on a private note of theirs that answers for a key the
     # namespace asked holds no row of; left out of any other answer.
     namespace: str = Field(default="", exclude_if=operator.not_)
-    # What an answer for another time covers and what it may leave out; only on an
-    # answer to a request that sent a time field.
+    # What the answer covers and what it may leave out: the past-time block on an answer
+    # to a request that sent a time field, else the memory read and what the request's
+    # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
@@ -450,10 +453,10 @@ class MemoryGetOutput(
     # clear | conflict | duplicate | superseded, as described above.
     conflict_verdict: str = ""
     # For a `status='duplicate'` row, the memory_key of the
-    # canonical that answers for it ("" when that row is no longer active —
-    # the orphan case `memory.resolve_orphan_duplicates` repairs). Absent
-    # from the payload for every other status. On a `follow: true` read that
-    # served the canonical it is the key served.
+    # canonical that answers for it ("" when that row is conflicted, itself a
+    # duplicate, or gone, the orphan case `memory.resolve_orphan_duplicates`
+    # repairs). Absent from the payload for every other status. On a
+    # `follow: true` read that served the canonical it is the key served.
     canonical_key: str | None = None
     # On an answer given by another row, the memory_key the caller asked for: a
     # `follow: true` read that served a duplicate's canonical, or a memory.bulk_get
@@ -737,6 +740,14 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # protection, a head another write changed) are not answered. For "would this be a
     # new fact, a restatement or a contradiction?" before committing to a key.
     dry_run: bool = False
+    # `set_after_answer.answers_before_verdict` names the writes that answer `pending`. A
+    # call over MCP waits by default (`mcp_defaults`). Not in the MCP listing.
+    wait_for_verdict: bool = Field(
+        default=False,
+        description="Wait for the conflict verdict, `peers` and `older`; default false: an "
+        "unpinned new key may answer `pending`. A call over MCP waits unless it sends false.",
+        json_schema_extra=MCP_HIDDEN,
+    )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
     # and live only once a human administrator accepts it (`memory.proposal_decide`):
     # its proposer only on their own call, where the namespace's `review_policy` is
@@ -795,6 +806,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
     # its label is audited as the bulk op.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # Not on the wire: where the verdict's check leaves the identities and similarities of its
+    # nearest candidates, for `older_notes`; None notes nothing.
+    _near: list[Any] | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -869,20 +883,27 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # a procedure body → 'semantic', tagged retyped_from:procedural). Empty when the
     # declared type was kept.
     retyped_from: str = ""
-    # What the write-time conflict check decided about THIS
-    # write — clear | merge | duplicate | conflict | refines | rejected (the
-    # last only on a dry run; a real write answers 409). Empty when no check
-    # ran (a non-searchable type, a 'high' sensitivity row).
+    # What the write-time conflict check decided about THIS write — clear | merge |
+    # duplicate | conflict | refines | rejected (the last only on a dry run; a real write
+    # answers 409). "pending" for a new memory that answered once stored: the check runs
+    # after the answer, and a duplicate or conflict it finds shows on the row's `status`
+    # (`memory.get`, `conflicts.list`). Empty when no check ran (a non-searchable type, a
+    # 'high' sensitivity row).
     conflict_verdict: str = ""
     # The rows the verdict was reached against (closest first, at most five):
     # the key is the handle for memory.update, the excerpt what the store
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
+    # Earlier notes near this one that it may have made untrue, nearest first, at most
+    # `memory_set_older_max`; most still hold, and `next` says what to do. Only for a caller
+    # that waits for the verdict; left out when empty.
+    older: list[OlderNote] = Field(default_factory=list, exclude_if=operator.not_)
     # A short machine hint naming the op to reach for: memory.update(key) on a
     # conflict, memory.restore of each other key the write replaced, the key to read on
     # a merge into another key, memory.set with pinned=true on a merge the store has seen
-    # before, who decides a row stored as a proposal, who can protect an agent's pin where
-    # only people change protected memories, "" otherwise.
+    # before, what to do with the notes in `older`, who decides a row stored as a proposal,
+    # who can protect an agent's pin where only people change protected memories, ""
+    # otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -1200,7 +1221,8 @@ class MemoryClearOutput(BaseModel):
 
 class MemoryTouchInput(_Identity):
     """Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear
-    it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`), without
+    it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`). Use
+    `clear_expiry_at_version` to clear only one reviewed revision, without
     rewriting its value, entities, conflict state or reinforcement. The embedding rows
     get the new expiry by a versioned re-emit."""
 
@@ -1209,11 +1231,14 @@ class MemoryTouchInput(_Identity):
     # Many keys of the same identity in one call — one read,
     # one loom.memory insert, one batched embedding re-emit.
     memory_keys: list[str] = Field(default_factory=list, max_length=1000)
-    # New expiry this many seconds from now; send it or `clear_expiry: true`, not both.
+    # Send one of ttl_seconds, clear_expiry or clear_expiry_at_version.
     ttl_seconds: int | None = Field(default=None, ge=1)
     # "never expire" — expires_at becomes NULL, and the row's `on_expire` and
     # `expire_reason` go with it.
     clear_expiry: bool = False
+    # Clear only the named version of one memory_key. An integer or its decimal
+    # text. Send this alone so a server that ignores it has no expiry to apply.
+    clear_expiry_at_version: ReviewedVersion | None = None
     # Optionally re-declare the post-action alongside the new expiry.
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`);
@@ -1229,24 +1254,46 @@ class MemoryTouchInput(_Identity):
     def _shape(self) -> MemoryTouchInput:
         if bool(self.memory_key) == bool(self.memory_keys):
             raise ValueError("pass exactly one of `memory_key` or `memory_keys`")
+        if self.clear_expiry_at_version is not None:
+            if (
+                self.memory_keys
+                or self.clear_expiry
+                or self.ttl_seconds is not None
+                or self.on_expire
+                or self.expire_reason
+            ):
+                raise ValueError(
+                    "pass only memory_key and clear_expiry_at_version to clear one version"
+                )
+            return self
         if (self.ttl_seconds is not None) == bool(self.clear_expiry):
-            raise ValueError("pass exactly one of `ttl_seconds` or `clear_expiry: true`")
+            raise ValueError(
+                "use one of ttl_seconds, clear_expiry: true or clear_expiry_at_version"
+            )
         return self
 
 
-class MemoryTouchResult(BaseModel):
+class _MemoryVersionOutput(BaseModel):
+    # Nanosecond version. Absent on a miss or when only individual results have versions.
+    version: int | None = None
+    # The same version as decimal text for a client whose numbers can round it.
+    version_text: str | None = None
+
+    @model_validator(mode="after")
+    def _set_version_text(self) -> _MemoryVersionOutput:
+        self.version_text = None if self.version is None else str(self.version)
+        return self
+
+
+class MemoryTouchResult(_MemoryVersionOutput):
     memory_key: str
     # False when the key doesn't exist (or is tombstoned), or is one of `skipped_protected`.
     touched: bool
-    version: int | None = None
     expires_at: datetime | None = None
 
 
-class MemoryTouchOutput(BaseModel):
+class MemoryTouchOutput(_MemoryVersionOutput):
     touched: bool  # single key: False when it doesn't exist; many: any touched
-    # Single key: the new version (None when not touched). None with `memory_keys`;
-    # each result carries its own.
-    version: int | None = None
     # The new expiry of the touched rows; None when cleared or none touched.
     expires_at: datetime | None = None
     # With `memory_keys`, one row per asked key.
@@ -1534,10 +1581,11 @@ class _MemoryListEntry(
 class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # `coverage` and `next_cursor` only on a list at another time.
+        # `next_cursor` only on a list at another time.
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        if self.coverage is None or self.coverage.clock is None:
             data.pop("next_cursor", None)
         return data
 
@@ -1575,9 +1623,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     hidden: int = 0
     # A sentence naming those hidden rows and the flag that lists them; '' otherwise.
     hidden_hint: str = ""
-    # What a list at another time covers and what it may leave out; only on an answer
-    # to a request that sent a time field. Such an answer is in key order and carries
-    # no counts: `total`, `today` and `hidden` are 0.
+    # What the list covers and what it may leave out: the memory read and what the
+    # request's audience withheld, or the past-time block on an answer to a request that
+    # sent a time field. Such an answer is in key order and carries no counts: `total`,
+    # `today` and `hidden` are 0.
     coverage: Coverage | None = None
     # On a list at another time, the position after this page: send it as `cursor` with
     # the same time fields and filters. Set exactly when `truncated` is true.
@@ -1651,13 +1700,20 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class MemoryGetByIdOutput(
-    PastTimeItem, CodeStateOptional, DecisionTrustOptional, KindStateOptional, AudienceEcho
+    PastTimeItem,
+    CodeStateOptional,
+    DecisionTrustOptional,
+    KindStateOptional,
+    AudienceEcho,
+    _MemoryVersionOutput,
 ):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
-            without_past_time_fields(data, "coverage", "status")
+            without_past_time_fields(data, "status")
+        if self.coverage is None:
+            data.pop("coverage", None)
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         if not self.upstream_changes:
@@ -1674,7 +1730,8 @@ class MemoryGetByIdOutput(
     # restored namespace keeps the ids; use memory.get by key). With a time field: true
     # when a version of the id's key answers (`verdict` is `value` or `redacted`).
     found: bool
-    # What an answer for another time covers; only with a time field.
+    # What the answer covers: the past-time block with a time field, else the memory read
+    # and what the request's audience withheld.
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None
@@ -1692,8 +1749,6 @@ class MemoryGetByIdOutput(
     value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
     # The writer's confidence in the fact, 0..1.
     confidence: float | None = None
-    # Nanosecond version of the live row.
-    version: int | None = None
     # When the key was first written; kept across later versions.
     created_at: datetime | None = None
     # When the row expires; None = no expiry.

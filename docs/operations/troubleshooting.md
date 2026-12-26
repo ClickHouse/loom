@@ -114,7 +114,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
   downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
   bodies counted at their parsed size), `upload_bytes` or `uploads`
-  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`), `claim_upload_bytes`
+  (a source worker's originals, five times
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`). A body that needs more
   than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts. A refused
   request's `detail.criticality` names its op's class: bulk writes, imports and re-embeds
   (`batch`) are refused once `LOOM_ADMISSION_SHARE_BATCH` (0.5) of the request pool is in

@@ -15,7 +15,9 @@ One function sends every ClickHouse statement of the erasure's held steps
 (`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
 The legal hold store's reads that a deleting path asks have one funnel, which calls the
 functions this file imported before the unit suite's stand-ins replace them, and the check
-under a tombstone write has its own.
+under a tombstone write has its own. The statements a purge or a hold release picks its
+rows by, which read the legal holds in their own text, have one funnel each, and so has
+the head read of a document purge's hold check.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import ast
 import asyncio
 import dataclasses
 import json
+import math
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -31,11 +34,13 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
 from fastapi import HTTPException
 
+from server.assistant.store import feedback as feedback_store
 from server.auth import (
     agents,
     alias_rows,
@@ -63,7 +68,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import doctor_rollback, instance_export, journal_widening
+from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -71,6 +76,7 @@ from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
 from server.core import (
+    absorbs_here,
     backup_points,
     ch,
     control_state,
@@ -83,7 +89,9 @@ from server.core import (
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
+from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION
+from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -98,6 +106,7 @@ from server.erasure.app import (
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
+from server.erasure.domain.scopes import SpeakerScope, parse_speaker_scope
 from server.erasure.domain.speaker_match import HashedPerson, runs_record
 from server.erasure.store import (
     census,
@@ -107,6 +116,7 @@ from server.erasure.store import (
     removal_markers,
     speaker_code_rows,
     speaker_items,
+    speaker_suppressions,
     steps_held,
     steps_living_documents,
     steps_memory,
@@ -128,25 +138,35 @@ from server.erasure.store.speaker_items import (
     key_text,
 )
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification, namespace_kinds
+from server.identity.app import (
+    direct_roles,
+    namespace_classification,
+    namespace_kinds,
+    public_grant,
+)
 from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers, namespace_census
+from server.identity.store import instance_transfers, namespace_census, public_previews
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
+from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import (
     access_explain,
+    assigned_sources,
     copy_freshness,
     findings,
+    item_check,
     item_links_write,
     recording_summaries,
     restore_reconcile,
     revocation_purge,
     source_access,
+    source_locate,
     source_search,
     vector_ivf_maintenance,
 )
@@ -160,6 +180,9 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
+from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
@@ -168,13 +191,17 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_purge,
     document_removals,
     documents,
+    entity_catalog_state,
     held_items,
     ingestions,
     item_links,
     legal_holds,
     link_checks,
+    person_addresses,
+    retired_purge,
     revocation_queue,
     source_controls,
     source_governance,
@@ -190,6 +217,7 @@ from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
+from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
@@ -233,11 +261,14 @@ from server.memory.store import (
     entity_records,
     history,
     label_heads_by_keys,
+    label_item_sets,
     label_sets,
     review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from server.observability import invocation
+from server.tracker.app import github_feed as tracker_feed
 from server.tracker.app import loom_gate
 from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
@@ -370,6 +401,20 @@ async def _rollback_check(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pg, "enabled", lambda: False)
         doctor_rollback.rollback_checks(LABEL_READER_MIGRATION - 1, query=query)
+
+
+async def _mirror_documents_after_restore(client: _SettingsRecorder) -> None:
+    """The reconcile's read, after a Postgres restore, of a document under a mirror's name
+    once the registry names none: its answer sets the latch."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: True)
+        patch.setattr(knowledge_mirrors.pg_knowledge_mirrors, "any_live", _no_registered_mirror)
+        assert await knowledge_mirrors.any_live(ch=client) is True  # type: ignore[arg-type]
+    assert [sql[:40] for sql, _ in client.sent] == ["SELECT 1 AS live FROM loom.documents WHE"]
+
+
+async def _no_registered_mirror() -> bool:
+    return False
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -531,6 +576,21 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
         with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
             await label_reach.erase_label_reached("acme", "ops")
     assert any("loom.documents" in sql for sql, _ in client.sent)
+
+
+async def _link_check(client: _SettingsRecorder) -> None:
+    """An admin's check of where a link and an address stand: the namespace's sources, their
+    sync states and mirror, the documents that store the link, the heads at the address,
+    the keep-out entries that hold it and the exclusion lists. The namespace has no
+    mirror, so no copy stream runs."""
+    body = KnowledgeSourceLocateInput(
+        org="acme", namespace="docs", entries=["https://example.com/page", "notion:page"]
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.knowledge.store.source_documents.get_client", lambda: client)
+        await source_locate.handle_knowledge_source_locate(body)
+    assert any("AS whole_hits" in sql for sql, _ in client.sent)
+    assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -866,6 +926,8 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
         "kind": "decision",
         "basis": "quotes",
         "label_set_id": 0,
+        "per_item": 0,
+        "mirror_line": "",
         "person_sha256": [],
         "runs_sha256": [],
         "recorded_at": sw.WHEN,
@@ -888,10 +950,32 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
     assert run.detail["outside_recorded"] == {"speaker.decisions": 1}
 
 
+def _gated_scope() -> SpeakerScope:
+    """A confirmation's scope of the preview `sw.PREVIEW_ID` that includes a mirror line."""
+    mirrors = {"acl-0123456789abcdef01234567": "include"}
+    req = sw.request(preview_id=sw.PREVIEW_ID, namespaces=["docs"], mirrors=mirrors)
+    return parse_speaker_scope(json.dumps(req))
+
+
 async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
-    assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+    assert not await speaker_derived.holds_derived("acme", _gated_scope())
+
+
+async def _speaker_per_item_gate(client: _SettingsRecorder) -> None:
+    """The confirmation gate's reads of whether a preview record holds a per-item derived
+    row or a copy of the person's behind a mirror line: a short answer lets a replica that
+    keeps a row built from a copy run the saga."""
+    assert not await speaker_derived.holds_per_item("acme", _gated_scope())
+
+
+async def _person_export_per_item_added(client: _SettingsRecorder) -> None:
+    """The person export's read of which added rows the preview recorded as a per-item
+    derived row, which it leaves out when the request admits no per-item row: a short
+    answer serves one."""
+    rows = [("ops", "upload://ops/notes", {"kind": "document"})]
+    assert await speaker_added.recorded_per_item("acme", sw.PREVIEW_ID, rows) == set()
 
 
 async def _speaker_added_step(client: _SettingsRecorder) -> None:
@@ -1026,6 +1110,87 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
     assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
     assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+def _sequential(
+    drive: Callable[[_SettingsRecorder], Awaitable[Any]],
+) -> Callable[[_SettingsRecorder], Awaitable[None]]:
+    """`drive`, each of whose statements reads at sequential consistency."""
+
+    async def driven(client: _SettingsRecorder) -> None:
+        await drive(client)
+        assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+    return driven
+
+
+async def _retired_purge_candidates(client: _SettingsRecorder) -> None:
+    """The documents a retired-version purge may purge, with hold parameters and
+    without: one statement each at sequential consistency."""
+    for holds in (held_params("org-a", ["a"], owners={}), None):
+        await retired_purge.purgeable_documents(
+            client,  # type: ignore[arg-type]
+            "org-a",
+            "a",
+            ["doc://made-up/one"],
+            deleted_before=datetime(2026, 1, 1),
+            written_before=1,
+            holds=holds,
+        )
+    assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _tombstone_purge_page(client: _SettingsRecorder) -> None:
+    """A page of the old-tombstone purge, with hold parameters and without: one
+    statement each at sequential consistency, and the purge of the page's keys is
+    called outside both scopes."""
+    scopes: list[tuple[bool, bool]] = []
+
+    async def purge(*_: Any) -> int:
+        scopes.append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_purge, "purge_tombstones", purge)
+        for holds in (held_params("org-a", ["a"], owners={}), None):
+            page = await document_purge.purge_page(
+                "org-a",
+                "loom.document_parses",
+                None,
+                holds=holds,
+                ch=client,  # type: ignore[arg-type]
+            )
+            assert page == (None, 0)
+    assert scopes == [(False, False), (False, False)]
+    assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _purge_hold_check(client: _SettingsRecorder) -> None:
+    """A document purge's hold check beside a hold that names a source: the head tags
+    of the batch's addresses, one statement at sequential consistency."""
+    record = Removal(
+        removal_id="r1",
+        kind="privacy",
+        cause="source_removed",
+        state="removed",
+        source_name="",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p",
+        source_uri="doc://made-up/one",
+    )
+
+    async def a_hold_on_a_source(org: str, namespace: str) -> HeldSet:
+        return HeldSet({"plans": (1,)}, {})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(removals_app.legal_holds, "held_set", a_hold_on_a_source)
+        assert await removals_app._defer_held("org-a", "a", [record], "p", []) == ([record], 0)
+    assert len(client.sent) == 1
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -1430,9 +1595,18 @@ async def _clustered_of(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_state, "org_build_states", building)
-        state = await saga_steps.vector_copy_backfill.cluster_state("acme")
+        state = await saga_steps.vector_copy_state.cluster_state("acme")
         assert await saga_steps._clustered_of("acme", "ada", state) == ([], [])
     assert len(client.sent) == 3
+
+
+async def _scim_addresses(client: _SettingsRecorder) -> None:
+    """The provisioning users' addresses a mail source's personal-mailbox guard reads,
+    under the ClickHouse authority."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scim.pg, "enabled", lambda: False)
+        await scim.addresses_held("acme", ["ada@example.com"])
+    assert "arrayPushFront(addresses, email)" in client.sent[-1][0]
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -1520,6 +1694,67 @@ async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         await read()
+
+
+async def _feed_retirement(client: _SettingsRecorder) -> None:
+    """A tracker feed record's retirement: the check for rows before the cut-off, then one
+    page, which reads the binding again, lists the items past retention, reads which of
+    their copies a hold keeps, tombstones the rest, reads that each is a tombstone and
+    deletes their rows. The controls and holds a page reads again are the deployment's."""
+    every, one = client.query_all, client.query_one
+    binding = {"source_namespace": "docs", "source_name": "notes", "source_id": "s1"}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await every(sql, params, settings, **kw)
+        expired = {"number": 4, "is_pr": 0, "updated_at": datetime(2020, 1, 1)}
+        return [expired] if "GROUP BY number" in sql else rows
+
+    async def query_one(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any] | None:
+        row = await one(sql, params, settings, **kw)
+        if "AS now_ms" in sql:  # the record clock the tombstones' version reads
+            return {"now_ms": 2, "prior_ms": 1}
+        if "AS found" in sql:  # a row before the cut-off
+            return {"found": 1}
+        return binding if "FROM feed_retention" in sql else row
+
+    @asynccontextmanager
+    async def lease(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
+        yield lambda uncertain: None
+
+    source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
+    held = HeldSet({}, {"source-doc:s2:acme/widgets#1": (1,)})
+    retention = tracker_feed.FeedRetention(source, datetime(2001, 1, 1, tzinfo=UTC), None)
+    controls = Controls("s1", retention_days=365)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(client, "query_one", query_one)
+        patch.setattr(tracker_feed, "fenced", lease)
+        patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
+        patch.setattr(tracker_feed.audit, "emit_strict", AsyncMock())
+        patch.setattr(
+            tracker_feed.source_controls, "controls_for_turn", AsyncMock(return_value=controls)
+        )
+        patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=held))
+        retired = await tracker_feed._retire(
+            client,  # type: ignore[arg-type]
+            tracker_feed._PROVIDERS["github"],
+            "acme",
+            "acme/widgets",
+            "owner",
+            "target",
+            retention,
+            resume_until=math.inf,
+        )
+    assert retired == 1
+    assert [sql.split()[:3] for sql, _ in client.sent[-3:]] == [
+        ["DELETE", "FROM", "feed_documents"],
+        ["DELETE", "FROM", "feed_comments"],
+        ["DELETE", "FROM", "feed_issues"],
+    ]
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
@@ -1770,6 +2005,9 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
         )
 
 
+_LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -1789,6 +2027,31 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
         await handle_memory_dedup_list(MemoryDedupListInput(org="acme", namespace="ns"))
     assert len(client.sent) == 2
     assert not ch.sequential_reads_active()
+
+
+# An agent's change of an assignment over MCP, which keeps the digest the source holds.
+_ASSIGNMENT = KnowledgeSourceWorkerAssignInput(
+    org="acme",
+    namespace="docs",
+    name="wiki",
+    worker_subject="sa:docs-sync",
+    reader="http_mapped",
+    ref="pages-1",
+    generation=1,
+    profile_digest="ab" * 32,
+    selection="selected",
+    items=[{"id": "page-1"}],
+)
+
+
+async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
+    """The handler's read, under the sources lease, of the digest the source holds: the
+    recording client holds no source, so the call is refused."""
+    with pytest.MonkeyPatch.context() as patch, invocation.bind({"transport": "mcp"}):
+        patch.setattr(assigned_sources, "current_caller", lambda: ("ada", None))
+        request = assigned_sources._request(_ASSIGNMENT)
+        with pytest.raises(AuthInsufficientError):
+            await assigned_sources._require_bound_over_mcp(request)
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -1868,8 +2131,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived step": _speaker_derived_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
+    "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
     "speaker added step": _speaker_added_step,
+    "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
@@ -1933,6 +2198,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "purge held originals under postgres": _held_originals_under_postgres,
+    # The statements a purge or a hold release picks its rows by, each a decision
+    # statement in the store function that sends it, and the head tags a document purge's
+    # hold check reads.
+    "retired version purge candidates": _retired_purge_candidates,
+    "old tombstone purge page": _tombstone_purge_page,
+    "document purge hold check": _purge_hold_check,
+    "hold release free records": _sequential(
+        lambda c: document_removals.free_deferred(
+            "org-a",
+            "a",
+            holds=held_params("org-a", ["a"], owners={}),
+            after=("", ""),
+            upto="g",
+            limit=10,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "erasure release free waits": _sequential(
+        lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
+    ),
     # The hold store's reads every deleting path asks, each a decision statement in the
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
@@ -2120,6 +2405,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a mirror is live, which sets the latch: the boot's registry read, and the
+    # reconcile's read of the documents after a Postgres restore.
+    "mirror registry at boot": lambda c: knowledge_mirrors.any_registered(ch=c),  # type: ignore[arg-type]
+    "mirror documents after a restore": _mirror_documents_after_restore,
     "mirror permission check": _mirror_check,
     "mirror recheck row read": _mirror_confirm,
     "mirror access set admission": _mirror_admission,
@@ -2131,6 +2420,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", {"desk": ("user:desk@example.com", "group:support")}
     ),
     "access explanation": _access_explanation,
+    "link check": _link_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "identity stream group retirement": lambda c: identity_groups.older_than(
         "acme",
@@ -2250,7 +2540,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
-    # unpublished, and which claimed deliveries a publication sends.
+    # unpublished, which claimed deliveries a publication sends, and which heads still
+    # owed a read of a namespace's own document serves.
     "purged removal records": lambda c: document_removals.purges(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
@@ -2284,6 +2575,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=500,
         ch=c,  # type: ignore[arg-type]
     ),
+    # Over MCP, an assignment keeps the profile digest its source holds, or is refused:
+    # checked before admission, and again under the sources lease.
+    "assigned digest a person binds": lambda c: assigned_sources.assign_person_fields(_ASSIGNMENT),
+    "assigned digest under the lease": _assignment_bound_under_lease,
     "removal change read": lambda c: source_controls.removal_change_of(
         "acme",
         "docs",
@@ -2295,6 +2590,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "turn key marker read": lambda c: idempotency.read_marker(
         idempotency.Scope(key="key-1", org="acme", subject="alice")
     ),
+    # What a retry replays once the switch hands the authority to Postgres.
+    "authority switch idempotency copy": lambda c: authority_switch._copy_idempotency(c, None),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
@@ -2306,6 +2603,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
+    # Whether an absorb not landed brings an org, which refuses an import into it and an
+    # org created under its name.
+    "unlanded absorbs": lambda c: absorbs_here.unlanded(c, ["acme"]),
     # Whether a derived shadow holds deletion refusals an export would leave behind.
     "export shadow probe": lambda c: instance_export.refuse_shadow_refusals(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
@@ -2476,6 +2776,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which entity catalogues run, and which ones no approved spec declares any more.
+    "live approved catalogues": lambda c: live_specs.approved_catalogues(ch=c),  # type: ignore[arg-type]
+    # The state an entity catalogue's commit, failure or removal rewrites.
+    "entity catalogue state": lambda c: entity_catalog_state.read_state(
+        "acme", "team", "events:services", ch=c
+    ),  # type: ignore[arg-type]
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
@@ -2626,6 +2932,43 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team",
         "service",
         ["billing"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A key-ordered page of an origin's live records decides what a catalogue's snapshot
+    # retires; the whole rows of the keys it retires decide what each retired version
+    # copies; the keys retired before the history window decide what is deleted; and
+    # whether any retired record is left decides that a removed catalogue is done.
+    "entity records of an origin": lambda c: entity_records.live_of_origin(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired": lambda c: entity_records.retire(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        ["billing"],
+        datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records expired": lambda c: entity_records.expired(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        history_days=180,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired left": lambda c: entity_records.retired_left(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
         ch=c,  # type: ignore[arg-type]
     ),
     # The gate's label step decides every request on the first; a label check on the second.
@@ -2903,8 +3246,85 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "rollback check": _rollback_check,
+    "tracker feed retirement": _feed_retirement,
     # A source's card says whether an entry that declares nothing is refused or labelled.
     "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
+    # A label's items, which decide whether a row whose label carries them is served, the
+    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    "label item sets holding an item": lambda c: label_item_sets.sets_holding(
+        "acme", [_LABEL_ITEM]
+    ),
+    # From those sets to the label sets that carry them and the rows those label: what a
+    # person erasure finds as built from its items behind a mirror line.
+    "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
+        "acme",
+        [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a purge retired a set, which decides the id a write stores its items under.
+    "label item set retired": lambda c: label_item_sets.retired("acme", 7),
+    # The sets a whole purge of a document retires, which no reader reads again.
+    "purge retires item sets": lambda c: document_purge._retire_item_sets(
+        document_purge._ITEM_SCOPE,
+        {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
+    # The newest derivation record at a change's closing owner, which decides whether a
+    # whole purge of a document there deletes the change's record too.
+    "purge closing records": lambda c: document_purge._closing_records(
+        "acme",
+        "docs",
+        ["code:closing/github://o/n/pull/5"],
+        c,  # type: ignore[arg-type]
+    ),
+    # The shadow's label sets that carry no items: an export leaves every other row behind.
+    "export plain label sets": lambda c: instance_export._plain_label_sets(
+        c, "acme", "docs~derived"
+    ),
+    # Who may label an assistant answer's run is decided on its answer row.
+    "answer run lookup": lambda c: feedback_store.answer_by_run(
+        "acme", "assistant-" + "0" * 32, retention=365
+    ),
+    # A grant of a collection to the public confirms only its caller's own dry run, and
+    # never a collection whose directory row says restricted.
+    "public grant dry run": lambda c: public_previews.recorded(
+        "acme",
+        "col-launch",
+        "a" * 64,
+        "human:ana",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
+    # The confirm's hash: the collection's grants, label settings and lapsing removals.
+    "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
+    # The person stores a mail source's personal-mailbox guard reads, and the card whose
+    # mailboxes each claim decides.
+    "mail guard provisioning addresses": _scim_addresses,
+    "mail guard account addresses": lambda c: alias_rows.held_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
+    "mail guard released account addresses": lambda c: alias_rows.released_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
+    "mail guard alias addresses": lambda c: alias_rows.addresses_named("acme", ["ada@example.com"]),
+    "mail guard address history": lambda c: person_addresses.held([("acme", "a" * 64)]),
+    "mail guard keep-out hashes": lambda c: speaker_suppressions.email_hashes_held(
+        "acme",
+        ["a" * 64],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+}
+
+
+# The funnels whose store the unit suite stands in for in every other test
+# (`tests/unit/conftest.py`), by the marker that keeps the real one.
+_STOOD_IN = {
+    "mail guard address history": pytest.mark.address_history,
+    "source card mail fields": pytest.mark.source_controls,
 }
 
 
@@ -3053,7 +3473,9 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
-@pytest.mark.parametrize("funnel", sorted(FUNNELS))
+@pytest.mark.parametrize(
+    "funnel", [pytest.param(f, marks=_STOOD_IN.get(f, ())) for f in sorted(FUNNELS)]
+)
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3070,6 +3492,45 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     on = [sql for sql, sent in client.sent if sent.get("use_query_condition_cache") != 0]
     assert on == [], on
     assert not ch.decision_reads_var.get()
+
+
+async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_cache() -> None:
+    """No statement with a JOIN reads `feed_retention`, so the binding a run reads first is
+    a plain read, and a repository that follows no source sends no setting a record server
+    older than the condition cache refuses. A repository that follows a source reads the
+    server's version, also a plain read, and with a window that starts after the cut-off
+    reads which of its streams hold rows as a decision, before any request."""
+    client = _SettingsRecorder()
+    binding: dict[str, Any] = {}
+
+    async def query_one(sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        await client.query_all(sql, params)  # recorded
+        if "AS version" in sql:
+            return {"version": "25.3.1.1"}
+        return (binding or None) if "FROM feed_retention" in sql else None
+
+    async def retention() -> tracker_feed.FeedRetention | None:
+        return await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
+
+    source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
+    controls = Controls("s1", retention_days=365, backfill_days=30)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", query_one)
+        assert await retention() is None
+        [(sql, sent)] = client.sent
+        assert "FROM feed_retention" in sql and "use_query_condition_cache" not in sent
+        binding.update(source_namespace="docs", source_name="notes", source_id="s1")
+        patch.setattr(tracker_feed.read_item, "source", AsyncMock(return_value=source))
+        patch.setattr(tracker_feed.domain, "follows_retention", lambda src, repo: True)
+        patch.setattr(
+            tracker_feed.source_controls, "controls_for_turn", AsyncMock(return_value=controls)
+        )
+        patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=EMPTY))
+        bound = await retention()
+    assert bound is not None and bound.cutoff is not None
+    (_, first), (_, version), (sql, sent) = client.sent[1:]
+    assert "use_query_condition_cache" not in first and "use_query_condition_cache" not in version
+    assert "DISTINCT stream" in sql and sent.get("use_query_condition_cache") == 0
 
 
 async def test_the_mirror_candidate_stream_keeps_the_condition_cache(

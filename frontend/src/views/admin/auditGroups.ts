@@ -17,6 +17,7 @@ const EXCLUDE = "knowledge.source.exclude";
 const RESTORE = "knowledge.restore";
 const MOVE = "knowledge.move";
 const CASCADE = "decision.cascade";
+const REGISTER = "namespace.register";
 // The actor of a source sync's own retirements (server.knowledge.domain.sources).
 const SYNC_ACTOR = "worker:knowledge-source-sync";
 // A restorable delete's window, from its time (server/knowledge/app/restore.py).
@@ -141,10 +142,12 @@ export function exclusionLabel(subject: Record<string, unknown>): string {
   return letsBackInOnly(subject) ? LET_BACK_IN : EXCLUDED;
 }
 
-/** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's). */
-export function isPreview(row: Pick<AuditEntry, "subject">): boolean {
+/** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's), or
+ *  a `namespace.register` call that answered `registered: false`, which wrote nothing. */
+export function isPreview(row: Pick<AuditEntry, "event_type" | "subject">): boolean {
   const s = subjectRecord(row.subject);
-  return s["dry_run"] === true || s["action"] === "preview";
+  if (s["dry_run"] === true || s["action"] === "preview") return true;
+  return row.event_type === REGISTER && s["registered"] === false;
 }
 
 /** A link to zoom.us or a subdomain of it, other than the address a recording source stores

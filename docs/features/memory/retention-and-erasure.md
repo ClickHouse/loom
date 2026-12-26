@@ -392,15 +392,21 @@ directory; the clause then has the same size for any number of namespaces. There
   namespaces at once sets its default instead. Lengthenings made while a table's backfill
   runs are not bounded; if they pass a cap, the table keeps the TTL that names each
   namespace until its restamps empty the list.
-- **A lowering reaches existing rows within about two days.** The `retention_restamp` worker
-  writes a change onto the rows written before it: a lightweight `UPDATE` at most once
-  per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most
-  `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org per run, after a delay
-  that lets every row stamped from the old value land. The recalculation below follows
-  it, and the rows leave at the TTL merge it schedules: about 49 hours at the defaults
-  on `agent_events` and `agent_events_private`, and about 29 on the other tables.
-  `namespace.register` and `org.set_retention` answer the estimate as
-  `retention_applies_by`. Rows written after the change follow it within the cache TTL.
+- **A lowering reaches existing rows within about two days, or about eight on ClickHouse
+  26.12 and later.** The `retention_restamp` worker writes a change onto the rows written
+  before it: a lightweight `UPDATE` at most once per `LOOM_RETENTION_RESTAMP_INTERVAL_S`
+  per table, taking at most `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org
+  per run, after a delay that lets every row stamped from the old value land. ClickHouse
+  26.12 and later refuses a lightweight `UPDATE` of a column a TTL reads, so there the
+  worker rewrites the table's parts instead, one run per
+  `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` per table. The recalculation below follows
+  a lightweight restamp, and the rows leave at the TTL merge it schedules: at the
+  defaults about 49 hours on `agent_events` and `agent_events_private` and about 29 on
+  the other tables. A rewrite records each part's expiry itself, so no recalculation
+  follows it, and the rows leave at the next TTL merge: about 8 days on those two tables
+  and about 7 on the others. `namespace.register` and `org.set_retention` answer the
+  estimate as `retention_applies_by`. Rows written after the change follow it within the
+  cache TTL.
 
 After a namespace's window is shortened and its TTL is on the table, the
 `retention_recalc` worker runs
@@ -1140,6 +1146,16 @@ written by a build that keeps no census. The receipt's fields:
 
   A mirror's receipt names no store (`[]`), as it shows no count.
 
+- `owner_notices`: for a `namespace`, `namespace_list` or `speaker` erasure, one entry for
+  each table or push source whose copies it reached, since the source's owner keeps the raw
+  records in a system of its own (`raw_copy: "owner_managed"`): the source and its
+  namespace, its `documents` reached, the `channel` that told the owner (`webhook`, `mail`
+  or `none`), its `state` (`pending`, `enqueued`, `delivered` or `failed`) and a failure's
+  `reason` ([owner-managed copies](../../architecture/source-governance.md#owner-managed-copies)).
+  A webhook notice reads `enqueued` until a recovery pass settles it by its delivery, and
+  `pending` while not every Loom server sends it yet.
+- `owner_notices_cut`: the sources past the 1000 notices one erasure sends, whose owners
+  were not told; 0 for none.
 - The subject is the status's `org`, `scope_type` and `scope_value`; the times are its
   `completed_at`, `verified_at` and `storage_clear_at`.
 
@@ -1401,8 +1417,9 @@ the name rewrite, under the ClickHouse authority the removal from a
 `loom authority migrate` pre-copy unless an earlier attempt ran it, the record of held
 documents, and the census.
 Under the Postgres authority it also runs each Postgres step the erasure's Postgres
-ledger row does not record, and `idempotency.delete` and
-`namespaces.forget_optout_adder`, which mark nothing.
+ledger row does not record, and `idempotency.delete`, a user erasure's
+`namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`,
+which mark nothing.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
@@ -1573,7 +1590,10 @@ object: the first page's fields, each section's rows in one array, and `counts`,
 written per section. `--json` prints `{path, bytes, sections}`. The dashboard's Export
 data, and Export person data on a preview, write the same file page by page. MCP refuses
 `erasure.export` with `scope_type` `speaker`: a person exports a person's words and items
-from the preview they read, on the dashboard or with `loom erasure speaker export`.
+from the preview they read, on the dashboard or with `loom erasure speaker export`. Its
+`include_per_item` decides the per-item rows of its `derived_rows`, `decisions` and
+`added_rows`: true, or none sent, serves those every item's list admits the caller to;
+false or `"own"` serves none of them, the caller's own writes included.
 
 ```bash
 loom erasure request --user-id u-42 --reference PRIV-4411 --confirm erase
@@ -1666,7 +1686,16 @@ answers, per namespace:
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`;
+  its reach in `derived_outside_scope`. A row stored in a mirror, a row whose label
+  carries per-item entries, or a row built from one of the person's copies behind a
+  mirror line (a document's `derived_from` link, or a shadow row whose label carries the
+  copy) is listed only when every item's permission list admits the caller;
+  otherwise it is in none of these figures and counts only on its mirror line's
+  `derived`, which a platform admin alone sees. A copy that ties the person by an email
+  or an id counts as one of their items here (one that names them by a name alone does
+  not, as another person may share it): an erasure that includes its mirror line erases
+  the rows that quote the person's words from it, and one that leaves the line keeps them
+  ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere
   ([rows found by the identifier search](#rows-found-by-the-identifier-search)).
@@ -1733,9 +1762,11 @@ current text quotes the person's words from those items, or, for one its writer 
 any version it still stores, and removes from the ones it keeps the earlier versions that
 quote them; `include_naming_decisions` extends both to
 the rows that only name the person. A derived row is judged against the person's words in
-the items it records as its sources only, so a row built from other items, or from an
-item the request leaves out, is kept, and a row written again after its judgement is
-judged again on its new text. It also purges the older versions
+the items it records as its sources only, so a row built from other items, from an item
+the request leaves out or only from the person's copies behind a mirror line the request
+leaves is kept, and a row written again after its judgement is judged again on its new
+text. The copies behind a mirror line the request includes count as the person's items:
+a row that quotes their words there is erased. It also purges the older versions
 of each other document in those namespaces that names the person by email, Slack member
 id or account in an older version though its current text no longer does, such as one
 edited at its source before the preview, which the preview does not list. Such a
@@ -1785,10 +1816,13 @@ turns removed, titles rewritten and kept, decisions deleted, documents found aft
 preview, name-only documents not erased and deleted documents purged, and, once the
 erasure has judged its derived rows, those erased and scrubbed by kind (`derived_erased`,
 `derived_scrubbed`) and those left outside its reach (`derived_outside_scope`);
-`erasure.list` answers the same three counts. A held derived document is erased at its
-hold's release and counted then, in namespaces you administer, where `held_derived` lists
-those still waiting; one its writer revised during the hold loses only the revisions up
-to the one judged, and is not counted. Its receipt adds the
+`erasure.list` answers the same three counts. A row stored in a mirror or whose label
+carries per-item entries is erased the same way but counted only on its mirror line,
+whose `derived` figure a platform admin alone reads in `mirror_lines`. A held derived
+document is erased at its hold's release and counted then, in namespaces you
+administer, where `held_derived` lists those still waiting; one its writer revised
+during the hold loses only the revisions up to the one judged, and is not counted. Its
+receipt adds the
 documents whose current text no longer held the person while an older version did
 (`copies_purged`, every version purged), listed or found by an older version, the listed
 ones no stored version held any more (`already_removed`) and those the
@@ -2226,9 +2260,10 @@ document of another namespace, labelled with an erased name or carrying a remova
 that a hold of that namespace covers, and takes it once the hold is released: the versions
 it would have taken, never a version written during the hold. A labelled document is kept
 by every hold of the namespace it is stored under a label for, and counts under that
-namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`,
-and a document's `waiting_erasure` in `get`, name the erasures waiting on it; a release's
-`would_run.erasures` names those it lets finish.
+namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`
+names the erasures waiting on it, each by its id and the reference its waiting rows carry,
+and a document's `waiting_erasure` in `get` is that reference, or the erasure's id when
+the rows carry none; a release's `would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until
 it has, `knowledge.move` answers `erased` for the document unless a hold refuses the call

@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -144,13 +144,22 @@ test-unit:
 	$(PYTHON) -m pytest tests/unit -q -n auto
 	$(PYTHON) -m pytest bench -q
 
+# The cases marked `undeclared` need a deployment without the mirror latch, and the latch
+# case sets it, so they run first, in that order, then the rest; each run goes on after a
+# failure of the one before (tests/integration/_session_protection.py).
+LATCH_CASE = tests/integration/test_mirror_latch_at_creation.py
 test-integration:
-	$(PYTHON) -m pytest tests/integration -v
+	@status=0; \
+	$(PYTHON) -m pytest tests/integration -v -m undeclared --ignore=$(LATCH_CASE) || status=1; \
+	$(PYTHON) -m pytest $(LATCH_CASE) -v || status=1; \
+	$(PYTHON) -m pytest tests/integration -v -m "not undeclared" || status=1; \
+	exit $$status
 
 # The integration suite against Loom Lite (tests/integration/_lite_server.py): a Lite
 # process from source on a fresh directory, with its own extractor; needs chdb-core.
 # ARGS replaces the pytest arguments (default: what CI's auth-off parts run, on every
-# core).
+# core). Lite boots with mirrored sources on, which sets the mirror latch, so a case marked
+# `undeclared` skips there (tests/integration/conftest.py).
 LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_mirror_checked_search_http.py \
 	--ignore=tests/integration/test_mirror_checked_list_http.py \
@@ -200,6 +209,14 @@ test-sdk-adapter-%:
 # instead).
 test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
+
+# The upgrade from the newest release (BASE overrides it), every move up the deployment
+# ladder and team deployments absorbed into a central one of each shape, on throwaway
+# ClickHouse and Postgres containers (docker), the same data read back after each; BULK
+# adds that many agent events and up to 3000 memories, STAGES picks some of ladder, lite,
+# consolidate and consolidate-pg.
+test-deployment-moves:
+	$(PYTHON) scripts/gates/deployment_moves.py $(if $(BASE),--base $(BASE),) $(if $(BULK),--bulk $(BULK),) $(if $(REQUIRE),--require,) $(foreach s,$(STAGES),--stage $(s))
 
 # Rewrites the statement-shape snapshots of the storage authority the server at
 # LOOM_BASE_URL runs (tests/snapshots/mode_shapes/<authority>/): the ClickHouse

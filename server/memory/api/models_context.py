@@ -17,6 +17,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
+    model_validator,
 )
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
@@ -94,6 +95,14 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # recall; with no query it serves pins and recent memories), `task` and `handoff`
     # (balanced), `debug` (quality). The recipe sets the search planes, never LLM steps.
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
+    startup_pins_only: bool = Field(
+        default=False,
+        description=(
+            "In a startup pack without a query, load only pins in memories and "
+            "private notes. Use only_sections to choose which sections to receive."
+        ),
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
     # Add a `conversations` section of past-session turns that match the query's rare words
@@ -200,6 +209,12 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to
     # match prompts and files itself.
     vocabulary_manifest: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    @model_validator(mode="after")
+    def _pins_need_startup(self) -> ContextPackInput:
+        if self.startup_pins_only and (self.mode != "startup" or self.query):
+            raise ValueError("startup_pins_only requires mode=startup and an empty query")
+        return self
 
 
 class ScopedEnded(BaseModel):
@@ -385,11 +400,11 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
     # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
     out_of_date: OutOfDateSlot | None = None
-    # What the pack covers, in the summary view: one leg per section the request asked
-    # for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the
-    # error code, or skipped by the request), the sources of the namespaces its knowledge
-    # section read and how current each is, the copies it left out for their state, and
-    # one sentence.
+    # What the pack covers, in the summary view: one leg per section the request asked for,
+    # in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet,
+    # `unavailable` with the error code, or skipped by the request), the sources of the
+    # namespaces its knowledge section read and how current each is, the copies it left out
+    # for their state, and one sentence.
     coverage: Coverage | None = None
     # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
     # null when the namespace delivers no entry or delivery is off.
