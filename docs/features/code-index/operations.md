@@ -644,6 +644,12 @@ matching lines remain available with `definitions_partial=true` and a
 disclosures and next lookup when available. Check those fields before treating a
 missing body as missing code. The flag is rejected outside matches mode.
 
+For coding clients that read structured MCP results, `match_text_in_definitions=true`
+means a match can omit `text` when its definition shows the same line. Find the
+definition with the same `path` and the match's `line` in `lines`. The first line
+of its `body` is `start_line`. Loom shares lines this way only when the reply fits
+the size limit in full. Use `explain=true` to keep every match's text.
+
 For MCP replies, a nested definition can carry `body_in_symbol_id` when its
 exact source lines are already present in an enclosing body on the same page
 and the reference makes the reply smaller. Its value is the enclosing
