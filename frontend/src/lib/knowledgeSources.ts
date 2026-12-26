@@ -2575,7 +2575,7 @@ export function noRetentionLabel(kind: string, following = false): string {
  *  and the read-only line of a kind that always does. */
 export const STORE_WORDS = {
   label: "Delete transcripts Zoom has deleted",
-  help: "Zoom deletes cloud recordings after your account's retention period. When this is on, Loom deletes its copies of those too, with the decisions mined only from them.",
+  help: "Zoom deletes cloud recordings after your account's retention period, and their owners delete them or move them to the trash. When this is on, Loom deletes its copy of a recording once Zoom says the recording is gone or marks its files deleted, with the decisions mined only from it. An answer that says neither keeps the copy.",
   checkNow: "Check Zoom now",
   checkAgain: "Check again",
   review: "Review and turn on…",
