@@ -753,6 +753,10 @@ and the row's current one:
 | `stale`        | Someone attested, and the content has changed since.              |
 | `none`         | Never attested, or revoked.                                       |
 
+A JSON memory restored under the Postgres authority can read `stale` with its content
+unchanged: its hash is taken of the text it serves
+([snapshots](#snapshots-namespacesnapshot-and-namespacerestore)).
+
 `namespace.worklist` lists the active and conflicted rows of a namespace whose
 verification went stale, under its `stale_verification` kind, the most read key first,
 with who verified each and when
