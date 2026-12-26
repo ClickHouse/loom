@@ -59,7 +59,9 @@ async def test_a_bots_run_for_a_person_reads_and_writes_its_working_namespace(
 
     # `loom_search` names no namespace and reads every one the run reads (`all_mine`): MCP
     # addresses it among them before it binds the call's reach, and `w` is among them.
-    served = await w.mcp(token, "loom_search", {"query": "rota"})
+    # The query repeats the note: with the test embedder one word of it scores under the
+    # similarity `loom_search` asks of a memory in any namespace (`apply_precision_floor`).
+    served = await w.mcp(token, "loom_search", {"query": "Ship the rota on Monday"})
     assert [hit["memory_key"] for hit in served["memory"]["results"]] == ["plan"], served
 
     # A bot `working_for` does not name reads it as missing in its run for ada too.

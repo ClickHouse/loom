@@ -471,8 +471,9 @@ A section's next page, and a page of a reply cut to its budget, keep the call's
 `coding` and `tasks` listings, which serve them unlisted, and shapes its structured
 content; its text summary is rendered from the whole hits, so a reply budget holds no
 more hits than it does without `fields` and `format`, and neither its cut line nor a
-refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
-is sent, so it holds more hits when they are shaped. The typed results of
+refusal offers `fields` to narrow the call, or `snippet_chars` when the answer holds no
+knowledge hit. Over HTTP the budget measures the answer as it is sent, so it holds more
+hits when they are shaped. The typed results of
 the SDKs cannot read a projected or table answer
 ([shaping a reply](./knowledge.md#shaping-a-reply)).
 
