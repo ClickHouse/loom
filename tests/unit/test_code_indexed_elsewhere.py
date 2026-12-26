@@ -536,7 +536,7 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         assert (row.readable, row.indexer) == (False, "external")
 
         # an index of the entry has arrived, at the stamps the apply recorded with it
-        stamps = paths_apply.header_stamps(kit.header(cfg))
+        stamps = paths_apply.header_stamps(kit.header(cfg), {})
         indexed.update(stamps, git_head=HEAD)
         index_status.reset_repo_status_cache()
         assert (await index_status._repo_status(cfg)).quality_warnings == []
@@ -546,7 +546,7 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
             stage_stamps={**stage_stamps(), "symbol": "e" * 16},
             language_stamps={**language_stamps(), "python": "e" * 16},
         )
-        indexed.update(paths_apply.header_stamps(moved))
+        indexed.update(paths_apply.header_stamps(moved, {}))
         index_status.reset_repo_status_cache()
         (warning,) = (await index_status._repo_status(cfg)).quality_warnings
         assert warning.startswith(

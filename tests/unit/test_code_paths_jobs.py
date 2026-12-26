@@ -2,8 +2,8 @@
 whose every ClickHouse insert and statement is sent under the run's lease, renewed for
 it (`pg_paths_jobs._index_store`), while its reads take no lease; the job's store
 answers the apply's batch reads from the job, its parts by the hash each recorded; and a
-run the pass's deadline would cut hands its job back, the pass then starting no backlog
-read or bound
+run the pass's deadline would cut hands its job back, the pass then starting no entry's
+history bound
 (server/code/store/index/pg_paths_jobs.py, server/code/workers/paths_apply.py)."""
 
 from __future__ import annotations
@@ -139,11 +139,15 @@ def _client_calls(module: str, function: str) -> set[str]:
         if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
     ]
     client = node.args.args[0].arg
-    return {
-        n.attr
+    calls = [
+        n
         for n in ast.walk(node)
         if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == client
-    }
+    ]
+    uses = [n for n in ast.walk(node) if isinstance(n, ast.Name) and n.id == client]
+    # a use that is not a method call passes the client on, which this test cannot follow
+    assert len(uses) == len(calls), f"{module}.{function} passes its client on"
+    return {n.attr for n in calls}
 
 
 def test_the_leased_client_serves_every_client_method_the_code_store_calls() -> None:
@@ -256,24 +260,24 @@ async def test_a_run_the_pass_deadline_would_cut_is_handed_back_at_once(
     assert ended == [(worker._PASS_ENDS, 0)] and result.partial
 
 
-@pytest.mark.parametrize("cut", [True, False])
-async def test_a_pass_whose_run_reached_the_cut_reads_no_backlog_and_resolves_no_bound(
-    monkeypatch: pytest.MonkeyPatch, cut: bool
+async def test_a_pass_past_the_cut_reads_the_backlog_and_hands_the_bounds_its_cut(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under the Postgres authority a pass whose last run was cut shortly before the
-    pass's deadline ends there: the backlog read and the bounds wait for the next pass.
-    One that ends before the cut does both."""
+    """Under the Postgres authority a pass past the cut, shortly before its deadline, still
+    reads the backlog, so the gauges stay while every pass is cut, and hands the bound pass
+    the cut its runs had, past which that pass starts no entry."""
     after: list[str] = []
+    cuts: list[float] = []
 
     async def run_jobs(result: Any, refused: list[str], stop_after: float, cut_at: float) -> None:
-        if cut:  # a run cancelled at the cut
-            await asyncio.sleep(max(0.0, cut_at - asyncio.get_running_loop().time()))
+        cuts.append(cut_at)
 
     async def read_backlog(*_: Any) -> None:
         after.append("backlog")
 
-    async def publish_bounds(*_: Any) -> None:
+    async def publish_bounds(repo: Any, refused: list[str], cut_at: float) -> None:
         after.append("bounds")
+        cuts.append(cut_at)
 
     async def work_refused() -> list[str]:
         return []
@@ -285,6 +289,7 @@ async def test_a_pass_whose_run_reached_the_cut_reads_no_backlog_and_resolves_no
     monkeypatch.setattr(worker, "_run_jobs", run_jobs)
     monkeypatch.setattr(worker, "_read_backlog", read_backlog)
     monkeypatch.setattr(worker, "_publish_bounds", publish_bounds)
-    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S + (0.05 if cut else 60))
+    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S)  # cut at its start
     await asyncio.wait_for(worker._run(worker.CodePathsApplyResult()), 5)
-    assert after == ([] if cut else ["backlog", "bounds"])
+    assert after == ["backlog", "bounds"]
+    assert cuts[0] == cuts[1] <= asyncio.get_running_loop().time()

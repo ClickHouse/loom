@@ -50,7 +50,7 @@ from server.llm import customer
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 
 ORG, NS, MODEL = kit.ORG, kit.NS, kit.MODEL
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -2997,7 +2997,7 @@ async def test_a_delta_at_other_stamps_is_refused_and_a_complete_snapshot_record
     snapshot = _ship(env, 3, [_file("src/b.py", "g", commit=B)], commit_sha=B, **header)
     assert await _apply(env, snapshot) == "applied"
     after = _recorded(env)
-    assert after == apply.header_stamps(kit.header(_cfg(), **header))
+    assert after == apply.header_stamps(kit.header(_cfg(), **header), {})
     assert after != before
     later = _ship(env, 4, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B, **header)
     assert await _apply(env, later) == "applied"
@@ -3105,6 +3105,39 @@ async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
     off = _ship(env, 3, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B, **moved)
     assert await _apply(env, off) == "failed"
     assert env.store.batch(off)["error"] == _STAMP_REFUSAL
+
+
+async def test_a_complete_snapshot_empties_a_stamp_row_neither_its_header_nor_build_names(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A family and a stage row an earlier apply wrote, which neither the header of a later
+    complete snapshot nor the build that applies it names, are emptied, whatever stamp they
+    held: a pass of a build that runs them, if the entry turns local, reads no stamp the
+    rows are not at and re-extracts that family and stage."""
+    from server.code.domain.extract import extractor_stamp as stamps
+
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    held = env.store.state_of(ORG, NS)
+    assert held["extractor_stamp_lang_shell"][0] == language_stamps()["shell"]
+    assert held["extractor_stamp_guard"][0] == stage_stamps()["guard"]
+
+    families = tuple(f for f in LANGUAGE_FAMILIES if f != "shell")
+    stages = tuple(s for s in STAGES if s != "guard")
+    header = {
+        "stage_stamps": {s: stage_stamps()[s] for s in stages},
+        "language_stamps": {f: language_stamps()[f] for f in families},
+    }
+    with monkeypatch.context() as build:
+        for module in (stamps, apply):
+            build.setattr(module, "LANGUAGE_FAMILIES", families)
+            build.setattr(module, "STAGES", stages)
+        snapshot = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, **header)
+        assert await _apply(env, snapshot) == "applied"
+    held = env.store.state_of(ORG, NS)
+    assert held["extractor_stamp_lang_shell"][0] == held["extractor_stamp_guard"][0] == ""
+    assert held["extractor_stamp_lang_python"][0] == language_stamps()["python"]
+    state = await env.store.all_state(ORG, NS)
+    assert index_state.shipped_stamps(state) == (header["stage_stamps"], header["language_stamps"])
 
 
 def _as_written(row: dict[str, Any]) -> str:
@@ -3247,12 +3280,12 @@ async def test_the_bound_pass_resolves_no_entry_past_the_cut(env: Any) -> None:
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
 
 
-async def test_a_pass_cut_at_its_start_reads_no_backlog_and_resolves_no_bound(
+async def test_a_pass_cut_at_its_start_reads_the_backlog_and_resolves_no_bound(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What a pass does after its applies runs only before the cut, so the supervisor's
-    deadline does not cancel it there: a pass past the cut leaves the backlog gauges as
-    they are and every bound to the next pass."""
+    """A pass past the cut still reads the backlog, one bounded statement, so the gauges
+    stay while every pass is cut; it leaves every bound to the next pass, so the
+    supervisor's deadline does not cancel it there."""
     from server.observability import metrics_gauges
 
     chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
@@ -3261,6 +3294,36 @@ async def test_a_pass_cut_at_its_start_reads_no_backlog_and_resolves_no_bound(
     env.store.ledger = {B: 1_700_000_900}
     metrics_gauges.clear_code_paths_apply_backlog()
     monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S)  # cut at its start
-    await worker.run_pass()
-    assert metrics_gauges._paths_apply_pending(None) == []
+    try:
+        await worker.run_pass()
+        (pending,) = metrics_gauges._paths_apply_pending(None)
+        assert pending.value == 0
+    finally:
+        metrics_gauges.clear_code_paths_apply_backlog()
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+
+
+async def test_the_bound_pass_after_a_cut_one_starts_past_the_entry_it_resolved_last(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bound pass the cut stops after one entry leaves the others to the next pass,
+    which starts past that entry: two such passes resolve two entries, not one twice."""
+    entries = [
+        {"org": ORG, "namespace": NS, "repo": "acme/x", "indexer": "external"},
+        {"org": ORG, "namespace": "code-y", "repo": "acme/y", "indexer": "external"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(worker, "_bound_after", "")
+    clock = ManualClock()
+    read: list[str] = []
+
+    async def all_state(org: str, ns: str) -> Any:
+        read.append(ns)
+        clock.advance(60)  # its pass reaches the cut
+        return {}
+
+    monkeypatch.setattr(env.store, "all_state", all_state)
+    with idle_time(asyncio.get_running_loop(), clock):
+        for _ in range(2):
+            await worker._publish_bounds(env.store, [], clock.t + 30)
+    assert read == [NS, "code-y"]
