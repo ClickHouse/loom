@@ -17,9 +17,11 @@ from server.code.app.search.priors import is_generated_file, is_prose_path
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.domain.deadline import Budget
 from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.test_conventions import TEST_PAYLOAD_PATH_PATTERN, is_test_unit_path
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
 from server.code.store.index import CodeRepo, is_noise_path
+from server.code.store.index import is_test_path as is_index_test_path
 from server.core import ch
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
@@ -34,13 +36,17 @@ _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
 _WHERE = re.compile(r"\bwhere\s+(?:is|are|does|do)\b", re.I)
 _OTHER_INTENT = re.compile(
-    r"\b(?:specs?|examples?|(?:re|unit|doc)?test\w*|document\w*|docstring\w*)\b", re.I
+    r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|(?:re|unit|doc|py|g)?test\w*|"
+    r"docs?|document\w*|docstring\w*|guides?|tutorials?|manuals?|readmes?|changelogs?)\b",
+    re.I,
 )
 
 
 def _location_questions(query: str) -> int:
     """Count explicit requests for a location, without treating alternatives as two requests."""
-    if "\n" in query or "\r" in query or _OTHER_INTENT.search(query):
+    # An explicit path can have an extension the file detector does not recognize.
+    if any(c in query for c in "\n\r/\\") or _OTHER_INTENT.search(query):
         return 0
     parts = _WHERE.split(query)
     if len(parts) == 2:
@@ -74,6 +80,9 @@ def _source_function(unit: CodeUnit) -> bool:
         unit.kind == "function"
         and unit.via == "both"
         and not is_test_path(unit.path)
+        and not is_test_unit_path(unit.path)
+        and not is_index_test_path(unit.path)
+        and not re.search(TEST_PAYLOAD_PATH_PATTERN, unit.path)
         and not is_noise_path(unit.path)
         and not is_prose_path(unit.path)
         and not unit.path.endswith((".d.cts", ".d.mts"))

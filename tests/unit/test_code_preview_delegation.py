@@ -301,6 +301,12 @@ async def test_preview_keeps_two_source_files_for_two_location_questions(queue_p
     [
         {"query": "Where is queue behavior tested?"},
         {"query": "Where are the queue specs?"},
+        {"query": "Where are the Jest cases for queue dispatch?"},
+        {"query": "Where does Jest exercise queue dispatch?"},
+        {"query": "Where are the queue dispatch assertions?"},
+        {"query": "Where are the queue guides?"},
+        {"query": "Where are the queue tutorials?"},
+        {"query": "Where are the queue manuals?"},
         {"query": "Where is queue behavior documented?"},
         {"query": "Where is queue_test.go?"},
         {"query": "Where does TestQueue put a job?"},
@@ -322,6 +328,17 @@ async def test_preview_keeps_rank_for_other_requests(queue_page, args):
     units, run = queue_page
     result = await run(**{"query": _QUEUE_QUESTION, **args})
     assert [u.path for u in result.units[:3]] == [u.path for u in units[:3]]
+
+
+async def test_preview_keeps_an_explicit_path_in_a_test_directory(queue_page):
+    units, run = queue_page
+    files = ("__tests__/enqueue", "__tests__/dispatch", "__tests__/queue", "enqueue", "queue")
+    for unit, name in zip(units, files, strict=True):
+        unit.path = f"src/{name}.jsx"
+    result = await run(query="Where does src/__tests__/queue.jsx mount the component?")
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+    plain = await run(query="Where does the queue mount the component?")
+    assert [u.path for u in plain.units] == [units[i].path for i in (0, 3, 4)]
 
 
 async def test_preview_needs_distinct_scoped_functions_in_the_page_and_budget(queue_page):
@@ -353,6 +370,14 @@ async def test_preview_needs_distinct_scoped_functions_in_the_page_and_budget(qu
         "queue.md",
         "jobs.spec.ts",
         "jobs/__mocks__/run.ts",
+        "conftest.py",
+        "e2e/submit.ts",
+        "TestQueue.java",
+        "queue_unittest.cc",
+        "jobs.spec.mts",
+        "jobs.test.cts",
+        "fixtures/job.go",
+        "testdata/job.go",
     ],
 )
 async def test_preview_only_considers_source_functions_in_the_next_two_files(queue_page, path):
@@ -363,6 +388,14 @@ async def test_preview_only_considers_source_functions_in_the_next_two_files(que
         units[3].model_copy(update={"unit_id": "last", "path": "src/send.go", "score": 0.1})
     )
     result = await run(query=_QUEUE_QUESTION, top_k=6)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize("path", ["conftest.py", "jobs.spec.mts", "testdata/job.go"])
+async def test_preview_needs_an_implementation_beside_two_tests(queue_page, path):
+    units, run = queue_page
+    units[0].path = f"src/{path}"
+    result = await run(query=_TWO_PLACES)
     assert [u.path for u in result.units] == [u.path for u in units[:3]]
 
 
