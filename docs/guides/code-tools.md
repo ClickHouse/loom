@@ -94,8 +94,11 @@ A search suggestion needs a fresh, low-risk preview, a common revision and
 both lexical and vector support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
-can point to distinct owners in the index. An empty tuple leaves the
-choice open. A suggestion can omit relevant files, especially for a
+can point to distinct owners in the index. When a bare name matches
+several functions or methods, the shortlist keeps their files in rank
+order. A question naming one declaration can also get a suggestion when
+that declaration is the only preview result. Both cases leave `path` unset.
+An empty tuple leaves the choice open. A suggestion can omit relevant files, especially for a
 question that spans modules. Use the full evidence for a change or an
 explanation. Existing search calls keep their own behavior.
 
