@@ -180,44 +180,26 @@ function addDrops(srv, tid, counts, { tmp, now }) {
   writeDurable(file, next);
 }
 
-/** Whether `file` ends inside a line: a short or failed earlier append left a
- *  fragment. One stat and a one-byte read; false for a missing or empty file. */
-function endsMidLine(file) {
-  try {
-    const c = fs.constants;
-    const fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
-    try {
-      const { size } = fs.fstatSync(fd);
-      const last = Buffer.alloc(1);
-      return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return false; // missing, or not ours: the write below refuses it
-  }
-}
-
-/** Append `text` to the spool at `file`, again when a claim (a replay's or a
+/** Append the one-line `raw` to the spool at `file`, again when a claim (a replay's or a
  *  trim's rename) moved the file between the open and the write: the claimer
  *  may have read it before the line landed. A line it did read is posted twice
- *  under one Idempotency-Key, which the server stores once. A fragment an
- *  earlier failed append left gets a newline first, so it stays one unparseable
- *  line (settle skips it) and does not swallow this write. Throws when every
- *  try finds the file moved or linked: the line may not have been kept, and
- *  appendWrite counts the write as dropped. */
-function appendLines(file, text) {
+ *  under one Idempotency-Key, which the server stores once. Every append starts
+ *  with a newline, so a fragment another writer leaves at any moment stays a
+ *  line of its own, which no reader parses; readers skip the empty lines. An
+ *  append cut short goes again whole, since another writer's may follow the
+ *  part. Throws when no try kept the line for certain, and appendWrite counts
+ *  the write as dropped. */
+function appendLine(file, raw) {
   for (let tries = 0; tries < 4; tries += 1) {
-    const chunk = endsMidLine(file) ? `\n${text}` : text;
-    const written = unlinked(file, () => writePrivateFile(file, chunk, { append: true }));
     try {
+      const written = unlinked(file, () => writePrivateFile(file, `\n${raw}\n`, { append: true, whole: true }));
       const at = fs.statSync(file);
       if (at.dev === written.dev && at.ino === written.ino) return;
     } catch (e) {
-      if (e?.code !== "ENOENT") throw e;
+      if (e?.code !== "ENOENT" && e?.code !== "ESHORT") throw e;
     }
   }
-  throw Object.assign(new Error(`${file} was moved again and again while appended`), { code: "EMOVED" });
+  throw Object.assign(new Error(`${file} was moved or cut short again and again while appended`), { code: "EMOVED" });
 }
 
 /** `list` without a second copy of a write (one Idempotency-Key of one server
@@ -253,14 +235,16 @@ function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES }
   return { keep, expired, evicted };
 }
 
-/** The number of lines in `file` and the oldest ts_ms one starts with
+/** The number of lines in `file`, empty ones aside, and the oldest ts_ms one starts with
  *  (Infinity for none), from one read and no JSON parse. Every line is looked
  *  at: a failed send is appended when it fails, with the time it was sent, so a
  *  later line can be the older one. */
 function scanLines(file) {
   const text = readPrivateFile(file);
   let count = 0;
-  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count += 1;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
+    if (at > 0 && text[at - 1] !== "\n") count += 1;
+  }
   let oldest = Infinity;
   for (const [, ts] of text.matchAll(/^\{"v":1,"ts_ms":(\d+),/gm)) oldest = Math.min(oldest, Number(ts));
   return { count, oldest };
@@ -315,7 +299,7 @@ function trim(srv, tid, { tmp, now }) {
  *  a failure leaves the spool as it was. What was appended meanwhile is claimed
  *  and merged in.
  *  A writer whose append lands in a claim, or in a file claimed since, is
- *  appended again by appendLines (its dev and ino check); one that creates a
+ *  appended again by appendLine (its dev and ino check); one that creates a
  *  fresh spool before the link makes the link fail (EEXIST), and that spool is
  *  claimed and merged too, a few times over. Throws, leaving every claim it
  *  took for a later replay to take over once stale, when it cannot read one or
@@ -404,13 +388,13 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       body: line.body,
     });
     if (bearer && raw.includes(bearer)) return false;
-    if (Buffer.byteLength(raw) + 1 > MAX_BYTES) {
+    if (Buffer.byteLength(raw) + 2 > MAX_BYTES) {
       countLost(line.srv, line.tid, { tmp, now });
       return false;
     }
     const { srv, tid } = line;
     try {
-      appendLines(spoolPath(srv, tid, tmp), `${raw}\n`);
+      appendLine(spoolPath(srv, tid, tmp), raw);
     } catch {
       countLost(srv, tid, { tmp, now });
       return false;
@@ -444,7 +428,7 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
       for (const l of fileLines(file).map(parsed)) {
         if (!l || now - l.ts > MAX_AGE_MS) continue;
         out.oldestMs = out.oldestMs ? Math.min(out.oldestMs, l.ts) : l.ts;
-        // A key appended twice (appendLines after a claim moved the file) is one write.
+        // A key appended twice (appendLine after a claim moved the file) is one write.
         const id = `${l.line.srv}|${l.line.tid}|${l.line.key}`;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -622,10 +606,13 @@ export async function replayWrites({
       }
       // sendCited may post a line again: no post starts past the deadline or off the record.
       const bounded = async (op, body) => {
-        const left = deadlineMs - (Date.now() - started);
-        if (left <= 0 || isOff(line.session_id) !== false) return { status: 0, body: null, code: "TIMEOUT" };
+        const held = { status: 0, body: null, code: "TIMEOUT" };
+        if (isOff(line.session_id) !== false) return held;
         const headers = { ...line.headers, "Idempotency-Key": line.key };
-        return send(op, body, { headers, token, timeoutMs: Math.min(requestTimeoutMs(), left) });
+        const bound = requestTimeoutMs();
+        // Last, so that the time the reads above took counts.
+        const left = deadlineMs - (Date.now() - started);
+        return left > 0 ? send(op, body, { headers, token, timeoutMs: Math.min(bound, left) }) : held;
       };
       let res;
       try {

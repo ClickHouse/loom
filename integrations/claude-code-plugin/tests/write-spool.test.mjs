@@ -1074,6 +1074,25 @@ test("replay's deadline counts the claim and read, so no post starts or waits pa
     assert.equal(spoolBacklog({ tmp, now: sentAt }).drops.expired, 0);
   }));
 
+test("a session read that uses up the time left stops the post, so none starts past the server's record of its key", (t) =>
+  inTmp(async ({ tmp }) => {
+    let clock = Date.now();
+    seed(tmp, [{ key: "late", ts_ms: clock - 86_339_900 }]);
+    t.mock.method(Date, "now", () => clock);
+    const reads = [59_900, 201];
+    const isOff = () => {
+      clock += reads.shift() ?? 0;
+      return false;
+    };
+    const s = server();
+    const out = await replayWrites({ tmp, post: s.post, isOff });
+    t.mock.restoreAll();
+    assert.deepEqual(reads, [], "both reads were made");
+    assert.equal(s.calls.length, 0);
+    assert.equal(out.kept, 1);
+    assert.deepEqual(keys(tmp), ["late"]);
+  }));
+
 test("startReplay: a claim a dead replayer left starts one only when asked for orphans", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
@@ -1097,10 +1116,9 @@ test("a replay that claims the spool between a trim's stat and its read leaves t
     const spool = spoolFile(tmp);
     const real = fs.openSync;
     let armed = true;
-    let reads = 0;
     t.mock.method(fs, "openSync", (...args) => {
-      // The first read-only open is the append's look at the last byte, the second the trim's scan.
-      if (armed && args[0] === spool && !(args[1] & fs.constants.O_WRONLY) && (reads += 1) === 2) {
+      // The first read-only open is the trim's scan.
+      if (armed && args[0] === spool && !(args[1] & fs.constants.O_WRONLY)) {
         armed = false;
         claimFile(spool, { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
       }
@@ -1418,6 +1436,48 @@ test("an append after a failed one that left a fragment starts a new line, and a
       ["whole"],
     );
     assert.equal(out.sent, 1);
+  }));
+
+test("an append keeps its line when another writer's fragment lands just before it, or it is cut short and one lands after", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const real = fs.writeSync;
+    seed(tmp, [{ key: "seed", ts_ms: now - 3000 }]);
+    const once = (first) => {
+      let calls = 0;
+      t.mock.method(fs, "writeSync", (fd, data, ...rest) => {
+        calls += 1;
+        return calls === 1 ? first(fd, data) : real(fd, data, ...rest);
+      });
+    };
+    once((fd, data) => {
+      real(fd, '{"v":1,"ts_ms":');
+      return real(fd, data);
+    });
+    assert.equal(appendWrite(write({ key: "after", ts_ms: now - 2000 }), { tmp, now }), true);
+    t.mock.restoreAll();
+    once((fd, data) => {
+      const part = real(fd, Buffer.from(data), 0, 20);
+      real(fd, '\n{"v":1,"ts_ms":\n');
+      return part;
+    });
+    assert.equal(appendWrite(write({ key: "cut", ts_ms: now - 1000 }), { tmp, now }), true);
+    t.mock.restoreAll();
+    const s = server();
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["seed", "after", "cut"],
+    );
+    assert.equal(out.sent, 3);
+  }));
+
+test("appends up to the cap evict nothing: the empty line before each is no write", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    for (let i = 0; i < MAX_EVENTS; i += 1) appendWrite(write({ ts_ms: now - MAX_EVENTS + i }), { tmp, now });
+    const b = spoolBacklog({ tmp, now });
+    assert.deepEqual([b.events, b.drops.evicted], [MAX_EVENTS, 0]);
   }));
 
 test("sweepExpiredSpools removes a drop count's temporary file a minute old, and keeps a fresh one", () =>

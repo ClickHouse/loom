@@ -113,8 +113,10 @@ export function readJsonFile(file, fallback = {}) {
  *  Throws, changing nothing, when the path is a symlink, not a regular file, a
  *  hard link, or owned by another user: someone else may have planted it in a
  *  shared tmp dir. A file removed, or with a second link, at the check is
- *  opened again a few times, then throws EREMOVED or ELINKED. */
-export function writePrivateFile(file, text, { append = false } = {}) {
+ *  opened again a few times, then throws EREMOVED or ELINKED. With `whole`, a
+ *  write the system cut short throws ESHORT, its part left in the file, instead
+ *  of going on after it. */
+export function writePrivateFile(file, text, { append = false, whole = false } = {}) {
   const c = fs.constants;
   // No O_TRUNC: truncate only after the checks, so a planted hard link to a
   // file of ours is refused before it is emptied. O_NONBLOCK so a planted
@@ -148,6 +150,7 @@ export function writePrivateFile(file, text, { append = false } = {}) {
       // writeSync may write fewer bytes than given (a full disk): write them all or throw.
       let done = fs.writeSync(fd, text);
       const bytes = Buffer.from(text);
+      if (whole && done < bytes.length) throw Object.assign(new Error(`${file} took a part`), { code: "ESHORT" });
       while (done < bytes.length) {
         const n = fs.writeSync(fd, bytes, done, bytes.length - done);
         if (!(n > 0)) throw new Error(`${file} took no more bytes`);
