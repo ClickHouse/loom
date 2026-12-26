@@ -474,6 +474,16 @@ const NARROW_TASKS: Partial<Record<QueueTab, string>> = {
   auto: "The audit history and undo need a token that can read the whole namespace.",
 };
 
+const NEEDS_USER =
+  "This list needs a token for one specific user or the whole namespace. It cannot choose a user or session for you.";
+const UNBOUND_TASKS = {
+  ...NARROW_TASKS,
+  conflicts: NEEDS_USER,
+  proposals: `To read your own proposals, use a token for one specific user. ${NARROW_TASKS.proposals}`,
+  auto: NEEDS_USER,
+  suggestions: NEEDS_USER,
+};
+
 function ReviewTasks({
   onPick,
   access,
@@ -632,8 +642,11 @@ export function ReviewQueue() {
   const held = useStore((s) => s.reviewWork[scopeKey]);
   // A token narrowed below the namespace is refused the worklist, as the sidebar's badge
   // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
-  // count. The suggestions' panel reads within the token's scope.
-  const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
+  // count. The memory lists send no user or session ID, so only the token can supply it.
+  const { readScope, pinned } = memoryReadLimits(storedToken(), whoami);
+  const wholeNamespace = !readScope;
+  const readsMemory = wholeNamespace || (readScope === "own_user" && pinned);
+  const narrowTasks = readsMemory ? NARROW_TASKS : UNBOUND_TASKS;
   // A namespace that holds no memory (a collection, a code index) has no memory queue: the
   // page lists its labelled outputs alone, and reads no worklist count.
   const myNamespaces = useStore((s) => s.myNamespaces);
@@ -747,7 +760,13 @@ export function ReviewQueue() {
   // the counts are read (`choose`), and null says nothing waits.
   const [requested, setTab] = useState<QueueTab | null>(readTab);
   // A link can carry a memory tab into a collection. Never mount that reader here.
-  const view = memory ? requested : roleKnown && (declassifies || role === "admin") ? "labelled" : null;
+  // An explicit link checks current access even if the initial permission lookup failed.
+  const view =
+    memory || requested === "labelled"
+      ? requested
+      : roleKnown && (declassifies || role === "admin")
+        ? "labelled"
+        : null;
   const tab = parentTab(view);
   const [choose, setChoose] = useState(() => readTab() === null);
   // A link or browser history can change the tab without remounting the page. An address
@@ -761,6 +780,10 @@ export function ReviewQueue() {
       if (!next) return;
       if (!memory) {
         if (next !== "labelled") setViewParam("tab", "labelled");
+        else {
+          setChoose(false);
+          setTab(next);
+        }
         return;
       }
       // An address that names a tab while the first count is read keeps it.
@@ -951,7 +974,7 @@ export function ReviewQueue() {
   // The line under the tabs describes the open panel.
   const deciderId = useId();
   const describedBy = decider ? deciderId : undefined;
-  const narrowAccess = view && !wholeNamespace ? NARROW_TASKS[view] : null;
+  const narrowAccess = view && !wholeNamespace ? narrowTasks[view] : null;
   const help = narrowAccess || (view && TAB_HELP[view]);
 
   // Each task opens a panel with the full reason. Keep pending membership
@@ -979,7 +1002,7 @@ export function ReviewQueue() {
     return reports === "hidden" ? "The team total is hidden for this account." : null;
   };
   const access = !wholeNamespace
-    ? NARROW_TASKS
+    ? narrowTasks
     : roleKnown
       ? {
           curator: taskAccess("curator.status"),
@@ -1119,18 +1142,16 @@ export function ReviewQueue() {
                 }}
               />
             </div>
-            {view === "exceptions" ? (
-              wholeNamespace && (
-                <AllowlistPanel
-                  onDefinitions={() => {
-                    pick("definitions");
-                    focusViewHeading();
-                  }}
-                />
-              )
-            ) : (
-              <ConflictsPanel key={String(wholeNamespace)} wholeNamespace={wholeNamespace} />
-            )}
+            {view === "exceptions"
+              ? wholeNamespace && (
+                  <AllowlistPanel
+                    onDefinitions={() => {
+                      pick("definitions");
+                      focusViewHeading();
+                    }}
+                  />
+                )
+              : readsMemory && <ConflictsPanel key={String(wholeNamespace)} wholeNamespace={wholeNamespace} />}
           </Tabs.Content>
           <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
@@ -1150,12 +1171,12 @@ export function ReviewQueue() {
           <Tabs.Content value="learnings" aria-describedby={describedBy}>
             {wholeNamespace && <LearningsPanel resolves={resolves} onDecided={reviewDecided} />}
           </Tabs.Content>
-          {autoReason && (
+          {readsMemory && autoReason && (
             <Tabs.Content value="auto">
               <p className="m-0 text-sm text-text-muted">{autoReason}</p>
             </Tabs.Content>
           )}
-          {!autoReason && autoOpened && (
+          {readsMemory && !autoReason && autoOpened && (
             // Kept mounted once opened, so its loaded pages and Undo outcomes survive a tab
             // switch; a namespace switch drops it.
             <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
@@ -1169,21 +1190,24 @@ export function ReviewQueue() {
           )}
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
-            {proposalsReason ? (
-              <p className="m-0 text-sm text-text-muted">{proposalsReason}</p>
-            ) : (
-              <ProposalsPanel
-                key={`${scopeKey}/${wholeNamespace}`}
-                scopeReason={wholeNamespace ? null : NEEDS_NAMESPACE}
-              />
-            )}
+            {readsMemory &&
+              (proposalsReason ? (
+                <p className="m-0 text-sm text-text-muted">{proposalsReason}</p>
+              ) : (
+                <ProposalsPanel
+                  key={`${scopeKey}/${wholeNamespace}`}
+                  scopeReason={wholeNamespace ? null : NEEDS_NAMESPACE}
+                />
+              ))}
           </Tabs.Content>
           <Tabs.Content value="suggestions" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's suggestions are a new panel. It reads
                 each time the tab opens. */}
-            <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
-              <SuggestionsPanel key={scopeKey} />
-            </Suspense>
+            {readsMemory && (
+              <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
+                <SuggestionsPanel key={scopeKey} />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="skills" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel lists
@@ -1797,7 +1821,8 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const [lastDecision, setLastDecision] = useState<"counted" | "uncounted" | null>(null);
   // The rows flagged for restating a value another row replaced: read with the queue.
   const [newFlags, setNewFlags] = useState(0);
-  const restates = useRestates(identity.org, identity.namespace, reload, rows, newFlags);
+  // Only a namespace reader can check whether a row repeats a retired value.
+  const restates = useRestates(identity.org, identity.namespace, reload, wholeNamespace ? rows : [], newFlags);
   const rowsOnlyReload = useRef<number | null>(null);
   const queueSignal = useRef<AbortSignal>();
   const resolverLoadingNow = useRef(false);

@@ -1277,5 +1277,7 @@ describe("resolving an opened report", () => {
     const resolve = await resolveDialog();
     await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
     expect(await axeViolations(resolve)).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(button(readable, "Resolve")).toHaveFocus());
   });
 });

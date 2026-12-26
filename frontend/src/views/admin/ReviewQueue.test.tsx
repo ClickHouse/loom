@@ -191,6 +191,9 @@ vi.mock("./restates", async (importOriginal) => {
 import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { readReviewWork, REVIEW_KINDS, type ReviewWork } from "../../api/reviewWork";
 import { listUpstreamChanges } from "../../api/upstream";
+import { labelledList } from "../../api/labels";
+import { listChangeRequests } from "../../api/changeRequests";
+import * as upstream from "../../lib/upstream";
 import { countSuggestions } from "../../api/suggestionCount";
 import { listSuggestions } from "../../api/suggestions";
 import { listStewardship } from "../../api/stewardship";
@@ -408,6 +411,7 @@ describe("ReviewQueue", () => {
     vi.mocked(countSuggestions).mockReset();
     vi.mocked(countSuggestions).mockResolvedValue({ links: 0, entities: 0 });
     vi.mocked(listSuggestions).mockClear();
+    vi.mocked(listChangeRequests).mockClear();
   });
 
   it.each(["bot", ""])("opens the exact hint memory for writer %j, user and session", async (agent) => {
@@ -2502,7 +2506,7 @@ describe("ReviewQueue", () => {
   it("a narrowed retirement list skips audit and never offers an enabled Undo", async () => {
     window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
     seed("ns-a", "admin");
-    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user", read_user_pinned: true } }));
     vi.mocked(listAutoResolved).mockResolvedValue(page([retired("user_city")]));
     render(<ReviewQueue />);
     const action = await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT);
@@ -2515,6 +2519,66 @@ describe("ReviewQueue", () => {
 
   // Fails if a collection, which holds no memory, offers a memory queue or reads the
   // worklist's counts, or if a caller with labelled outputs to review does not land on them.
+  it.each(["conflicts", "auto", "proposals", "suggestions"])(
+    "keeps %s discoverable when the account needs a user or session ID",
+    async (tab) => {
+      window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
+      for (const [read_scope, read_user_pinned] of [
+        ["own_session", true],
+        ["own_session", false],
+        ["own_user", false],
+      ] as const) {
+        seed("ns-a", "admin");
+        act(() => useStore.setState({ whoami: { ...person, read_scope, read_user_pinned } }));
+        const mounted = render(<ReviewQueue />);
+        expect(await screen.findByText(/token for one specific user/i, {}, WAIT)).toBeVisible();
+        expect(listConflicts).not.toHaveBeenCalled();
+        expect(listAutoResolved).not.toHaveBeenCalled();
+        expect(listProposals).not.toHaveBeenCalled();
+        expect(listSuggestions).not.toHaveBeenCalled();
+        expect(listChangeRequests).not.toHaveBeenCalled();
+        mounted.unmount();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "counts dependents for a populated conflict only with namespace access (pinned %s)",
+    async (pinned) => {
+      window.history.replaceState(null, "", `${QUEUE}?tab=conflicts`);
+      seed("ns-a", "admin");
+      if (pinned)
+        act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user", read_user_pinned: true } }));
+      const count = vi.spyOn(upstream, "countRestingOn").mockResolvedValue(null);
+      onTestFinished(() => {
+        count.mockRestore();
+      });
+      vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 10), next_before_version: null });
+      render(<ReviewQueue />);
+      expect(await screen.findByRole("region", { name: "Compare memories" }, WAIT)).toBeVisible();
+      if (pinned) {
+        expect(count).not.toHaveBeenCalled();
+        expect(listAuditLog).not.toHaveBeenCalled();
+      } else await waitFor(() => expect(count).toHaveBeenCalled(), WAIT);
+    },
+  );
+
+  it("checks a collection's explicit labelled link even with a missing access hint", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=labelled`);
+    act(() =>
+      useStore.setState({
+        identity: { org: ORG, namespace: "col-x", agent: "loom-ui" },
+        whoami: { ...person, declassifies: false },
+        myNamespaces: [{ ...member("col-x", "viewer"), kind: "collection" }],
+      }),
+    );
+    vi.mocked(labelledList).mockClear();
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    await waitFor(() => expect(labelledList).toHaveBeenCalled(), WAIT);
+    expect(listConflicts).not.toHaveBeenCalled();
+  });
+
   it("opens a collection on Labelled outputs for a caller who declassifies, with no memory tab", async () => {
     act(() =>
       useStore.setState({
