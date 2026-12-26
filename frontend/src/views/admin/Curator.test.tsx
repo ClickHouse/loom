@@ -380,6 +380,48 @@ describe("CuratorPanel", () => {
     expect(within(card("Proposals")).getByText(OVER_CAP)).toBeInTheDocument();
   });
 
+  it("shows how many proposals have a current model opinion and lets the reviewer proceed", async () => {
+    const assisted = { mode: "assist", opinions: { items: [] } };
+    const note = () => within(card("Proposals")).queryByText(/Model opinions/);
+    await show({ ...queue({ with_opinion: 1 }), ...assisted });
+    expect(note()).toHaveTextContent(
+      "Model opinions cover 1 of 3 pending proposals. You can review a proposal without an opinion.",
+    );
+    await showNext({ ...queue({ pending: 1, with_opinion: 0 }), ...assisted });
+    expect(note()).toHaveTextContent("Model opinions cover 0 of 1 pending proposal.");
+    await showNext({ ...queue({ with_opinion: 3 }), ...assisted });
+    expect(note()).toHaveTextContent(
+      "Model opinions cover 3 of 3 pending proposals. Check each source before deciding.",
+    );
+    await showNext({ ...queue({ with_opinion: 0 }), ...assisted, mode: "findings" });
+    expect(note()).toBeNull();
+    await showNext({ ...queue({ pending: 0, with_opinion: 0 }), ...assisted });
+    expect(note()).toBeNull();
+  });
+
+  it("keeps proposal history in the full report while showing current coverage in the overview", async () => {
+    await show({ ...queue({ with_opinion: 2 }), mode: "assist", opinions: { items: [] } }, "overview");
+    await userEvent.click(screen.getByRole("button", { name: "Proposals (3)" }));
+    const focused = within(card("Proposals"));
+    expect(focused.getByText(/Model opinions cover 2 of 3/)).toBeVisible();
+    expect(focused.getByText("Oldest waiting")).toBeVisible();
+    expect(focused.queryByText("Filed in 7 days")).toBeNull();
+    expect(focused.queryByText(/Last 7 days/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    expect(within(card("Proposals")).getByText("Filed in 7 days")).toBeVisible();
+  });
+
+  it("does not treat an unread opinion count as zero", async () => {
+    const assist = { ...queue({ with_opinion: 0 }), mode: "assist" };
+    await show({ ...assist, opinions: { items: [], unavailable: "too_large" } });
+    expect(within(card("Proposals")).getByText(/Too many proposals to count model opinions/)).toBeInTheDocument();
+    expect(within(card("Proposals")).queryByText(/cover 0/)).toBeNull();
+    await showNext({ ...assist, opinions: { items: [], unavailable: "unavailable" } });
+    expect(within(card("Proposals")).getByText(/Model opinions are unavailable/)).toBeInTheDocument();
+    await showNext({ ...assist, opinions: null });
+    expect(within(card("Proposals")).queryByText(/Model opinions/)).toBeNull();
+  });
+
   // Fails when the proposals whose stored opinion is no longer served are not counted, or
   // when one of them "need" a new opinion.
   it("counts the proposals that need a new opinion", async () => {

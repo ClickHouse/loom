@@ -35,6 +35,8 @@ export interface CuratorProposals {
   /** Pending proposals whose stored opinion is not served, because the proposal or its
    *  evidence changed since. A server on an earlier build sends none. */
   opinion_withheld?: number;
+  /** Pending proposals with an opinion on their current text and the current guide. */
+  with_opinion?: number;
 }
 
 /** The tokens the guide and the pinned facts spend of their startup budgets. */

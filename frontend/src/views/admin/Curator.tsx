@@ -356,11 +356,30 @@ function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
-/** The proposal queue in counts, with the way to the tab that decides them. Under the
- *  counts: when more are pending than that tab lists at once, and how many hold an opinion
- *  that is no longer served. A server that sends neither fact draws neither line. */
-function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
+function opinionSummary(proposals: CuratorProposals, opinions: CuratorStatus["opinions"]): string {
+  const { pending, with_opinion: current } = proposals;
+  if (!opinions || pending === 0) return "";
+  if (opinions.unavailable === "too_large")
+    return "Too many proposals to count model opinions. You can still review each proposal.";
+  if (opinions.unavailable) return "Model opinions are unavailable. You can still review each proposal.";
+  if (typeof current !== "number" || current > pending) return "";
+  const count = `Model opinions cover ${fmtInt(current)} of ${fmtInt(pending)} pending ${pending === 1 ? "proposal" : "proposals"}.`;
+  return current < pending
+    ? `${count} You can review a proposal without an opinion.`
+    : `${count} Check each source before deciding.`;
+}
+
+function ProposalsCard({
+  proposals,
+  opinions,
+  full,
+}: {
+  proposals: CuratorProposals;
+  opinions: CuratorStatus["opinions"];
+  full: boolean;
+}) {
   const navigate = useStore((s) => s.navigate);
+  const coverage = opinionSummary(proposals, opinions);
   const withheld = needNewOpinion(proposals.opinion_withheld);
   return (
     <Card
@@ -380,13 +399,18 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className={full ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-2 gap-3"}>
             <Stat label="Pending" value={fmtInt(proposals.pending)} />
             <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+            {full && (
+              <>
+                <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+                <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+              </>
+            )}
           </div>
-          <DecidedLine proposals={proposals} />
+          {coverage && <Line>{coverage}</Line>}
+          {full && <DecidedLine proposals={proposals} />}
           {proposals.over_scan_cap === true && <Line>{OVER_SCAN_CAP}</Line>}
           {withheld && <Line>{withheld}</Line>}
         </div>
@@ -1313,7 +1337,13 @@ export function CuratorPanel() {
         />
       )}
       {view === "all" && <ScheduledPass status={status} />}
-      {visible("Proposals") && status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {visible("Proposals") && status.proposals && (
+        <ProposalsCard
+          full={view === "all"}
+          proposals={status.proposals}
+          opinions={status.mode === "assist" ? status.opinions : null}
+        />
+      )}
       {visible("Drafted answers") && status.drafts && (
         <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
       )}

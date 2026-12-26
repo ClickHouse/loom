@@ -603,7 +603,7 @@ describe("ProposalsPanel", () => {
       if (!found) throw new Error("no opinion line yet");
       return found;
     });
-    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says\. True for one task only\.$/);
     const advice = screen.getByText(READY.title);
     expect(advice.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(line.contains(advice)).toBe(false);
@@ -3528,7 +3528,9 @@ describe("more pages of proposals", () => {
       settle();
       await second.catch(() => {});
     });
-    expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    expect(line("key_3")).toHaveTextContent(
+      /^Model opinion: Does not fit, the server says\. True for one task only\.$/,
+    );
   });
 });
 
