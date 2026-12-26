@@ -22325,7 +22325,7 @@ in ClickHouse as before.
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.
 
-914. **`knowledge.get` serves turn ranges in the text it serves** (no migration, nothing
+915. **`knowledge.get` serves turn ranges in the text it serves** (no migration, nothing
      stored): N's read with `include_turns` serves each turn's `char_start` and
      `char_end`, and each low-confidence span's, in the `content` it answers, which leaves
      the hidden passages out, and lists no turn those passages hold whole. N-1 serves the
