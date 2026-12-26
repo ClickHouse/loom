@@ -754,11 +754,12 @@ before the clear's recorded time, to the microsecond, and weighing each lock at 
 second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
 again under the requester, times and mirror mark of its `erasure.receipt`; one with no
 receipt did not complete, and is left to the recovery worker, which runs its saga again
-under the requester and urgency its request record names. Without the Postgres authority,
-a speaker erasure run again finds its decisions again (`discover`): the restore took back
-the items its saga recorded, which no other store holds. It finds them from the preview
-record its saga erases by, so one whose preview record the restore took back too is listed
-for re-issue. The evidence records change nothing and are never selected; the report
+under the requester and urgency its request record names, but for one the reconcile of a
+ClickHouse restore prints for a new request, whose record is skipped. Without the Postgres
+authority, a speaker erasure run again finds its decisions again (`discover`): the restore
+took back the items its saga recorded, which no other store holds. It finds them from the
+preview record its saga erases by, so one whose preview record the restore took back too is
+listed for re-issue. The evidence records change nothing and are never selected; the report
 counts each kind the run read. Under the Postgres authority after a ClickHouse restore, a
 removal whose ClickHouse rows are all projections the reconcile writes again from their
 Postgres heads (memory rows with their search documents and vectors: a blacklist sweep) is

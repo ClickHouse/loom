@@ -1264,7 +1264,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   or the operator requests again, as above. A governance
   journal the reconcile replays (after a Postgres restore, one held in a bucket) makes
   again the `erasure.request` record of one requested since its replay start
-  ([replaying the governance journal](#replaying-the-governance-journal)). After a
+  ([replaying the governance journal](#replaying-the-governance-journal)), but for one
+  the reconcile itself requeues or prints for a new request, whose record it skips. After a
   Postgres restore the reconcile lists each one abandoned since the point, and its run
   again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
   restored ledger row does not record. A session erasure runs again after a ClickHouse
@@ -1876,7 +1877,8 @@ revocations are in force first, each in journal order:
   times and mirror mark of its `erasure.receipt`, the record the saga writes once every
   step ran. An erasure with no receipt did not complete: the run leaves it to the
   recovery worker, which runs its saga again once the workers start, under the requester
-  and urgency its `erasure.request` names. Without the Postgres
+  and urgency its `erasure.request` names, but for one the reconcile prints for a new
+  request after a ClickHouse restore, whose record it skips. Without the Postgres
   authority a speaker erasure finds the decisions that quote the person again from the
   preview record its saga erases by, since the restore took back the items its saga
   recorded, and its residue census follows, as does every erasure's, counted as the

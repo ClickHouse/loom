@@ -251,7 +251,8 @@ async def abandoned_since(restored: Restored, point: datetime) -> list[dict[str,
     steps do not run; the replay of a governance journal makes again the record of one
     it selects. After a ClickHouse restore, those the Postgres ledger records as
     abandoned since `point` that the open list leaves out (`still_open`): requested
-    before the days the recovery worker resumes, each listed for a new request."""
+    before the days the recovery worker resumes, each listed for a new request, and the
+    replay of a governance journal skips the record of one."""
     if restored == "clickhouse":
         return await pg_ledger.abandoned_past_recovery(point)
     return await erasure_ledger.abandoned_since(point)

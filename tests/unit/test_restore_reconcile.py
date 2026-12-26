@@ -2240,6 +2240,109 @@ def test_a_clickhouse_reconcile_names_the_abandoned_erasures_the_worker_resumes_
         assert rows["open_erasures"] == 2
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_the_journal_replay_skips_the_erasure_a_clickhouse_reconcile_names_for_a_new_request(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """Under the Postgres authority after a ClickHouse restore, the journal holds the
+    request record, with no receipt, of an erasure the reconcile names for a new request.
+    The journal's replay skips the record, in a dry run and an apply alike: the one
+    requeue of the run is the open erasure's, and the recovery target is met."""
+    from server.cli import journal_replay
+    from server.core import governance_journal
+    from server.core import governance_journal_store as journal_store
+    from server.erasure.store import pg_ledger
+    from tests.fixtures.governance import (
+        MemoryJournalStore,
+        genesis_pending,
+        journal_env,
+        outbox_row,
+    )
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    point = _now() - timedelta(hours=1)
+    request = outbox_row(
+        point + timedelta(minutes=30),
+        body={"erasure_id": "e4", "scope_type": "user_id", "scope_value": "u1"},
+        kind="erasure.request",
+        record_id=governance_journal.erasure_record_id("e4"),
+    )
+    st = MemoryJournalStore()
+    genesis = genesis_pending(
+        journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
+    )
+    asyncio.run(st.append([genesis, journal_store.Pending.from_row({**request, "namespace": ""})]))
+    requeued: list[str] = []
+
+    async def past_recovery(since: datetime) -> list[dict[str, Any]]:
+        named = {"id": "e4", "org": "acme", "scope_type": "user_id", "scope_value": "u1"}
+        return [{**named, "abandoned_at": since}]
+
+    async def requeue(entry: Any, restored: str, at: datetime) -> None:
+        requeued.append(str(entry["id"]))
+
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", past_recovery)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    points = journal_replay.parse_points([point.isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=apply, store=st.kind)
+    journal = journal_replay.JournalRun(points, report, st)
+    run = cli_restore.reconcile(
+        "clickhouse", point, apply=apply, ch=_CH(), steps=[], journal=journal
+    )
+    assert asyncio.run(run) == 0
+    assert [(r.kind, r.status, r.detail) for r in report.restrictive] == [
+        ("erasure.request", "skipped", "named by the reconcile for a new request")
+    ]
+    assert requeued == (["e2"] if apply else [])
+    assert report.recovery_target_met
+
+
+def test_a_postgres_reconcile_hands_the_journal_replay_no_erasure_to_request_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a Postgres restore the erasures ClickHouse records as abandoned since the
+    point are printed for the operator's resume and not handed to the journal's replay
+    as ones to request again; after a ClickHouse restore the ones the Postgres ledger
+    names are, by their ids, beside the ledger's completed and open ones."""
+    from server.cli import journal_replay
+    from server.erasure.store import ledger, pg_ledger
+    from tests.fixtures.governance import MemoryJournalStore
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def abandoned(since: datetime) -> list[dict[str, Any]]:
+        return [{"id": "e4", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}]
+
+    monkeypatch.setattr(ledger, "abandoned_since", abandoned)
+    monkeypatch.setattr(pg_ledger, "abandoned_past_recovery", abandoned)
+    monkeypatch.setattr(journal_replay, "_missing_rows", AsyncMock(return_value=[]))
+    monkeypatch.setattr(cli_restore, "_journal_ready", AsyncMock(return_value=0))
+    monkeypatch.setattr(cli_restore, "_refusal", AsyncMock(return_value=""))
+    # No Postgres here to count the instance transfers a Postgres restore ends.
+    monkeypatch.setattr(cli_restore, "_transfers", AsyncMock(return_value=0))
+
+    def handed(store: Any) -> tuple[list[str], list[str]]:
+        seen: dict[str, Any] = {}
+
+        async def replayed(restored: str, **k: Any) -> int:
+            seen.update(k)
+            return 0
+
+        points = journal_replay.parse_points([_now().isoformat()])
+        report = journal_replay.new_report(store, points, apply=False, store="bucket")
+        journal = journal_replay.JournalRun(points, report, MemoryJournalStore(), replays=True)
+        monkeypatch.setattr(journal, "replay", replayed)
+        run = cli_restore.reconcile(store, _now(), apply=False, ch=_CH(), steps=[], journal=journal)
+        assert asyncio.run(run) == 0
+        return list(seen["from_ledger"]), list(seen["to_request_again"])
+
+    assert handed("clickhouse") == (["e1", "e2"], ["e4"])
+    assert handed("postgres") == (["e1", "e2"], [])
+
+
 def test_a_dry_run_says_when_every_head_is_republished(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
