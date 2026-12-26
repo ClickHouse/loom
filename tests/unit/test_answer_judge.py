@@ -33,6 +33,7 @@ from server.assistant.domain.feedback import answer_digest
 from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.core.errors import ProviderUnavailableError
+from server.erasure.app import ledger_reads
 from server.llm import client as llm_client
 from server.llm import customer, endpoint_posture
 from server.llm.fallback import FallbackLLMClient
@@ -172,6 +173,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.order.append("insert")
         w.rows.extend(rows)
 
+    async def unfinished_since(org: str, since_s: int, margin_s: int) -> list[dict[str, Any]]:
+        return []  # no erasure passed the answer, so its record is written
+
     def client_for(model: str) -> FakeJudge:
         w.models.append(model)
         return w.judge
@@ -182,6 +186,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(budget, "namespace_over_cap", namespace_over_cap)
     monkeypatch.setattr(feedback_store, "answer_by_run", answer_by_run)
     monkeypatch.setattr(feedback_store, "insert_rows", insert_rows)
+    monkeypatch.setattr(ledger_reads, "unfinished_since", unfinished_since)
     monkeypatch.setattr(aj, "get_llm_client_without_fallback", client_for)
     monkeypatch.setattr(aj, "emit_worker_cost_event_for", lambda **kw: w.costs.append(kw))
     monkeypatch.setattr(
@@ -364,13 +369,20 @@ def _ticket() -> runtime.Ticket:
         slot=1,
         asker="",
         answer_set=AnswerSet(HOME, (HOME, READ)),
+        reader_digest="reader",
         asker_labeler=LABELER,
     )
 
 
 def _answer() -> runtime.Answer:
     state = agent.State(receipts=[GET], carried={(ORG, READ), (ORG, CODE)})
-    return runtime.Answer(run_id=state.run_id, question=QUESTION, text=[ANSWER], state=state)
+    return runtime.Answer(
+        AnswerSet(HOME, (HOME, READ)),
+        run_id=state.run_id,
+        question=QUESTION,
+        text=[ANSWER],
+        state=state,
+    )
 
 
 async def test_the_hook_does_no_judge_work_for_an_answer_the_judge_will_not_grade(
@@ -381,14 +393,10 @@ async def test_the_hook_does_no_judge_work_for_an_answer_the_judge_will_not_grad
 
     monkeypatch.setattr(aj, "evidence_for", evidence_for)
     monkeypatch.setattr(settings, "answer_judge_sample_rate", 0.0)
-    off = _answer()
-    await runtime._record(_ticket(), off)
-    assert off.feedback_recorded and aj._skips == Counter()
+    assert await runtime._record(_ticket(), _answer()) and aj._skips == Counter()
     monkeypatch.setattr(settings, "answer_judge_sample_rate", 1.0)
     monkeypatch.setattr(settings, "answer_judge_calibration", "")
-    unready = _answer()
-    await runtime._record(_ticket(), unready)
-    assert unready.feedback_recorded and aj._skips == Counter(unready=1)
+    assert await runtime._record(_ticket(), _answer()) and aj._skips == Counter(unready=1)
     assert stalled.qsize() == 0
 
 
@@ -396,7 +404,7 @@ async def test_the_hook_queues_a_recorded_answer_as_its_row_holds_it(
     world: World, stalled: LoopBoundQueue
 ) -> None:
     answer = _answer()
-    await runtime._record(_ticket(), answer)
+    assert await runtime._record(_ticket(), answer)
     assert stalled.queue is not None and stalled.qsize() == 1
     item = stalled.queue.get_nowait()
     [row] = world.rows

@@ -46,10 +46,10 @@ REQUIRED: Final = frozenset(
 )
 
 # The sort key cannot serve a run id without its namespace: `run_id_bloom_idx` reads one
-# granule a part in range.
+# granule a part in range. `ts` is what the online judge's row copies (`answer_judge`).
 _ANSWER_BY_RUN_SQL: Final = f"""
-SELECT answered_at, namespace, run_id, answer_sha256, namespaces_read, audience, user_id,
-       actor, retention_days
+SELECT answered_at, ts, namespace, run_id, answer_sha256, namespaces_read, audience,
+       user_id, actor, retention_days
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND run_id = {{run_id:String}} AND kind = 'answer'
   AND {LIVE_ROWS_SQL}

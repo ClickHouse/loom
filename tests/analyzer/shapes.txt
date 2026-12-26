@@ -1764,7 +1764,6 @@
 40f19524c44e	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 40f95e1b38da	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 40fc8f939169	SELECT count() AS n FROM loom.memory_record_versions WHERE org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}
-41018b363d6c	SELECT answered_at, namespace, run_id, answer_sha256, namespaces_read, audience, user_id, actor, retention_days FROM loom.answer_feedback FINAL WHERE org = {org:String} AND run_id = {run_id:String} AN
 4112a877fcba	DELETE FROM loom.item_derivations WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} AND NOT (startsWith(source_uri, {closing_owner:String}) AND version > if(s
 4113c01ac87f	SELECT memory_key, count() AS matches FROM (SELECT tm.memory_key FROM loom.entity_triple_memories AS tm INNER JOIN loom.entity_triples AS t ON t.org = tm.org AND t.namespace = tm.namespace AND t.subje
 4115dfc717d3	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
@@ -4011,6 +4010,7 @@
 92511fc23cad	SELECT count() AS n FROM loom.subject_last_seen WHERE org = {org:String} AND subject = {p:String}
 925e791c80af	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 926e90a28859	DELETE FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String} AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} AND (((i
+927ed3bd5bd3	SELECT answered_at, ts, namespace, run_id, answer_sha256, namespaces_read, audience, user_id, actor, retention_days FROM loom.answer_feedback FINAL WHERE org = {org:String} AND run_id = {run_id:String
 92845ea55593	SELECT toMonday(toDate(observed_at, ?)) AS week, countIf(kind = ?) AS turns, uniqExactIf(session_id, kind = ?) AS sessions, countIf(kind = ? AND dismissed = ?) AS corrections FROM loom.memory_user_cor
 92ae3f5b86fe	SELECT DISTINCT namespace, fingerprint FROM loom.memory_suggestions WHERE org = {org:String} AND ((user_id = {uid:String} OR target_user_id = {uid:String}) OR (has({spellings:Array(String)}, lowerUTF8
 92b43c0d568e	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone

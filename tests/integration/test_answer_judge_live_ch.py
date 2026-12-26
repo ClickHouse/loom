@@ -14,6 +14,7 @@ Skips without LOOM_CH_HOST.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -94,6 +95,7 @@ async def w(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
 async def _recorded(w: World, home: str = HOME) -> aj.QueuedAnswer:
     """A finished answer asked in `home` that read READ too, recorded as the runtime
     records it and queued as its hook queues it."""
+    asked_s = int(time.time())
     answered_at = naive_utc_now_ms()
     answer = FinishedAnswer(
         org=w.org,
@@ -110,7 +112,7 @@ async def _recorded(w: World, home: str = HOME) -> aj.QueuedAnswer:
         user_id=w.asker,
         actor=actor_for(w.asker, is_service_account=False),
     )
-    assert await record_answer(answer, asker=asker, answered_at=answered_at)
+    assert await record_answer(answer, asker=asker, answered_at=answered_at, asked_s=asked_s)
     return aj.QueuedAnswer(
         org=w.org,
         namespace=home,
@@ -148,7 +150,7 @@ async def _answer_ts(w: World, run_id: str) -> datetime:
 async def _user_residue(w: World, at: datetime) -> int:
     with mutations.recorded_scope(at):
         found = await census.table_residue(
-            w.org, "user_id", w.asker, ch=w.ch, spellings=[w.asker.lower()]
+            w.org, "user_id", w.asker, ch=w.ch, spellings=[w.asker.lower()], contact_keys=[]
         )
     return found[feedback_store.TABLE]
 
