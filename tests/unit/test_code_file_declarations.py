@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import permutations
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -185,6 +186,23 @@ async def test_parser_body_and_one_line_compiler_record_give_one_measured_span(l
     out = await _call(include_declarations=True)
     assert out.files[1]["declarations"] == [SYMBOL]
     repo.scip_stale_paths.assert_awaited_once_with(*SCOPE, [MODULE])
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+@pytest.mark.parametrize("repeated,other", [("treesitter", "scip"), ("scip", "treesitter")])
+async def test_one_line_overloads_are_ambiguous_in_every_tier_order(
+    listing, order, repeated, other
+):
+    repo, _ = listing
+    symbol = {**SYMBOL, "path": MODULE, "indexed_commit": REV, "end_line": 1}
+    rows = [
+        {**symbol, "tier": other, "symbol_id": "run(int)"},
+        {**symbol, "tier": repeated, "symbol_id": "run(int)"},
+        {**symbol, "tier": repeated, "symbol_id": "run(double)"},
+    ]
+    repo.outline_rows_for_paths.return_value = {MODULE: [rows[i] for i in order]}, ""
+    out = await _call(include_declarations=True)
+    assert all("declarations" not in file for file in out.files)
 
 
 async def test_manifest_reads_bounded_batches_without_signatures():

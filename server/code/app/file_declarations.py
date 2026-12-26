@@ -39,6 +39,7 @@ def _declarations(file: Row, rows: list[Row]) -> list[Row] | None:
     """Keep one span per declaration. A compiler can record only the first line
     of a body the parser measured. Conflicting body extents have no safe winner."""
     spans: dict[tuple[str, int], Row] = {}
+    seen: set[tuple[str, int, str]] = set()
     for row in rows:
         start, end = row["start_line"], row["end_line"]
         if (
@@ -52,12 +53,16 @@ def _declarations(file: Row, rows: list[Row]) -> list[Row] | None:
         ):
             return None
         key = row["qualified_name"], start
+        # A preferred compiler row can hide two one-line parser overloads.
+        identity = (*key, row["tier"])
+        if identity in seen:
+            return None
+        seen.add(identity)
         old = spans.get(key)
         if old is not None:
             if (
                 old["kind"] != row["kind"]
                 or old["name"] != row["name"]
-                or old["tier"] == row["tier"]
                 or (start < min(old["end_line"], end) and old["end_line"] != end)
             ):
                 return None
