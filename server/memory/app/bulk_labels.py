@@ -52,6 +52,7 @@ from server.memory.app import labels, suite_holds
 from server.memory.app.bulk_set import handle_memory_bulk_set, value_updates_enabled
 from server.memory.app.bulk_verdicts import NOT_LANDING
 from server.memory.domain import labels as label_rules
+from server.memory.domain import protection
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.store import Identity
 from server.memory.store.rows import next_version
@@ -308,8 +309,8 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
     call's op: a label that holds a person's entry makes the row that person's
     (`labels.person_user`), and the write stores the label set and removal entries of the
     label its row stores right before the row. The result of an entry whose label that
-    refuses, the write's answer, or the 4xx that refused the write. A 5xx fails the
-    call."""
+    refuses, the write's answer, or the 4xx that refused the write, which offers no request
+    to a person, as the batch's own entries offer none. A 5xx fails the call."""
     from server.memory.app import write
 
     try:
@@ -318,7 +319,8 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
     try:
-        return await write.handle_memory_set(body, op=body._audited_as)
+        with protection.unanswered():
+            return await write.handle_memory_set(body, op=body._audited_as)
     except (HTTPException, LoomServerError) as e:
         if e.status_code >= 500:
             raise

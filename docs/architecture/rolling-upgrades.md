@@ -16416,7 +16416,10 @@ in ClickHouse as before.
        protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
        protected memory. A build that enforces the rule and does not skip refuses a whole
-       bulk call because of one protected row.
+       bulk call because of one protected row. One that enforces it and gives a derived
+       shadow rules of its own judges no labelled write by the target's rules: until every
+       replica runs N, such a replica stores one that N refuses. N's commits then hold the
+       memory under both names, and take the fence of a shadow's key that N-1 takes.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
