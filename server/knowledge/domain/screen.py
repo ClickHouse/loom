@@ -742,7 +742,7 @@ OUTBOUND_MASK: Final = "[removed: {kind}]"
 TERM_MAX_CHARS: Final = 256
 # The migration that creates the terms table: no term is written, and no canary probe of
 # the screen sent, before every live process runs it (`machines.fleet_at`).
-SCREEN_TERMS_MIGRATION: Final = 453
+SCREEN_TERMS_MIGRATION: Final = 454
 # A detector's action is stored as a term row with this id and no term.
 DETECTOR_ID_PREFIX: Final = "detector:"
 _DETECTOR_IDS: Final[Mapping[str, DetectorKind]] = {
