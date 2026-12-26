@@ -111,8 +111,9 @@ class State:
     # each live request refused for load, in call order (`CallRecord.leg`).
     extra_legs: list[LegCoverage] = field(default_factory=list)
     # Whether the answer was asked to finish from what it holds, and the budget that asked
-    # (`budgets.WrapTrigger`, '' before); the model turns since whose calls were all or
-    # partly refused; the longest model turn with its tool round so far, in loop seconds.
+    # (`budgets.WrapTrigger`, '' before); the model turns since with a call refused or a
+    # chart declaration that drew no chart; the longest model turn with its tool round so
+    # far, in loop seconds.
     wrapped: bool = False
     wrap_up_trigger: str = ""
     refused_turns: int = 0
@@ -582,7 +583,7 @@ async def _host_context(
     ]
     records = await _send_checked(tools, state, checked)
     for call, record in zip(calls, records, strict=True):
-        _show(state, record)
+        _show(tools, state, record)
         _append(
             messages, [call], [record], nonce=state.nonce, sends_search_results=sends_search_results
         )
@@ -614,8 +615,9 @@ async def _tool_turn(
     first op call that would take the tool calls past `share` of their budget, a live
     request by each of its calls (`Tools.counts`), is refused with the rest of the turn's
     op calls, and the wrap-up follows the results; a declaration spends nothing and is
-    never refused for it. A turn whose calls are refused once the answer was wrapping up
-    counts toward switching its tools off."""
+    never refused for it. Once the answer was wrapping up, a turn with an op call refused
+    for it, or with a declaration that drew no chart, counts toward switching its tools
+    off."""
     wrapped_before = state.wrapped
     if state.spent >= settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError(
@@ -641,7 +643,7 @@ async def _tool_turn(
         )
     records = await _send_checked(tools, state, checked)
     for record in records:
-        _show(state, record)
+        _show(tools, state, record)
     records += [_declare(tools, state, call_id, args) for call_id, args in declared]
     for record in records:
         yield _event(
@@ -652,7 +654,7 @@ async def _tool_turn(
             duration_ms=record.duration_ms,
             outcome=record.outcome,
         )
-    if wrapped_before and any(r.outcome == "wrapped_up" for r in records):
+    if wrapped_before and any(r.outcome == "wrapped_up" or _undrawn(r) for r in records):
         state.refused_turns += 1
     by_call = {r.call_id: r for r in records}
     _append(
@@ -668,9 +670,15 @@ async def _tool_turn(
         yield _wrap_up(state, messages, pending)
 
 
-def _show(state: State, record: CallRecord) -> None:
+def _undrawn(record: CallRecord) -> bool:
+    """Whether `record` is a chart declaration that drew no chart: refused, or a repeat."""
+    return record.op == charts.CHART_TOOL and "chart" not in record.result
+
+
+def _show(tools: Tools, state: State, record: CallRecord) -> None:
     """With charts offered, take a query result's receipts onto the answer's charting
-    (`receipts.query_receipts`), and show a `knowledge.query` result with the digest a
+    (`receipts.query_receipts`), which frees the declarations refused so far to be
+    checked again (`Tools.recheck`), and show a `knowledge.query` result with the digest a
     chart names it by (`charts.annotate`): `record.result` is what the model reads, and
     what a repeat of the call carries. The receipt keeps the result as it came, which the
     citation checks and the ledger read."""
@@ -678,7 +686,9 @@ def _show(state: State, record: CallRecord) -> None:
     if state.charting is None or receipt is None or receipt.op not in QUERY_OPS:
         return
     found = query_receipts(receipt.op, receipt.arguments, receipt.result)
-    state.charting.add(found)
+    if found:
+        state.charting.add(found)
+        tools.recheck()
     record.result = charts.annotate(receipt.op, record.result, found)
 
 
@@ -686,9 +696,10 @@ def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> 
     """A chart declaration: checked as a tool call is (`Tools.prepare`), run by the host
     over the answer's charting (`charts.declare`) unless it repeats an earlier one, then
     kept with its step, whose words are fixed, never the declared title. A refused one
-    frees its repeat key (`Tools.release`): what it names may be held after a later query,
-    so the same declaration sent again is checked again. It reads nothing, so it leaves
-    no receipt: no support, citation or coverage counts it."""
+    holds its repeat key only until the answer holds a new query result
+    (`Tools.hold_refusal`): sent again before, it repeats its refusal, uncounted; after,
+    it is checked against what the answer then holds. It reads nothing, so it leaves no
+    receipt: no support, citation or coverage counts it."""
     assert state.charting is not None, "a declaration is offered only with charts on"
     checked = tools.prepare(call_id, charts.CHART_TOOL, args, origin="model_tool", wrapped=False)
     state.calls_used = tools.calls_used
@@ -698,7 +709,7 @@ def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> 
         record.duration_ms = int((time.monotonic() - started) * 1000)
         ok = "error" not in record.result
         if not ok:
-            tools.release(checked)
+            tools.hold_refusal(checked)
         state.steps.append(
             declaration_step(charts.CHART_TOOL, ok=ok, duration_ms=record.duration_ms)
         )

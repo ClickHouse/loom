@@ -143,6 +143,25 @@ def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
     assert (truncated[0].lower_bound, truncated[0].rows_cut) == (False, True)
 
 
+@pytest.mark.parametrize(
+    ("resume", "rows_cut"),
+    [
+        ({"reply_offset": 40, "reply_set": "s" * 64}, True),
+        ({"reply_offset": 40, "reply_item_offset": 12, "reply_set": "s" * 64}, True),
+        ({"reply_offset": 0}, False),
+    ],
+)
+def test_a_later_page_of_a_cut_knowledge_reply_says_its_rows_were_cut(
+    resume: dict[str, Any], rows_cut: bool
+) -> None:
+    """A page that continues a cut reply holds only the rows earlier pages left out, and
+    the last page names no cut; a `reply_offset` of 0 names no position, so its page is
+    a first one."""
+    arguments = {"datasets": [{"alias": "t"}], "limit": 600, **resume}
+    (receipt,) = query_receipts("knowledge.query", arguments, _knowledge())
+    assert receipt.rows_cut is rows_cut
+
+
 def test_a_knowledge_statement_digest_does_not_depend_on_the_order_of_its_params() -> None:
     plain = _knowledge()
     reordered = _knowledge()
