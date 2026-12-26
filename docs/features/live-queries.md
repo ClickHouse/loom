@@ -752,7 +752,9 @@ A statement refused as `sql_refused` on a ClickHouse source then offers, in its 
 one per shape, the most tables in common first, then the most recently written. Each
 holds `statement`, `params`, `example`, `tables`, `as_of` and `memory_key`, and the
 request's read receipts name each record offered, at its version. A record written for a
-live source of the same name that was removed since is not offered. The namespace's
+live source of the same name that was removed since is not offered, nor is one the
+reader's labels hide, or one `memory.set` stored in the namespace's derived shadow under a
+label narrower than the namespace's ([labels](../architecture/labels.md)). The namespace's
 readers read the records as any memory row: `memory.list` with
 `memory_type: "proven_query"`, `memory.get` and search. A record classed `high` is never
 offered. A record leaves by `memory.delete`, by retention, or by the erasure of the

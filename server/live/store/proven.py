@@ -1,9 +1,10 @@
 """The keys of a live source's proven-query records (`server.live.domain.proven`): a
 primary-key range read over the source's key prefix in its namespace, at the shared
 identity, since `loom.memory` sorts by (org, namespace, agent, user_id, session_id,
-memory_key). The namespace condition is the request's (`label_scope`): a record whose
-label the reader does not hold is left out before one is kept per shape, and one in the
-namespace's derived shadow that the reader may read is let in. Only a record the live
+memory_key). The namespace condition is the request's (`label_scope`) over the
+namespace's own rows: a record whose label the reader does not hold is left out before
+one is kept per shape. A record in the namespace's derived shadow is not read, since an
+offer's read receipt names its record under the source's namespace. Only a record the live
 plane wrote answers: its type, its reserved trace and its key together, which no caller's
 write carries, and of the registration its value names, so a live source of the same name
 that was removed leaves its records out. A record classed `high` is read by key alone,
@@ -66,6 +67,7 @@ async def example_keys(
         "table_tags": list(table_tags),
         "limit": limit,
     }
-    sql = await label_scope.filled(_EXAMPLE_KEYS, params, org=org, targets=[namespace])
+    own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    sql = label_scope.fill(_EXAMPLE_KEYS, own, params)
     rows = await ch.query_all(sql, params=params)
     return [str(r["memory_key"]) for r in rows]

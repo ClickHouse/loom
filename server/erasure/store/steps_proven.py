@@ -29,6 +29,7 @@ from typing import Any, Final
 from server.core import pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.store import pg_spellings
 from server.erasure.store.mutations import count_deadline
 from server.erasure.store.predicates import (
     ACTOR_SUBJECT,
@@ -108,15 +109,19 @@ async def proven_records(
     """The records the user (`spellings`, lower-cased) wrote, as the step purges them and
     the census counts them: their versions in ClickHouse (`proven_query_rows`) and, under
     the Postgres authority, in its heads and journal, read on a session of their own with
-    no statement timeout; then the keys either store shows another writer at, each key
-    asked of ClickHouse only when the journal did not answer it (`shared_keys`).
-    Postgres holds no row of an org or of a user it cannot store a name of."""
+    no statement timeout by the spellings widened by the writers' values (`pg_spellings`);
+    then the keys either store shows another writer at, each key asked of ClickHouse only
+    when the journal did not answer it (`shared_keys`). Postgres holds no row of an org or
+    of a user it cannot store a name of."""
     rows = await proven_query_rows(org, spellings, ch=ch)
     keys: set[Key] = set().union(*rows.values())
     shared: set[Key] = set()
     names = [s for s in spellings if not pg.unstorable(s)]
     if pg.enabled() and names and not pg.unstorable(org):
         async with pg.dedicated(session_class="long") as conn:
+            # Postgres's statements match a writer folded under "C" (`pg_spellings`).
+            wide = await pg_spellings.wide_values(conn, org, pg_spellings.MEMORY_WRITERS)
+            names = pg_spellings.widened(names, wide)
             for table, sql in _PG_ROWS.items():
                 rows[table] = _counted(await conn.fetch(sql, org, names))
                 keys.update(rows[table])

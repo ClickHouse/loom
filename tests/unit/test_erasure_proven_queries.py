@@ -1,6 +1,7 @@
 """A user erasure's proven-query step: it finds the versions the live plane wrote for the
 user by the principal their actor names, under every spelling, in both ClickHouse tables
-and under the Postgres authority in its heads and journal, leaves a key another writer
+and under the Postgres authority in its heads and journal (the spellings widened by the
+writers' values a fold under "C" leaves a capital in), leaves a key another writer
 also wrote a version at in either store, and purges the rest by key with no lineage, its
 mutations tagged; a key left unconfirmed is purged again once the step's own mutations
 finish, a mutation another writer runs fails the step with its attempt given back, and a
@@ -22,7 +23,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from server.core import pg
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
-from server.erasure.store import census, steps_pg, steps_proven
+from server.erasure.store import census, pg_spellings, steps_pg, steps_proven
 from server.erasure.store.mutations import MutationsAhead
 from server.erasure.store.predicates import ACTOR_SUBJECT
 from server.erasure.store.steps_proven import ProvenRecords
@@ -125,9 +126,13 @@ class _ProvenConn:
         self.shared = [B]
         self.asked: list[tuple[str, tuple[Any, ...]]] = []
         self.opened = 0
+        # The writers' values that a fold under "C" leaves a capital in.
+        self.wide: list[str] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.asked.append((sql, args))
+        if "octet_length(v) > length(v)" in sql:
+            return [{"v": v} for v in self.wide]
         if sql.startswith("SELECT DISTINCT"):
             return _keyed(*(k for k in self.shared if k[1] in args[3]))
         table = next(t for t in self.rows if f"FROM {t} " in sql)
@@ -175,7 +180,8 @@ def test_the_census_and_the_step_leave_a_key_either_store_shows_another_writer_a
     # One session; each key is asked of the journal, and of ClickHouse only when the
     # journal did not answer it.
     assert conn.opened == 1
-    *found, (sql, args) = conn.asked
+    (_, wide), *found, (sql, args) = conn.asked
+    assert wide == (ORG,)
     for read, bound in found:
         assert bound == (ORG, SPELLINGS)
         assert "->>'memory_type' = 'proven_query'" in read
@@ -184,6 +190,28 @@ def test_the_census_and_the_step_leave_a_key_either_store_shows_another_writer_a
     assert args == (ORG, SPELLINGS, ["shop"] * 3, [A[1], B[1], C[1]])
     assert "FROM loom.memory_journal" in sql and "AND NOT (lower(" in sql
     assert ch.calls[-1].params["keys"] == [A, C]
+
+
+def test_the_postgres_reads_bind_the_spellings_widened_by_one_read(
+    conn: _ProvenConn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Postgres reads bind the user's spellings alone: in a database of the
+    C locale a record `human:JOSÉ@x.io` wrote is not found for `josé@x.io`, which
+    ClickHouse's lowerUTF8 finds, and the journal's versions of the user's own records read
+    as another writer's, so the step purges none and the census counts none. One read of
+    the writers' values widens every Postgres statement; ClickHouse's bind the spellings
+    as they are."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    conn.wide = ["human:JOSÈ@x.io", "human:JOSÉ@x.io"]
+    ch = RecordingCH().on(ROWS_HISTORY, []).on(ROWS_MEMORY, []).on(SHARED, [])
+    asyncio.run(steps_proven.proven_records(ORG, ["josé@x.io"], ch=ch))  # type: ignore[arg-type]
+    (sql, args), *reads = conn.asked
+    assert "octet_length(v) > length(v)" in sql and args == (ORG,)
+    assert len(sql.split(" UNION ")) == len(pg_spellings.MEMORY_WRITERS)
+    # The heads, the journal, and the journal's other writers of the keys found.
+    assert len(reads) == 3
+    assert all(bound[1] == ["josÉ@x.io", "josé@x.io"] for _, bound in reads)
+    assert ch.calls and all(c.params["spellings"] == ["josé@x.io"] for c in ch.calls)
 
 
 @pytest.mark.parametrize(("org", "spellings"), [(ORG, ["ada\x00"]), ("acme\x00", SPELLINGS)])

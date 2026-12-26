@@ -27,7 +27,7 @@ from server.assistant.app import runtime
 from server.auth.bot_flags import BotFlags
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.ch import current_query_tag, query_tag
 from server.core.label_scope import LabelScope
 from server.live.app import proven
@@ -518,12 +518,18 @@ def test_the_candidates_read_leaves_out_a_record_the_reader_s_label_hides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the candidates' read takes a namespace term of its own instead of the
-    request's label condition: a record whose label the reader does not hold would take
-    its shape's place, and its key would be read for an offer."""
+    request's label condition, or reads the namespace's shadow: a record whose label the
+    reader does not hold would take its shape's place, and a shadow record would be
+    offered under a read receipt naming the source's namespace."""
     entry = "finance#0:default_label"
+    shadow = naming.shadow_of(NS)
 
     async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, unheld={t: (entry,) for t in targets or ()})
+        return LabelScope(
+            targets=targets,
+            unheld={t: (entry,) for t in targets or ()},
+            shadows={naming.shadow_of(t): (7,) for t in targets or ()},
+        )
 
     monkeypatch.setattr(label_scope, "_loader", hiding)
     ch = RecordingCH().on("FROM loom.memory", [])
@@ -534,7 +540,8 @@ def test_the_candidates_read_leaves_out_a_record_the_reader_s_label_hides(
     assert "namespace = {ns:String}" not in read.sql
     assert "hasAny(reach_removed" in read.sql
     assert read.sql.index("reach_removed") < read.sql.index("LIMIT 1 BY")
-    assert NS in read.params.values() and [entry] in read.params.values()
+    bound = list(read.params.values())
+    assert NS in bound and [entry] in bound and shadow not in bound
 
 
 def test_a_record_classed_high_is_never_offered(monkeypatch: pytest.MonkeyPatch) -> None:
