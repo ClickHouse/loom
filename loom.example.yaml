@@ -6869,6 +6869,11 @@ settings:
   # caller, of the caller's own rows for a narrowed one; fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
+  # Distill task prompts longer than 120 characters and this many words into bounded
+  # lexical and embedding inputs, preserving code anchors. 0 disables distillation.
+  # [restart]
+  # memory_search_query_distill_min_words: 25
+
   # Body length (chars) for bodies="excerpt"; a decision or constraint row keeps its
   # stored excerpt. [live]
   # memory_search_excerpt_chars: 200

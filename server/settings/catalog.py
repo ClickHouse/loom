@@ -6139,6 +6139,9 @@ class MemorySearchSettings(BaseModel):
     # spelling roll-up by key for a whole-namespace caller, of the caller's own rows
     # for a narrowed one; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
+    # Distill task prompts longer than 120 characters and this many words into bounded
+    # lexical and embedding inputs, preserving code anchors. 0 disables distillation.
+    memory_search_query_distill_min_words: int = Field(default=25, ge=0)
     # Body length (chars) for bodies="excerpt"; a decision or constraint row keeps its
     # stored excerpt.
     memory_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1)

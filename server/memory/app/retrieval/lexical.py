@@ -13,7 +13,9 @@ from server.memory.app.search_bm25 import (
     compound_query_tokens,
     fetch_bm25_corpus_stats_probing,
 )
+from server.memory.domain.query_distillation import MAX_TERMS, cap_bm25_terms, distill_query
 from server.memory.domain.search_types import SearchQuery, _CHClient
+from server.settings import settings
 
 
 def compound_match(excerpt: str, compounds: tuple[str, ...] | list[str]) -> bool:
@@ -66,7 +68,6 @@ def _lexical_score_expr(
     lexical_score_expr = "0.0"
     if q.search_mode in ("lexical", "hybrid", "bm25_hybrid", "graph", "rrf") and q.query_text:
         # Lemmatize so morphological variants match (deploys → deploy*).
-        from server.memory.domain.lemmatize import lemma_tokens as _lemma_tokens
         from server.memory.domain.lemmatize import lemmagen_lemma_tokens as _lemmagen
         from server.memory.domain.lemmatize import lemmatize as _lemmatize
         from server.memory.domain.lemmatize import snowball_stem_tokens as _snowball
@@ -75,9 +76,14 @@ def _lexical_score_expr(
         params["q_text"] = lemmatized_query
         params["q_text_loose"] = lemmatized_query.replace("_", " ")
         params["q_text_raw"] = q.query_text
-        score_tokens = _lemma_tokens(q.query_text) or [lemmatized_query]
+        distilled = distill_query(
+            q.query_text, min_words=settings.memory_search_query_distill_min_words
+        )
+        score_tokens = distilled.score_tokens() or [lemmatized_query]
         # The compounds the corpus knows score like tokens.
         score_tokens = [*score_tokens, *[c for c in q.lexical_compounds if c not in score_tokens]]
+        if distilled.active:
+            score_tokens = score_tokens[:MAX_TERMS]
         params["score_tokens"] = score_tokens
         # Snowball stems for content_excerpt_stem; Python snowballstemmer
         # matches CH's stem(t, 'en') byte-for-byte.
@@ -157,11 +163,14 @@ async def _bm25_precursor(ch: _CHClient, q: SearchQuery) -> SearchQuery:
         # Every form keeps the MV's own length floor: a shorter token has no
         # df there, would take the maximum IDF, and its substring tf matches
         # almost every row.
-        _lemmas = _bm25.floor_tokens(_lt(q.query_text) or [])
+        distilled = distill_query(
+            q.query_text, min_words=settings.memory_search_query_distill_min_words
+        )
+        _lemmas = _bm25.floor_tokens(_lt(distilled.lexical_text) or [])
         # Raw tokenization mirroring the MV's splitByNonAlpha, which keeps
         # digits: a run id, a commit hash or a version is a term there, and
         # the rarest one a templated report carries.
-        _raw = _bm25.query_tokens(q.query_text, min_len=_bm25.MIN_TERM_LEN)
+        _raw = _bm25.query_tokens(distilled.lexical_text, min_len=_bm25.MIN_TERM_LEN)
         # De-dupe preserving order — the BM25 path indexes IDFs by position.
         _seen: set[str] = set()
         _tokens: list[str] = []
@@ -172,15 +181,17 @@ async def _bm25_precursor(ch: _CHClient, q: SearchQuery) -> SearchQuery:
         if _tokens:
             # Adjacent words the corpus writes as one term
             # (CamelCase alertnames, snake_case keys) join the tokens when
-            # the roll-up knows them; an unknown compound is dropped.
+            # the roll-up knows them; an unknown compound is dropped. A distilled
+            # query has reordered terms, so do not invent new adjacency probes.
             _final, idfs, avgdl = await fetch_bm25_corpus_stats_probing(
                 ch,
                 org=q.org,
                 namespace=q.namespace,
                 tokens=_tokens,
-                probes=compound_query_tokens(_raw),
+                probes=[] if distilled.active else compound_query_tokens(_raw),
                 drop_if_unseen=stems_of_raw_tokens(_lemmas, _raw),
             )
+            _final, idfs = cap_bm25_terms(distilled, _final, idfs)
             _compounds = tuple(t for t in _final if t not in _seen)
             # SearchQuery is frozen — mutate via dataclasses.replace.
             q = _replace(

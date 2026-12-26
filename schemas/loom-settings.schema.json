@@ -7504,6 +7504,12 @@
           "type": "integer",
           "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack) and for a `reviewed_only` search, applied before junk or unreviewed rows are dropped."
         },
+        "memory_search_query_distill_min_words": {
+          "default": 25,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Distill task prompts longer than 120 characters and this many words into bounded lexical and embedding inputs, preserving code anchors. 0 disables distillation."
+        },
         "memory_search_query_rewrite_threshold": {
           "default": 0.38,
           "type": "number",

@@ -1265,6 +1265,7 @@
  "memory_search_preference_fallback": 0.15,
  "memory_search_private_first_stop_similarity": 0.3,
  "memory_search_quality_pool_multiplier": 3,
+ "memory_search_query_distill_min_words": 25,
  "memory_search_query_rewrite_threshold": 0.38,
  "memory_search_query_spelling_max_words": 6,
  "memory_search_recency_pool_weight": 0.0,

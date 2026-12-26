@@ -10,6 +10,7 @@ from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.query_spelling import embed_query
+from server.memory.domain.query_distillation import distill_query
 from server.memory.domain.search_prompts import _HYDE_PROMPT
 from server.observability import degradations
 from server.observability.genai import llm_stage
@@ -37,7 +38,12 @@ def _embed_text_and_window(
     # reusable suffix so the HyDE branch re-applies it instead of dropping
     # the dates when it overwrites hyde_query.
     date_suffix = (" " + " ".join(resolved_dates)) if resolved_dates else ""
-    hyde_query = input.query + date_suffix
+    distilled = distill_query(input.query, min_words=settings.memory_search_query_distill_min_words)
+    hyde_query = distilled.embed_text + date_suffix
+    if distilled.active:
+        actual_work["query_distilled"] = True
+        if input.explain:
+            actual_work["distilled_query_terms"] = distilled.score_tokens()
     query_anchor_iso = resolved_dates[0] if resolved_dates else ""
     # The window the question is about (start, end, kind), deterministic; reported for
     # telemetry, the ranking keeps the point anchor.
@@ -109,7 +115,10 @@ async def _embed_search_query(
             # Embed query + hypothetical: the ANN gets both the question's lexical signal
             # and the memory-shaped signal. Re-append the date suffix so dates survive the
             # overwrite.
-            hyde_query = f"{input.query}\n{hyde_text}{date_suffix}"
+            query_text = distill_query(
+                input.query, min_words=settings.memory_search_query_distill_min_words
+            ).embed_text
+            hyde_query = f"{query_text}\n{hyde_text}{date_suffix}"
 
     async def embed(text: str) -> list[float]:
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + 1
