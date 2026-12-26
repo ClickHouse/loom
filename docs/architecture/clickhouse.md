@@ -1806,13 +1806,14 @@ every org's graphs.
 
 A graph is built for each active part, and a search plans over the parts of the table
 it reads, so the active parts of each graph table are kept within a budget, without ever
-refusing an insert for it. The documents class has four graph tables, `chunk_vectors`
+refusing an insert for it. The document index has four graph tables, `chunk_vectors`
 and `chunk_vectors_2` to `chunk_vectors_4`, each with the columns, keys and index of the
-first (migration 460); the memory class and each other class have one
-([the class graph tables](#the-class-graph-tables)).
+first (migration 460); each memory index, `memory_vectors` and `memory_chunk_vectors`,
+and each other class have one ([the class graph tables](#the-class-graph-tables)). An
+index's graph tables are those of the base table it indexes (`IndexSpec.tables`).
 A build that begins from nothing (no `build` row, `off`, `queued`, or held before it was
 placed) places the namespace's index in one of the first
-`vector_index_tables_per_class` of its class (`placement.choose`): the table with the
+`vector_index_tables_per_class` of its graph tables (`placement.choose`): the table with the
 fewest active parts under `vector_index_part_budget`, the first of those on a tie, and,
 while `vector_index_parts_per_org_max` is below 1, one where the org's partitions hold
 less than that share of the budget. The choice is written once to the namespace's

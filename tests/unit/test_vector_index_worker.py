@@ -4925,7 +4925,7 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
     state table. Fails when the delete runs outside the build's path: the sweep raises,
     and a server counts a governance bypass."""
     sent = RecordingCH()
-    sent.on(") AS method FROM", [])  # no index rows
+    sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
     sent.install(monkeypatch)

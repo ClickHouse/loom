@@ -19,7 +19,8 @@ import pytest
 from server.core.vectors.index import budget, staging
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+from server.memory.store import chunk_vector_index as memory_chunk_repo
 from server.memory.store import vector_index as memory_repo
 
 TABLES = DOCUMENT_INDEX.tables
@@ -147,22 +148,35 @@ async def test_a_name_that_is_no_graph_table_of_the_index_is_refused_before_any_
             await repo.missing("acme", "docs", dim=4, after="", upto="~", table=name, **at)
 
 
-@pytest.mark.parametrize("name", ["loom.chunk_vectors", "loom.memory_vectors_staging"])
-async def test_the_memory_store_refuses_any_table_but_its_one_graph_table(name: str) -> None:
+# Each memory index store, its spec, a key of its own, and two names that are no graph
+# table of its index: another index's graph table and its own staging table.
+_MEMORY_STORES = (
+    (memory_repo, MEMORY_INDEX, ("agent", "a", "-", "-", "k", 1), "loom.chunk_vectors"),
+    (memory_chunk_repo, MEMORY_CHUNK_INDEX, ("s", 0, "a" * 64, 1), "loom.memory_vectors"),
+)
+
+
+@pytest.mark.parametrize(
+    ("store", "spec", "key", "name"),
+    [
+        (store, spec, key, name)
+        for store, spec, key, other in _MEMORY_STORES
+        for name in (other, spec.staging_table)
+    ],
+)
+async def test_each_memory_store_refuses_any_table_but_its_one_graph_table(
+    store: Any, spec: Any, key: tuple[Any, ...], name: str
+) -> None:
     ch: Any = _Unsent()
     read = {"model": "m", "count": 10, "candidate_list": 64, "seconds": 1, "ch": ch}
     calls = (
-        lambda: memory_repo.counts(
-            "acme", "docs", model="m", after="", upto=None, table=name, ch=ch
-        ),
-        lambda: memory_repo.parts("acme", "docs", model="m", table=name, ch=ch),
-        lambda: memory_repo.warm(
-            "acme", "docs", of=("agent", "a", "-", "-", "k", 1), table=name, **read
-        ),
-        lambda: budget.table_parts(MEMORY_INDEX, name, ch=ch),
+        lambda: store.counts("acme", "docs", model="m", after="", upto=None, table=name, ch=ch),
+        lambda: store.parts("acme", "docs", model="m", table=name, ch=ch),
+        lambda: store.warm("acme", "docs", of=key, table=name, **read),
+        lambda: budget.table_parts(spec, name, ch=ch),
     )
     for call in calls:
         with pytest.raises(ValueError, match="no graph table"):
             await call()
     with pytest.raises(ValueError, match="no graph table"):
-        staging.replace_sql(MEMORY_INDEX, name)
+        staging.replace_sql(spec, name)

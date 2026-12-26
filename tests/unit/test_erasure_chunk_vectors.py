@@ -32,7 +32,6 @@ from server.core import leases
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
@@ -44,7 +43,7 @@ from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import INDEX_SPECS
 from server.workers import registry
 
 S = index_state.sql(DOCUMENT_INDEX)
@@ -154,13 +153,10 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
 
 
 def test_every_graph_table_of_each_index_has_its_own_drop() -> None:
-    """The step drops in every graph table the vector class names, each by its own
-    statement, the inventory's literals; an index is named by its first graph table."""
-    assert set(steps.GRAPH_TABLES_OF) == {
-        DOCUMENT_INDEX.index_table,
-        MEMORY_INDEX.index_table,
-        *(spec.index_table for spec in CLASS_INDEXES.values()),
-    }
+    """The step drops in every graph table of each index, each by its own statement, the
+    inventory's literals; an index is named by its first graph table."""
+    assert set(steps.GRAPH_TABLES_OF) == {spec.index_table for spec in INDEX_SPECS}
+    assert all(steps.GRAPH_TABLES_OF[spec.index_table] == spec.tables for spec in INDEX_SPECS)
     assert steps.GRAPH_TABLES_OF[DOCUMENT_INDEX.index_table] == DOCUMENT_INDEX.tables
     for first, graphs in steps.GRAPH_TABLES_OF.items():
         assert graphs[0] == first
