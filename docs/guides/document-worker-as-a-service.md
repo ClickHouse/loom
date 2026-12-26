@@ -172,6 +172,9 @@ most.
   the turn's end at the request it cut. The `pacing` then leaves a turn too few
   requests to read on. A wait for a qualification, the share or another turn's
   requests, or a slow answer, does not count.
+- A turn that moved nothing on ends `timeout` too when its share ran out inside a step
+  it had started, as between the parts of a listing page asked again smaller: the next
+  turn would start that step again under the same share.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write

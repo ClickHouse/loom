@@ -85,6 +85,9 @@ most (`HostLimits.turns`), and returns.
   one interval for each call since its listing's first already reaches the turn's end
   at the call it cut. The mapping's `pacing` then leaves a turn too few calls to read
   on. A wait for a qualification or the share, or a slow answer, does not count.
+- A turn that moved nothing on ends `timeout` too when its share ran out inside a step
+  it had started, as between the parts of a listing page asked again smaller: the next
+  turn would start that step again under the same share.
 
 The job keeps one `HostState` for as long as it runs and gives it to every call, one
 call at a time.

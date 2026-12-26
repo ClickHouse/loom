@@ -75,7 +75,10 @@ check, the first included, so a check that calls nothing spends no step; any oth
 sends the rest at its own pace. The exchanges with the server renew the share when it
 is due, and `renew` does when none is; a server that answers no share leaves the steps
 unpaced. A renewal the server does not answer, from a build without the op or over its
-rate limit, is a wait and never ends the turn.
+rate limit, is a wait and never ends the turn. A turn whose share runs out while its
+reader waits to send a call inside a step (`sync_types.CallsPerStep`), before the turn
+moved its source on, ends `timeout` (`_Turn._stalled`): the next turn would start that
+step again and stop at the same call.
 
 A reader whose own pace lets its next request start only past the turn's deadline
 (`sync_types.StepSpent`) ends the step at once: `_Turn._note_rest` and `_Turn._stalled`
@@ -1134,6 +1137,9 @@ class _Turn(_Paced):
         # The reader's `StepSpent` that cut the turn, with when on `now` its pace lets the
         # request it did not send start (`_bound`, `_note_rest`, `_stalled`).
         self._cut: tuple[StepSpent, float] | None = None
+        # Whether the turn's deadline came while its reader waited for the share to send a
+        # call inside a step (`_call_step`, `_stalled`).
+        self._call_cut = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -1397,7 +1403,7 @@ class _Turn(_Paced):
         if isinstance(reader, CallsPerStep):
             # Each call of a step after its first waits for the share too. Set after the
             # qualification, whose live readers wait through its own steps.
-            reader.before_call = self._step
+            reader.before_call = self._call_step
             self._counter = reader
         if self._revision_turn:
             return "partial"
@@ -1925,6 +1931,16 @@ class _Turn(_Paced):
         with self._bound():
             return await reader.removed(document_id, deadline=self._deadline) != "gone"
 
+    async def _call_step(self) -> None:
+        """`_step` for a call the bound reader sends inside a step
+        (`sync_types.CallsPerStep`), noting a deadline that cut the step there
+        (`_stalled`)."""
+        try:
+            await self._step()
+        except _Spent:
+            self._call_cut = True
+            raise
+
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:
         """Raise `_Spent` for a reader's `timeout` at or past the turn's deadline once a
@@ -1967,25 +1983,28 @@ class _Turn(_Paced):
             self._paced_until = back
 
     def _stalled(self) -> bool:
-        """Whether a turn its reader's pace cut (`_bound`) stalled, which then ends
-        `timeout`.
+        """Whether a turn that moved nothing on stalled, which then ends `timeout`: the
+        source backs off rather than being due again at once to stop at the same place.
 
         The turn moved its source on once it committed a page or passed a file, or once
         the server stored one of its uploads or answered `unchanged` for a copy the
         source held: the next turn finds that copy current. An `unchanged` answer for a
         document with no copy, as for one the server keeps out, stored nothing.
 
-        A turn that moved nothing on is stalled when the pace alone, from the listing's
-        first request, would start the unsent request at or past the turn's length: no
-        turn reads further at that pace, so the turn ends `timeout` and the source backs
-        off. The pace counts the turn's own requests alone, not those of a turn beside
-        it on the same profile. What else held the listing back (a qualification, the
-        share, a slow answer, another turn's requests) does not count, as a turn
-        without it reads on."""
-        return (
-            self._cut is not None
-            and not self._moved_on
-            and self._pace_s() - self._paced_from >= self._length_s
+        Such a turn stalled when its share ran out inside a step its reader had started
+        (`_call_step`), as a listing page read in parts that needs more of the share than
+        the turn held: the next turn starts that step again from the same checkpoint.
+        It stalled too when its reader's pace cut it (`_bound`) and the pace alone, from
+        the listing's first request, would start the unsent request at or past the
+        turn's length: no turn reads further at that pace. The pace counts the turn's
+        own requests alone, not those of a turn beside it on the same profile. What else
+        held the listing back (a qualification, the share, a slow answer, another
+        turn's requests) does not count against the pace, as a turn without it reads
+        on."""
+        if self._moved_on:
+            return False
+        return self._call_cut or (
+            self._cut is not None and self._pace_s() - self._paced_from >= self._length_s
         )
 
     def _current(self, held: _Copy | None, revision: str) -> bool:

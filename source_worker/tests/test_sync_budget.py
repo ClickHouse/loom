@@ -1,14 +1,16 @@
 """A turn that paces its reader to the share a server answers: the steps it spaces,
 the renewals it sends and when, a renewal the server does not answer, the upstream's
-rate-limit answer it reports, a server without shares, and the table reader, which a
-share paces only at a declared rate. Every wait is on a scripted clock."""
+rate-limit answer it reports, a share that runs out inside a listing page read in parts,
+a server without shares, and the table reader, which a share paces only at a declared
+rate. Every wait is on a scripted clock."""
 
 from __future__ import annotations
 
 import asyncio
 import bisect
+import json
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -16,10 +18,15 @@ import pytest
 from loom_source_worker import sync
 from loom_source_worker.budget import FEATURE, Pacer, observation
 from loom_source_worker.loom_client import DOCUMENT_TURNS, ToolCallerLoom
+from loom_source_worker.page_step import PageStep
+from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import ReaderError, SyncDocument, ToolResult
+from loom_source_worker.sync_types import ReaderError, SourceReader, SyncDocument, ToolResult
+from mapped_fakes import Clock, Origin, binding
+from mapped_fakes import profile as mapped_profile
 from table_fakes import Table, profile
+from test_mapped_page_step import _IDS, _Api, _listing
 from test_sync_engine import _Backend, _Clock, _refused, _Server, _Upstream
 from test_table_reader import _Held, _rows
 from test_table_reader import password as password  # the fixture
@@ -115,7 +122,7 @@ def _holding(server: _Server, upstream: _Slow) -> None:
         server.hold(document_id, upstream.revision(document_id), text)
 
 
-async def _turn(server: _Server, upstream: _Upstream, clock: _Clock) -> TurnReport:
+async def _turn(server: _Server, upstream: SourceReader, clock: _Clock | Clock) -> TurnReport:
     async def sleep(seconds: float) -> None:
         clock.t += seconds
 
@@ -251,6 +258,65 @@ async def test_a_server_without_shares_gets_no_budget_field_and_no_renewal() -> 
     for op in ("stored", "put", "commit"):
         assert _carried(server, op) == []
     assert clock.t == 0.0
+
+
+async def _read_in_parts(
+    failing: Callable[[dict[str, str]], bool],
+) -> tuple[TurnReport, _Shares, Origin]:
+    """One turn of a page number listing that sends its page size, 4 a page, whose
+    upstream answers 500 to each request `failing` names, under a share of one step
+    every 2 s in a turn that reads for 5 s. The server holds every document at its
+    listed revision, so the turn fetches none."""
+    clock = Clock()
+    api = _Api()
+    api.failing = failing
+    site = Origin(api)
+    raw = _listing("page_number")
+    options = site.options(clock=clock, sleep=clock.sleep)
+    held = HttpSite(mapped_profile("http_mapped", raw), **options)
+    reader = held.reader(binding("http_mapped", page_step=PageStep(floor=1, retries=3)))
+    server = _Shares(clock, rps=0.5)
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 5
+    for one in _IDS:
+        server.hold(one, "r1", f"text {one}")
+    return await _turn(server, reader, clock), server, site
+
+
+async def test_a_share_that_runs_out_inside_the_first_page_read_in_parts_ends_timeout() -> None:
+    """Fails when a turn whose share ran out between the parts of its first page, asked
+    smaller after the declared size failed, ends `partial` with no error: the next turn
+    starts that page again under the same share and stops at the same part, and so does
+    every turn after it, so the source lists nothing and shows no error."""
+    report, server, site = await _read_in_parts(lambda params: params["per_page"] != "1")
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "timeout")
+    # Page 1 fails at 4 at 0 s and at 2 at 2 s, and reads its first part at 1 at 4 s; the
+    # share's next step, at 6 s, is past the turn's end.
+    assert site.targets() == [
+        "/v1/pages?page=1&per_page=4",
+        "/v1/pages?page=1&per_page=2",
+        "/v1/pages?page=1&per_page=1",
+    ]
+    assert server.checkpoint == ""
+
+
+async def test_a_share_that_runs_out_inside_a_page_after_a_commit_ends_partial() -> None:
+    """Fails when a turn whose share ran out between the parts of a page, once the turn
+    had committed the page before it, ends `timeout`: the next turn starts at the page
+    that was cut with its whole share and reads on."""
+    report, server, site = await _read_in_parts(
+        lambda params: params["per_page"] == "4" and params["page"] != "1"
+    )
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    # Page 1 reads whole at 0 s; page 2 fails at 4 at 2 s and reads its first part at 2,
+    # page 3 at that size, at 4 s.
+    assert site.targets() == [
+        "/v1/pages?page=1&per_page=4",
+        "/v1/pages?page=2&per_page=4",
+        "/v1/pages?page=3&per_page=2",
+    ]
+    assert json.loads(server.checkpoint)["cursor"] == "2"
 
 
 class _Before(Pacer):

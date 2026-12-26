@@ -475,11 +475,13 @@ and `knowledge_page_retries` settings). A page that answers `timeout`,
 up to 16, at half the size before and never below the floor, and the level's later pages
 of the turn are asked at the size that answered. A page still failing after the retries,
 or whose next try would start at or past the step's deadline, ends the listing with its
-last error. Any other code ends it at once, a refusal of the turn's share
-(`rate_limited`) included, and so does a retry the pace would start only past the step's
-deadline: it is not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call
-after a page's first waits for the turn's share, and the page counts once against
-`max_pages_per_turn`. A claim without the two fields asks no failing page again.
+last error. Any other code ends it at once, the upstream's rate limit (`rate_limited`)
+included, and so does a retry the pace would start only past the step's deadline: it is
+not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call after a page's
+first waits for the turn's share, which never refuses one: at the turn's deadline it
+ends the turn with its listing `partial`, and a turn that moved nothing on ends
+`timeout` ([transports and deadlines](#transports-and-deadlines)). The page counts once
+against `max_pages_per_turn`. A claim without the two fields asks no failing page again.
 
 A position holds at any size: an offset or a cursor is sent as it was, with the smaller
 size. A page number names a page of the size asked, so a page number listing reads a
@@ -762,13 +764,16 @@ and the follow-ups of a fetch. A removal check is no step of the turn.
   mapping left out is left out on each of its connections. A host's run ends once every
   profile is left out. After any other cut the profile stays in the claims, and its
   next turn waits for the pace and reads on.
-- **Ending `timeout`.** A turn that moved nothing on ends `timeout` when the pace alone
-  would have cut it: one interval for each of its own calls since the listing's first
-  (`sync_types.Paced`) starts the call it cut at or past the turn's length, so no turn
-  reads further at that pace. The source backs off with that error rather than listing
-  the same page at every interval. What else held its calls back (a qualification, the
-  share, a slow answer, the calls of another turn of the profile) does not count, as a
-  turn it does not hold reads on.
+- **Ending `timeout`.** A turn that moved nothing on ends `timeout` in two cases, and
+  the source backs off with that error rather than listing the same page at every
+  interval. The share ran out while the reader waited to send a call inside a step, as
+  between the parts of a page read smaller ([page size](#page-size)): the next turn
+  starts that step again under the same share. Or the pace alone would have cut it: one
+  interval for each of its own calls since the listing's first (`sync_types.Paced`)
+  starts the call it cut at or past the turn's length, so no turn reads further at that
+  pace. What else held its calls back (a qualification, the share, a slow answer, the
+  calls of another turn of the profile) does not count against the pace, as a turn it
+  does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
   turn's first call, unless that call is a listing page that sends its page size: the
   listing then runs before the page's slot, under a call's timeout. A service's protocol
