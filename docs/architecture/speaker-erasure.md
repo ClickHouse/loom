@@ -1707,10 +1707,10 @@ the speaker request's emails, chat member ids and names alone.
   The speaker reads take every page with a map (`discussion.turn_mapped_doc`, and
   `TURN_MAPPED_DOC_SQL` in S1, S1d and their counts), and the saga's mined-decision
   check reads the same test, so a key the request matches finds each page whose map names
-  it, and the page's passages by their authors. A page
-  that is no discussion is read only by its stored map, never by `<label>: ` paragraphs
-  of its text, and one with none is not read. S0, S2, S3m and the title statements keep
-  to discussions: a page with no map is not a discussion awaiting one.
+  it, and the page's passages by their authors. A page that is no discussion is read only
+  by its stored map, never by `<label>: ` paragraphs of its text, and one with none is not
+  read. S0, S2, S3m and the title statements keep to discussions: a page with no map is
+  not a discussion awaiting one.
 - **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
   and its `@` mention, a chat member id's mention, raw mention and display names, a
   numeric account id's raw mention (an upstream id holding a `:`, as `github:id:<n>`,
