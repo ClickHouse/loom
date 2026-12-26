@@ -6547,7 +6547,9 @@ class ModelSettings(BaseModel):
     # of, a second call of the model reads the report and the text of the first three
     # picks and states the cause in one sentence. The provider's smallest model is the
     # one the pick was measured on. The coding-agent plugins ask for it on every
-    # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
+    # issue-shaped prompt they search, and on none under their
+    # `LOOM_PROMPT_PLAN=compact`, where a search names `rerank: "none"` and a prompt
+    # gets at most one pointer. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
