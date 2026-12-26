@@ -325,7 +325,7 @@ _GO_FUNCTION = re.compile(
 _TS_FUNCTION = re.compile(
     r"(?:export[ \t]+(?:default[ \t]+)?)?(?:async[ \t]+)?function[ \t]+"
     r"([A-Za-z_]\w*)[ \t]*\([\w \t,.?:<>\[\]]*\)[ \t]*"
-    r"(?::[ \t]*[\w.]+(?:<[\w.]+>)?(?:\[\])?[ \t]*)?\{",
+    r"(?::[ \t]*(?!(?:keyof|readonly)\b)[\w.]+(?:<[\w.]+>)?(?:\[\])?[ \t]*)?\{",
     re.ASCII,
 )
 

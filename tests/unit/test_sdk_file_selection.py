@@ -502,6 +502,7 @@ async def test_python_declarations_at_module_scope_keep_each_owner() -> None:
         ("io.go", "/.stream::ReadFrame", "func ReadFrame() {"),
         ("src/io.mts", "src.io::readFrame", "export function readFrame(): Promise<Frame> {"),
         ("src/io.cts", "src.io::readFrame", "function readFrame() {"),
+        ("src/io.ts", "src.io::readFrame", "function readFrame(): readonlyFrame {"),
         ("src/io.ts", "src.io::readFrame", "export async function readFrame(stream: Source) {"),
         ("io.tsx", "io::readFrame", "export default function readFrame(): Frame {"),
     ],
@@ -527,6 +528,26 @@ async def test_topic_can_match_two_words_in_a_longer_question() -> None:
         "where does the client decode response headers?", namespace="code-lib"
     )
     assert result.shortlist == ("src/codec.ts",)
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("keyof {", '} { return "field" }'),
+        ("readonly{", "}[] { return [] }"),
+    ],
+)
+async def test_typescript_return_type_braces_do_not_open_a_function(
+    opening: str, closing: str
+) -> None:
+    preview = _preview(("src/io.ts", "src.io::readFrame"))
+    preview["results"][0].update(
+        kind="function",
+        end_line=3,
+        body=f"1\texport function readFrame(): {opening}\n2\t  field: number\n3\t{closing}\n",
+    )
+    result = await CodeClient(_agent(preview)).file_selection("read frame", namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
 
 
 @pytest.mark.parametrize(
