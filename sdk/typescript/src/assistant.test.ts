@@ -41,10 +41,17 @@ const NO_FIELDS = {
   namespace: "",
   source: "",
   sourceKind: "",
+  discussion: "",
+  topic: "",
   tags: [],
   snippet: "",
   sqlDigest: "",
   docSets: [],
+  operation: "",
+  operationTitle: "",
+  parameterDigest: "",
+  fetchedAt: "",
+  rowCount: null,
 };
 
 function sse(...events: unknown[]): string {
@@ -138,6 +145,9 @@ describe("loom.assistant.stream", () => {
         namespacesRead: [],
         namespacesUnreadCount: 0,
         audience: "",
+        live: null,
+        charts: [],
+        chartsDropped: [],
       },
     });
     expect(out).toHaveLength(3);
@@ -205,10 +215,63 @@ describe("loom.assistant.stream", () => {
     },
   );
 
+  it("sends live: false in the loom object and reads the answer's echo of it", async () => {
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], live: false });
+    const { loom, sent } = client(() => new Response(body(stream)));
+    const last = (await collect(loom, { namespace: "handbook", question: "q", live: false })).at(-1);
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ live: false });
+    expect(last?.type === "answer" && last.answer.live).toBe(false);
+  });
+
+  const CHART = {
+    title: "Documents per month",
+    mark: "bar",
+    x: "month",
+    y: "n",
+    color: null,
+    receipt: `sha256:${"ab".repeat(32)}/40`,
+    points: 2,
+    lower_bound: false,
+    spec: { mark: { type: "bar" }, data: { values: [{ x: "2026-01", y: 4 }] } },
+  };
+
+  it("folds each chart event into the answer, skips a malformed one and reads the dropped charts", async () => {
+    const stream = sse(
+      chunk("Seven."),
+      { object: "loom.text_done", id: "chatcmpl-1", choices: [] },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: CHART },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: { title: 3 } },
+      {
+        object: "loom.citations",
+        id: "chatcmpl-1",
+        citations: [],
+        charts_dropped: [{ title: "Per author", reason: "missing_column" }],
+      },
+    );
+    const { loom } = client(() => new Response(body(stream)));
+    const out = await collect(loom);
+    expect(out.slice(0, -1)).toEqual([{ type: "text", text: "Seven." }]);
+    const last = out.at(-1);
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect(answer?.text).toBe("Seven.");
+    const { lower_bound: _, ...shared } = CHART;
+    expect(answer?.charts).toEqual([{ ...shared, lowerBound: false }]);
+    expect(answer?.chartsDropped).toEqual([{ title: "Per author", reason: "missing_column" }]);
+  });
+
+  it("sends charts: false in the loom object and leaves the default unsent", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", charts: false });
+    await collect(loom, { namespace: "handbook", question: "q", charts: true });
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ charts: false });
+    expect(JSON.parse(String(sent[1].init.body)).loom).toBeUndefined();
+  });
+
   it.each([
     [{ namespaces: ["docs"] }, {}, ["namespaces"]],
     [{ audience: "public" }, { namespaces_read: ["handbook"] }, ["audience"]],
     [{ namespaces: ["docs"], audience: "public" }, {}, ["namespaces", "audience"]],
+    [{ live: false }, { namespaces_read: ["handbook"] }, ["live"]],
   ])(
     "throws NotAppliedError in place of the answer from a server that did not apply %j",
     async (named, echo, fields) => {
@@ -497,6 +560,8 @@ describe("loom.assistant.stream", () => {
       namespace: "handbook",
       source: "team-wiki",
       source_kind: "wiki",
+      discussion: "chat",
+      topic: "#deploys",
       tags: ["deploys", "policy"],
       snippet: "Deploys freeze from Friday noon until Monday morning.",
       sql_digest: "sha256:5d1c",
@@ -526,10 +591,17 @@ describe("loom.assistant.stream", () => {
         namespace: "handbook",
         source: "team-wiki",
         sourceKind: "wiki",
+        discussion: "chat",
+        topic: "#deploys",
         tags: ["deploys", "policy"],
         snippet: "Deploys freeze from Friday noon until Monday morning.",
         sqlDigest: "sha256:5d1c",
         docSets: [],
+        operation: "",
+        operationTitle: "",
+        parameterDigest: "",
+        fetchedAt: "",
+        rowCount: null,
       },
     ]);
   });
@@ -621,9 +693,47 @@ describe("loom.assistant.stream", () => {
     ]);
   });
 
+  it("reads what a verified live citation names of its call", async () => {
+    const shown = {
+      kind: "live",
+      text: "[live:0123456789ab]",
+      verified: true,
+      ref: "handbook/tickets/status",
+      complete: false,
+      namespace: "handbook",
+      source: "tickets",
+      operation: "handbook/tickets/status",
+      operation_title: "Ticket status",
+      parameter_digest: "9f2c",
+      fetched_at: "2026-03-02T09:30:00Z",
+      row_count: 3,
+    };
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [shown] });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    expect(last?.type === "answer" && last.answer.citations).toEqual([
+      {
+        ...NO_FIELDS,
+        kind: "live",
+        text: shown.text,
+        verified: true,
+        reason: "",
+        ref: "handbook/tickets/status",
+        anchor: "",
+        namespace: "handbook",
+        source: "tickets",
+        operation: "handbook/tickets/status",
+        operationTitle: "Ticket status",
+        parameterDigest: "9f2c",
+        fetchedAt: "2026-03-02T09:30:00Z",
+        rowCount: 3,
+      },
+    ]);
+  });
+
   it("reads display fields an older server leaves out, or sends in another shape, as empty", async () => {
     const older = { kind: "doc", text: "[doc:a.md]", verified: true, ref: "a.md" };
-    const odd = { ...older, origin: "page 3", tags: "deploys", date_kind: "event", complete: "yes" };
+    const odd = { ...older, origin: "page 3", tags: "deploys", date_kind: "event", complete: "yes", row_count: "3" };
     const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [older, odd] });
     const { loom } = client(() => new Response(body(stream, [])));
     const last = (await collect(loom)).at(-1);

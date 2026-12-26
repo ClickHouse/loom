@@ -21,20 +21,31 @@ J = TPR − FPR and widens its interval by the calibration variance.
 `--harness longmemeval` builds the same two kinds of probe from LongMemEval golds
 (`build_lme_probes`) and grades them with that bench's official judge prompt.
 
+`--labels-from loom` instead exports people's labels on a namespace's assistant answers
+(`assistant.feedback.list`, read with `LOOM_BASE_URL`, `LOOM_API_KEY` and `LOOM_ORG`) as
+`HumanLabel` JSON lines, one per person's label, each labeler under a pseudonym keyed
+for that export alone. It makes no model call.
+
     python bench/judge_calibration.py --dataset bench/datasets/locomo10.json \\
         --n 100 --judge-model gpt-4.1 --out bench/judge_calibration.json
+    python bench/judge_calibration.py --labels-from loom --namespace support \\
+        --since <date> --labels-out bench/out/answer_labels.jsonl
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
+import hashlib
+import hmac
 import json
 import os
 import random
 import re
+import secrets
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +53,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from bench._http import post_json
 from bench.locomo_qa import _DEFAULT_JUDGE_MODEL, gold_answer, judge_label
 
 POSITIVE_SHAPE = "Based on their conversations, {gold}."
@@ -50,6 +62,116 @@ ABSTENTION_ANSWER = "I do not know; the conversations do not say."
 # Preference golds are rubrics ("The user would prefer responses that…"), which the
 # preference judge reads differently in reader form: they would measure the probe.
 LME_SKIPPED_TYPES = frozenset({"single-session-preference"})
+# The most answers one page of assistant.feedback.list holds.
+LABELS_PAGE = 200
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class HumanLabel:
+    """One labeler's label of one answer, the one shape a file of people's labels holds."""
+
+    # The answer's run id; in a hand-made file, any id the judged answers carry.
+    answer_id: str
+    # correct, partly_correct, wrong or unsure; a withdrawn label is never exported.
+    label: str
+    # `labeler_pseudonym(export key, stored key)`, never the stored key.
+    labeler: str
+    # person, automation or judge, as the stored label says.
+    labeler_kind: str
+
+
+def labeler_pseudonym(key: bytes, labeler: str) -> str:
+    """The first 16 hex characters of the HMAC-SHA256 of the stored labeler key under
+    `key`. One key keeps labelers distinct within an export; drawn at random for that
+    export and kept nowhere, it leaves a file an erasure cannot reach with no way back to
+    the person, not even from their email."""
+    return hmac.new(key, labeler.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def loom_labels(
+    base_url: str, api_key: str, org: str, namespace: str, since: str = ""
+) -> list[HumanLabel]:
+    """Every person's label on the namespace's assistant answers since `since` (an ISO date;
+    empty for the server's default window), one per labeler and answer, paged from
+    `assistant.feedback.list` without notes. Labels of automation and the judge, and
+    withdrawn ones, are left out. Each stored labeler key is held only while its page is
+    read, and the pseudonyms' key only for this call."""
+    body: dict[str, Any] = {
+        "org": org,
+        "namespace": namespace,
+        "labeler_kind": "person",
+        "include_notes": False,
+        "limit": LABELS_PAGE,
+    }
+    if since:
+        body["since"] = since
+    key = secrets.token_bytes(32)
+    out: list[HumanLabel] = []
+    cursor = ""
+    with httpx.Client(base_url=base_url) as client:
+        while True:
+            page = post_json(
+                client, "/v1/assistant.feedback.list", {**body, "cursor": cursor}, token=api_key
+            )
+            out += [
+                HumanLabel(
+                    answer_id=item["run_id"],
+                    label=label["label"],
+                    labeler=labeler_pseudonym(key, label["labeler"]),
+                    labeler_kind=label["labeler_kind"],
+                )
+                for item in page["items"]
+                for label in item["labels"]
+                if label["labeler_kind"] == "person" and label["label"] != "retracted"
+            ]
+            cursor = page["next_cursor"]
+            if not cursor:
+                return out
+
+
+def read_labels(path: Path) -> list[HumanLabel]:
+    """The labels of a JSON-lines file in `HumanLabel`'s shape. Raises ValueError naming the
+    file and line of a line that is not a JSON object, and the key of one that lacks one."""
+    fields = [f.name for f in dataclasses.fields(HumanLabel)]
+    out: list[HumanLabel] = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{path}:{n}: not JSON ({e.msg})") from e
+        if not isinstance(record, dict):
+            raise ValueError(f"{path}:{n}: not a JSON object")
+        missing = [f for f in fields if not isinstance(record.get(f), str)]
+        if missing:
+            raise ValueError(f"{path}:{n}: no {missing[0]!r}")
+        out.append(HumanLabel(**{f: record[f] for f in fields}))
+    return out
+
+
+def write_labels(path: Path, labels: Iterable[HumanLabel]) -> None:
+    """`labels` as JSON lines with sorted keys, one per label."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(json.dumps(dataclasses.asdict(label), sort_keys=True) + "\n" for label in labels),
+        encoding="utf-8",
+    )
+
+
+def export_loom_labels(args: argparse.Namespace) -> int:
+    """Write people's labels on `--namespace`'s assistant answers to `--labels-out`."""
+    base_url = os.environ.get("LOOM_BASE_URL", "")
+    org = os.environ.get("LOOM_ORG", "")
+    if not base_url or not org or not args.namespace:
+        print("--labels-from loom needs LOOM_BASE_URL, LOOM_ORG and --namespace", file=sys.stderr)
+        return 2
+    labels = loom_labels(
+        base_url, os.environ.get("LOOM_API_KEY", ""), org, args.namespace, args.since
+    )
+    write_labels(Path(args.labels_out), labels)
+    print(f"{len(labels)} person labels -> {args.labels_out}")
+    return 0
 
 
 def _norm(s: str) -> str:
@@ -373,15 +495,32 @@ def main() -> int:
         help="whose golds and judge prompt the probes use",
     )
     p.add_argument(
-        "--dataset", required=True, help="locomo10.json, or the LongMemEval JSON with --harness"
+        "--labels-from",
+        choices=["dataset", "loom"],
+        default="dataset",
+        help="dataset: calibrate on the dataset's golds; loom: export people's answer labels",
     )
+    p.add_argument("--dataset", help="locomo10.json, or the LongMemEval JSON with --harness")
+    p.add_argument("--namespace", default="", help="with --labels-from loom: whose answers")
+    p.add_argument(
+        "--since",
+        default="",
+        help="with --labels-from loom: answers finished on or after this ISO date "
+        "(default: the server's 30 days)",
+    )
+    p.add_argument("--labels-out", default="bench/out/answer_labels.jsonl")
     p.add_argument("--n", type=int, default=100, help="known-correct probes (and as many wrong)")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--judge-model", default="", help="default: the harness's own judge model")
     p.add_argument("--concurrency", type=int, default=8)
     p.add_argument("--out", default="bench/judge_calibration.json")
     p.add_argument("--probes-out", default="", help="write every probe + label as JSONL")
-    return asyncio.run(run(p.parse_args()))
+    args = p.parse_args()
+    if args.labels_from == "loom":
+        return export_loom_labels(args)
+    if not args.dataset:
+        p.error("--dataset is required unless --labels-from loom")
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":

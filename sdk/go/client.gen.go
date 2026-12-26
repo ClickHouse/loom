@@ -119,6 +119,15 @@ type AnchoredSection = wire.AnchoredSection
 // AnchoredSymbol is a model used by Loom operations.
 type AnchoredSymbol = wire.AnchoredSymbol
 
+// AnswerCitedItem is a model used by Loom operations.
+type AnswerCitedItem = wire.AnswerCitedItem
+
+// AnswerFeedbackItem is a model used by Loom operations.
+type AnswerFeedbackItem = wire.AnswerFeedbackItem
+
+// AnswerLabelItem is a model used by Loom operations.
+type AnswerLabelItem = wire.AnswerLabelItem
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 
@@ -173,11 +182,20 @@ type AssistantAskInput = wire.AssistantAskInput
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput = wire.AssistantAskOutput
 
+// AssistantChart is a model used by Loom operations.
+type AssistantChart = wire.AssistantChart
+
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
 
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
+
+// AssistantFeedbackListInput is the request to assistant.feedback.list.
+type AssistantFeedbackListInput = wire.AssistantFeedbackListInput
+
+// AssistantFeedbackListOutput is the response from assistant.feedback.list.
+type AssistantFeedbackListOutput = wire.AssistantFeedbackListOutput
 
 // AssistantFeedbackSubmitInput is the request to assistant.feedback.submit.
 type AssistantFeedbackSubmitInput = wire.AssistantFeedbackSubmitInput
@@ -460,6 +478,9 @@ type ChangedFile = wire.ChangedFile
 
 // CharRange is a model used by Loom operations.
 type CharRange = wire.CharRange
+
+// ChartDropped is a model used by Loom operations.
+type ChartDropped = wire.ChartDropped
 
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut = wire.CheckFlagOut
@@ -1999,6 +2020,9 @@ type DryRun = wire.DryRun
 
 // DryRunWarning is a model used by Loom operations.
 type DryRunWarning = wire.DryRunWarning
+
+// EffectiveLabel is a model used by Loom operations.
+type EffectiveLabel = wire.EffectiveLabel
 
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
@@ -7898,6 +7922,19 @@ func (s AssistantService) Ask(ctx context.Context, question string, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AssistantAskOutput](s.client, ctx, "assistant.ask", in)
+}
+
+// FeedbackList calls assistant.feedback.list.
+// Use WithInput to supply additional request fields.
+func (s AssistantService) FeedbackList(ctx context.Context, opts ...Option[AssistantFeedbackListInput]) (*AssistantFeedbackListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackListOutput](s.client, ctx, "assistant.feedback.list", in)
 }
 
 // FeedbackSubmit calls assistant.feedback.submit.
@@ -16040,6 +16077,7 @@ var operationPolicies = map[string]operationPolicy{
 	"admin.users":                            {idempotent: true, readOnly: false, replays: false},
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
+	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
 	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
 	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
@@ -16746,14 +16784,14 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"namespaces", "namespaces_read"}, {"audience", "audience"}},
+	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
+	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"working_for", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -16766,7 +16804,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"grants.create":                          {{"field_classes", ""}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"counts", ""}, {"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16800,15 +16838,18 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.export_evidence":                 {{"own", "own"}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.demonstrate":                     {{"page", ""}, {"audience", "audience"}},
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},
-	"memory.get":                             {{"include_embedding_models", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"memory.get":                             {{"include_embedding_models", ""}, {"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"memory.get_by_id":                       {{"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].valid_to", "valid_to_written"}},
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
-	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
-	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
-	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"audience", "audience"}},
+	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.update":                          {{"entity_types", ""}},
+	"memory.update_by_id":                    {{"entity_types", ""}},
+	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
@@ -16827,6 +16868,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
+	"assistant.feedback.list":                {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"calibration.get":                        {{"reply_offset", ""}},
 	"code.agent_sessions":                    {{"reply_offset", ""}},
@@ -16991,7 +17033,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.evidence":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.extraction_status":               {{"reply_offset", ""}},
 	"memory.extraction_status_mine":          {{"reply_offset", ""}},
-	"memory.get_by_id":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.health":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.history":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"memory.import_curated":                  {{"audience", "audience"}},
@@ -17116,4 +17157,14 @@ var appliedFieldOperations = map[string][]appliedField{
 	"tracker.test_signal":                    {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.get":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.render":                  {{"reply_offset", ""}, {"audience", "audience"}},
+}
+
+// Each refusal reason with an error class of its own, by the class's name: an
+// answer whose code is the class's code and whose reason is listed sets Error.Class.
+var reasonClasses = map[string]string{
+	"delegation_required": "DelegationRequired",
+	"derivation_required": "LabelRefused",
+	"derivation_unknown":  "LabelRefused",
+	"derived_from_mirror": "LabelRefused",
+	"label_too_wide":      "LabelRefused",
 }

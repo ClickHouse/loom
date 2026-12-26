@@ -31,11 +31,13 @@ from server.assistant.api.models import (
     NO_OPTIONS,
     NOT_CHECKED_MAX,
     AskOptions,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
     AssistantMessage,
     AssistantNotChecked,
+    ChartDropped,
 )
 from server.assistant.app import (
     agent,
@@ -50,6 +52,7 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
+from server.assistant.domain import trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
@@ -59,7 +62,7 @@ from server.assistant.domain.answer_set import (
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
-from server.assistant.domain.support import UNCHECKED
+from server.assistant.domain.support import UNCHECKED, is_abstention
 from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
@@ -231,11 +234,18 @@ class Answer:
     # The audience it was read for, as sent once stripped and lower-cased
     # (`Audience.echo`); None for the caller alone.
     audience: str | None = None
+    # The `live` option it applied, as the request sent it; None when it sent none.
+    live: bool | None = None
+    # The charts it declared over its query results, and those left out with why, set
+    # once its checks pass.
+    charts: list[AssistantChart] = field(default_factory=list)
+    charts_dropped: list[ChartDropped] = field(default_factory=list)
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
     """What a chat answer echoes of what it read: its set, home first, and how many named
-    namespaces it left out; the audience (`Answer.audience`), only when one was sent."""
+    namespaces it left out; the audience (`Answer.audience`) and the `live` option, each
+    only when one was sent."""
     answer_set = answer.answer_set
     echo: dict[str, Any] = {
         "namespaces_read": list(answer_set.namespaces),
@@ -243,6 +253,8 @@ def read_echo(answer: Answer) -> dict[str, Any]:
     }
     if answer.audience is not None:
         echo["audience"] = answer.audience
+    if answer.live is not None:
+        echo["live"] = answer.live
     return echo
 
 
@@ -621,12 +633,13 @@ async def open_answer(
 ) -> Ticket:
     """After `authorize` and the caller's rate-limit buckets: the claim of the request's
     `turn_key` (`turn_keys.claim`), the audience's fleet gate, the answer set over
-    `declared` under the request's bound reach `answer_reach`, the org's vector-scan
-    admission, the cost refusals, the answer's slot, its token, its asker line and its
-    folded asker, run before anything streams, so a refused request is an HTTP error and
-    pays for no line. A duplicate is refused first, before anything is spent. The stream
-    gives the slot back (a keyed whole answer's response, once its turn key ended); so does
-    `Ticket.release` on a refusal after this, and `Ticket.end_turn` releases the key."""
+    `declared` (None: the home namespace's default answer set) under the request's bound
+    reach `answer_reach`, the org's vector-scan admission, the cost refusals, the answer's
+    slot, its token, its asker line and its folded asker, run before anything streams, so
+    a refused request is an HTTP error and pays for no line. A duplicate is refused first,
+    before anything is spent. The stream gives the slot back (a keyed whole answer's
+    response, once its turn key ended); so does `Ticket.release` on a refusal after this,
+    and `Ticket.end_turn` releases the key."""
     # Taken before the mirror marking hides the bag (`request_work.current`).
     work = request_work.current()
     run_id = agent.new_run_id()
@@ -663,7 +676,7 @@ async def _admitted(
     from server.assistant.app import feedback
 
     answer_set_app.admit_audience(answer_reach)
-    candidates = answer_set_app.candidates(auth, org, namespace, declared)
+    candidates = await answer_set_app.candidates(auth, org, namespace, declared)
     names = names_to_check(candidates)
     # The single user's names are gated as its answer token is, as `authorize` gates home.
     gate = _answer_claims(auth, org, (namespace, *names)) if single_user(auth) else auth
@@ -764,8 +777,8 @@ def _steps(answer: Answer) -> list[dict[str, Any]]:
 
 
 @dataclass
-class _Progress:
-    """A live answer's `loom.step` events, each holding every step so far. The first is
+class _StepEvents:
+    """A streamed answer's `loom.step` events, each holding every step so far. The first is
     timed from the answer's opening (`loom.assistant.first_step_ms`); `shown` counts the
     steps the last one held, and `writing` is set once the host's answering step is out."""
 
@@ -787,17 +800,18 @@ async def stream(
     messages: list[dict[str, Any]],
     answer: Answer,
     *,
-    live: bool = False,
+    progress: bool = False,
     options: AskOptions = NO_OPTIONS,
 ) -> AsyncIterator[bytes]:
     """Provisional native output, then checked citations, the completion and the terminal
     marker; a refusal in the checks ends the stream with its error instead, and no
-    completion. `options` are the request's (`AskOptions`)."""
-    answer.mirrored = ticket.mirrored
+    completion. `progress`: a streamed answer, which also sends its steps as they happen
+    and `loom.text_done`. `options` are the request's (`AskOptions`)."""
+    answer.mirrored, answer.live = ticket.mirrored, options.live
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
-    chunks = _stream(ticket, messages, answer, live=live, options=options)
+    chunks = _stream(ticket, messages, answer, progress=progress, options=options)
     try:
         while True:
             with private_work() if ticket.mirrored else contextlib.nullcontext():
@@ -827,7 +841,7 @@ async def _stream(
     messages: list[dict[str, Any]],
     answer: Answer,
     *,
-    live: bool,
+    progress: bool,
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
     state = agent.State(
@@ -852,27 +866,27 @@ async def _stream(
         members=ticket.members,
         narrowed=_narrowed(ticket.answer_reach),
     )
-    progress = _Progress(ticket, answer)
+    step_events = _StepEvents(ticket, answer)
     try:
         async with asyncio.timeout_at(state.ends):
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
-                        for chunk in _relayed(frame, state, answer, progress, live=live):
+                        for chunk in _relayed(frame, state, answer, step_events, progress=progress):
                             yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(state.receipts)
+                answer.coverage = coverage_union(state.receipts, state.extra_legs)
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-            if live:
+            if progress:
                 yield _event("loom.text_done", answer.run_id)
             checked = await _checked(ticket, answer)
         # The deadline ends with the checks: one that fired while the turn key's marker
         # was written would fail an answer the marker says completed.
-        async with contextlib.aclosing(_ended(ticket, answer, checked, live=live)) as ended:
+        async with contextlib.aclosing(_ended(ticket, answer, checked, progress=progress)) as ended:
             async for chunk in ended:
                 yield chunk
     except TimeoutError as e:
@@ -911,36 +925,43 @@ async def _stream(
             turn_key_state=ticket.turn.state,
             answer_set=ticket.answer_set,
             audience=ticket.audience_kind,
+            charts=answer.charts,
+            charts_dropped=answer.charts_dropped,
         )
 
 
 def _relayed(
-    frame: dict[str, Any], state: agent.State, answer: Answer, progress: _Progress, *, live: bool
+    frame: dict[str, Any],
+    state: agent.State,
+    answer: Answer,
+    step_events: _StepEvents,
+    *,
+    progress: bool,
 ) -> Iterator[bytes]:
     """One frame of the native runtime as the client reads it: the `loom.step` it adds
-    (`live` only), then the frame, its text kept on `answer`. A repeat and a call after the
-    wrap-up did no work, so they add no step; the wrap-up adds the host's own. Calls sent
-    together keep their steps before any of their frames, so the first frame of a call
-    that did work sends them all."""
+    (with `progress` only), then the frame, its text kept on `answer`. A repeat and a call
+    after the wrap-up did no work, so they add no step; the wrap-up adds the host's own.
+    Calls sent together keep their steps before any of their frames, so the first frame of
+    a call that did work sends them all."""
     kind = frame.get("object")
     if kind in ("loom.context", "loom.tool"):
-        grew = len(state.steps) > progress.shown
-        if live and grew and frame.get("outcome") in ("ok", "recoverable"):
-            yield progress.event()
+        grew = len(state.steps) > step_events.shown
+        if progress and grew and frame.get("outcome") in ("ok", "recoverable"):
+            yield step_events.event()
     elif kind == "loom.wrap_up":
         state.steps.append(host_step("wrapping_up"))
-        if live:
-            yield progress.event()
+        if progress:
+            yield step_events.event()
     for choice in frame.get("choices", []):
         text = (choice.get("delta") or {}).get("content")
         if isinstance(text, str):
             # The host's own step, sent just before the first text that is not blank: a
             # turn that goes on to call tools may stream blank text first, and any other
             # text of it fails the answer.
-            if live and not progress.writing and text.strip():
-                progress.writing = True
+            if progress and not step_events.writing and text.strip():
+                step_events.writing = True
                 state.steps.append(host_step("answering"))
-                yield progress.event()
+                yield step_events.event()
             answer.text.append(text)
     if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
         raise AssistantUpstreamError("the answer exceeded its output bound", reason="output_bound")
@@ -949,21 +970,22 @@ def _relayed(
 
 
 async def _ended(
-    ticket: Ticket, answer: Answer, checked: bytes, *, live: bool
+    ticket: Ticket, answer: Answer, checked: bytes, *, progress: bool
 ) -> AsyncGenerator[bytes]:
-    """The stream's last events once the answer passed its checks: `checked` (its
-    `loom.citations`), `loom.done` with the answer's completion and the request's options
-    it did not read (`ignored_args`), then `[DONE]`. The turn key's marker is written
-    first (`turn_keys.complete`): a streamed answer's before `loom.citations` goes out, so
-    a client that leaves once it read the answer's end finds the answer completed when it
-    asks again; a whole answer's once its response was delivered. The answer's record
-    (`_record`) is written after the turn key ended, and after the slot went back unless
-    the answer's response holds it, and before `loom.done`, whose completion says whether
-    the run takes a label: a client that labels the run once `loom.done` arrives finds
-    the record."""
+    """The stream's last events once the answer passed its checks: a `loom.chart` per
+    chart it declared, `checked` (its `loom.citations`), `loom.done` with the answer's
+    completion and the request's options it did not read (`ignored_args`), then `[DONE]`.
+    A whole answer's are read and dropped: its response carries the same. The turn key's
+    marker is written first (`turn_keys.complete`): a streamed answer's before
+    `loom.citations` goes out, so a client that leaves once it read the answer's end
+    finds the answer completed when it asks again; a whole answer's once its response
+    was delivered. The answer's record (`_record`) is written after the turn key ended,
+    and after the slot went back unless the answer's response holds it, and before
+    `loom.done`, whose completion says whether the run takes a label: a client that labels
+    the run once `loom.done` arrives finds the record."""
     done = completion.build(answer, turn_key_checked=ticket.turn.checked)
     try:
-        if live:
+        if progress:
             await turn_keys.complete(ticket.turn, run_id=answer.run_id)
         else:
             # Its response ends its turn key, and holds its slot as long.
@@ -974,6 +996,8 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
+    for chart in answer.charts:
+        yield _event("loom.chart", answer.run_id, chart=chart.model_dump())
     yield checked
     recorded = await _record(ticket, answer)
     done = done.model_copy(
@@ -1002,14 +1026,16 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
     support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
     what it did not check (`not_checked`), what it did with the caller's history
-    (`history_used`) and accumulated tool steps. The slot goes back once the turn key
-    ended (`_ended`), or with the stream on a failed check. A verified
-    citation carries the display fields of the item it matched, completed from its
-    document's live row (`citation_rows.fill`). A citation whose source this answer did
-    not read, or whose provider span quotes text its result does not hold, is marked with
-    the reason, and leaves the answer unsupported unless another citation verified; a name
-    the build neither serves nor documents, and that no receipt's result holds verbatim,
-    is listed and makes it unsupported. Neither withholds its text."""
+    (`history_used`), the charts it left out (`charts_dropped`; its charts go out as
+    events of their own, `_ended`) and accumulated tool steps. The slot goes back once the
+    turn key ended (`_ended`), or with the stream on a failed check. A verified citation
+    carries the display fields of the item it matched, completed from its document's live
+    row (`citation_rows.fill`). A citation whose source this answer did not read, or whose
+    provider span quotes text its result does not hold, is marked with the reason, and
+    leaves the answer unsupported unless another citation verified; a name the build
+    neither serves nor documents, and that no receipt's result holds verbatim, is listed
+    and makes it unsupported. Neither withholds its text. The checks' outcome is the
+    answer's quality trail (`_note_trail`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1019,14 +1045,19 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     answer.support = evidence.support(
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
+    _note_trail(text, answer)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
+        if (charting := answer.state.charting) is not None:
+            answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
+            for dropped in answer.charts_dropped:
+                metrics.record_assistant_chart_dropped(dropped.reason)
     steps = {"steps": _steps(answer)}
     return _event(
         "loom.citations",
         answer.run_id,
-        citations=[c.model_dump() for c in answer.citations],
+        citations=[c.model_dump(mode="json") for c in answer.citations],
         support=answer.support,
         unknown_names=answer.unknown_names,
         searched=answer.searched,
@@ -1034,9 +1065,30 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         wrapped_up=answer.wrapped_up,
         not_checked=[n.model_dump() for n in answer.not_checked],
         history_used=answer.history_used.model_dump(),
+        charts_dropped=[d.model_dump() for d in answer.charts_dropped],
         **read_echo(answer),
         **steps,
     )
+
+
+def _note_trail(text: str, answer: Answer) -> None:
+    """Put the checked answer's quality trail on its ledger row and count it in
+    `loom.answer.support`: a citation or a name failed its check when a citation is
+    unverified or a name unknown. A mirrored answer's checks run as private work, which
+    notes and counts nothing. Never raises."""
+    try:
+        abstained = is_abstention(text)
+        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        request_work.note_answer_trail(
+            trail.trail_args(
+                text, support=answer.support, abstained=abstained, check_failed=failed_check
+            )
+        )
+        metrics.record_answer_support(
+            grade=answer.support, check_failed=failed_check, abstain=abstained
+        )
+    except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
+        log.warning("assistant answer: trail not recorded: %s", type(e).__name__)
 
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:
@@ -1120,8 +1172,8 @@ async def ask(
     answer_reach: reach.Reach | None = None,
 ) -> Answer:
     """One whole answer, for `assistant.ask`, under the request's `options` and id, over
-    the namespaces `options` names besides `namespace` under the request's bound reach
-    `answer_reach`."""
+    the namespaces `options` names besides `namespace` (omitted: its default answer set)
+    under the request's bound reach `answer_reach`."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
     ticket = await open_answer(

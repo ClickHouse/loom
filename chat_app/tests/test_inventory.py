@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any
@@ -26,6 +27,16 @@ ENTRY = """
     - text: "Hello {name}."
   example: {name: "Ada"}
 """
+BUTTON = """
+- id: working
+  trigger: a test
+  visibility: thread
+  template:
+    - text: "{label}"
+  buttons:
+    - {text: "Stop", action: stop, value: "{stop}", style: danger}
+  example: {label: "Reading", stop: "turn-1"}
+"""
 
 
 @dataclass
@@ -35,7 +46,7 @@ class Recording(MemoryPlatform):
     rendered: list[tuple[ir.Document, ir.Payload]] = field(default_factory=list)
 
     def render(self, doc: ir.Document) -> ir.Payload:
-        payload = ir.Payload({"blocks": [n.text for n in doc.nodes]}, "fallback", omitted=3)
+        payload = ir.Payload({"blocks": [repr(n) for n in doc.nodes]}, "fallback", omitted=3)
         self.rendered.append((doc, payload))
         return payload
 
@@ -45,6 +56,8 @@ def test_the_packaged_file_is_a_list_and_each_example_renders() -> None:
     assert isinstance(yaml.safe_load(text), list)
     assert {"answer", "lost_answer"} <= inventory.ids()
     for entry in inventory.load().values():
+        if entry.composed:
+            continue
         rendered = inventory.render(MemoryPlatform(), entry.id, entry.example)
         assert (rendered.entry, rendered.place, rendered.vars) == (
             entry.id,
@@ -60,9 +73,10 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
   trigger: a test
   visibility: thread
   template:
-    - markdown: "{answer}"
+    - text: "{answer}"
     - context: "Request {request_id}, {{literal}}"
-  example: {answer: "Deploys freeze on Fridays.", request_id: "req-1"}
+    - text: "{empty}"
+  example: {answer: "Deploys freeze on *Fridays*.", request_id: "req-1", empty: ""}
 - id: fixed
   trigger: a test
   visibility: private
@@ -72,15 +86,22 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
     )
     assert entries["fixed"].example == {}
     monkeypatch.setattr(inventory, "load", lambda: entries)
-    answered = {"answer": "Deploys freeze on Fridays.", "request_id": "req-1"}
+    answered = {"answer": "Deploys freeze on *Fridays*.", "request_id": "req-1", "empty": ""}
+    # A text is shown as written, never parsed, and a node that fills in empty is left out.
     assert inventory.document("answered", answered) == ir.Document(
         "answered",
         "thread",
-        (ir.Markdown("Deploys freeze on Fridays."), ir.Context("Request req-1, {literal}")),
+        (
+            ir.Paragraph((ir.Text("Deploys freeze on *Fridays*."),)),
+            ir.Context((ir.Text("Request req-1, {literal}"),)),
+        ),
         answered,
     )
     assert inventory.document("fixed", {}) == ir.Document(
-        "fixed", "private", (ir.Text("Nothing to fill."),), {}
+        "fixed", "private", (ir.Paragraph((ir.Text("Nothing to fill."),)),), {}
+    )
+    assert inventory.text("answered", answered) == (
+        "Deploys freeze on *Fridays*.\nRequest req-1, {literal}\n"
     )
 
 
@@ -89,6 +110,9 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
     [
         (ENTRY + ENTRY, "the id greeting appears twice"),
         (ENTRY.replace("text:", "image:"), "0.template.0.image.[key]"),
+        (ENTRY.replace("text:", "markdown:"), "0.template.0.markdown.[key]"),
+        (ENTRY.replace("visibility: thread", "visibility: thread\n  composed: true"), "composed"),
+        (ENTRY.replace('  template:\n    - text: "Hello {name}."\n', ""), "has a template"),
         (ENTRY.replace('{name: "Ada"}', "{}"), "the example names exactly the template's vars"),
         (ENTRY.replace('"Ada"}', '"Ada", unused: "x"}'), "exactly the template's vars"),
         (ENTRY.replace("{name}", "{name!r}"), "{name} is not a plain var"),
@@ -97,6 +121,11 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
         (ENTRY.replace("id: greeting", "id: Greeting"), "0.id"),
         (ENTRY.replace("trigger: a test", "trigger: a test\n  colour: red"), "0.colour"),
         ("greeting: {}", "messages refused at the top"),
+        (BUTTON.replace("style: danger", "style: loud"), "0.buttons.0.style"),
+        (BUTTON.replace("action: stop", "action: Stop it"), "0.buttons.0.action"),
+        (BUTTON.replace('value: "{stop}"', 'value: "{stop}", colour: red'), "0.buttons.0.colour"),
+        (BUTTON.replace('value: "{stop}"', 'value: "x"'), "exactly the template's vars"),
+        (BUTTON + '  words: {queued: "Queued {label}"}\n', "words fill no var"),
         ("- [", "not valid YAML"),
     ],
 )
@@ -106,6 +135,25 @@ def test_a_faulty_messages_file_is_refused(text: str, fault: str) -> None:
     assert fault in str(refused.value)
 
 
+def test_a_button_follows_the_nodes_and_an_empty_value_leaves_it_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = inventory.parse(BUTTON)
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    shown = inventory.document("working", {"label": "Reading", "stop": "turn-1"})
+    reading = ir.Paragraph((ir.Text("Reading"),))
+    assert shown.nodes == (reading, ir.Actions((ir.Button("stop", "Stop", "turn-1", "danger"),)))
+    plain = inventory.document("working", {"label": "Reading", "stop": ""})
+    assert plain.nodes == (reading,)
+    assert inventory.render(MemoryPlatform(), "working", plain.vars).body == {"text": "Reading"}
+
+
+def test_the_progress_words_cover_every_phase_a_step_names() -> None:
+    words = inventory.words("progress")
+    phases = {"searching", "reading", "querying", "counting", "charting", "answering"}
+    assert phases | {"wrapping_up", "queued", "working"} == words.keys()
+
+
 def test_an_unknown_entry_or_a_missing_var_is_refused() -> None:
     with pytest.raises(InventoryError, match="no message entry nope"):
         inventory.render(MemoryPlatform(), "nope", {})
@@ -113,18 +161,13 @@ def test_an_unknown_entry_or_a_missing_var_is_refused() -> None:
         inventory.render(MemoryPlatform(), "lost_answer", {"answer": "x"})
 
 
-ANSWER = {"answer": "Deploys freeze on Fridays [1].", "omitted": "", "sources": "[1] Calendar"}
-
-
 def test_render_seals_the_payload_the_adapter_returned() -> None:
     adapter = Recording()
-    rendered = inventory.render(adapter, "answer", ANSWER)
+    rendered = inventory.render(adapter, "lost_answer", {"request_id": "req-1"})
     [(doc, payload)] = adapter.rendered
+    said = "I lost this answer while posting it; please ask again. Request req-1."
     assert doc == ir.Document(
-        "answer",
-        "thread",
-        (ir.Markdown("Deploys freeze on Fridays [1]."), ir.Text(""), ir.Context("[1] Calendar")),
-        ANSWER,
+        "lost_answer", "thread", (ir.Paragraph((ir.Text(said),)),), {"request_id": "req-1"}
     )
     assert isinstance(rendered, ir.Rendered)
     assert (rendered.body, rendered.text, rendered.omitted) == (
@@ -135,6 +178,34 @@ def test_render_seals_the_payload_the_adapter_returned() -> None:
     assert (rendered.entry, rendered.place, rendered.vars) == (doc.entry, doc.place, doc.vars)
 
 
+PARTS = [
+    (ir.Paragraph((ir.Text("Deploys freeze on Fridays [1]."),)),),
+    (ir.Context((ir.Text("[1] Calendar"),)),),
+]
+
+
+def test_render_parts_seals_each_message_of_the_composed_answer_with_its_place() -> None:
+    adapter = Recording()
+    rendered = inventory.render_parts(adapter, "answer", PARTS, {"answer": "x"}, place="dm")
+    assert [doc for doc, _ in adapter.rendered] == [
+        ir.Document("answer", "dm", PARTS[0], {"answer": "x", "part": "1/2"}),
+        ir.Document("answer", "dm", PARTS[1], {"answer": "x", "part": "2/2"}),
+    ]
+    assert all(isinstance(r, ir.Rendered) and r.entry == "answer" for r in rendered)
+    assert [r.vars["part"] for r in rendered] == ["1/2", "2/2"]
+
+
+def test_a_composed_entry_and_a_template_entry_each_refuse_the_other_s_path() -> None:
+    with pytest.raises(InventoryError, match="entry lost_answer is not composed"):
+        inventory.render_parts(MemoryPlatform(), "lost_answer", PARTS, {})
+    with pytest.raises(InventoryError, match="entry answer has no message to post"):
+        inventory.render_parts(MemoryPlatform(), "answer", [], {})
+    with pytest.raises(InventoryError, match="entry answer is composed"):
+        inventory.render(MemoryPlatform(), "answer", {})
+    with pytest.raises(InventoryError, match="entry answer is composed"):
+        inventory.text("answer", {})
+
+
 def _adapters() -> list[Any]:
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
     return [MemoryPlatform(), SecondPlatform(), SlackAdapter(WebApi("b", "a", client=client))]
@@ -143,6 +214,8 @@ def _adapters() -> list[Any]:
 @pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
 def test_every_entry_renders_its_example_as_its_preview_shows_it(platform: Any) -> None:
     for entry in inventory.load().values():
+        if entry.composed:
+            continue
         rendered = inventory.render(platform, entry.id, entry.example)
         assert isinstance(platform.render(inventory.document(entry.id, entry.example)), ir.Payload)
         assert inventory.preview(platform.name, entry.id) == dict(rendered.body)
@@ -179,3 +252,29 @@ async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
     metadata = {"type": "loom_answer", "run_id": "", "turn_id": "turn-1", "part": "note"}
     with pytest.raises(TypeError):
         await platform.post(Target("channel-1", ""), payload, metadata=metadata)
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        ("question_empty", {}, "Write your question in the same message as the mention."),
+        ("queued_note", {}, "I'll answer this after the current question."),
+        ("dm_cap", {}, "This chat is long; start a new chat to ask more."),
+        ("late_reply", {"n": "3"}, "3 messages were posted since you asked."),
+        ("late_reply_one", {}, "1 message was posted since you asked."),
+        ("late_reply_many", {}, "More than 100 messages were posted since you asked."),
+        ("dm_header", {"question": "When?"}, "When?"),
+        ("dm_header_link", {}, "Original message"),
+    ],
+)
+def test_the_lines_a_question_and_its_thread_add_read_as_written(
+    entry: str, vars: dict[str, str], text: str
+) -> None:
+    assert inventory.render(MemoryPlatform(), entry, vars).text == text
+
+
+@pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
+def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: Any) -> None:
+    # test_renderer holds the preview to the messages a live answer posts.
+    [part] = inventory.preview(platform.name, "answer")["parts"]
+    assert "Release calendar" in json.dumps(part)

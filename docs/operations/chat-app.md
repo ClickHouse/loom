@@ -43,10 +43,11 @@ error line naming the check.
    uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
    `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
    `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
-   messages (`message.im`) and mentions of the app (`app_mention`), and turns on socket
-   mode, so the chat app opens an outbound connection and takes no inbound traffic from
-   the platform. An installed app gets a scope the manifest adds only once it is
-   installed again.
+   messages (`message.im`), mentions of the app (`app_mention`) and a person stopping
+   the app's session (`agent_session_stopped`), turns on interactivity for the Stop
+   button, and turns on socket mode, so the chat app opens an outbound connection, and
+   the button's clicks come over it: the app takes no inbound traffic from the platform.
+   An installed app gets a scope the manifest adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -62,7 +63,9 @@ couldn't check this conversation; please try again.", and each failed lookup log
 scope, such as `channels:history` or `groups:history`, readiness fails
 `missing_scope:<scope>` and every question, a mention in a channel included, gets the
 unavailable note. The earlier build runs on the wider install unchanged, since it only
-acknowledges the events it does not handle.
+acknowledges the events it does not handle. While replicas of the previous build still
+run, a Stop that reaches one of them, or that targets a turn one of them runs, is
+ignored, and the answer posts.
 
 ## Credentials
 
@@ -356,6 +359,127 @@ ui:
   window only the reaction. Neither is answered later.
 - A question over 20,000 characters reads "Your message is over 20,000 characters; send
   the relevant part."
+- A question that is only the app's mention reads "Write your question in the same
+  message as the mention." and Loom is not asked.
+
+## Follow-ups in a thread
+
+```yaml
+threads:
+  history_messages: 50
+  dm_message_cap: 50
+ui:
+  late_reply_after_s: 60
+  edit_window_s: 240
+```
+
+- A reply in a thread sends the thread's newest `history_messages` messages before it,
+  each labelled with who said it; 50, the most Loom takes, is also the most the config
+  accepts (`history_messages_over_cap` at load). The app reads the thread from the
+  platform for each question and keeps none of it.
+- In a direct conversation, the question after `dm_message_cap` (1 to 500) messages of
+  people in one thread reads "This chat is long; start a new chat to ask more." and
+  Loom is not asked; `loom.chat_app.dm_cap` counts them.
+- A question sent while the asker's earlier one in the thread is answered reads "I'll
+  answer this after the current question." and is answered after it.
+- An answer posted more than `late_reply_after_s` seconds (10 to 3,600) after its
+  question starts with how many messages were posted since, such as "3 messages were
+  posted since you asked." For a question asked by an edit, both count from the edit.
+- In a direct conversation, editing a message to add the app's mention within
+  `edit_window_s` seconds (10 to 3,600) of sending it asks it, once. In a channel an
+  edit asks nothing: the app subscribes to mentions there, and the platform sends none
+  for an edit.
+- An answer that goes to the asker's direct conversation starts with their question and
+  a link to it, and a reply under it there is a follow-up of that question.
+
+## What the asker sees while it answers
+
+```yaml
+ui:
+  stop_button: true
+  marks:
+    start: eyes
+    done: white_check_mark
+    failed: x
+```
+
+Once a question passes its checks it gets the `ui.marks.start` reaction, the platform
+shows the app working in the question's thread where it can, and a progress message in
+the thread names what the answer is doing, with a Stop button under `ui.stop_button`.
+When the answer goes to the asker alone, the reaction is all the conversation shows, and
+the progress message is in the asker's direct conversation with the app. When the turn
+ends, the progress message is deleted, the platform's working status cleared and the
+reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`. Since
+one reaction replaces another, the app refuses a config in which `ui.marks.start`,
+`done` and `failed` do not name three different reactions (`marks_not_distinct`).
+
+Each of these keys has its default, so the config may leave them out. A replica refuses
+a config naming a key its build does not know (`unknown_key`): set `ui.stop_button` or
+`ui.marks.start`, `done` or `failed` only once no replica of the previous build runs, as
+one restarting mid-rollout would refuse the config, and take them out of the config
+before rolling back to that build.
+
+Only the asker's Stop stops an answer: within 2 seconds the app posts "Stopped." and the
+answer is not posted. Anyone else's click gets "Only the person who asked can stop this
+answer.", which only they see. `loom.chat_app.stops{source,result}` counts the Stops,
+and `loom.chat_app.first_signal{surface}` the seconds from the app taking a question to
+its reaction.
+
+### A mark that stays
+
+A reaction, progress message or working status the platform refused to clear is tried
+again by a sweep on every replica, with a growing wait, for about two hours;
+`loom.chat_app.unsettled_marks{result}` counts each try. `abandoned` counts a turn whose
+signal the app gave up on: the platform kept refusing the call, so remove the reaction
+or the message by hand. A rise in `retry` with the `settle_failed` log lines' `error`
+names why, such as a missing scope after an upgrade (install the app again from the
+current manifest). `loom.chat_app.progress_updates_dropped` counts the progress updates
+the platform refused or asked the app to wait for; the answer itself never waits on
+them.
+
+## What an answer shows
+
+```yaml
+ui:
+  docs_base_url: https://docs.example.com/loom
+  dashboard_url: https://loom.example.com
+  show_statements: false
+  owner_line: true
+  cost_footer: false
+  help_pointer: "#help"
+```
+
+An answer's Markdown shows in the platform's own blocks, its tables as tables where the
+platform has them, in at most four messages. A longer answer leaves out the end of its
+text, says how many characters it left out and, with `ui.dashboard_url`, links to the
+answer's run in the dashboard; `loom.chat_app.renderer_omissions{kind="answer_cut"}`
+counts these. `kind="block_cut"` counts the messages whose text a platform block cut
+after the answer was split to fit, which drops text with no note: a value above zero is
+a bug in the splitter, worth reporting. A link in the answer stays a link only to the
+host of a source Loom verified, `ui.docs_base_url` or `ui.dashboard_url`; any other
+shows its address as code.
+
+Each source the answer cites and Loom verified gets a number in the text and a line
+under `Sources`:
+
+- `ui.docs_base_url`, such as `https://docs.example.com/loom`: a page of Loom's
+  documentation links to its page there. Empty, the default, shows it with no link.
+- `ui.dashboard_url`, such as `https://loom.example.com`: a document with no link of its
+  own links to its page in the dashboard's library. Empty, the default, shows "(no
+  link)".
+- `ui.show_statements`: a statement the answer ran shows as written, with a comment line
+  per document set it read. Off, the default, it shows as the sentence of what it
+  counted, such as `Counted documents mentioning "freeze" [2]`.
+- `ui.owner_line`: an answer that found nothing names who maintains what it drew on, the
+  steward of its first cited document or else of the home namespace, read with
+  `stewardship.get` acting for the asker. On by default; a read that fails or takes over
+  2 seconds shows "No one was notified." and logs `owner_line`.
+- `ui.cost_footer`: each answer ends with how long it took and what it cost. Off by
+  default.
+- `ui.help_pointer`: an answer that found nothing ends with "For help: `<pointer>`.".
+
+Both URLs must be http or https with no user name, query, fragment or white space, or
+the config is refused with `invalid_value`; a trailing `/` is dropped.
 
 ## Checking what it posts
 
@@ -364,11 +488,13 @@ inventory, with the entry's example or the values given, and needs no credential
 network call:
 
 ```bash
-chat-app preview answer --adapter slack --var 'answer=Deploys freeze on Fridays [1].'
+chat-app preview answer --adapter slack --var 'answer=Deploys freeze on Fridays [doc:calendar.md].'
 chat-app --config /etc/loom-chat-app/config.yaml preview unmapped
 ```
 
 Without `--adapter` it uses the config's adapter. An unknown adapter, entry or var exits 1.
+The answer prints as `{"parts": [...]}`, one payload per message, its marker numbered
+against the example's one cited document.
 
 ## Readiness
 

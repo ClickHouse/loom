@@ -206,6 +206,9 @@ _assistant_duplicate_turns: Any = None
 _assistant_wrap_ups: Any = None
 _assistant_recoverable: Any = None
 _answer_record_failures: Any = None
+_answer_support: Any = None
+_answer_feedback: Any = None
+_assistant_charts_dropped: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -2035,6 +2038,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
+    global _answer_support, _answer_feedback, _assistant_charts_dropped
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2107,6 +2111,32 @@ def _init_assistant_instruments(meter: Any) -> None:
     _answer_record_failures = meter.create_counter(
         name="loom.answer.record_failures",
         description="Finished assistant answers whose feedback record was not written",
+        unit="1",
+    )
+    # Every answer whose checks ran: the share that is unsupported or failed a citation or
+    # name check is what LoomAnswerQualityShift compares across a build or settings change.
+    _answer_support = meter.create_counter(
+        name="loom.answer.support",
+        description=(
+            "Assistant answers whose checks ran, by support grade, whether a citation or a"
+            " name failed its check, and whether the answer abstained"
+        ),
+        unit="{answer}",
+    )
+    _answer_feedback = meter.create_counter(
+        name="loom.answer.feedback",
+        description="Labels written on assistant answers, by label and labeler kind",
+        unit="{label}",
+    )
+    # Charts answers declared and left out, by why: a rise of one names the limit or the
+    # receipt rule answers keep running into.
+    _assistant_charts_dropped = meter.create_counter(
+        name="loom.assistant.charts_dropped",
+        description=(
+            "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
+            " or rows_cut)"
+        ),
         unit="1",
     )
 
@@ -2273,6 +2303,18 @@ def record_assistant_recoverable(code: str) -> None:
 
 
 @public_only
+def record_assistant_chart_dropped(reason: str) -> None:
+    """One tick of `loom.assistant.charts_dropped`; `reason` is a chart's `DropReason`,
+    which bounds the label. Never raises."""
+    if _assistant_charts_dropped is None:
+        return
+    try:
+        _assistant_charts_dropped.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — a metric must not fail an answer
+        pass
+
+
+@public_only
 def record_assistant_first_step(ms: int) -> None:
     """One reading of `loom.assistant.first_step_ms`. Never raises."""
     if _assistant_first_step is None:
@@ -2290,6 +2332,51 @@ def record_answer_record_failure() -> None:
         return
     try:
         _answer_record_failures.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The answer counters' closed attribute values; any other value counts as the fallback its
+# recorder names.
+_SUPPORT_GRADES = frozenset({"supported", "unsupported", "unchecked", "none"})
+_FEEDBACK_LABELS = frozenset({"correct", "partly_correct", "wrong", "unsure", "retracted"})
+_LABELER_KINDS = frozenset({"person", "automation"})
+
+
+@public_only
+def record_answer_support(*, grade: str, check_failed: bool, abstain: bool) -> None:
+    """One tick of `loom.answer.support` for an answer whose checks ran: its support
+    `grade` (`unchecked` for one outside the closed set), whether a citation or a name
+    failed its check, and whether it abstained. Never raises."""
+    if _answer_support is None:
+        return
+    try:
+        _answer_support.add(
+            1,
+            attributes={
+                "grade": grade if grade in _SUPPORT_GRADES else "unchecked",
+                "check_failed": "true" if check_failed else "false",
+                "abstain": "true" if abstain else "false",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_feedback(*, label: str, labeler_kind: str) -> None:
+    """One tick of `loom.answer.feedback` for a label written; a label or labeler kind
+    outside its closed set counts as `other`. Never raises."""
+    if _answer_feedback is None:
+        return
+    try:
+        _answer_feedback.add(
+            1,
+            attributes={
+                "label": label if label in _FEEDBACK_LABELS else "other",
+                "labeler_kind": labeler_kind if labeler_kind in _LABELER_KINDS else "other",
+            },
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

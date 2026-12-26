@@ -37,8 +37,8 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
-    # in `ignored_args` and answers no `namespaces_read`.
-    "assistant.ask": {"namespaces": "namespaces_read"},
+    # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read"},
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
     # rows alone, as though its mirrors held no purge; it names the fields in
@@ -73,14 +73,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     # A server a release behind names the attribution opt-out lists, `dry_run`,
-    # `facet_person_grouping` and the label settings in `ignored_args` and writes the
-    # call's other settings. `ignored_args` alone tells for the lists and for every label
-    # setting but `label_person_writes`, which a current server echoes: a current server
-    # answers no `attribution_preview` for empty lists, which change nothing, and no
-    # `label_settings` for a change back to the defaults. A call that sends only
-    # `facet_person_grouping` or label settings sends no setting that server knows, so it
-    # refuses it with a 422 (`supply at least one collection setting`) and stores nothing.
+    # `facet_person_grouping`, the label settings and a default answer set in `ignored_args`
+    # and writes the call's other settings. `ignored_args` alone tells for the lists, the
+    # default answer set and every label setting but `label_person_writes`, which a current
+    # server echoes: a current server answers no `attribution_preview` for empty lists,
+    # which change nothing, no `label_settings` for a change back to the defaults, and
+    # nothing that proves a default answer set. A call that sends only
+    # `facet_person_grouping`, a default answer set or label settings sends no setting that
+    # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
+    # and stores nothing.
     "collection.settings_set": {
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "declassify_review": "",
@@ -138,10 +141,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
-    # behind names the other label settings in `ignored_args`.
+    # behind names the other label settings in `ignored_args`, and a default answer set.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
@@ -446,8 +450,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind answers no `embedding_models`, which a miss, an unchanged
-    # poll and a chunk key leave out too: `ignored_args` alone tells.
-    "memory.get": {"include_embedding_models": ""},
+    # poll and a chunk key leave out too, nor `entity_types`, which a miss leaves out too:
+    # `ignored_args` alone tells.
+    "memory.get": {"include_embedding_models": "", "with_entity_types": ""},
+    # As memory.get's.
+    "memory.get_by_id": {"with_entity_types": ""},
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`; it drops the entries' label fields without naming
     # them, stores the entries unlabelled and answers no `labels_applied`.
@@ -466,16 +473,32 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # open idea as decided and a private note in the team's namespace, and names the fields
     # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
     # writes answers `label_checked` (true, or false with the reason); one a release behind
-    # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
-    # takes memory.set's fields.
-    "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # names the label fields in `ignored_args` and stores the write unlabelled. It stores
+    # no entity type and names `entity_types` there too, as memory.update and
+    # memory.update_by_id do. memory.pin takes memory.set's fields.
+    "memory.pin": {
+        **_LABEL_FIELDS,
+        "entity_types": "",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+    },
     # A server a release behind writes the record unconditionally, whatever the key's
     # active record is; `ignored_args` alone tells.
     "memory.record.write": {"if_record_version": ""},
-    "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
-    # A release behind drops the entries' label fields without naming them, stores the
-    # entries unlabelled and answers no `labels_applied`.
-    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
+    "memory.set": {
+        **_LABEL_FIELDS,
+        "entity_types": "",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+    },
+    "memory.update": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": ""},
+    # A release behind drops the entries' label fields and entity types without naming
+    # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
+    # no `types_resolved`.
+    "memory.bulk_set": {**_ENTRY_LABEL_FIELDS, "entries[].entity_types": "types_resolved"},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

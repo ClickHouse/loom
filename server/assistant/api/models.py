@@ -1,5 +1,6 @@
-"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, and
-of `assistant.feedback.submit`, a label on an answer's run."""
+"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, of
+`assistant.feedback.submit`, a label on an answer's run, and of `assistant.feedback.list`,
+the labelled answers of a namespace."""
 
 from __future__ import annotations
 
@@ -10,9 +11,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
 from server.assistant.domain.feedback import (
+    MAX_LIST_LIMIT,
     MAX_NOTE_CHARS,
     RUN_ID_PATTERN,
     AnswerLabel,
+    EffectiveKind,
     LabelerKind,
 )
 from server.assistant.domain.fitting import Speaker, default_speaker
@@ -141,7 +144,22 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted or [] reads the home namespace only."
+            "collection); omitted reads its default answer set, [] the home namespace only."
+        ),
+    )
+    live: bool | None = Field(
+        default=None,
+        description=(
+            "Live data in this answer: null offers the named live operations of the "
+            "namespaces it reads, when they hold any; true also has its searches read their "
+            "live sources; false does neither."
+        ),
+    )
+    charts: bool = Field(
+        default=True,
+        description=(
+            "Charts in this answer: false offers no chart tool; true (the default) lets the "
+            "answer declare charts over the rows of its own queries."
         ),
     )
 
@@ -239,17 +257,18 @@ class CitationDocSet(BaseModel):
 class AssistantCitation(BaseModel):
     """One citation an answer wrote, as Loom checked it when the answer ended."""
 
-    kind: Literal["memory", "doc", "help", "code", "sql"]
+    kind: Literal["memory", "doc", "help", "code", "sql", "live"]
     # The citation as the answer wrote it.
     text: str
     # True when the answer's own tool calls read the memory key or ran the statement, or
     # the document or this build's documentation page holds the section, or a code
-    # result returned the cited path and line span.
+    # result returned the cited path and line span, or one live call of the answer
+    # answered (`ok` or `partial`) under the cited receipt digest.
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
-    # The memory key, document source, documentation page or code path it names ('' for
-    # sql).
+    # The memory key, document source, documentation page or code path it names, the
+    # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
@@ -282,14 +301,29 @@ class AssistantCitation(BaseModel):
         default="", description="How far readers may rely on the item's source, as graded."
     )
     complete: bool = Field(
-        default=False, description="True when the read covered the cited item completely."
+        default=False,
+        description=(
+            "True when the read covered the cited item completely; for live, when the call "
+            "answered ok with every row, not truncated."
+        ),
     )
     origin: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="Where the cited passage sits in its item (its locator)."
     )
     namespace: str = Field(default="", description="The namespace the read found the item in.")
-    source: str = Field(default="", description="The name of the source that wrote the item.")
+    source: str = Field(
+        default="",
+        description="The name of the source that wrote the item, or the live source a call ran on.",
+    )
     source_kind: str = Field(default="", description="The kind of that source, such as wiki.")
+    discussion: Literal["", "chat", "meeting"] = Field(
+        default="",
+        description="chat or meeting when the cited document is a discussion; '' otherwise.",
+    )
+    topic: Annotated[str, CONTENT] = Field(
+        default="",
+        description="A discussion's topic as its store names it, such as a channel; '' when none.",
+    )
     tags: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
         max_length=CITATION_TAGS_MAX,
@@ -316,6 +350,27 @@ class AssistantCitation(BaseModel):
             "For sql: the document sets an insights.query statement read, in name order; "
             "empty for a knowledge.query read."
         ),
+    )
+    # Live citations only ('' or null otherwise), from the call the citation verified
+    # against: what the rows answered, never the rows.
+    operation: str = Field(
+        default="",
+        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+    )
+    operation_title: str = Field(
+        default="",
+        description=(
+            "For live: the operation's title, when the answer offered the operation; '' otherwise."
+        ),
+    )
+    parameter_digest: str = Field(
+        default="", description="For live: the digest of the operation and its bound parameters."
+    )
+    fetched_at: datetime | None = Field(
+        default=None, description="For live: when the live source read the rows."
+    )
+    row_count: int | None = Field(
+        default=None, ge=0, description="For live: how many rows the call's reply carried."
     )
 
 
@@ -364,8 +419,9 @@ class AssistantCompletion(BaseModel):
     tool_calls: int = Field(
         ge=0,
         description=(
-            "The tool calls its tool budget counted: host context and calls refused as the "
-            "model can correct; not repeats or calls refused after the wrap-up."
+            "The tool calls its tool budget counted: host context, each call of a live "
+            "request and calls refused as the model can correct; not repeats or calls "
+            "refused after the wrap-up."
         ),
     )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
@@ -430,6 +486,83 @@ class AssistantNotChecked(BaseModel):
     )
 
 
+# not settings: the wire bounds of a chart's declared title, of a column it names and of
+# the receipt digest it names
+CHART_TITLE_MAX: Final = 120
+CHART_COLUMN_MAX: Final = 64
+CHART_RECEIPT_MAX: Final = 100
+# What a chart's title ends with when its counts are lower bounds.
+LOWER_BOUND_NOTE: Final = " (lower bound)"
+
+ChartMark = Literal["bar", "line", "point", "arc"]
+# Why a chart an answer declared was left out.
+DropReason = Literal[
+    "unknown_receipt",
+    "missing_column",
+    "non_numeric",
+    "too_many_points",
+    "too_many_series",
+    "too_many_charts",
+    "rows_cut",
+]
+
+
+class AssistantChart(BaseModel):
+    """A chart an answer declared over the rows of one of its own query results."""
+
+    title: str = Field(
+        max_length=CHART_TITLE_MAX + len(LOWER_BOUND_NOTE),
+        description="The chart's title, ending ' (lower bound)' when `lower_bound` is true.",
+    )
+    mark: ChartMark = Field(description="How the rows are drawn: bar, line, point or arc.")
+    x: Annotated[str, CONTENT] = Field(
+        max_length=CHART_COLUMN_MAX,
+        description="The result column on the x axis; an arc's slices.",
+    )
+    y: Annotated[str, CONTENT] = Field(
+        max_length=CHART_COLUMN_MAX,
+        description="The result column of numbers on the y axis; an arc's angles.",
+    )
+    color: Annotated[str | None, CONTENT] = Field(
+        default=None,
+        max_length=CHART_COLUMN_MAX,
+        description="The result column that splits the rows into series; null for one series.",
+    )
+    receipt: str = Field(
+        max_length=CHART_RECEIPT_MAX,
+        description=(
+            "The digest of the query result the chart plots, as the answer read it: an "
+            "insights.query sql_digest, a live call's receipt.digest, or a knowledge.query "
+            "loom_receipt."
+        ),
+    )
+    points: int = Field(ge=0, description="The rows plotted, nulls included.")
+    lower_bound: bool = Field(
+        description=(
+            "True when a document set or dataset the result read was cut, or its live call "
+            "answered partial: its counts are at least those shown."
+        )
+    )
+    spec: Annotated[dict[str, Any], CONTENT] = Field(
+        description=(
+            "A Vega-Lite v5 spec whose inline values are the result's rows, in order and "
+            "unchanged; it names no URL, dataset or transform."
+        )
+    )
+
+
+class ChartDropped(BaseModel):
+    """A chart an answer declared and left out, with why."""
+
+    title: str = Field(max_length=CHART_TITLE_MAX, description="The title it was declared with.")
+    reason: DropReason = Field(
+        description=(
+            "Why it was left out: unknown_receipt, missing_column, non_numeric, "
+            "too_many_points, too_many_series, too_many_charts or rows_cut."
+        )
+    )
+
+
 class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
@@ -487,6 +620,14 @@ class AssistantAskOutput(AudienceEcho):
             "left out to fit the history budget, and how many it read were cut."
         ),
     )
+    charts: list[AssistantChart] = Field(
+        default_factory=list,
+        description="The charts the answer declared over its query results, in order.",
+    )
+    charts_dropped: list[ChartDropped] = Field(
+        default_factory=list,
+        description="The charts it declared and left out, each once, with why.",
+    )
     completion: AssistantCompletion | None = Field(
         default=None,
         description="How the answer ran: its cost, time, usage, ids and outcome.",
@@ -494,9 +635,12 @@ class AssistantAskOutput(AudienceEcho):
     # The namespaces this answer read, the home namespace first: exactly what its token
     # holds. Null from a build that reads the home namespace alone.
     namespaces_read: list[str] | None = None
-    # The requested namespaces left out: unknown, unreadable, outside the audience or not
-    # delegable, counted together and never named.
+    # The namespaces of the answer's set (those named, or the home namespace's default set)
+    # left out: unknown, unreadable, outside the audience or not delegable, counted
+    # together and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
+    # The `live` option this answer applied; null when the request left it unset.
+    live: bool | None = None
 
 
 class AssistantFeedbackSubmitInput(BaseModel):
@@ -531,3 +675,105 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
+
+
+class AssistantFeedbackListInput(AudienceInput):
+    org: str
+    namespace: str
+    since: datetime | None = Field(
+        None,
+        description=(
+            "Answers finished at or after this time; default 30 days before `until`, or "
+            "answer_feedback_retention_days before it when `run_id` is set."
+        ),
+    )
+    until: datetime | None = Field(
+        None, description="Answers finished before this time; default now."
+    )
+    labels: list[Literal["correct", "partly_correct", "wrong", "unsure"]] = Field(
+        default_factory=list,
+        max_length=4,
+        description="Effective labels to keep; empty keeps every labelled answer.",
+    )
+    labeler_kind: EffectiveKind | None = Field(
+        None, description="Keep answers whose effective label is of this kind; default any."
+    )
+    run_id: str = Field(
+        "",
+        pattern=f"^(?:{RUN_ID_PATTERN[1:-1]})?$",
+        description=(
+            "One answer's run; empty for every run. With a run id, `since` defaults to the "
+            "retention window, so the run is found however old it is."
+        ),
+    )
+    include_notes: bool = Field(
+        False,
+        description=(
+            "Return notes; a note shows only when you read every namespace the answer read, "
+            "otherwise its label comes with note_withheld."
+        ),
+    )
+    limit: int = Field(50, ge=1, le=MAX_LIST_LIMIT, description="Answers per page, at most 200.")
+    cursor: str = Field(
+        "", max_length=512, description="next_cursor of the previous page; empty for the first."
+    )
+
+
+class AnswerLabelItem(BaseModel):
+    label: str
+    # The person's folded name, the token's principal for automation, or `judge:` and the
+    # judge's fingerprint.
+    labeler: str
+    labeler_kind: EffectiveKind
+    # When the label was stored.
+    recorded_at: datetime
+    # The online judge's fingerprint in force when the label was stored; '' for none.
+    fingerprint: str = ""
+    # The labeler's note; '' when there is none, when notes were not asked for, or when it
+    # is withheld.
+    note: Annotated[str, CONTENT] = ""
+    # True when the label has a note you may not read: you do not read every namespace the
+    # answer read.
+    note_withheld: bool = False
+    # True once an admin closed the label; a newer label from the same labeler reopens it.
+    closed: bool = False
+
+
+class EffectiveLabel(BaseModel):
+    label: str
+    labeler_kind: EffectiveKind
+
+
+class AnswerCitedItem(BaseModel):
+    kind: Literal["document", "memory"]
+    # The namespace that holds the item; always one you read.
+    namespace: str
+    # The document's address or the memory key.
+    key: str
+    # The document revision or memory version the answer cited; 0 when unknown.
+    version: int
+
+
+class AnswerFeedbackItem(BaseModel):
+    run_id: str
+    # When the answer finished.
+    answered_at: datetime
+    # The label the answer counts: a person's latest outranks automation's, which outranks
+    # the online judge's.
+    effective: EffectiveLabel
+    # The latest label of each labeler, newest first.
+    labels: list[AnswerLabelItem]
+    # The items the answer cited in namespaces you read, in citation order; empty when its
+    # record is gone.
+    cited_items: list[AnswerCitedItem] = Field(default_factory=list)
+    # The items it cited in namespaces you do not read, counted and never named.
+    cited_hidden: int = 0
+    # How many namespaces the answer read, its own included; never named.
+    namespaces_read_count: int = 0
+
+
+class AssistantFeedbackListOutput(AudienceEcho):
+    # The labelled answers of this page, newest first.
+    items: list[AnswerFeedbackItem] = Field(default_factory=list)
+    # Pass as `cursor` for the next page; '' on the last.
+    next_cursor: str = ""

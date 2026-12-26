@@ -18,7 +18,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     Target,
 )
-from loom_chat_app.adapters.testing import MemoryPlatform, member
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
@@ -193,7 +193,11 @@ async def test_a_mention_in_a_private_channel_is_answered_to_the_asker_alone(
     done, posts = await refused_in(store, platform, make_runner(), info, kind="mention")
     assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "asker")
     answer, pointer = posts
-    assert (answer.payload.entry, answer.target) == ("answer", Target.dm("member-1"))
+    # In the direct conversation the progress message, posted there first, recorded.
+    assert (answer.payload.entry, answer.target) == (
+        "answer",
+        Target(dm_conversation("member-1"), ""),
+    )
     assert (pointer.payload.entry, pointer.target) == (
         "delivered_pointer",
         Target("channel-1", "m1"),

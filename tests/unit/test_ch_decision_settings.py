@@ -64,9 +64,10 @@ from server.auth import (
 from server.auth.alias_rows import AliasClaim
 
 # Imported before the unit suite's stand-ins replace the module's function for every gate
-# check and its read of an org's removal entries for every test (`_no_label_state`).
+# check and its reads of an org's removal entries and label sets for every test
+# (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
-from server.auth.namespace_labels import _load_removals
+from server.auth.namespace_labels import _load_any_set, _load_removals
 from server.auth.reader_identity import ReaderIdentity
 from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
@@ -103,6 +104,7 @@ from server.erasure.app import (
     speaker_derived,
     speaker_entries,
     speaker_outside,
+    speaker_preview,
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
@@ -245,6 +247,7 @@ from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import (
+    curation,
     decision_cascade_acts,
     decision_people_read,
     decision_purge,
@@ -252,7 +255,9 @@ from server.memory.app import (
     derived_erasure,
     entity_person_erasure,
     labels,
+    person_identity,
     run_reads,
+    speaker_decisions,
 )
 from server.memory.store import (
     Identity,
@@ -594,28 +599,44 @@ async def _link_check(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded and of the code rows
-    of a person matched by an upstream id: the logins a step read before are read again."""
+    """The speaker erasure's census of one decision the saga recorded, of one it kept with
+    an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
+    the code rows of a person matched by an upstream id: the logins a step read before are
+    read again."""
+    kept = ("docs", "notes", "-", "-", "decision-2")
+    change = {"scrub": {"00000000-0000-0000-0000-0000000000a1": [3]}, "proposals": ["p1"]}
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
             yield [decision_item(("docs", "notes", "-", "-", "decision-1"))]
+        if kind == speaker_items.DECISION_KEPT:
+            value = speaker_items.dumps({**change, "clear": True})
+            yield [(kind, "docs", speaker_items.key_text(kept), value)]
+
+    async def values(kind: str, namespace: str, keys: Any) -> dict[str, str]:
+        return {}
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=("docs",), emails=()),
+        scope=SimpleNamespace(namespaces=("docs",), emails=(), person_keys=("pk-1",)),
         namespaces=(),
         recorded=recorded,
+        values=values,
         person=HashedPerson(
             "acme", frozenset(), frozenset(), frozenset(), uids=frozenset({"a" * 64})
         ),
         principals={},
         code_logins=("read-before",),
+        _person_keys=None,
         code_namespaces=lambda: ["docs"],
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
+    run.person_keys = lambda: speaker_saga.SpeakerRun.person_keys(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
+    # The kept decision's reads are among those checked.
+    for table in ("loom.decision_proposals", "loom.memory_record_fields", "loom.memory FINAL"):
+        assert any(f"count() AS n FROM {table}" in sql for sql, _ in client.sent), table
 
 
 Rows = list[dict[str, Any]]
@@ -646,9 +667,11 @@ def _speaker_run(*listed: str) -> speaker_saga.SpeakerRun:
     """A speaker run in one scope namespace whose request selects the person in each
     address of `listed`. It reads the saga's items through the client, so the selection
     and the labels the preview showed are statements the funnel checks (the preview record
-    it reads holds nothing). Her code login was read before."""
+    it reads holds nothing). Her code login and person keys were read before."""
     req = sw.request(selection={sw.NS: {uri: ["Ana Ruiz"] for uri in listed}})
-    return dataclasses.replace(sw.run_of(sw.stored(req)), code_logins=("ana",))
+    return dataclasses.replace(
+        sw.run_of(sw.stored(req)), code_logins=("ana",), _person_keys=frozenset({"pk-1"})
+    )
 
 
 async def _speaker_selection(client: _SettingsRecorder) -> None:
@@ -806,6 +829,123 @@ async def _speaker_prepare_record(client: _SettingsRecorder) -> None:
         record = await speaker_items.read_preview(sw.ORG, sw.PREVIEW_ID, sw.NS, ch=client)  # type: ignore[arg-type]
     assert record == {uri: {"matched": []}}
     assert len(read) == 2, read
+
+
+async def _speaker_upstream_keys(client: _SettingsRecorder) -> None:
+    """A person erasure preview's read of the person keys that the person's upstream ids
+    name in each searched source's identity stream: the confirmation stores them and clears
+    them from the decisions it reaches, and its census counts by the same keys."""
+
+    async def kinds(org: str, namespace: str) -> dict[str, Any]:
+        return {"employee": SimpleNamespace(person=True)}
+
+    srcs = SimpleNamespace(active=[SimpleNamespace(namespace="docs", kind="slack", name="chat")])
+    ids = SimpleNamespace(chat=(SimpleNamespace(kind="slack", id="u01"),), items=())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(person_identity, "load_entity_kinds", kinds)
+        await speaker_preview._upstream_keys("acme", srcs, ids, {"docs"})  # type: ignore[arg-type]
+    assert any("FROM loom.entity_records FINAL" in sql for sql, _ in client.sent)
+
+
+async def _speaker_people_fields(client: _SettingsRecorder) -> None:
+    """The speaker erasure's read of the decisions whose people fields hold the person's
+    keys: each namespace's keys a page at a time, for an org-wide confirmation the
+    namespaces holding a decision record, and the read of which of them a read serves,
+    which decides whether the confirmation may delete them, then their judgement."""
+    key = ("docs", "notes", "-", "-", "decision-3")
+    real_holding, real_served = decision_purge_store.keys_holding, speaker_decisions.served_keys
+    served: list[list[Any]] = []
+
+    # The first page answers one decision after sending its statement, so the reads after
+    # it run too.
+    async def keys_holding(*a: Any, after: Any, **kw: Any) -> list[Any]:
+        await real_holding(*a, after=after, **kw)
+        return [key] if after is None else []
+
+    async def served_keys(org: str, keys: Any) -> set[Any]:
+        served.append(list(keys))
+        return await real_served(org, keys)
+
+    async def values(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {}
+
+    async def record(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_purge_store, "keys_holding", keys_holding)
+        patch.setattr(speaker_decisions, "served_keys", served_keys)
+        for reach in ("scope", "org"):
+            run = SimpleNamespace(
+                org="acme",
+                scope=SimpleNamespace(namespaces=("docs",), decisions_reach=reach),
+                namespaces=("docs",),
+                person=person,
+                values=values,
+                record=record,
+            )
+            await speaker_saga._record_holding(run, frozenset({"pk-1"}))  # type: ignore[arg-type]
+    assert served == [[key], [key]]
+    for sql in (
+        "SELECT DISTINCT memory_key, identity_agent",
+        "SELECT DISTINCT namespace FROM loom.memory_records",
+    ):
+        assert any(sent.startswith(sql) for sent, _ in client.sent), sql
+
+
+async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
+    """The reads that decide what a person erasure changes on a decision it keeps: the
+    stored records it judges by, the records it rewrites, the active record and the edges
+    a version stamp left, the memory ids of the scrubbed memory versions and the version
+    each redacts, the proposals still stored, and the live rows holding the person's
+    people tags and their heads."""
+    key = ("docs", "notes", "-", "-", "decision-2")
+    rid = "00000000-0000-0000-0000-0000000000a1"
+    real_ids, real_heads = decision_purge_store.version_ids, decision_purge_store.tagged_heads
+
+    async def stamp(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    # Each read sends its statement, then answers a row, so the reads after it run too.
+    async def version_ids(*a: Any, **kw: Any) -> dict[Any, str]:
+        await real_ids(*a, **kw)
+        return {(key, 3): "00000000-0000-0000-0000-0000000000b2"}
+
+    async def tagged_heads(*a: Any, **kw: Any) -> list[Any]:
+        await real_heads(*a, **kw)
+        return [("acme", *key)]
+
+    async def redact_version(*_a: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(refused_head=False)
+
+    person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_decisions.store, "stamp_versions", stamp)
+        patch.setattr(decision_purge_store, "version_ids", version_ids)
+        patch.setattr(decision_purge_store, "tagged_heads", tagged_heads)
+        patch.setattr(curation, "redact_version", redact_version)
+        await speaker_decisions.judge_keys(
+            "acme",
+            [key],
+            speaker_decisions.quoted_in({}),
+            person_keys=("pk-1",),
+            needles=person.needles,
+        )
+        await speaker_decisions.restamp_kept("acme", key, {rid}, person_keys=("pk-1",))
+        await speaker_decisions.scrub_versions("acme", key, {rid: (3,)}, redacted_by="erasure")
+        await speaker_decisions.delete_proposals("acme", key, ["p1"])
+        await speaker_decisions.clear_people("acme", key, ("pk-1",))
+    for sql in (
+        "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
+        "SELECT toString(record_id) AS rid",
+        "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
+        "SELECT org, toString(memory_id) AS memory_id, namespace",
+        "SELECT count() AS n FROM loom.decision_proposals",
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL",
+        "SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key",
+    ):
+        assert any(sent.startswith(sql) for sent, _ in client.sent), sql
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -2073,6 +2213,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         spellings=["ada"],
     ),
     "speaker erasure census": _speaker_census,
+    "speaker people-field decisions": _speaker_people_fields,
+    "speaker upstream person keys": _speaker_upstream_keys,
+    "speaker kept decisions": _speaker_kept_decisions,
     "speaker release runner": _speaker_release,
     "speaker selection": _speaker_selection,
     "speaker decisions below a head": _speaker_quoting_below,
@@ -2393,6 +2536,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     # The removal entries that decide which labelled rows a read hides.
     "label removals": lambda c: _load_removals("acme"),
+    # Whether the org holds a label set: a keyed call's refusal row keeps its arguments
+    # where it holds none and no removal entry.
+    "label sets held": lambda c: _load_any_set("acme"),
     "restricted namespaces of an org": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_set("acme")
     ),
@@ -3270,6 +3416,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "purge retires item sets": lambda c: document_purge._retire_item_sets(
         document_purge._ITEM_SCOPE,
         {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
+    # The newest derivation record at a change's closing owner, which decides whether a
+    # whole purge of a document there deletes the change's record too.
+    "purge closing records": lambda c: document_purge._closing_records(
+        "acme",
+        "docs",
+        ["code:closing/github://o/n/pull/5"],
         c,  # type: ignore[arg-type]
     ),
     # The shadow's label sets that carry no items: an export leaves every other row behind.

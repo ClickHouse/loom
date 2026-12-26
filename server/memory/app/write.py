@@ -76,7 +76,7 @@ from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
-from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -344,9 +344,9 @@ async def handle_memory_set(
     failures a ClickHouse outage actually raises — is `error`. A dry run is no write: what
     it raises counts no outcome, as the verdict it answers counts none.
 
-    The write's ontology notes are read before it writes anything (`write_notes`) and
-    answered only when it states its relations on a row (`_states_facts`), which a dry run
-    never does, so it reads none.
+    The write's ontology notes are read once its row is built, before it writes anything
+    (`_set_read_notes`), and answered only when it states its facts on a row
+    (`_states_facts`).
 
     `labelled` (the wire handlers) computes the write's label first, once, before any
     lock or retry, so a refusal of the label is counted as the write's own are. The label
@@ -355,8 +355,6 @@ async def handle_memory_set(
     for a row it stored, the namespaces the row's label names: the computed label with
     the served version's added (`labels.stored_label`).
     """
-    relations = () if input.dry_run else input.relations
-    (notes,) = await write_notes.for_writes(input.org, input.namespace, [relations])
 
     def count(outcome: str) -> None:
         if not input.dry_run:
@@ -394,8 +392,6 @@ async def handle_memory_set(
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
         count(_WRITE_OUTCOME_UNMAPPED)
         raise
-    if notes and out._states_facts:
-        out.ontology_notes = write_notes.answered(notes)
     # A first write that registered the name with no owner says who completes it.
     if ownerless := ownerless_advisory(input.org, input.namespace):
         out.advisories = [*out.advisories, ownerless]
@@ -765,6 +761,21 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)
+
+
+async def _set_read_notes(w: _SetWrite) -> write_notes.Noted:
+    """The write's ontology notes and the entity types it stores (`write_notes`), read from
+    the namespace's cached vocabulary before anything is written. Its `entity_types` are
+    judged against the entities its built row names: those it sends, else those of the
+    head whose value it restates (`_head_entities`). A dry run states nothing, so it reads
+    nothing."""
+    input = w.input
+    if input.dry_run:
+        return write_notes.Noted([], None)
+    entities = public_entities(w.memory_row["entities"])
+    stated = write_notes.Stated(input.relations, input.entity_types, entities)
+    (noted,) = await write_notes.for_writes(input.org, input.namespace, [stated])
+    return noted
 
 
 def _head_entities(w: _SetWrite) -> list[str]:
@@ -1149,18 +1160,29 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     finally:
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)
-    out._label = w.label
-    if not out.noop:
-        out._row = w.memory_row
-        if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
-            out.next = " ".join(filter(None, [out.next, pin_step]))
-        out._states_facts = graph_holders.states_graph_facts(w.memory_row)
+    _answer_stored(out, w, pin_step)
     if review and _waits_for_review(out):
         out.advisories = [review_policy.set_advisory(review), *out.advisories]
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(input.namespace)
     return out
+
+
+def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
+    """What the answer says of what the write stored: its label, the row (none on a noop),
+    the step an agent's pin takes, and, once the row it stored or merged into states its
+    facts (`_set_merge` decides a merge's), its notes and the count of its types."""
+    out._label = w.label
+    if not out.noop:
+        out._row = w.memory_row
+        if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
+            out.next = " ".join(filter(None, [out.next, pin_step]))
+        # A row stored apart states no fact in the target (`_relations_and_follow`).
+        out._states_facts = graph_holders.states_graph_facts(w.memory_row) and not w.stored_apart
+    if out._states_facts:
+        out.ontology_notes = write_notes.answered(w.noted.notes)
+        out._types_resolved = len(w.noted.types or {})
 
 
 async def _after_stored(w: _SetWrite) -> None:
@@ -1254,6 +1276,7 @@ async def _set_decided(
         # newest the pair serves even before that version is tombstoned.
         w.version = version_over(w.existing, w.version)
     _set_build_memory_row(w)
+    w.noted = await _set_read_notes(w)
 
     # Non-searchable type, or a 'high' sensitivity row: single insert is the
     # only work — no embedding row means no search leg can return it.

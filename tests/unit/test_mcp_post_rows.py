@@ -151,6 +151,47 @@ def test_a_call_that_served_an_item_of_an_unread_namespace_stores_no_answer(
     assert ("idem" in writes.rows) is not unknown
 
 
+def test_the_stored_answer_records_whether_its_call_touched_a_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the idempotency row of a call that wrote, removed or was served a
+    labelled row does not record it, so that its replay's ledger row would name the row
+    (`request_work.touched_labelled`), or the row of a call that touched none does."""
+    recorded: list[bool] = []
+
+    async def _store(**kw: Any) -> None:
+        recorded.append(kw["touched_labelled"])
+
+    async def _ok(**_: Any) -> None:
+        return None
+
+    async def _served(touched: bool) -> None:
+        request_work.begin()
+        if touched:
+            request_work.note_labelled_row()
+        await post_rows.post_handler_rows(
+            _op(),
+            transport="mcp",
+            request_id="r",
+            org="o",
+            namespace="n",
+            agent="a",
+            actor="human:x",
+            input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}),
+            elapsed_ms=1,
+            response_body={"ok": True},
+            idem=(idempotency.Scope(key="k", org="o", subject="x"), "h"),
+            replay_headers={},
+        )
+
+    monkeypatch.setattr(budgets, "effective_budget_ms", lambda op, b: b)
+    monkeypatch.setattr(common, "emit_op_audit", _ok)
+    monkeypatch.setattr(idempotency, "store", _store)
+    asyncio.run(_served(True))
+    asyncio.run(_served(False))
+    assert recorded == [True, False]
+
+
 def test_a_failing_row_is_logged_not_raised(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     async def _boom(**_: Any) -> None:
         raise RuntimeError("audit sink down")

@@ -11,6 +11,9 @@ into `namespace`. A field stored as sent may be checked where it is read instead
 `preferred_namespaces` is written once `namespace_lifecycle.admit` finds each entry
 a namespace name other than the namespace's own, and every read filters it by the
 reader's reach, so it is declared with that filter (`namespace_lifecycle.reached`).
+`assistant_default_namespaces` likewise: a reader who is not an admin is served only the
+members it reaches (`answer_defaults.served`), and an answer reads only those its
+asker's gate admits (`readable_subset`).
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
 `repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`,
@@ -47,6 +50,7 @@ _INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 _INBOX_OWNED = "server.tasks.app.inbox_notices.inbox_owned_by"
 # checked where it is read (the module docstring)
 _PREFERRED = "server.identity.app.namespace_lifecycle.reached"
+_ANSWER_DEFAULTS = "server.identity.app.answer_defaults.served"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
@@ -55,6 +59,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("namespace.register", "reminder_inbox"): _INBOX_OWNED,
     ("namespace.register", "preferred_namespaces"): _PREFERRED,
     ("collection.settings_set", "preferred_namespaces"): _PREFERRED,
+    ("namespace.register", "assistant_default_namespaces"): _ANSWER_DEFAULTS,
+    ("collection.settings_set", "assistant_default_namespaces"): _ANSWER_DEFAULTS,
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,

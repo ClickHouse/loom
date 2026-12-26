@@ -277,14 +277,15 @@ async def test_no_read_reads_a_chunks_vector(ch_client: Any) -> None:
             versions=dict.fromkeys(uris, VERSION),
             copy=True,
         )
-        assert await index_repo.exact_neighbours(
+        # No build has staged the namespace, so the check finds no neighbour: it is sent
+        # for the columns it reads.
+        await index_repo.staging_exact_neighbours(
             written.org,
             NAMESPACE,
             model=written.model,
             dim=written.dim,
             of=(written.uris[0], 0, VERSION),
             count=3,
-            from_copy=True,
         )
     logged = _logged(ch_client, tag)
     vector_reads = [

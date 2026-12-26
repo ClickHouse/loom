@@ -8,6 +8,7 @@ import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
+import jwt as pyjwt
 import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
@@ -160,6 +161,40 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["audience"] is None
 
 
+def test_whoami_echoes_an_exp_and_an_iat_that_are_not_whole_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami answers 500 for a token the verifier accepts with an `exp` and an
+    `iat` that are not whole seconds: the verifier takes any JSON number for both."""
+    monkeypatch.setattr(rev, "_loaded", True)
+    minted = mint_token(
+        subject="alice", org="o", namespaces=["n"], roles=["writer"], ttl_seconds=3600
+    )
+    claims = pyjwt.decode(minted, options={"verify_signature": False})
+    claims["iat"] -= 0.5
+    claims["exp"] += 0.5
+    key = keyring.signing_key()
+    token = pyjwt.encode(claims, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
+    r = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["iat"], r.json()["exp"]) == (claims["iat"], claims["exp"])
+
+
+def test_whoami_declares_every_state_the_fleet_reads_answer() -> None:
+    """Fails when `bot_flags.state()` or `namespace_labels.capability()` can answer a value
+    whoami's answer does not declare, which would answer 500 instead of the identity."""
+    from typing import get_type_hints
+
+    from server.auth import bot_flags, namespace_labels
+    from server.auth.route_models import WhoamiAnswer
+
+    fields = WhoamiAnswer.model_fields
+    assert get_type_hints(bot_flags.state)["return"] == fields["bot_flags"].annotation
+    assert get_type_hints(namespace_labels.capability)["return"] == (
+        fields["write_labels"].annotation
+    )
+
+
 def test_whoami_echoes_the_audience_a_content_read_would_answer_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -250,6 +285,7 @@ def test_whoami_refuses_a_bot_token_whose_flags_this_server_does_not_enforce(
     assert r.status_code == 503 and r.headers["Retry-After"] == "30"
     detail = r.json()["detail"]
     assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
+    assert detail["retry_after_s"] == 30  # the wait, for the reason's step
 
 
 class _Counter:

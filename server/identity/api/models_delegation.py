@@ -17,7 +17,7 @@ from typing import Annotated, Final, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.principals import ID_PATTERN
-from server.core.read_envelope import AUDIENCE_MAX_CHARS
+from server.core.read_envelope import AUDIENCE_MAX_CHARS, SparseEnvelope
 from server.operations.reply_shape import ReplyResume
 
 # not a setting: the most audiences one consent binds, which a link's state carries
@@ -175,7 +175,7 @@ class DelegationRow(BaseModel):
     )
 
 
-class DelegationListOutput(BaseModel):
+class DelegationListOutput(SparseEnvelope):
     org: str
     scope: Literal["own", "org"]
     delegations: list[DelegationRow]

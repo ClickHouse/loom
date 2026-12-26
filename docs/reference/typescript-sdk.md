@@ -319,15 +319,18 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, namespaces, audience, signal, readTimeoutMs })` asks the Loom assistant through
-`POST /v1/assistant/chat/completions` as the client's token and yields
-`{ type: "text", text }` for each piece of the answer, then
-one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
+historyBudgetChars, effort, namespaces, audience, live, signal, readTimeoutMs })` asks the
+Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
+yields `{ type: "text", text }` for each piece of the answer, then one
+`{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`
-([citation fields](../architecture/assistant.md#citation-fields); empty from an older
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`; for
+a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a channel, when
+its store names one, both empty otherwise; and for a `live` citation the call it
+verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
+`rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
@@ -338,8 +341,8 @@ starting the text
 sends, is left out; keep those whose `origin` is not `"host"` for the calls alone), with
 `stepsCut` when `steps` lists only the run's first steps, and what its searches covered:
 `searched`, one entry per distinct set of filters such as `"all sources"`, and `coverage`,
-the union of their coverage blocks with the server's keys, or `null` when no search
-reported one
+the union of the coverage blocks its searches and live requests returned, with the
+server's keys, or `null` when it holds none
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
@@ -367,12 +370,20 @@ a repeat with the same key while that answer runs, or after it completed, throws
 `runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
 options sends no completion, so with `completion` null they may not have been read.
 `namespaces` names more namespaces to read and `audience` the reader the answer is written
-for, sent in the body's `loom` object, the audience in the `X-Loom-Audience` header too
-([answer sets](../architecture/answer-sets.md)); the answer's `namespacesRead`,
-`namespacesUnreadCount` and `audience` say what it read (empty from an older server), and
-a server that did not apply either throws `NotAppliedError` once the answer ends, in place
-of the answer. The audience travels as a header, so it must be printable ASCII: for a
-person whose address is not, send `user:<handle>`. The live
+for, and `live: false` runs no live operation while `live: true` also has its searches
+read live sources, each sent in the body's `loom` object, the audience in the
+`X-Loom-Audience` header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespacesRead`, `namespacesUnreadCount` and `audience` say what it read, and `live` the
+`live` option it applied (empty, or `null`, from an older server), and a server that did
+not apply `namespaces`, `audience` or `live` throws `NotAppliedError` once the answer
+ends, in place of the answer. The audience travels as a header, so it must be printable
+ASCII: for a person whose address is not, send `user:<handle>`. The answer's `charts` are
+the charts it declared over the rows of its own queries (`AssistantChart`: `title`,
+`mark`, `x`, `y`, `color`, `receipt`, `points`, `lowerBound` and `spec`, a Vega-Lite v5
+spec whose inline values are the rows it plots), read from its `loom.chart` events, and
+`chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
+[charts](../architecture/assistant.md#charts); `[]` from an older server);
+`charts: false`, sent in the `loom` object, offers the answer no chart. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
@@ -697,7 +708,8 @@ floor, unless `honourAbstain: false`. See
 
 ## Errors
 
-Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`),
+Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`), `reason`
+(its `detail.reason`, `""` when it names none),
 `message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
 `retryable` from the server's `detail`
 ([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
@@ -803,12 +815,15 @@ own class answers (`detail` stays what the server sent):
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
-The subclass follows the HTTP status (`errorFromResponse`):
+The subclass follows a `detail.reason` with a class of its own under its code, then the HTTP
+status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 
 | Class                  | When                                                                                                                                                                                                                    |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ValidationError`      | 400, 422                                                                                                                                                                                                                |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError` |
 | `AuthError`            | 401, 403                                                                                                                                                                                                                |
+| `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone; no fresh token is asked and the call is not resent; a subclass of `AuthError`              |
 | `NotFound`             | 404                                                                                                                                                                                                                     |
 | `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
 | `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |

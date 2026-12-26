@@ -271,6 +271,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "ops.projection_failures.retry",
         # An org-wide operator view; an agent reads one namespace's sources.
         "knowledge.source.list_org",
+        # An admin reads people's labels and notes on the namespace's assistant answers
+        # outside the chat.
+        "assistant.feedback.list",
         # The memory search is collapsed behind loom_search, one parallel
         # round-trip across all stores: both surfaces visible caused agent
         # indecision. SDK + HTTP keep the per-store endpoint reachable. The
@@ -631,6 +634,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "insights.query",
         # Document counts by facet value, from a typed plan.
         "knowledge.query",
+        # Live operations; a native answer runs approved ones only, each call one tool
+        # call of its budget (`server.assistant.app.tools.Tools._live_refusal`).
+        "live.query",
     }
 )
 # Per op, the arguments an assistant call always carries, whatever the model sent: a
@@ -727,6 +733,9 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.query": frozenset(
         {"datasets", "where", "joins", "group_by", "aggregates", "select", "order_by"}
     ),
+    # Its calls alone: the page read a cut result's `next` names is sent back as it came,
+    # never offered (`server.assistant.app.tools._LIVE_PAGE`).
+    "live.query": frozenset({"calls"}),
 }
 
 
@@ -800,6 +809,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "code.symbol",
         "insights.query",
         "knowledge.query",
+        "live.query",
     }
 )
 ASSISTANT_NO_NAMESPACE_DATA_OPS: frozenset[str] = frozenset(
@@ -834,6 +844,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "code.symbol": ("definitions", "presence"),
     "insights.query": ("rows",),
     "knowledge.query": ("rows",),
+    # A call that answered rows is a find; a refused or empty one is not
+    # (`event_args.HIT_FINDS`).
+    "live.query": ("calls",),
     "help.search": ("hits",),
     "grants.list": ("rows",),
     "namespace.audit": ("findings",),

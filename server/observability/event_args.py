@@ -56,6 +56,7 @@ from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.core.request_work import IDEMPOTENT_ANSWERS
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
@@ -1254,14 +1255,15 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
-    the writer rule and kind of the label a write computed; `reply_chars` and `cut`, the
-    reply budget and its cut (`_reply_columns`); each of an assistant answer's facts as
-    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
-    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
-    stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
+    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
+    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
+    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
+    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
+    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
+    marked stages of its own and the result carries no `retrieval_work` partition
+    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
+    odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1309,6 +1311,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(sections, list) and sections:
             # bounded where it is noted: three entries, each URI cut at 160 characters
             out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        out.update(_trail_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
@@ -1337,6 +1340,15 @@ def _writer_columns(work: Any) -> dict[str, str]:
     """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
     names = ("writer_rule", "writer_kind")
     return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
+
+
+def _trail_columns(work: Any) -> dict[str, str]:
+    """An assistant answer's quality trail (`request_work.note_answer_trail`), bounded where
+    it is noted: eight `out_*` keys, each value 32 characters."""
+    trail = getattr(work, "answer_trail", None)
+    if not isinstance(trail, dict):
+        return {}
+    return {str(k): str(v) for k, v in trail.items()}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:
@@ -1811,6 +1823,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "applied": _APPLIED,
         "ignored_args": _IGNORED,
     },
+    "live.query": {"applied": _APPLIED, "ignored_args": _IGNORED},
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
@@ -1900,6 +1913,10 @@ def _positive(value: Any) -> bool:
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A live call is a find when it answered rows; a refused or empty one is not.
+    ("live.query", "calls"): lambda row: (
+        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+    ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
 # by (op, path); every other row of a counted list is one.
@@ -2044,6 +2061,28 @@ def project_result(
         return {}
 
 
+# A writer rule or kind (`request_work.note_writer`): a closed word of the label's writer,
+# which names no row; `doctor rollback` finds a bot's writes by it.
+_WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
+
+
+def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
+    """What a row whose arguments are withheld keeps of its request's work columns
+    (`request_work_columns`): the numeric counters and waits a marked row keeps
+    (`marked_request_args`), how its idempotency key answered it, and the writer rule and
+    kind of the label its write computed, each a closed word. Never a section, a table, a
+    cut or an answer fact: a marked or covering section names a document's address, a
+    shadow's among them, before the answer renames it."""
+    kept = marked_request_args(columns)
+    replay = columns.get(RESULT_PREFIX + "idempotent_replay")
+    if replay in IDEMPOTENT_ANSWERS:
+        kept[RESULT_PREFIX + "idempotent_replay"] = replay
+    for key in ("writer_rule", "writer_kind"):
+        if _WRITER_WORD.fullmatch(word := columns.get(key) or ""):
+            kept[key] = word
+    return kept
+
+
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     """A marked row keeps numeric work, a closed outcome status and the MCP listing the
     request came from (a closed label), never result identifiers or error prose."""
@@ -2098,6 +2137,7 @@ __all__ = [
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_work_columns",
     "project_args",
     "project_result",
     "read_args",

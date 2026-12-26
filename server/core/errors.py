@@ -14,6 +14,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
+from server.core.refusals import next_step_for
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -115,15 +116,20 @@ class ValidationError(LoomServerError):
     first cause only).
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters, and `namespaces_over_limit` for a request naming
+    for a question over 20,000 characters, `namespaces_over_limit` for a request naming
     more namespaces, the home namespace included, than `assistant_max_namespaces` (with
-    `count` and `limit`), or a list of more than 100. `assistant.feedback.submit` answers it
-    with `reason` `note_too_long` (with `limit`) for a note longer than
-    `answer_feedback_note_chars`, and `note_on_retracted` for a note sent with the label
-    `retracted`; nothing was written. `delegation.grant` answers it with
-    `reason` `nothing_to_approve` when the bot holds no namespace the person can read, or
-    none of those shown any more, and nothing was written; `delegation.consent_link` with
-    `reason` `link_too_long` for a `platform_user_hint`, return URL, client state and
+    `count` and `limit`), or a list of more than 100, and `default_namespaces_over_limit`
+    (with `count` and `limit`) for a request naming none whose home namespace's default
+    answer set is longer than that with it: an admin must shorten the set.
+    `namespace.register` and `collection.settings_set` answer it with `reason`
+    `namespaces_over_limit` (with `count` and `limit`) for a default answer set longer than
+    `assistant_max_namespaces` counted with the namespace, and nothing was written.
+    `assistant.feedback.submit` answers it with `reason` `note_too_long` (with `limit`) for
+    a note longer than `answer_feedback_note_chars`, and `note_on_retracted` for a note
+    sent with the label `retracted`; nothing was written. `delegation.grant` answers it
+    with `reason` `nothing_to_approve` when the bot holds no namespace the person can read,
+    or none of those shown any more, and nothing was written; `delegation.consent_link`
+    with `reason` `link_too_long` for a `platform_user_hint`, return URL, client state and
     audiences that make a link longer than a sign-in carries, with `field` `audiences` when
     the link fits without them and `return_url` otherwise, and with `field` `audiences` and
     `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
@@ -682,10 +688,13 @@ class OrderRecentNeedsAWordError(ValidationError):
     `search.query` whose query holds no word) names no word, no `contains` and no filter
     that says which documents to list. `detail.admits` names the filters that count and
     `detail.list_op` the op that reads documents by date without any: add a word or one
-    of them, or call `knowledge.list`."""
+    of them, or call `knowledge.list`. `reason` is `order_recent_needs_a_word`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422
+
+    def __init__(self, message: str, **extra: Any) -> None:
+        super().__init__(message, reason="order_recent_needs_a_word", **extra)
 
 
 class LimitExceededError(ValidationError):
@@ -1227,9 +1236,7 @@ class PreconditionFailedError(LoomServerError):
     correction that is not open, a closed one's `result` beside it: open the same inputs
     again for the next attempt. A checkpoint also answers it with `reason:
     "stage_differs"` when the stage's name is stored with other content: record the
-    stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
-    a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    stage under another name. `knowledge.vector_search_set` answers it with
     `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
     deployment state, or for `ivf` a graph still in place): the message is the sentence
     a namespace admin's `knowledge.vector_search_status` answers for the method in the
@@ -2185,10 +2192,10 @@ class OverloadedError(LoomServerError):
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
-    changes the attribution opt-out list (its dry run too) or changes
-    `facet_person_grouping`, a `namespace.register_ontology` that sends a relation field,
-    a derived rule or an entity kind's spec, a `memory_schema.register` or `.propose`
-    that declares a `link`,
+    changes the attribution opt-out list (its dry run too), changes
+    `facet_person_grouping` or changes the default answer set, a
+    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
+    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
@@ -2651,6 +2658,8 @@ class DerivationPendingError(BackendUnavailableError):
             return
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
+        # No resend passes, so the row's retry step does not apply.
+        self.extra["next_step"] = "Begin a new run for this write."
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
@@ -3139,13 +3148,17 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
 
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     """`detail` with the `category` and `retryable` every coded error body carries,
-    unless the error set them itself."""
+    unless the error set them itself, and the `next_step` of its reason's row
+    (`server.core.refusals`) when it sets none."""
     category, retryable = error_class(str(detail.get("code") or ""), status)
-    return {
+    out = {
         **detail,
         "category": detail.get("category", category),
         "retryable": detail.get("retryable", retryable),
     }
+    if "next_step" not in out and (step := next_step_for(out)) is not None:
+        out["next_step"] = step
+    return out
 
 
 def default_code(status: int) -> str:

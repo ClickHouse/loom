@@ -62,10 +62,12 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
-- while N-1 serves without a document source's tier columns, N answers a
-  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
-  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
-  its inspect answers it (skipped where N-1 carries the migration);
+- N-1 without a document source's tier columns names `tier` and `tier_override_reason`
+  in `ignored_args` on a card write it stores, which leaves the source with no tier; while
+  it serves, N answers a `knowledge.source.update` that sets a tier with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has
+  stopped, N stores the tier and its inspect answers it (skipped where N-1 carries the
+  migration);
 - while N-1 serves without a live source's tier columns, N answers a `live.source.add`
   that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
   before its checklist runs, and N-1 takes the add as it takes one without the tier;
@@ -225,6 +227,12 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and registers an entry with no relation field
   (skipped where N-1 declares the field);
+- a writer's `entity_types` sent to `memory.set` on N-1, and `with_entity_types` sent to
+  `memory.get`, are named in `ignored_args`, the write stored; N serves the type of a type
+  row N-1 wrote (`typed_at` 0), then the type a write of the same value stores over it,
+  clears it for a write of that value with `{}`, and N-1 reads the type rows N wrote,
+  clears among them, taking a row's first type by name (skipped where N-1 declares the
+  field);
 - a record schema's `link` sent to `memory_schema.register` on N-1 is named in
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and writes a record of a schema without `link`
@@ -269,6 +277,10 @@ Then it writes from each build and reads from the other, and checks:
   it serves, N refuses a change of the field with a 503, a 30-second retry and reason
   `rollout_incomplete`, and stores nothing; once it stops, N stores the change (skipped
   where N-1 carries the person grouping migration);
+- a default answer set sent to `namespace.register` on N-1 is named in `ignored_args`
+  and not stored; while N-1 serves, N refuses it with a 503, a 30-second retry and
+  reason `rollout_incomplete`, and serves the namespace with an empty set (skipped where
+  N-1 carries the migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -1301,6 +1313,7 @@ class Scenario:
         self.answer_sets_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
+        self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
         self.branch_access_across()
@@ -1313,6 +1326,7 @@ class Scenario:
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
+        self.answer_defaults_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -4874,6 +4888,79 @@ class Scenario:
             "N registers an entry with no relation field while N-1 serves",
         )
 
+    def entity_types_across(self) -> None:
+        """A writer's entity types, in a namespace that accepts `service` and `team`. N-1
+        does not know `entity_types`: it stores the write and names the field in
+        `ignored_args`, as it names `with_entity_types` beside the read it serves. A type
+        row N-1 writes carries `typed_at` 0: N serves its type, then the type a write of the
+        same value stores, which outvotes it though N-1's sorts first, and clears it for a
+        write of that value with `{}`. N-1 then reads the type rows N wrote, `typed_at` and
+        the clears among them: it leaves the clears out and takes a row's first type by
+        name (rule 890). Skipped where N-1 declares the field. A namespace of its own: each
+        build caches a namespace's vocabulary for a minute, so one N-1 read before the
+        types are registered would serve none."""
+        tag = uuid.uuid4().hex[:8]
+        typed, other = f"billing {tag}", f"ledger {tag}"
+        scope = {"org": self.org, "namespace": f"mixed-types-{tag}"}
+        token = mint(self.org, scope["namespace"])
+        for name in ("service", "team"):
+            body = {**scope, "kind": "entity_type", "name": name}
+            self.call("N", "namespace.register_ontology", body, token)
+        ident = {**self.ident, **scope}
+        write = {
+            **ident,
+            "memory_key": "types",
+            "value": f"{typed} reads from {other}.",
+            "entities": [typed, other],
+            "entity_types": {typed: "team"},
+        }
+        read = {**ident, "memory_key": "types", "with_entity_types": True}
+        old = self.call("N-1", "memory.set", write, token)
+        if "entity_types" not in (old.get("ignored_args") or []):
+            print("  skip  a writer's entity types on N-1: N-1 declares the field")
+            return
+        self.check(bool(old.get("memory_id")), "N-1 stores a write whose entity_types it ignores")
+        got = self.call("N-1", "memory.get", read, token)
+        self.check(
+            "with_entity_types" in (got.get("ignored_args") or []) and "entity_types" not in got,
+            "N-1 names with_entity_types in ignored_args and answers no entity_types",
+        )
+        # The type row an N-1 extraction writes for the row: its named columns, no typed_at.
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.entity_type_rows (org, namespace, memory_id, user_id,"
+            " content_sha256, agent, session_id, memory_key, entity, entity_type)"
+            " SELECT org, namespace, memory_id, user_id, content_sha256, agent, session_id,"
+            " memory_key, {entity:String}, 'service' FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
+            " AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": scope["namespace"], "key": "types", "entity": typed},
+        )
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {typed: "service"},
+            f"N serves the type of a row N-1 typed at typed_at 0 ({got.get('entity_types')})",
+        )
+        self.call("N", "memory.set", write, token)
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {typed: "team"},
+            "N serves the type a write of the same value stores over N-1's earlier one"
+            f" ({got.get('entity_types')})",
+        )
+        self.call("N", "memory.set", {**write, "entity_types": {}}, token)
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {},
+            f"N clears the type for the same value written with {{}} ({got.get('entity_types')})",
+        )
+        related = self.call("N-1", "facts.related", {**scope, "entity": typed}, token)
+        self.check(
+            related.get("entity_type") == "service",
+            "N-1 reads the type rows N wrote, clears among them, and takes the row's first"
+            f" type by name ({related.get('entity_type')!r})",
+        )
+
     def branch_access_across(self) -> None:
         """A branch's `inherits_trunk_access` sent to `code.repo.set_access`, on a standard
         repository whose trunk and branch rows the gate writes, the branch set not to take
@@ -5656,6 +5743,42 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def answer_defaults_across(self) -> None:
+        """A default answer set on a mixed fleet, on a namespace of its own so that no
+        other scenario reads its registration. N-1 does not know
+        `assistant_default_namespaces`: its `namespace.register` registers the namespace
+        and names the field in `ignored_args`. While N-1 serves, N refuses a
+        `namespace.register` that sets the field with a 503, a 30-second retry and reason
+        `rollout_incomplete`, before it writes, so N serves the namespace with an empty
+        default set. Skipped where N-1 carries the migration: the fleet is then at it."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_namespace_answer_defaults.sql")):
+            print("  skip  default answer set on N-1: N-1 has the column")
+            return
+        scope = {"org": self.org, "namespace": "mixed-answers"}
+        token = mint(self.org, scope["namespace"])
+        register = {
+            **scope,
+            "owner_email": "owner@example.com",
+            "assistant_default_namespaces": ["mixed"],
+        }
+        old = self.call("N-1", "namespace.register", register, token)
+        self.check(
+            "assistant_default_namespaces" in (old.get("ignored_args") or []),
+            "N-1 names a default answer set it does not know in ignored_args",
+        )
+        status, detail = self.answer("N", "namespace.register", register, token=token)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a default answer set with a 503 and a 30-second retry while N-1 serves",
+        )
+        served = self.call("N", "namespace.get", scope, token)
+        self.check(
+            (served.get("found"), served.get("assistant_default_namespaces")) == (True, []),
+            f"N serves no default answer set while N-1 serves ({served})",
+        )
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N
@@ -8848,8 +8971,9 @@ class Scenario:
         subject = "Logs" if a == "N" else "Backups"
         key = f"retention/{a}"
         for days in (30, 90):
-            body = {**self.ident, "memory_key": f"{key}/{days}"}
-            out = self.call(a, "memory.set", {**body, "value": f"{subject} are kept {days} days."})
+            fact = {"memory_key": f"{key}/{days}", "value": f"{subject} are kept {days} days."}
+            # The second is judged against the first's vector, then read at once: both wait.
+            out = self.call(a, "memory.set", {**self.ident, **fact, "wait_for_verdict": True})
         verdict = self.get(a, f"{key}/90")
         self.check(verdict.get("status") == "conflicted", f"{a} judges the second fact conflicted")
         tags = {"org": self.org, "memory_id": out["memory_id"], "tags": ["touched"]}
@@ -9512,11 +9636,13 @@ class Scenario:
     def source_tier_across(self) -> None:
         """A document source's environment tier on a mixed fleet (rule 855 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
-        a source row drops the tier, so N stores none while N-1 serves. N answers an
-        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
-        retry, the source still with no tier, and once N-1 has stopped stores it and
-        answers it from inspect. The source is retired after the check. A base build that
-        carries the migration is no such replica."""
+        a source row drops the tier, so N stores none while N-1 serves. N-1 does not know
+        `tier` or `tier_override_reason`, and names both in `ignored_args` on a card write
+        it stores, which leaves the source with no tier. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, the source
+        still with no tier, and once N-1 has stopped stores it and answers it from
+        inspect. The source is retired after the check. A base build that carries the
+        migration is no such replica."""
         from server.knowledge.domain.sources import KnowledgeSource, retired
         from server.knowledge.store import sources as sources_store
 
@@ -9540,6 +9666,16 @@ class Scenario:
         named = {**scope, "name": source.name}
         tiered = {**named, "tier": "production"}
         try:
+            card = {
+                **tiered,
+                "tier_override_reason": "a mixed-version gate check",
+                "description": "The team's ferry notes.",
+            }
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                {"tier", "tier_override_reason"} <= set(wrote.get("ignored_args") or []),
+                "N-1 names a source's tier and override reason it does not know in ignored_args",
+            )
             status, detail = self.answer("N", "knowledge.source.update", tiered)
             refused = (status, detail.get("code"), detail.get("retry_after_s"))
             self.check(

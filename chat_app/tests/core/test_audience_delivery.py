@@ -26,16 +26,16 @@ from loom_chat_app.adapters.base import (
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.readiness import Failure, State
+from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store, turn_id
 
-from core.turns import TTL, both_passes, in_channel, mention, placed, put, turn
+from core.turns import DM, TTL, both_passes, in_channel, mention, placed, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 MAPPED = {"map": {"channel-1": "group:eng"}}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
 THREAD = Target("channel-1", "m1")
-DM = Target.dm("member-1")
 
 NOT_READY = State(0.0, (Failure("loom_not_ready"),), (), ("handbook",))
 
@@ -332,15 +332,15 @@ async def test_a_resumed_turn_finds_the_answer_it_sent_to_the_asker(
     tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
     assert await store.pick_stored("replica-gone", TTL) is not None
     # The earlier attempt sent the answer and recorded where it landed, then stopped.
-    sent = await make_runner("replica-gone").post(
+    [sent] = await make_runner("replica-gone").post_parts(
         await turn(store, tid),
         DM,
         "answer",
-        {"answer": "Fridays.", "omitted": "", "sources": ""},
-        part="answer",
+        [(ir.Paragraph((ir.Text("Fridays."),)),)],
+        {"answer": "Fridays."},
+        run_id="",
         place="dm",
     )
-    assert sent is not None
     assert await store.set_delivery(tid, "replica-gone", "asker", dm_conversation=sent.conversation)
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]

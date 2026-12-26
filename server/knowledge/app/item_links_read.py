@@ -2394,10 +2394,14 @@ async def owned_ends(
     by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
     `authority` filters. Neither another writer's rows on the same end nor the serving
     rule of an extractor's audit apply: a reader reads those through `node_links`. No
-    reach check: the caller's own gate admitted `namespace` (a worker for its own
-    source). No label condition: a caller rewrites or retracts every row it holds and
-    serves none of them. `limit` rows at most in all. ValueError for an empty class or an
-    empty entry of one, which would read other writers' rows."""
+    reach check: the caller's own gate admitted `namespace` (a github source's board step
+    for its own source, the code plane's closure readers for the repository's). No label
+    condition: the board step rewrites or retracts rows that carry their owner head's
+    label columns and serves none of them, and the closure readers (`closing._closure`)
+    serve rows owned under `code:closing/`, which carry no label columns and where a
+    caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
+    rows at most in all. ValueError for an empty class or an empty entry of one, which
+    would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")

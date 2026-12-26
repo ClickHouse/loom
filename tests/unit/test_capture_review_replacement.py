@@ -300,7 +300,7 @@ async def test_the_extraction_writes_the_moved_entries_with_what_they_replace(
     monkeypatch.setattr(pipeline, "drop_deleted_values", keep_all)
     for propose in (True, False):
         state = WorkflowState(org="o", namespace="n", agent="a", session_id="s2", propose=propose)
-        await pipeline._write_entries(state, [_entry("deploy_day", NEW)], {})
+        await pipeline._write_entries(state, [_entry("deploy_day", NEW)])
 
     held_batch, served_batch = sent
     assert [e.memory_key for e in held_batch.entries] == [SIBLING]

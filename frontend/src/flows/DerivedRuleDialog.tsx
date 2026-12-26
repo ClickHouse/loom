@@ -128,7 +128,7 @@ export function DerivedRuleDialog({
         identity,
         trimmed,
         { path: steps, project: facet === NO_FACET ? "" : facet },
-        { description: rule?.description ?? "", status },
+        { description: rule?.description ?? "", status, sha256: rule?.sha256 },
       );
       if (!mounted.current) return;
       toast(rule ? `Saved ${trimmed}` : `Added ${trimmed}`, "ok");

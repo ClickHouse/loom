@@ -203,7 +203,9 @@ async def _placed(
     # As a put answers it: a copy past retention is left to the governance pass. A
     # mirrored source takes no retention, so nothing reads its mirror outside the scope.
     if retention_governed(src) and await turns.kept_by_controls(
-        turn, checked.date, held=await turns.holds_copy(src, home, uri, input.moved_from)
+        turn,
+        checked.date,
+        holds_copy=functools.partial(turns.holds_copy, src, home, uri, input.moved_from),
     ):
         await turns.admitted(turn, uri)
         return Answer(status="unchanged", source_uri=uri, format=fmt)
