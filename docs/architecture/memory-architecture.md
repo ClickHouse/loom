@@ -3521,14 +3521,16 @@ through `guidance_heads`, which reads Postgres heads there.
   the file's markers name, in one read by identity key (Postgres heads under that
   authority). Removals and rewrites rest only on facts about the memory, never on who asks;
   a memory filed under another user, or outside the read scope, is never located and its
-  line is left alone. The text match that marks a stated rule is one way and admits only a
-  few filler words around the rule's words; an embedding match lists the pair as close and
-  never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A
-  block `loom instructions sync` generated is read and never edited: its lines state rules
-  and its markers count, and the learned section ends at its header or is added above it,
-  so a plan leaves the copy current and below the lesson lines. The pure line logic
-  (parse, restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file
-  text is never logged or stored.
+  line is left alone. The read by key holds no label condition, so the plan judges each head
+  by the request's label scope (`label_scope.admits`): a memory whose head the scope leaves
+  out is not found by name, becomes no rule, and its line is left alone too. The text match
+  that marks a stated rule is one way and admits only a few filler words around the rule's
+  words; an embedding match lists the pair as close and never adds or marks, since a cosine
+  cannot tell a paraphrase from a contradiction. A block `loom instructions sync` generated
+  is read and never edited: its lines state rules and its markers count, and the learned
+  section ends at its header or is added above it, so a plan leaves the copy current and
+  below the lesson lines. The pure line logic (parse, restatement, edits, diff) is
+  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that

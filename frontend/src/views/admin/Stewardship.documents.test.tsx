@@ -100,6 +100,15 @@ const LIST: StewardshipList = {
   fallback_problem: null,
 };
 
+// A file the extraction read part of.
+const PARTLY_READ = {
+  unit: "lines",
+  total: 120,
+  extracted: 96,
+  failed: [{ unit: "97", reason: "x" }],
+  lost: ["tables"],
+};
+
 const served = (over: Partial<KnowledgeDocument> = {}): KnowledgeDocument => ({
   found: true,
   source_uri: URI,
@@ -241,13 +250,12 @@ describe("the review of a document", () => {
   });
 
   // Fails when a reviewer of a partly extracted file is not told the text is partial.
-  it("shows the coverage line when the extraction failed or lost anything", async () => {
+  it.each([
+    ["the extraction report", { extraction: PARTLY_READ, coverage: null }],
+    ["an older server's report under coverage", { coverage: PARTLY_READ }],
+  ])("shows the coverage line when the extraction failed or lost anything: %s", async (_, over) => {
     seed("writer");
-    vi.mocked(getKnowledge).mockResolvedValue(
-      served({
-        coverage: { unit: "lines", total: 120, extracted: 96, failed: [{ unit: "97", reason: "x" }], lost: ["tables"] },
-      }),
-    );
+    vi.mocked(getKnowledge).mockResolvedValue(served(over));
     const box = await review();
     expect(
       await within(box).findByText(

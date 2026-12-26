@@ -9,7 +9,7 @@ Python lists: pages of chunks as BFloat16 for the projection, and the full vecto
 candidate sections alone, summed as Float32, for the verification. With `copy` the
 vectors come from the namespace's coded copy, joined to the chunks the comparison selects
 by key, and those of a readable shadow, which has no copy, from its chunks beside; the
-caller asks for it once the copy is complete for the model. Every list a statement binds
+caller asks for it for every namespace but a derived shadow. Every list a statement binds
 is cut to what one form field carries (`server.core.ch_params`).
 """
 

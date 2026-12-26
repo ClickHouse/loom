@@ -112,6 +112,9 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
+    # A pinned op names its contract: the number rises only with a breaking change.
+    if op.contract >= 1:
+        row["contract"] = op.contract
     return row
 
 

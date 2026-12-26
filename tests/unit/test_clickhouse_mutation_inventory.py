@@ -29,6 +29,9 @@ _MUTATION_RE = re.compile(
 # the inventory honest without trying to parse Python string concatenation.
 _EXPECTED_MUTATIONS = Counter(
     {
+        # The clear pass empties the chunk vectors the coded copy holds, one partition a
+        # pass, not waited for, while the table has no other unfinished mutation.
+        ("server/knowledge/store/chunk_vector_clear.py", "chunks", "UPDATE"): 1,
         # An offline restore clears every raw crawl version's approval, so no restored
         # history reactivates delegated source authority; a root-secret reseal rewrites
         # every raw version's sealed approval, so no old part keeps the retired seal.
@@ -916,6 +919,17 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # The records of the deployment move and instance absorb commands, in the database
+        # of the store their caller names: an abandoned move's rows of `deployment_moves`;
+        # an abandoned absorb's target row there, and its units, orgs record, abandon mark
+        # and claim in `move_partitions`, whose claim a first pass that refused after
+        # writing it deletes too. Neither table holds memory content or carries a
+        # projection.
+        ("server/cli/consolidate_ch.py", "forget_claim"): 1,
+        ("server/cli/consolidate_ch.py", "forget_units"): 1,
+        ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
+        ("server/cli/deployment_move.py", "forget_moves"): 1,
+        ("server/cli/instance_absorb.py", "_forget_move"): 1,
     }
 )
 

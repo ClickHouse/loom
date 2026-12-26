@@ -181,3 +181,12 @@ def codes_first_multiplier(cls: VectorClass) -> float:
         case "other":
             return settings.vector_codes_first_multiplier_other
     raise ValueError(f"unknown vector class {cls!r}")
+
+
+def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
+    """The (table, column) pairs a scan of the class reads, the first of which decides its
+    scan method: the copy of a class whose vectors are copied (the documents'
+    `chunk_ivf`), whose base table keeps the vectors only of the namespaces the copy
+    leaves out; else every column of the class."""
+    copies = [(t.copy.removeprefix("loom."), "embedding") for t in CLASS_TABLES[cls] if t.copy]
+    return copies or columns_of(cls)
