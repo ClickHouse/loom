@@ -30,7 +30,7 @@ import httpx
 import pytest
 
 from server.auth import namespace_labels
-from server.core import ch, label_scope
+from server.core import ch, instances, label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
@@ -197,7 +197,7 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
     process, on a server that requires a token. This process sends no heartbeat, so the
     fleet is what the test sets, and records no read: each write here declares its label."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.memory.app import run_reads
     from server.settings import settings
@@ -219,8 +219,8 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
     async def gate() -> str:
         return "closed"

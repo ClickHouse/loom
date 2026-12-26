@@ -469,17 +469,17 @@ async def label_writes_ready() -> bool:
     row only through the label predicate, since each runs the label-write migration
     (`label_scope.LABEL_MIGRATION`). The build before this one runs it too, and stores
     such a write unlabelled in its target while it serves."""
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(label_scope.LABEL_MIGRATION)
+    return await instances.fleet_at_cached(label_scope.LABEL_MIGRATION)
 
 
 async def removals_ready() -> bool:
     """Whether every live build applies a row's removals: each runs the migration that adds
     the label columns (`label_scope.LABEL_READER_MIGRATION`)."""
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
+    return await instances.fleet_at_cached(label_scope.LABEL_READER_MIGRATION)
 
 
 async def capability() -> Literal["pending", "enforced"]:
@@ -490,9 +490,9 @@ async def capability() -> Literal["pending", "enforced"]:
     and one before the working-memory gate a working-memory write, though this one stores
     them labelled while it serves. A build at that gate that computes no label for a bulk
     write's entries answers `enforced` too, and stores them unlabelled."""
-    from server.auth import machines
+    from server.core import instances
 
-    ready = await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
+    ready = await instances.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
     return "enforced" if ready else "pending"
 
 

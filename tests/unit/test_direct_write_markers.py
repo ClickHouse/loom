@@ -459,8 +459,8 @@ async def test_a_promotion_marks_its_inserts_after_its_commit(
     async def versions(keys: Any) -> dict[Any, int]:
         return {k: int(v) for k, v in zip(keys, [7] * len(keys), strict=True)}
 
-    async def no_targets(_rows: Any) -> dict[Any, Any]:
-        return {}
+    async def no_targets(_rows: Any) -> vector_index.Targets:
+        return vector_index.Targets({})
 
     monkeypatch.setattr(refusals, "_refuse_unchecked_publication", nothing)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)

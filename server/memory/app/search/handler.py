@@ -14,7 +14,7 @@ from server.core.ch import sequential_reads
 from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import private_notes, scan_ceiling, searched, serve_line
 from server.memory.app.search import (
@@ -223,15 +223,16 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     input = input.model_copy()
     input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
-    # The memories the search withheld for the audience (`audience_count`).
-    with coverage_tally.collect() as tally:
+    # The memories the search withheld for the audience (`audience_count`), and how its
+    # fact statement ranked each namespace (`memory_vector_leg.record`).
+    with coverage_tally.collect() as tally, vector_index_read.reporting() as vectors:
         out = await handle_memory_search(input)
     hits = served_hits(out)
     await hit_labels.label_memory_hits(input.org, input.namespace, hits)
     if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
         render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
-        out.coverage = _coverage(input, out, tally)
+        out.coverage = _coverage(input, out, tally, vectors)
         metrics.record_coverage("memory.search", out.coverage)
     where = await _where(input, out)
     out.searched = where.own
@@ -289,7 +290,10 @@ async def _where(input: MemorySearchInput, out: MemorySearchOutput) -> searched.
 
 
 def _coverage(
-    input: MemorySearchInput, out: MemorySearchOutput, tally: coverage_tally.Tally
+    input: MemorySearchInput,
+    out: MemorySearchOutput,
+    tally: coverage_tally.Tally,
+    vectors: vector_index_read.Report,
 ) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
@@ -301,10 +305,13 @@ def _coverage(
     for their default label are counted apart (`reach.withheld_counts`). The first page of
     a search over the fan-out counted what the audience cost it (`audience_count`), and its
     leg reads partly searched for the audience when part of that went uncounted; any other
-    leg does when the request lost a namespace to its audience."""
+    leg does when the request lost a namespace to its audience. How the fact statement
+    ranked each namespace it read (`memory_vector_leg.record`, `vectors`) is its leg's
+    `vector`."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
+    leg.vector = vectors.vector_legs() or None
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
     lost = coverage_tally.uncounted(tally) if counted else reach.audience_cut()

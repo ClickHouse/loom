@@ -1,19 +1,19 @@
-"""A namespace's document vector index for an integration test: its method row, written
-through the state module for a test that needs an index without the op's dry run and
-budget checks; the raw state rows of an org and the
-clock of the store that holds them (ClickHouse's, or Postgres's under the Postgres
-authority); and the build's turns for that one namespace, run in the test's process
-against the test's stores. Each is called inside `tests.integration._in_process`, which
-connects the client and closes the Postgres pool. `build_until_ready` runs the build's
-turns until the index is `ready`, `build_until` until the state is as a test needs it.
-`audit_due` makes the ready index's hourly audit due at its next turn, and `restarted`
-makes its graphs read as every replica reads them after a restart. `ivf_until_ready`
-runs the `ivf` build's turns for a namespace until it is `ready`: as one cluster below
-the scan threshold, past it once its clusters pass their recall check. `ivf_turn` runs
-one more, and `fills_aged` makes the build's last fill batch two hours old, so an
-erasure waits out none. `copy_counted` writes a namespace's `copy/documents` row as the
-daily count does. `delete_user_copies` deletes a user's copy rows as the user step does,
-without the re-centre around the deletes.
+"""A namespace's vector index for an integration test, a document index unless the call
+names another plane's: its method row, written through the state module for a test that
+needs an index without the op's dry run and budget checks; the raw state rows of an org
+and the clock of the store that holds them (ClickHouse's, or Postgres's under the
+Postgres authority); and the build's turns for that one namespace, run in the test's
+process against the test's stores. Each is called inside `tests.integration._in_process`,
+which connects the client and closes the Postgres pool. `build_until_ready` runs the
+build's turns until the index is `ready`, `build_until` until the state is as a test
+needs it. `audit_due` makes the ready index's hourly audit due at its next turn, and
+`restarted` makes its graphs read as every replica reads them after a restart.
+`ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
+cluster below the scan threshold, past it once its clusters pass their recall check.
+`ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours
+old, so an erasure waits out none. `copy_counted` writes a namespace's `copy/documents`
+row as the daily count does. `delete_user_copies` deletes a user's copy rows as the user
+step does, without the re-centre around the deletes.
 """
 
 from __future__ import annotations
@@ -47,9 +47,11 @@ _CH_NOW = "SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms"
 _PG_NOW = "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms"
 
 
-async def set_method(org: str, namespace: str, value: str = vi.HNSW) -> None:
-    """Write the namespace's `method` row."""
-    await index_state.write_method(DOCUMENT_INDEX, org, namespace, value, actor="test")
+async def set_method(
+    org: str, namespace: str, value: str = vi.HNSW, *, spec: vi.IndexSpec = DOCUMENT_INDEX
+) -> None:
+    """Write the namespace's `method` row in the index of `spec`."""
+    await index_state.write_method(spec, org, namespace, value, actor="test")
 
 
 async def state_rows(org: str) -> list[dict[str, Any]]:
@@ -103,37 +105,42 @@ def _no_waits() -> Iterator[None]:
         vi.MERGE_SETTLE_SECONDS = settle
 
 
-async def _turn(org: str, namespace: str, *, model: str) -> str:
-    """One turn of the namespace's build, as a pass gives it; what it left the build as."""
-    ch = get_client()
+async def _turn(
+    org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
+) -> str:
+    """One turn of the namespace's build of `plane`, as a pass gives it; what it left the
+    build as."""
+    ch, spec = get_client(), plane.spec
     below_age_ms, below_live, staging_live = await instances.read_below_both(
-        ch, DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
+        ch, spec.migration, spec.staging_migration
     )
     env = engine.Pass(
-        plane=build.DOCUMENTS,
+        plane=plane,
         model=model,
-        width=await index_state.declared_width(DOCUMENT_INDEX),
+        width=await index_state.declared_width(spec),
         below_age_ms=below_age_ms,
         below_live=below_live,
         staging_live=staging_live,
         limit=await budget.limit_bytes(),
     )
-    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    state = await index_state.build_state(spec, org, namespace)
     return await engine.advance(state, env)
 
 
-async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.IndexState:
-    """The build's turns for the namespace until its index is `ready`, half a second apart
-    while the staging table's merges and the mutation that builds its graphs run in the
-    background (`_no_waits`)."""
+async def build_until_ready(
+    org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
+) -> vi.IndexState:
+    """The build's turns for the namespace's index of `plane` until it is `ready`, half a
+    second apart while the staging table's merges and the mutation that builds its graphs
+    run in the background (`_no_waits`)."""
     with _no_waits():
         outcomes: list[str] = []
         while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
             if outcomes:
                 await asyncio.sleep(0.5)
-            outcomes.append(await _turn(org, namespace, model=model))
+            outcomes.append(await _turn(org, namespace, model=model, plane=plane))
     assert outcomes[-1] == vi.READY, outcomes[-10:]
-    return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    return await index_state.build_state(plane.spec, org, namespace)
 
 
 async def build_until(

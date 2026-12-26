@@ -40,12 +40,12 @@ are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned
 
 ## Methods
 
-| Method        | Reads                                                                                   | Served for     |
-| ------------- | --------------------------------------------------------------------------------------- | -------------- |
-| `exact`       | every vector at full precision                                                          | every class    |
-| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class    |
-| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents only |
-| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only |
+| Method        | Reads                                                                                   | Served for           |
+| ------------- | --------------------------------------------------------------------------------------- | -------------------- |
+| `exact`       | every vector at full precision                                                          | every class          |
+| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class          |
+| `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents and memory |
+| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only       |
 
 A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
 class whose tables carry no codec. A set answers the method it resolved to in `applied`
@@ -61,10 +61,12 @@ other class, which reads a table whose column carries no codec (`code_chunks_pre
 only the methods its class serves. No build begins for a scope whose row does not name
 `hnsw` or `ivf`. A document search ranks a namespace with no `method` row by the documents
 default, and `hnsw` or `ivf` there by the class's scan
-([a search through the index](clickhouse.md#a-search-through-the-index)). An `exact`
-memory default turns the codes-first read of a memory search's main fact leg off, and a
-write's conflict check candidate read takes the memory default in a namespace with no
-`method` row. No search reads the other classes' defaults. Only a platform admin changes
+([a search through the index](clickhouse.md#a-search-through-the-index)). A memory
+search and a write's conflict check candidate read rank a scope with no memory `method`
+row by the memory default, and `hnsw` there by the class's scan ([vector methods of memory
+scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
+default also turns the codes-first read of a memory search's main fact leg off. No
+search reads the other classes' defaults. Only a platform admin changes
 a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
 names the setting as a platform setting, and so is one who asks to change the memory
 budget, the org share or any other deployment setting.
@@ -86,7 +88,8 @@ namespace's scopes, cuts one only after its kind and class, which hold none. The
 its own takes the namespace-wide row, a stored `default` is the class default with no
 such fallback, a stored `brute_force` is the class's scan, and a method this release does
 not serve for the class, or a word it does not know, is served as the scan. `hnsw` serves
-once its `build` row is `ready`, `ivf` serves as one cluster until its `generation` row
+once its `build` row is `ready` (for memory's `private` and `shared` scopes, the
+namespace-wide `build` row: one build fills both partitions), `ivf` serves as one cluster until its `generation` row
 names a generation, and an unreadable state serves the scan. A writer of a
 slot of another class or scope, or of a method other than `hnsw` and `brute_force`,
 waits until every live process runs the migration that adds `vector_class`
@@ -147,7 +150,7 @@ and writes nothing on a refusal:
 | 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                          |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read; for `ivf` also, the namespace's graph is still in place (below) |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                      |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                                                                                                        |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration: for memory, the one that adds the key rows (a write only)                                                                                                                                                           |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -164,6 +167,10 @@ bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not 
 A graph of a namespace whose chunks expire warns `index_rows_expire`: its rows expire
 with their chunks, and a row still there twice `merge_with_ttl_timeout` past its expiry
 starts a rebuild at the next hourly audit.
+
+A memory graph's figures are those of the rows its build copies: a value row for each
+servable head of the namespace's two scopes, and a key row beside each whose key vector
+has the build's width.
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then

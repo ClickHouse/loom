@@ -15,6 +15,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from server.core.ch import set_query_tag
 from tests.integration import _in_process
 from tests.integration._delegation import (
@@ -38,7 +39,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     """The real operations over HTTP and MCP, the admin routes and the sign-in pages, on a
     server that requires a token, signs people in with a password, has delegation on and
     applies default labels; every replica runs this build."""
-    from server.auth import machines, namespace_labels, oauth, revocation
+    from server.auth import namespace_labels, oauth, revocation
     from server.auth.context import set_current_auth
     from server.core import label_scope
     from server.identity.app.admin_account_routes import router as admin_router
@@ -56,12 +57,12 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "oauth_issuer", ORIGIN)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     # The loader boot installs; put back after.
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
     namespace_labels.install(bot_of=run_reads.bot_family)
-    machines._fleet.clear()
+    instances._fleet.clear()
     set_query_tag("test.working_namespace")
     async with _in_process.stores() as ch:
         await revocation.refresh()
@@ -73,7 +74,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=ORIGIN, timeout=60.0) as client:
             yield ch, client
-    machines._fleet.clear()
+    instances._fleet.clear()
     set_current_auth(None)
 
 

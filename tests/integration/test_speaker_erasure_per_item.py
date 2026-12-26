@@ -42,7 +42,7 @@ from typing import Any
 import pytest
 from loom.erasure import speaker_request_from_preview
 
-from server.auth import machines
+from server.core import instances
 from server.core.label_scope import ItemRef
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.knowledge.domain.access_list import AccessList
@@ -326,8 +326,8 @@ async def test_a_confirmation_of_a_preview_that_recorded_a_copy_waits_for_the_ro
     async def behind(ch: Any, migration: int) -> bool | None:
         return migration < PERSON_PER_ITEM_MIGRATION
 
-    monkeypatch.setattr(machines, "fleet_state", behind)
-    machines._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state", behind)
+    instances._fleet.clear()
     sent = {"Authorization": f"Bearer {w.tokens['r-admin']}"}
     got = await w.http.post(
         "/v1/erasure.request", json={"org": w.org, **_request(answer)}, headers=sent
