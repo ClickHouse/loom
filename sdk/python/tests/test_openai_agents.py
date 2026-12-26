@@ -8,6 +8,7 @@ import asyncio
 import importlib
 import json
 import sys
+import warnings
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ import pytest
 from _toolset_fake import LISTING, REPLY, loaded_toolset
 from agents import FunctionTool
 from agents.tool_context import ToolContext
-from loom import Agent
+from loom import Agent, LoomKeptWriteWarning, per_item
 from loom.capabilities import Capabilities
 from loom.errors import LoomError
 from loom.integrations.openai_agents import LoomSession, loom_tools
@@ -226,9 +227,21 @@ class _Rows:
 
 
 class _Memory:
+    namespace = "n"
+
     def __init__(self, rows: _Rows) -> None:
         self.memory = rows
         self.transport = SimpleNamespace(session_protection=None)
+        self.reads: list[str] = []
+
+    async def automatic_read(self, op: str, body: dict[str, Any], **scope: Any) -> dict[str, Any]:
+        """Every read of the items is one the client makes on its own."""
+        self.reads.append(op)
+        if op == "memory.list":
+            return await self.memory.list(**body, **scope)
+        assert op == "memory.get"
+        row = await self.memory.get(body["memory_key"], **scope)
+        return {"found": False} if row is None else {"found": True, **row}
 
     async def capabilities(self) -> Capabilities:
         return Capabilities.from_response({"ops": [{"name": "memory.append_batch"}]}, None)
@@ -511,6 +524,7 @@ def test_a_runner_reads_and_extends_the_history_through_the_session() -> None:
 def _protected_session_agent(
     family: SessionProtection,
     respond: Callable[[httpx.Request], httpx.Response],
+    automatic_per_item: per_item.AutomaticPerItem = "own",
 ) -> Agent:
     agent = Agent(
         org="acme",
@@ -519,6 +533,7 @@ def _protected_session_agent(
         base_url="http://inert.invalid",
         api_key="test-token",
         session_protection=family,
+        automatic_per_item=automatic_per_item,
         pacing=False,
         coalesce_sets=False,
         auto_run=False,
@@ -870,3 +885,106 @@ def test_an_oversized_session_addition_is_not_split_or_dispatched() -> None:
     session = LoomSession(TooLarge(_Rows()), "s")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="at most 1,000"):
         asyncio.run(session.add_items([_msg("user", "again")] * 1001))
+
+
+# ---- the session's own scope ----
+
+_KEPT = {
+    "kept_in": {"namespace": "personal", "user_id": "alice"},
+    "ways_forward": [{"route": "label_person_writes", "change": "label the person's writes"}],
+}
+
+
+def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addition(
+    tmp_path: Path,
+) -> None:
+    sent: list[tuple[str, str | None, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        path = request.url.path
+        sent.append((path, request.headers.get("X-Loom-Read"), body.get("include_per_item")))
+        if path == "/v1/memory.append_batch":
+            return httpx.Response(200, json={"written": [{"memory_key": "k", "withheld": _KEPT}]})
+        if path == "/v1/memory.get":
+            return httpx.Response(200, json={"found": True, "value": _msg("user", "whole")})
+        cut = {"memory_key": _HISTORY_KEY, "value": None, "value_truncated": True}
+        return httpx.Response(200, json={"entries": [cut], "truncated": False})
+
+    async def go() -> None:
+        family = SessionProtection.create(base=tmp_path / "family")
+        agent = _protected_session_agent(family, respond)
+        try:
+            session = LoomSession(agent, "s", user_id="alice")
+            with pytest.warns(LoomKeptWriteWarning) as caught:
+                await session.add_items([_msg("user", "hi")])
+            assert str(caught[0].message) == (
+                "LoomSession: 1 saved row was kept in namespace 'personal' under user 'alice', "
+                "a scope it does not read back; ways forward: "
+                "label_person_writes (label the person's writes)"
+            )
+            assert await session.get_items() == [_msg("user", "whole")]
+        finally:
+            await agent.transport.close()
+
+    asyncio.run(go())
+    assert sent == [
+        ("/v1/memory.append_batch", None, None),
+        ("/v1/memory.list", "automatic", "own"),
+        ("/v1/memory.get", "automatic", "own"),
+    ]
+
+
+def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace_and_user() -> None:
+    kept_in: dict[str, str] = {}
+
+    class Kept(_Memory):
+        async def call(self, op: str, body: dict[str, Any], **scope: Any) -> dict[str, Any]:
+            await super().call(op, body, **scope)
+            return {"written": [{"withheld": {**_KEPT, "kept_in": kept_in}}]}
+
+    rows = _Rows()
+    agent = Kept(rows)
+    session = LoomSession(agent, "s", user_id="alice")  # type: ignore[arg-type]
+    kept_in.update(namespace="n", user_id="alice")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LoomKeptWriteWarning)
+        asyncio.run(session.add_items([_msg("user", "hi")]))
+    assert asyncio.run(session.get_items()) == [_msg("user", "hi")]
+    assert agent.reads == ["memory.list"]
+    # Under another user the session's reads, which name its user, do not find it.
+    kept_in.update(user_id="alice@example.com")
+    with pytest.warns(LoomKeptWriteWarning, match="under user 'alice@example.com'"):
+        asyncio.run(session.add_items([_msg("user", "again")]))
+
+
+def test_pop_and_clear_read_the_items_as_the_setting_says(tmp_path: Path) -> None:
+    """The reads behind pop_item and clear_session send the client's setting as well: at
+    False they reach no kept item, which the server leaves out of what they list."""
+    sent: list[tuple[str, str | None, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        path = request.url.path
+        sent.append((path, request.headers.get("X-Loom-Read"), body.get("include_per_item")))
+        if path == "/v1/memory.list":
+            return httpx.Response(200, json=_history_page())
+        return httpx.Response(200, json={"tombstoned": True})
+
+    async def go() -> None:
+        family = SessionProtection.create(base=tmp_path / "family")
+        agent = _protected_session_agent(family, respond, automatic_per_item=False)
+        try:
+            session = LoomSession(agent, "s")
+            assert await session.pop_item() == _msg("user", "retained history")
+            await session.clear_session()
+        finally:
+            await agent.transport.close()
+
+    asyncio.run(go())
+    assert sent == [
+        ("/v1/memory.list", "automatic", False),
+        ("/v1/memory.delete", None, None),
+        ("/v1/memory.list", "automatic", False),
+        ("/v1/memory.delete", None, None),
+    ]

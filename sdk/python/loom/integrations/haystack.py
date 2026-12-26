@@ -55,8 +55,14 @@ class LoomDocumentStore:
     later callbacks. An existing automatic scope guards each request; explicit
     store calls retain response observation without becoming automatic. Protection
     state stays with the application and is not serialized with the connection.
-    ``automatic_per_item`` is the clients' setting of the same name, which
-    ``LoomRetriever``'s search sends (``loom.per_item``); it is serialized.
+    ``automatic_per_item`` is the clients' setting of the same name, which the store's
+    own reads and ``LoomRetriever``'s send (``loom.per_item``): they serve the documents
+    this token kept or labelled as it says, the existence checks of ``write_documents``
+    and ``delete_documents`` included. So with ``False`` a kept document reads as
+    missing: ``delete_documents`` refuses it as missing, and ``write_documents`` writes
+    over it under every policy, ``FAIL`` and ``SKIP`` included. It is serialized. A
+    document kept outside the namespace, where the store does not read it back, warns
+    with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -131,7 +137,10 @@ class LoomDocumentStore:
         return self._prefix + _digest(document_id)
 
     def _get(self, source_uri: str) -> Document | None:
-        result = self._call("knowledge.get", source_uri=source_uri)
+        return self._document(source_uri, self._read("knowledge.get", source_uri=source_uri))
+
+    def _document(self, source_uri: str, result: dict[str, Any]) -> Document | None:
+        """The stored document a `knowledge.get` answer of `source_uri` found."""
         if not result.get("found"):
             return None
         if (result.get("metadata") or {}).get("haystack_document") != 1:
@@ -142,7 +151,7 @@ class LoomDocumentStore:
         documents: list[Document] = []
         cursor = None
         while True:
-            result = self._call("knowledge.list", tags=[self._tag], limit=500, cursor=cursor)
+            result = self._read("knowledge.list", tags=[self._tag], limit=500, cursor=cursor)
             for row in result.get("rows", []):
                 # The URI boundary keeps a manually reused tag from crossing stores.
                 if row["source_uri"].startswith(self._prefix):
@@ -181,7 +190,7 @@ class LoomDocumentStore:
                         continue
                     raise DuplicateDocumentError(f"Document already exists: {document.id}")
             # Native serialization retains metadata, embeddings and binary modalities.
-            self._call(
+            answer = self._call(
                 "knowledge.upsert",
                 source_uri=uri,
                 content=document.content or document.id,
@@ -193,6 +202,7 @@ class LoomDocumentStore:
                 original_filename="document.json",
                 blob_content_type="application/json",
             )
+            per_item.warn_kept(self, answer, self.namespace)
             count += 1
         return count
 

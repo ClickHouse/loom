@@ -10,9 +10,48 @@ import {
 import { remember } from "../client";
 
 type Row = { memory_key: string; value?: unknown; value_truncated?: boolean };
+type WayForward = { route?: string; change?: string; link?: string };
+type Withheld = { kept_in?: { namespace?: string; user_id?: string }; ways_forward?: WayForward[] };
 const PREFIX = "n8n-history/";
 const ITEM = /^\d{20}-[0-9a-f]{8}$/;
 let lastStamp = 0n;
+
+/** What the history's reads ask of per-item content, sent as `include_per_item`. */
+export type PerItem = boolean | "own";
+
+/**
+ * How the history reads its own turns back and reports a turn it does not read back. Every
+ * read takes `perItem`, the listing behind `clear()` included, so at `false` a kept turn is
+ * not cleared.
+ */
+export interface HistoryReads {
+  /** Sends the reads, each marked as one the client makes on its own (`X-Loom-Read: automatic`). */
+  reader: Agent;
+  perItem: PerItem;
+  warn(message: string): void;
+}
+
+/**
+ * What to report of a save whose answer kept the turn where the history does not read it
+ * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
+ * than `userId`); undefined when it did not. The SDK's `keptElsewhere` and `keptMessage`
+ * make the same check and say the same, but the published SDK this node bundles does not
+ * export them.
+ */
+export function keptWarning(answer: unknown, namespace: string, userId: string): string | undefined {
+  const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;
+  const keptIn = withheld?.kept_in;
+  if (!keptIn || typeof keptIn !== "object" || (keptIn.namespace === namespace && keptIn.user_id === userId)) {
+    return undefined;
+  }
+  const ways = (Array.isArray(withheld.ways_forward) ? withheld.ways_forward : [])
+    .filter((way) => way?.route)
+    .map((way) => (way.link || way.change ? `${way.route} (${way.link || way.change})` : String(way.route)));
+  const text =
+    `Loom Chat Memory: 1 saved row was kept in namespace '${keptIn.namespace}' under user ` +
+    `'${keptIn.user_id}', a scope it does not read back`;
+  return ways.length ? `${text}; ways forward: ${ways.join(", ")}` : text;
+}
 
 export class LoomChatHistory extends BaseListChatMessageHistory {
   lc_namespace = ["loom", "n8n", "history"];
@@ -21,7 +60,8 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   constructor(
     private readonly agent: Agent,
     sessionId: string,
-    userId?: string,
+    userId: string | undefined,
+    private readonly reads: HistoryReads,
   ) {
     super();
     if (!sessionId.trim()) throw new Error("Session ID must not be empty");
@@ -31,13 +71,19 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
     this.scope = { userId, sessionId: `n8n-${digest.slice(0, 20)}` };
   }
 
+  // The reads' include_per_item, which the client's generated input types do not name.
+  private perItem(): { include_per_item: PerItem } {
+    return { include_per_item: this.reads.perItem };
+  }
+
   private async rows(): Promise<Row[]> {
     const rows = new Map<string, Row>();
     let offset = 0;
     for (;;) {
-      const page = await this.agent.call(
+      const page = await this.reads.reader.call(
         "memory.list",
         {
+          ...this.perItem(),
           prefix: PREFIX,
           memory_type: "episodic",
           limit: 500,
@@ -61,7 +107,11 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
     for (const row of await this.rows()) {
       let value = row.value;
       if (row.value_truncated || value === undefined || value === null) {
-        const full = await this.agent.call("memory.get", { memory_key: row.memory_key }, this.scope);
+        const full = await this.reads.reader.call(
+          "memory.get",
+          { ...this.perItem(), memory_key: row.memory_key },
+          this.scope,
+        );
         value = full.value;
       }
       if (value === undefined || value === null) throw new Error("A conversation item is missing");
@@ -73,7 +123,7 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
   async addMessage(message: BaseMessage): Promise<void> {
     const stamp = BigInt(Date.now()) * 1_000_000n;
     lastStamp = stamp > lastStamp ? stamp : lastStamp + 1n;
-    await remember(
+    const answer = await remember(
       this.agent,
       {
         memory_key: `${PREFIX}${lastStamp.toString().padStart(20, "0")}-${randomBytes(4).toString("hex")}`,
@@ -82,6 +132,8 @@ export class LoomChatHistory extends BaseListChatMessageHistory {
       },
       this.scope,
     );
+    const kept = keptWarning(answer, this.agent.namespace, this.scope.userId ?? "-");
+    if (kept) this.reads.warn(kept);
   }
 
   async clear(): Promise<void> {

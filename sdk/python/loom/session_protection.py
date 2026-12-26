@@ -32,7 +32,13 @@ class SessionProtectionUnavailable(Exception):
 
 
 class AutomaticCaptureSuppressed(Exception):
-    """An automatic callback or dispatch was suppressed without persistence."""
+    """An automatic callback or dispatch was suppressed without persistence.
+
+    It is raised in a session family once an answer to it carried ``mirrored``, which
+    Loom sets on the answer of a request that read a mirror (documents served through
+    their own access lists); the family's later automatic reads and saves stop. Reading
+    back rows the principal itself kept or labelled reads no mirror and leaves the family
+    unmarked, and a new conversation is a new family (``SessionProtection.create``)."""
 
     def __init__(self) -> None:
         super().__init__("Automatic session capture is suppressed")

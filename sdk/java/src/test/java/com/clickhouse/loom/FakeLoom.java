@@ -25,8 +25,8 @@ import java.util.Map;
 public final class FakeLoom implements AutoCloseable {
   private static final ObjectMapper JSON = new ObjectMapper();
 
-  /** One recorded call. */
-  public record Call(String op, JsonNode body) {}
+  /** One recorded call, with its {@code X-Loom-Read} header (null when absent). */
+  public record Call(String op, JsonNode body, String read) {}
 
   /** One stored turn. */
   public static final class Message {
@@ -67,6 +67,9 @@ public final class FakeLoom implements AutoCloseable {
 
   /** When set, the next append answers {@code stored} and {@code reason} with it and stores nothing. */
   public volatile String nextAppendReason;
+
+  /** When set, the next append that stores its turn also answers it as {@code withheld}. */
+  public volatile JsonNode nextAppendWithheld;
 
   public FakeLoom() {
     try {
@@ -150,7 +153,7 @@ public final class FakeLoom implements AutoCloseable {
     int status = 200;
     JsonNode out;
     synchronized (this) {
-      calls.add(new Call(op, body));
+      calls.add(new Call(op, body, ex.getRequestHeaders().getFirst("X-Loom-Read")));
       try {
         out = answer(op, body);
       } catch (Refusal r) {
@@ -196,6 +199,11 @@ public final class FakeLoom implements AutoCloseable {
               new Message(msgId, in.path("role").asText(), in.path("content").asText(), meta, ++seq));
           out.put("stored", true);
           out.put("reason", "");
+          JsonNode withheld = nextAppendWithheld;
+          if (withheld != null) {
+            nextAppendWithheld = null;
+            out.set("withheld", withheld);
+          }
         }
       }
       case "conversation.create" -> {

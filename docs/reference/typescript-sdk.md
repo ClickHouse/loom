@@ -158,7 +158,9 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `agent.automaticRead(name, body, scope)` is `call` for a read no model or person chose,
   such as a recall before each turn: the body carries `include_per_item` set to the
   client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
-  retrievers and the Google ADK memory service read through it
+  retrievers and the Google ADK memory service read through it, and so do the LangGraph.js
+  store, the OpenAI Agents session, the Mastra storage, the Strands store,
+  `Session.resume` and `Session.history` when they read back their own rows
   ([per-item content in automatic
   reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
@@ -206,7 +208,14 @@ caller's per-item check admits, within each collection's `recall_per_item` limit
 other value throws a `LoomError` of category `input` when
 the client is built. A knowledge reader whose answer left out per-item documents the
 caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
-per reader class, or logs a warning where there is no `process`.
+per reader class, or logs a warning where there is no `process`. A store or session whose
+save the answer kept in another namespace, or under another user, than it reads emits a
+process warning of type `LoomKeptWriteWarning` (`KEPT_WRITE_WARNING`) at each such save,
+or logs one
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
+the `withheld` of each row the answer kept outside that scope, and words it with
+`keptMessage(writer, kept)`.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked

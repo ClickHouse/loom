@@ -17,20 +17,26 @@ const UNDECLARED = {
 };
 
 // `refusal`: what each memory.set that sends no `labels` is refused with.
-function harness({ unserved = 0, cap = 500, refusal = null } = {}) {
+function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
   const rows = new Map();
   const calls = [];
+  const warnings = [];
+  const executionLog = [];
   const key = (body) =>
     JSON.stringify([body.org, body.namespace, body.agent, body.user_id, body.session_id, body.memory_key]);
   const fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     const op = String(url).split("/v1/")[1];
-    calls.push({ op, body });
+    calls.push({ op, body, read: new Headers(options.headers).get("X-Loom-Read") });
     let output = {};
     if (op === "memory.set") {
       if (refusal && !("labels" in body)) return new Response(JSON.stringify({ detail: refusal }), { status: 422 });
       rows.set(key(body), { ...body, value: JSON.parse(body.value) });
-      output = { memory_id: key(body), ...("labels" in body ? { label_checked: true } : {}) };
+      output = {
+        memory_id: key(body),
+        ...("labels" in body ? { label_checked: true } : {}),
+        ...(kept ? { withheld: kept } : {}),
+      };
     } else if (op === "memory.list") {
       const mine = [...rows.values()].filter(
         (r) =>
@@ -69,6 +75,12 @@ function harness({ unserved = 0, cap = 500, refusal = null } = {}) {
   };
   mock.method(globalThis, "fetch", fetch);
   const agent = new Agent("org", "ns", "n8n", { baseUrl: "http://loom.test", logLevel: "off" });
+  const reader = new Agent("org", "ns", "n8n", {
+    baseUrl: "http://loom.test",
+    logLevel: "off",
+    headers: { "X-Loom-Read": "automatic" },
+  });
+  const reads = (perItem = "own") => ({ reader, perItem, warn: (message) => warnings.push(message) });
   const context = (params = {}, overrides = {}) => ({
     getCredentials: async () => ({ baseUrl: "http://loom.test", apiKey: "test-token" }),
     getNodeParameter: (name) =>
@@ -85,17 +97,23 @@ function harness({ unserved = 0, cap = 500, refusal = null } = {}) {
     getInputData: () => [{ json: {} }],
     getNode: () => ({ name: "Loom", typeVersion: 1 }),
     continueOnFail: () => false,
+    logger: { warn: (message) => warnings.push(message) },
+    addInputData: (type, data) => {
+      executionLog.push(["input", type, data]);
+      return { index: executionLog.length - 1 };
+    },
+    addOutputData: (type, index, data) => executionLog.push(["output", type, index, data]),
     ...overrides,
   });
-  return { agent, rows, calls, context };
+  return { agent, reads, rows, calls, warnings, executionLog, context };
 }
 
 test("history keeps repeats and long messages in order across server-capped filtered pages", async () => {
-  const { agent } = harness({ unserved: 3, cap: 2 });
-  const history = new LoomChatHistory(agent, "trip", "alice");
+  const { agent, reads } = harness({ unserved: 3, cap: 2 });
+  const history = new LoomChatHistory(agent, "trip", "alice", reads());
   const messages = [new HumanMessage("hi"), new AIMessage("x".repeat(5000)), new HumanMessage("hi")];
   for (const message of messages) await history.addMessage(message);
-  const resumed = new LoomChatHistory(agent, "trip", "alice");
+  const resumed = new LoomChatHistory(agent, "trip", "alice", reads());
   const got = await resumed.getMessages();
   assert.deepEqual(
     got.map((m) => [m.getType(), m.content]),
@@ -104,15 +122,31 @@ test("history keeps repeats and long messages in order across server-capped filt
 });
 
 test("clearing a conversation leaves other users and sessions intact", async () => {
-  const { agent } = harness();
-  const mine = new LoomChatHistory(agent, "trip", "alice");
-  const otherUser = new LoomChatHistory(agent, "trip", "bob");
-  const otherSession = new LoomChatHistory(agent, "another", "alice");
+  const { agent, reads } = harness();
+  const mine = new LoomChatHistory(agent, "trip", "alice", reads());
+  const otherUser = new LoomChatHistory(agent, "trip", "bob", reads());
+  const otherSession = new LoomChatHistory(agent, "another", "alice", reads());
   for (const history of [mine, otherUser, otherSession]) await history.addMessage(new HumanMessage("hi"));
   await mine.clear();
   assert.deepEqual(await mine.getMessages(), []);
   assert.equal((await otherUser.getMessages())[0].content, "hi");
   assert.equal((await otherSession.getMessages())[0].content, "hi");
+});
+
+test("clearing lists the turns as Per-Item Content says", async () => {
+  const { agent, reads, calls } = harness();
+  const history = new LoomChatHistory(agent, "trip", "alice", reads(false));
+  await history.addMessage(new HumanMessage("hi"));
+  calls.length = 0;
+  await history.clear();
+  // At None a kept turn, which the listing leaves out, is not cleared.
+  assert.deepEqual(
+    calls.map((c) => [c.op, c.read, c.body.include_per_item]),
+    [
+      ["memory.list", "automatic", false],
+      ["memory.delete", null, undefined],
+    ],
+  );
 });
 
 test("the real framework memory saves turns and returns its configured window after resumption", async () => {
@@ -132,6 +166,57 @@ test("the real framework memory saves turns and returns its configured window af
     0,
   );
   assert.deepEqual((await otherWorkflow.loadMemoryVariables({})).chat_history, []);
+});
+
+test("the history reads its own turns back as automatic reads and saves them unmarked", async () => {
+  const { context, calls } = harness();
+  const node = new LoomMemory();
+  for (const [perItem, sent] of [
+    [undefined, "own"],
+    ["own", "own"],
+    ["none", false],
+    ["all", true],
+  ]) {
+    calls.length = 0;
+    const { response: memory } = await node.supplyData.call(context({ perItem, sessionId: String(perItem) }), 0);
+    await memory.saveContext({ input: "x".repeat(5000) }, { output: "one" });
+    await memory.loadMemoryVariables({});
+    const marks = calls.map((c) => [c.op, c.read, c.body.include_per_item]);
+    assert.deepEqual(marks, [
+      ["memory.set", null, undefined],
+      ["memory.set", null, undefined],
+      ["memory.list", "automatic", sent],
+      ["memory.get", "automatic", sent],
+    ]);
+  }
+});
+
+test("a turn kept where the history does not read it is reported, and one kept where it reads is not", async () => {
+  const kept = {
+    kept_in: { namespace: "personal", user_id: "alice" },
+    ways_forward: [{ route: "label_person_writes", change: "label the person's writes" }],
+  };
+  const { context, warnings, executionLog } = harness({ kept });
+  const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
+  await memory.saveContext({ input: "first" }, { output: "one" });
+  const message =
+    "Loom Chat Memory: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it does " +
+    "not read back; ways forward: label_person_writes (label the person's writes)";
+  assert.deepEqual(warnings, [message, message]);
+  // Each one is in the execution's memory log too.
+  assert.deepEqual(executionLog.slice(0, 2), [
+    ["input", "ai_memory", [[{ json: { action: "saveContext" } }]]],
+    ["output", "ai_memory", 0, [[{ json: { action: "saveContext", warning: message } }]]],
+  ]);
+  // Under another user than the history's, its reads do not find the turn either.
+  const person = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice@example.com" } } });
+  const { response: other } = await new LoomMemory().supplyData.call(person.context(), 0);
+  await other.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(person.warnings.length, 2);
+  const here = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
+  const { response: same } = await new LoomMemory().supplyData.call(here.context(), 0);
+  await same.saveContext({ input: "first" }, { output: "one" });
+  assert.deepEqual([here.warnings, here.executionLog], [[], []]);
 });
 
 test("the action node returns Loom search results and binds writes to the user", async () => {

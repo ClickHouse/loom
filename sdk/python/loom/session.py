@@ -18,6 +18,12 @@ replayed by `history()` / `resume()`) and, in batches of `flush_every`, to
 `memory.set_from_messages`, where the server extracts the facts worth
 keeping. `resume()` is `context.pack` for this scope plus the transcript
 tail. The blocking twin is `SyncAgent.session(...)`.
+
+`resume()` and `history()` read the pack and the transcript as the client's
+`automatic_per_item` says (`loom.per_item`), so they hold the rows and turns this token
+kept or labelled. A turn kept outside the namespace, or a flush kept outside it or under
+another user than the session names, where `history()` and `resume()` do not read it
+back, warns with `loom.LoomKeptWriteWarning`.
 """
 
 from __future__ import annotations
@@ -30,6 +36,8 @@ from typing import TYPE_CHECKING, Any
 
 from loom._logging import logger
 from loom.errors import NotFound
+from loom.memory import SENTINEL
+from loom.per_item import FIELD, warn_kept
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -111,15 +119,27 @@ class Session:
         self._last_flushed.clear()
         return True
 
-    async def _call(self, op: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    @contextlib.contextmanager
+    def _observed(self) -> Iterator[None]:
         self._remember_producers()
         try:
             with observation_scope(self._producers):
-                return await self.agent.call(
-                    op, body, user_id=self.user_id, session_id=self.session_id, run_id=self.run_id
-                )
+                yield
         finally:
             self._discard_if_protected()
+
+    async def _call(self, op: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        with self._observed():
+            return await self.agent.call(
+                op, body, user_id=self.user_id, session_id=self.session_id, run_id=self.run_id
+            )
+
+    async def _read(self, op: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        """`_call` for a read the client makes on its own (`Agent.automatic_read`)."""
+        with self._observed():
+            return await self.agent.automatic_read(
+                op, body, user_id=self.user_id, session_id=self.session_id, run_id=self.run_id
+            )
 
     @contextlib.contextmanager
     def _capture(self) -> Iterator[None]:
@@ -156,11 +176,19 @@ class Session:
         **pack_fields: Any,
     ) -> Resumed:
         """The context pack for this scope (the system prompt) and the recent
-        transcript. `history=0` skips the transcript read."""
-        pack = await self._capture_call(
-            "context.pack",
-            {"query": query, "mode": mode, "token_budget": token_budget, **pack_fields},
-        )
+        transcript. `history=0` skips the transcript read. Both are reads the client makes
+        on its own (`Agent.automatic_read`): the pack sends the client's
+        `automatic_per_item`, so `pack_fields` naming `include_per_item` raises `TypeError`."""
+        if FIELD in pack_fields:
+            raise TypeError(
+                f"resume() sends the client's automatic_per_item as {FIELD}: set "
+                "automatic_per_item on the client instead"
+            )
+        with self._capture():
+            pack = await self._read(
+                "context.pack",
+                {"query": query, "mode": mode, "token_budget": token_budget, **pack_fields},
+            )
         messages: list[dict[str, Any]] = []
         if history > 0 and self.transcript and not self._discard_if_protected():
             try:
@@ -170,12 +198,15 @@ class Session:
         return Resumed(system=str(pack.get("rendered") or ""), pack=pack, messages=messages)
 
     async def history(self, limit: int = 20) -> list[dict[str, Any]]:
-        """The most recent transcript turns, oldest first; `[]` for a new thread."""
+        """The most recent transcript turns, oldest first; `[]` for a new thread. The read
+        is one the client makes on its own (`Agent.automatic_read`): it serves the turns
+        this token kept or labelled as the client's `automatic_per_item` says."""
         try:
-            got = await self._capture_call(
-                "conversation.get",
-                {"thread_id": self.session_id, "include_messages": True, "limit": limit},
-            )
+            with self._capture():
+                got = await self._read(
+                    "conversation.get",
+                    {"thread_id": self.session_id, "include_messages": True, "limit": limit},
+                )
         except NotFound:
             return []
         if not got.get("found"):
@@ -189,6 +220,7 @@ class Session:
         if not turns:
             return None
         with self._capture():
+            stored: list[dict[str, Any]] = []
             if self.transcript and self.transcript_stored is not False:
                 await self._ensure_thread()
                 for t in turns:
@@ -201,6 +233,7 @@ class Session:
                     if t.get("name"):
                         body["metadata"] = {"name": t["name"]}
                     res = await self._capture_call("conversation.append", body, write=True)
+                    stored.append(res)
                     if res.get("stored") is False and res.get("reason") == "logging_disabled":
                         self.transcript_stored = False
                         logger.warning(
@@ -214,6 +247,9 @@ class Session:
                         break
                     self.transcript_stored = True
             self._pending.extend(dict(t) for t in turns)
+            # Once the turns are recorded, so a warnings filter that raises loses none; their
+            # answers warn as one write of many. `history()` reads turns by thread.
+            warn_kept(self, {"written": stored}, self.agent.namespace)
             if self.flush_every and len(self._pending) >= self.flush_every:
                 return await self.flush()
         return None
@@ -243,6 +279,11 @@ class Session:
                 self._pending = batch + self._pending  # a clean ordinary failure can retry
             raise
         self._last_flushed = batch
+        # Warned once the batch is taken, so a warnings filter that raises never resends it.
+        # `resume()`'s pack reads its memories under the session's user when it names one,
+        # else every user's.
+        named = (self.user_id or SENTINEL) != SENTINEL
+        warn_kept(self, out, self.agent.namespace, self.user_id if named else None)
         return out
 
     async def offload(

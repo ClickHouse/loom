@@ -83,24 +83,12 @@ WARNS: list[tuple[str, str]] = [
 
 # Every other content read of the integrations, by module and function, and why it sends
 # no mark. A read anywhere else fails until it goes through `automatic_read` or is listed.
-STORE = "a framework store or session reading its own scope back"
 TOOL = "a tool the model calls"
 DIRECT = "a method the application calls itself"
 NOT_AUTOMATIC: dict[tuple[str, str], str] = {
-    ("agno", "LoomMemoryDb._rows"): STORE,
-    ("agno", "LoomMemoryDb.get_user_memory"): STORE,
     ("autogen", "LoomMemory.query"): DIRECT,
     ("claude_memory", "AsyncLoomMemoryTool._text"): TOOL,
     ("claude_memory", "AsyncLoomMemoryTool._under"): TOOL,
-    ("haystack", "LoomDocumentStore._documents"): STORE,
-    ("haystack", "LoomDocumentStore._get"): STORE,
-    ("langgraph", "LoomStore._get"): STORE,
-    ("langgraph", "LoomStore._items"): STORE,
-    ("langgraph", "LoomStore._key_pages"): STORE,
-    ("langgraph", "LoomStore._search"): STORE,
-    ("openai_agents", "LoomSession._latest"): STORE,
-    ("openai_agents", "LoomSession._value"): STORE,
-    ("strands", "LoomMemoryStore.search"): STORE,
 }
 
 # The ops that read content, each of which takes `include_per_item`: a typed client method

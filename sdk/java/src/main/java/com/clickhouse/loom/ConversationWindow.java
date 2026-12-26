@@ -3,6 +3,7 @@ package com.clickhouse.loom;
 import com.clickhouse.loom.Results.ConversationGetResult;
 import com.clickhouse.loom.Results.ConversationMessage;
 import com.clickhouse.loom.Results.ConversationThread;
+import com.clickhouse.loom.Results.ConversationThreadsResult;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,7 +47,12 @@ import java.util.UUID;
  * append answers {@code duplicate}, which counts as stored.
  *
  * <p>A read returns only the turns this class wrote under the thread's current log; other turns
- * in the thread are left alone.
+ * in the thread are left alone. Every read of the thread ({@code conversation.get}, {@code
+ * conversation.threads}) is one the client makes on its own ({@link LoomClient#automaticRead}):
+ * it serves the turns this token kept or labelled as the client's {@link
+ * LoomClient.Builder#automaticPerItem} says. An append the answer kept in another namespace
+ * ({@code withheld.kept_in}), where the window does not read it back, logs a warning that names
+ * where it was kept and the answer's ways forward.
  *
  * <p>On a client built with a session protection store, the two calls that write ({@code
  * conversation.append} and {@code conversation.create}) go through {@link
@@ -70,6 +76,8 @@ public final class ConversationWindow {
   public static final int THREADS_WINDOW_DAYS = 365;
 
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final System.Logger LOGGER =
+      System.getLogger(ConversationWindow.class.getName());
   private static final int PAGE = 1000;
   private static final int THREADS_PAGE = 200;
   private static final int THREADS_MAX_OFFSET = 100_000;
@@ -178,7 +186,7 @@ public final class ConversationWindow {
     try {
       client.conversationDelete(requireId(threadId));
     } catch (LoomException e) {
-      if (e.status() != 404 || client.conversationGet(threadId, 1, 0).found()) {
+      if (e.status() != 404 || page(threadId, 1, 0).found()) {
         throw e;
       }
     }
@@ -197,7 +205,8 @@ public final class ConversationWindow {
               "limit", THREADS_PAGE,
               "offset", offset,
               "agent", client.agent());
-      List<ConversationThread> page = client.conversationThreads(asked).threads();
+      List<ConversationThread> page =
+          ConversationThreadsResult.of(client.automaticRead("conversation.threads", asked)).threads();
       for (ConversationThread t : page) {
         ids.add(t.threadId());
       }
@@ -221,8 +230,40 @@ public final class ConversationWindow {
       if (onNotStored == NotStored.FAIL) {
         r.requireStored();
       }
+      warnIfKept(r.raw());
       position++;
     }
+  }
+
+  /**
+   * Log a warning when an append's answer kept the turn in another namespace than the client's,
+   * where {@link #read} does not read it back, naming where it was kept and the ways forward the
+   * answer offers.
+   */
+  private void warnIfKept(JsonNode answer) {
+    JsonNode withheld = answer.path("withheld");
+    JsonNode keptIn = withheld.path("kept_in");
+    if (!keptIn.isObject() || keptIn.path("namespace").asText("").equals(client.namespace())) {
+      return;
+    }
+    Set<String> ways = new LinkedHashSet<>();
+    for (JsonNode way : withheld.path("ways_forward")) {
+      String route = way.path("route").asText("");
+      String link = way.path("link").asText("");
+      String how = link.isEmpty() ? way.path("change").asText("") : link;
+      if (!route.isEmpty()) {
+        ways.add(how.isEmpty() ? route : route + " (" + how + ")");
+      }
+    }
+    String message =
+        "ConversationWindow: 1 saved row was kept in namespace '"
+            + keptIn.path("namespace").asText("")
+            + "' under user '"
+            + keptIn.path("user_id").asText("")
+            + "', a scope it does not read back";
+    LOGGER.log(
+        System.Logger.Level.WARNING,
+        ways.isEmpty() ? message : message + "; ways forward: " + String.join(", ", ways));
   }
 
   private void writePointer(String threadId, State state, String log, long start, List<Long> head) {
@@ -244,11 +285,11 @@ public final class ConversationWindow {
 
   private State load(String threadId) {
     requireId(threadId);
-    ConversationGetResult first = client.conversationGet(threadId, PAGE, 0);
+    ConversationGetResult first = page(threadId, PAGE, 0);
     List<ConversationMessage> messages = new ArrayList<>(first.messages());
     ConversationGetResult page = first;
     for (int offset = PAGE; page.messages().size() == PAGE; offset += PAGE) {
-      page = client.conversationGet(threadId, PAGE, offset);
+      page = page(threadId, PAGE, offset);
       messages.addAll(page.messages());
     }
 
@@ -315,6 +356,13 @@ public final class ConversationWindow {
     s.window = window;
     s.nextPos = Math.max(maxPosition + 1, s.windowStart);
     return s;
+  }
+
+  /** One page of the thread's turns, oldest first: a read the client makes on its own. */
+  private ConversationGetResult page(String threadId, int limit, int offset) {
+    Map<String, Object> asked =
+        Map.of("thread_id", threadId, "include_messages", true, "limit", limit, "offset", offset);
+    return ConversationGetResult.of(client.automaticRead("conversation.get", asked));
   }
 
   /** The log and position of a message ID this class wrote in the thread, else null. */

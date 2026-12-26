@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING, Any
 
 from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import recall_body, search_result
+from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
 if TYPE_CHECKING:
@@ -68,15 +70,21 @@ class LoomMemoryStore:
     ``add`` writes a ``memory.set`` with a content-addressed key and the
     metadata's short string values as tags, sent once more with ``labels=[]``
     when refused because the agent's run read nothing in Loom and it declares
-    nothing. ``search`` runs ``memory.search`` and returns entries newest-ranked
-    first; when loom abstains (no hit above the calibrated threshold) the store
-    returns nothing rather than a low-similarity row, so the Memory Manager
-    injects no context at all, and a hit below the threshold in a response that
-    does not abstain is left out.
+    nothing. ``search`` runs ``memory.search`` over this namespace alone and
+    returns entries newest-ranked first; when loom abstains (no hit above the
+    calibrated threshold) the store returns nothing rather than a low-similarity
+    row, so the Memory Manager injects no context at all, and a hit below the
+    threshold in a response that does not abstain is left out.
 
     Bound and ambient protection contributors are retained across calls. An
     application-supplied automatic context guards these calls; direct calls
     remain explicit and observe responses.
+
+    ``search`` is a read the client makes on its own (``Agent.automatic_read``): it
+    serves the memories this token kept or labelled as the client's
+    ``automatic_per_item`` says (``loom.per_item``). An ``add`` kept outside the
+    namespace, where ``search`` does not read it back, warns with
+    ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -121,7 +129,7 @@ class LoomMemoryStore:
                 v = (metadata or {}).get(k)
                 if isinstance(v, str) and v and len(v) <= 64:
                     tags.append(f"{k}:{v}")
-            await awrite_from_outside(
+            answer = await awrite_from_outside(
                 self._agent.memory.set,
                 _content_key(self._key_prefix, content),
                 content,
@@ -129,6 +137,7 @@ class LoomMemoryStore:
                 tags=tags or None,
                 wait_for_verdict=True,  # a search right after the add finds the memory
             )
+            warn_kept(self, answer, self._agent.namespace)
 
     async def search(
         self, query: str, options: Mapping[str, Any] | None = None
@@ -136,16 +145,15 @@ class LoomMemoryStore:
         with self._callback_scope():
             # Strands' SearchOptions TypedDict; the Memory Manager fills it per store
             top_k = int((options or {}).get("max_search_results") or self.max_search_results)
-            result = await self._agent.memory.search(
+            # This namespace alone, the one `add` warns against keeping outside.
+            body = recall_body(
                 query,
                 top_k=top_k,
-                tags=self._tags or None,
                 memory_type=self._memory_type,
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
+                tags=self._tags,
+                namespace_scope="this",
             )
+            result = search_result(await self._agent.automatic_read("memory.search", body))
             hits = list(result)
             if self._honour_abstain:
                 if result.abstain:
