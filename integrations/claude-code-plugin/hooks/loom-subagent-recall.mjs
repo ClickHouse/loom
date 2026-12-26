@@ -13,7 +13,8 @@
 // that `no_recall_agents` names, nor a session of the holdout, nor a start while the
 // session's recall is paused (lib/recall-gate.mjs). A record given whole is held for
 // the subagent, so its read of the record's file does not print it again
-// (loom-file-context).
+// (loom-file-context). The read goes under the session's run (recallHeaders), so a
+// hook write that restates what it served carries its label.
 //
 // Where the session holds a team vocabulary match file (lib/vocabulary.mjs),
 // the task's terms come first, from the server alone: the recall's pack

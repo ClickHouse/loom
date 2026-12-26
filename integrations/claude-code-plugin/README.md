@@ -304,6 +304,31 @@ Users whose grants allow them to read a stored row, such as teammates, and the
 server's operator can read it
 ([namespaces and sharing](https://loom.clickhouse.com/docs/features/namespaces-and-sharing/)).
 
+Each hook write (the working-memory note and scratchpad, the session brief, the
+observations, the chat turns, the memory windows) cites as `derived_from_run`
+the run Claude Code's Loom connection reads under, once that run began. A
+namespace that labels writes from the reads they derive from labels the
+working-memory note and scratchpad from what the session read, and only
+readers of those namespaces read them; the other writes are labelled once
+their ops read the field. After a `/clear` the connection, and so the cited
+run, is the cleared session's, and so is the run the hooks' reads go under.
+The reads that label a write are the connection's tool calls and the hooks'
+memory reads, the session-start primer included, once the run began. In a
+session that opened its own connection, the primer and the reads at its first
+prompt go out before the run's begin and label none, so a write that restates
+only what they served carries none of their namespaces; after a `/clear` they
+go under the cleared session's run, which has begun, and label the writes.
+`LOOM_RUN_LEDGER=off` sends no run. Codex's hooks send none and follow their
+token's rule by declaration. A namespace whose `label_person_writes` setting is
+on refuses a personal agent's write that cites no run: the plugin drops it,
+sends that namespace no more of that kind of write while the cause holds, and
+says so once on the machine per server, org, namespace and cause, naming the
+cause (under Codex, the setting, which an admin turns off in Namespace settings
+→ Governance). The rows the test report, command conventions and command cost
+store declare `labels: []`, content from outside Loom; a server that refuses
+that declaration because a bot token's runs read another namespace gets the
+row once more without it, and labels it from those reads.
+
 Every text a hook hands the session, at its start, at a prompt, around a tool
 call or at a Stop, shows each character that is not drawn (one that renders as
 nothing, a control character other than a tab, a line feed or a carriage

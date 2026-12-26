@@ -307,15 +307,14 @@ async def _write_keys(
 async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: LabelSet) -> _Done:
     """`body` written as memory.set writes a labelled write, counted and refused as the
     call's op: a label that holds a person's entry makes the row that person's
-    (`labels.person_user`), and the write stores the label set and removal entries of the
+    (`labels.file_under_person`), and the write stores the label set and removal entries of the
     label its row stores right before the row. The result of an entry whose label that
     refuses, the write's answer, or the 4xx that refused the write, which offers no request
     to a person, as the batch's own entries offer none. A 5xx fails the call."""
     from server.memory.app import write
 
     try:
-        if person := await labels.person_user(ctx, label, body.user_id):
-            body.user_id = person
+        await labels.file_under_person(ctx, label, body)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
     try:

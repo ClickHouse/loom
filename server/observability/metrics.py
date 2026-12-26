@@ -2203,16 +2203,11 @@ PROCESS_REFUSAL_CODES = (
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
     none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
-    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
-    run yet) is `unavailable`, the server's state as every other wait is."""
+    `detail.reason`), or `invalid` for one outside `AUTH_REFUSAL_REASONS`."""
     if error is None:
         return "missing"
     reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
-    if reason in AUTH_REFUSAL_REASONS:
-        return str(reason)
-    from server.auth.jwt import AuthUnavailable
-
-    return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
+    return str(reason) if reason in AUTH_REFUSAL_REASONS else "invalid"
 
 
 @public_only

@@ -30,9 +30,9 @@ from pathlib import Path
 from typing import Any, Final
 
 from server.core.hashing import sha256_value
+from server.core.judge_fingerprint import FINGERPRINT_RE
 
 _SHA = re.compile(r"[0-9a-f]{64}")
-FINGERPRINT_RE: Final = re.compile(r"jf1:[0-9a-f]{32}")
 # not a setting: the snapshot file's bound, which snapshot_json and parse_snapshot both
 # apply, so what one process writes loads in every other; it grows one pair per cohort.
 SNAPSHOT_MAX_CHARS: Final = 16_384

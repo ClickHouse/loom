@@ -412,7 +412,8 @@ test("turnConclusion caps a sentence-less wall of text with an ellipsis", () => 
 
 test("scratchpadAppendBody appends one timestamped line at run scope", () => {
   const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom" };
-  const body = scratchpadAppendBody(scope, "cc-abc", "picked RRF over semantic", "2026-09-12T10:02:33.000Z");
+  const writtenAt = "2026-09-12T10:02:33.000Z";
+  const body = scratchpadAppendBody(scope, "cc-abc", "picked RRF over semantic", { writtenAt });
   assert.deepEqual(body, {
     org: "o",
     namespace: "coding",
@@ -422,7 +423,7 @@ test("scratchpadAppendBody appends one timestamped line at run scope", () => {
     addition: "- 10:02Z picked RRF over semantic",
     separator: "\n",
   });
-  assert.equal(scratchpadAppendBody(scope, "", "x", "2026-09-12T10:02:33.000Z").run_id, "-");
+  assert.equal(scratchpadAppendBody(scope, "", "x", { writtenAt }).run_id, "-");
   assert.ok(!("session_id" in body), "session axis stays '-' like the session note");
 });
 

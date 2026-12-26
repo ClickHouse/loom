@@ -227,11 +227,11 @@ whether it got it: the SDKs' toolset helper refuses a connection whose echo diff
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                                                                                                                                                                       |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                              |
-| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                            |
-| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, and a bot's token whose flags the server does not enforce, which are refused |
+| Mode                 | Bearer required on                                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                                                                   |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                                                                 |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, a bearer the server cannot check yet and a bot's token whose flags the server does not enforce, which are refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
@@ -240,8 +240,9 @@ behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` w
 `error_description` that starts with the reason when a token was sent). The JSON-RPC error
 frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
 `expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
-claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
-list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
+claim condition of its end-user issuer. A token that cannot be checked yet, for example
+because the revocation list or the signing keyring has not loaded, is HTTP `503` with
+`Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so the client
 keeps the token and retries; so is a bot's token whose flags this server does not enforce,
 with `reason: bot_flags_pending` and `Retry-After: 30`.
 **Why a 401 and not a JSON-RPC error:** clients key their
@@ -1131,7 +1132,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
 | `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 87 | 631,674 | 631.7 | 157,918 |
+| `all`, `full` | 87 | 631,684 | 631.7 | 157,921 |
 | `coding+tracker`, `standard` | 34 | 53,540 | 53.5 | 13,385 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,831 | 161.8 | 40,457 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,354 | 92.4 | 23,088 |
