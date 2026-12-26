@@ -1307,10 +1307,10 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     beat = 10.0
     steps: list[str] = []
     recorded: set[str] = set()
-    # Each subject's grant on the gate's namespace, and who asked and labelled each run.
+    # Each subject's grant on the gate's namespace, and the tokens that asked and labelled.
     granted: dict[str, str] = {}
-    askers: dict[str, str] = {}
-    labels: list[tuple[str, str]] = []
+    askers: set[str] = set()
+    labellers: set[str] = set()
     fleet = SimpleNamespace(stopped_at=None)
     scenario = object.__new__(mixed_version.Scenario)
 
@@ -1329,7 +1329,8 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
         assert (body["org"], body["namespace"]) == ("org", "mixed")
         caller = token or scenario.token
         if op == "grants.create":
-            if fault == "refuses-the-grant":
+            # N writes a grant for an admin of the namespace only.
+            if fault == "refuses-the-grant" or caller.split("|")[1] != "admin":
                 raise AssertionError(f"N {op}: 403 {{}}")
             steps.append("grant")
             granted[str(body["subject"])] = str(body["role"])
@@ -1340,7 +1341,7 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
             raise AssertionError(f"N {op}: {_NO_READ}")
         steps.append("ask")
         run_id = f"assistant-{len(steps):032x}"
-        askers[run_id] = caller
+        askers.add(caller)
         kept = fault != "never-records" and (fault == "records-beside-n-1" or not below())
         if kept:
             recorded.add(run_id)
@@ -1355,7 +1356,7 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
         assert op == "assistant.feedback.submit"
         assert (body["org"], body["label"]) == ("org", "wrong")
         steps.append(f"label {build}")
-        labels.append((str(body["run_id"]), token or scenario.token))
+        labellers.add(token or scenario.token)
         if build == "N-1":
             return _NOT_SERVED
         # The label's gate reads the fleet from the store, which drops a stopped process.
@@ -1387,9 +1388,9 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
         ]
         return
     # Every ask and every label comes from the one granted viewer.
-    (asker,) = set(askers.values())
+    (asker,) = askers
     assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer|person")
-    assert {token for _, token in labels} == {asker}
+    assert labellers == {asker}
     if carried:
         assert "stop" not in steps
         return
