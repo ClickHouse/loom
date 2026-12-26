@@ -848,6 +848,22 @@ async def test_a_pipeline_revision_under_a_keyed_request_names_no_key(wired, key
     assert written["client_op_id"] == ""
 
 
+def test_the_precondition_takes_the_stored_hash_and_the_served_one() -> None:
+    """Fails when an update conditional on the stored hash, which a committed replay
+    answers, is refused: a null member of the stored value makes it differ from the
+    served hash."""
+    stored = update_mod._content_sha256({"topic": "tide tables", "note": None})
+    served = served_content_sha256({"topic": "tide tables"})
+    held = _row(value={"topic": "tide tables"}, content_sha256=stored)
+    assert stored != served
+    for sent in (stored, served):
+        update_mod.check_update_precondition(_update(if_match_sha256=sent), held)
+    with pytest.raises(HTTPException) as refused:
+        update_mod.check_update_precondition(_update(if_match_sha256="0" * 64), held)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["current_sha256"] == served
+
+
 # The span a revision writes: memory.update (by key) and memory.update_by_id (by id) alike.
 _START = datetime(2024, 1, 1, 12, 0, 0)
 _END = datetime(2025, 6, 1, 0, 0, 0)

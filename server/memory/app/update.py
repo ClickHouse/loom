@@ -671,7 +671,8 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     if not input.if_match_sha256:
         return
     current_sha = served_content_sha256(existing.value)
-    if current_sha != input.if_match_sha256:
+    # A committed replay answers the stored hash, which names the same content exactly.
+    if input.if_match_sha256 not in (current_sha, row_content_sha256(existing)):
         raise stale_hash_refusal(existing, current_sha)
 
 
