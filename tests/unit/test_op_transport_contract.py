@@ -98,6 +98,9 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
     "run.grade": {"run_id": "r", "grade": "pass"},
+    # A declassify selects by items, by run or by filter, one of the three, and names the
+    # namespaces it drops unless its filter takes the lapsed removals.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},

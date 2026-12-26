@@ -1156,6 +1156,7 @@ async def _handle_memory_get(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        label=await labels.view_of(input.org, row),
         **served,
     )
     set_states([out], states)
@@ -2987,6 +2988,7 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        label=await labels.view_of(input.org, row),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:

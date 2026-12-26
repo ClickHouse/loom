@@ -78,6 +78,8 @@ one branch of an op that answers item text: the dry run of a source's profile ch
 | `run.get`                                                                 | each decision recorded under the run                                                                                                                       | none: each carries the version of the live row it was read from, 0 where none was read          |
 | `memory.timeline`, `memory.related`                                       | each event, or each related row                                                                                                                            | the statement, which selects the version and no hash                                            |
 | `memory.inspect`                                                          | the newest rows each view lists                                                                                                                            | none: each row carries its version                                                              |
+| `governance.declassify`                                                   | each row whose title its dry run lists                                                                                                                     | the handler                                                                                     |
+| `governance.labelled_list`                                                | each row whose title it lists                                                                                                                              | the handler                                                                                     |
 | `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.set_from_messages` | the close rows the conflict check served as `peers`, a dry run's included, and the earlier memories `memory.set` lists as `older`                          | the read by key, for `older`; none for `peers`: the check reads no version                      |
 | `decision.record`                                                         | each document its answer names as resting on a decision the call changed (`resting_documents`)                                                             | the listing, as it reads each document's title (`resting_documents`)                            |
 
@@ -528,19 +530,21 @@ other receipt, the identity the transport recorded for its request included: pri
 work keeps what a read held out of logs, spans and metrics, and its receipt goes to
 [the private store](#the-private-store).
 
-Twenty-one ops have no session field in their input: `knowledge.search`, `knowledge.get`,
-`knowledge.list`, `knowledge.grep`, `knowledge.links.audit`, `search.query`,
-`memory.get_by_id`, `memory.for_file`, `skill.get`, `live.query`, `decision.pr_block`,
-`memory.inspect`, `run.get`, and the code reads `code.search`, `code.symbol`,
+Twenty-three ops have no session field in their input: `knowledge.search`,
+`knowledge.get`, `knowledge.list`, `knowledge.grep`, `knowledge.links.audit`,
+`search.query`, `memory.get_by_id`, `memory.for_file`, `skill.get`, `live.query`,
+`decision.pr_block`, `memory.inspect`, `run.get`, `governance.declassify`,
+`governance.labelled_list`, and the code reads `code.search`, `code.symbol`,
 `code.edit_context`, `code.trace`, `code.ask`, `code.why`, `code.catch_up` and
 `code.review_brief`. The eight code reads have a user field and an agent field; the
-thirteen others have no user field, and all but `search.query` have no agent field. A
+fifteen others have no user field, and all but `search.query` have no agent field. A
 read through one of them is filed under the agent, user and session the request names:
 in its body over HTTP, and in the op's arguments over MCP (under `loom_op`, the inner
 `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`), which serves all
-but `knowledge.links.audit`. An MCP request to one of the other eleven with no agent
-field that names no agent is filed under the agent of its connection, the one its op
-ledger row carries ([sessions and identity](../reference/mcp.md#sessions-and-identity)).
+but `knowledge.links.audit`, `governance.declassify` and `governance.labelled_list`. An
+MCP request to one of the other eleven with no agent field that names no agent is filed
+under the agent of its connection, the one its op ledger row carries ([sessions and
+identity](../reference/mcp.md#sessions-and-identity)).
 A read through an op whose input declares `agent` is filed under the agent its handler
 receives, or, where that agent is `*` or `-` and the request names a consumer, under the
 consumer: over MCP the handler of a read across agents that names none receives `*`,
@@ -549,14 +553,14 @@ filed as that user, whatever the request names, where its read scope resolves ([
 scope that does not resolve](#a-read-scope-that-does-not-resolve) says how a read is
 filed where it does not). A request with a named consumer (the token's `consumer` claim,
 else the request's `consumer`, which the assistant toolset sets to `loom-assistant`) is
-filed under that consumer as its `agent` on the twelve ops with no agent field, whatever
+filed under that consumer as its `agent` on the fourteen ops with no agent field, whatever
 agent it names, and on `search.query` when its input names no agent; the op ledger row
 of the same request names the agent the request names, or over MCP the connection's
 where it names none.
 
 A read that names no user has `user_id` `-`: the token's subject is in `actor`, so reads
 made as an end user stay apart from reads a token of the same name made. A request that
-names the token's subject itself as the user, through one of the thirteen ops above with
+names the token's subject itself as the user, through one of the fifteen ops above with
 no user field, is filed under `-` too: the transport traces an unnamed user as the
 subject, and the two are one string when the receipt is built. To find one person's
 reads, match `user_id`, `actor`, `person` and the person's `user:` entry in `audience`.

@@ -549,6 +549,9 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
     (
         OWN_REVIEW,
         (
+            # A person's own decision, confirmed by the hash of its dry run: it keeps each
+            # row's text, pin and attestation and narrows its label.
+            "governance.declassify",
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",

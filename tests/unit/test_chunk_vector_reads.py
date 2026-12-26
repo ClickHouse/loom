@@ -74,6 +74,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/app/search.py", "_cut_scan"): _SHADOW,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS"): _COPY_MOVE,
     ("server/knowledge/store/vector_index.py", "COPY_REVISION"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "COPY_REVISION_SHOWN"): _INDEX_FILL,
