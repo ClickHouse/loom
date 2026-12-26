@@ -33,6 +33,7 @@ from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage
+from server.live.app import engines
 from server.llm import agent as models
 from server.llm import endpoint_posture
 from server.memory.domain import prompt_fence
@@ -819,10 +820,11 @@ async def _mode(
     instructions alone, followed by a line saying the catalogue could not be read when it
     could not. With `live`, the live operations its registration cards list
     (`context.live_offer`) add `live.query` to the roster and their block to the system
-    block (`context.live_block`), and each call of one carries its title. The catalogue is
-    read over every namespace of the set, home first, as `reader_digest` names the reader,
-    under a token that reads mirrored documents when `mirrored` (`catalogue.read`).
-    Records the catalogue, the mode and the plan's ops on `state`."""
+    block (`context.live_block`), and each call of one carries its title; a call may be
+    ad hoc SQL where a live source of the set runs it (`Tools.live_sql`). The catalogue
+    is read over every namespace of the set, home first, as `reader_digest` names the
+    reader, under a token that reads mirrored documents when `mirrored`
+    (`catalogue.read`). Records the catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
         tools, tools.members, reader_digest=reader_digest, mirrored=mirrored
     )
@@ -842,6 +844,8 @@ async def _mode(
     # answer's token reads, kept as the catalogue is, so the prefix stays the same.
     if live and (offer := context.live_offer(state.catalogue.cards, tools.members)):
         tools.live_titles = {a: t for a, op in offer.items() if (t := context.live_title(op))}
+        ad_hoc = context.ad_hoc_engines(state.catalogue.cards, tools.members)
+        tools.live_sql = any(map(engines.runs_sql, ad_hoc))
         roster |= {LIVE_OP}
         block = context.live_block(
             offer,

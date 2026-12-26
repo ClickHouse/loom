@@ -329,10 +329,10 @@ async def _bulk_identity_dupes(
     """Phase 2: (content hash, scope key) -> the keepers under this identity (any session,
     any key) whose current version has one of `statuses` (live by default), is not past its
     end (`memory_stage.row_ended`) and holds an entry's exact bytes; a row judged alone (a
-    definition, requirement, hypothesis or experiment) is never a keeper, and a keeper holds
-    the bytes under its own scope key (`fact_scope.scope_key`), which an entry must share.
-    Empty when the scope is not `identity` or the read failed, which is noted
-    (`memory: identity_dedup_unchecked`)."""
+    definition, requirement, hypothesis, experiment or proven query) is never a keeper,
+    and a keeper holds the bytes under its own scope key (`fact_scope.scope_key`), which
+    an entry must share. Empty when the scope is not `identity` or the read failed, which
+    is noted (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
