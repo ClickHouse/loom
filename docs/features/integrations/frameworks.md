@@ -198,8 +198,11 @@ application's behalf, not at a model's or a person's choice, so they read throug
 `Agent.automatic_read` (`agent.automaticRead` in TypeScript): each read sends
 `include_per_item` set to the client's `automatic_per_item` and the header
 `X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
-framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra) read
-without the mark.
+framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra), the
+Haystack `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents` and the
+lookup before a write or delete) and the Java chat memories (Spring AI's
+`LoomChatMemoryRepository` and LangChain4j's `LoomChatMemoryStore`) read without the
+mark.
 
 | `automatic_per_item` | What a knowledge reader serves                                                                                                                                                                |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -213,7 +216,8 @@ Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
 `SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
 an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
 Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
-`automatic_per_item` itself and keeps it in `to_dict`.
+`automatic_per_item` itself and keeps it in `to_dict`; it governs the reads of the
+store's `LoomRetriever` alone.
 
 | Adapter                           | Reads it makes on its own                                                                                                                         |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -473,8 +477,9 @@ carry the variable name. A token supplied with `Secret.from_token` works at runt
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
 `agent=` (default `haystack`), `store=` (default `default`) and
 [`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
-in `to_dict`). Explicit endpoint URLs cannot contain credentials, query strings or
-fragments.
+in `to_dict`), which applies to the reads of a `LoomRetriever` over the store and not
+to the store's own reads. Explicit endpoint URLs cannot contain credentials, query
+strings or fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,

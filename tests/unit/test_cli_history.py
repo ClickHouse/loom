@@ -332,13 +332,13 @@ def test_history_list_all_prints_each_page_as_it_arrives(
     assert out.splitlines()[-1] == "Incomplete." and "more:" not in out
 
 
-def _per_item(left_out: int | None, reason: str = "left_out") -> dict[str, Any]:
+def _per_item(left_out: int | None, setting: str | None = None) -> dict[str, Any]:
     return {
         "field": "include_per_item",
         "requested": None,
         "served": {"items": "none", "rows": "own"},
-        "setting": None,
-        "reason": reason,
+        "setting": setting,
+        "reason": "clamped" if setting else "left_out",
         "left_out": left_out,
     }
 
@@ -347,10 +347,11 @@ def test_history_list_prints_the_count_of_keys_left_out_and_sends_the_field_when
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The keys every page says it left out of its own window for want of
-    `--include-per-item` are summed on one line before the coverage sentence;
-    `--include-per-item` sends the field, a page that left out none or whose count failed
-    prints no line, and `--json` prints the answers alone. A list that hid the count, or
-    never sent the field, fails."""
+    `--include-per-item` are summed on one line before the coverage sentence, and a
+    collection limit a page names is on a line of its own; `--include-per-item` sends the
+    field, a page that left out none or whose count failed prints no line, and `--json`
+    prints the answers alone. A list that hid the count or the limit, or never sent the
+    field, fails."""
     first = {
         "entries": [ENTRY],
         "next_cursor": "c-2",
@@ -360,10 +361,15 @@ def test_history_list_prints_the_count_of_keys_left_out_and_sends_the_field_when
     last = {"entries": [], "coverage": COVERAGE, "applied": [_per_item(1)]}
     quiet = [
         {"entries": [ENTRY], "coverage": COVERAGE, "applied": applied}
-        for applied in ([], [_per_item(0)], [_per_item(None)], [_per_item(4, "clamped")])
+        for applied in ([], [_per_item(0)], [_per_item(None)])
     ]
+    clamped = {**last, "applied": [_per_item(4, "bulk_per_item")]}
     args = ("--known-as-of", "2030-01-01T09:00:00Z", "--all")
-    wire = _wired(monkeypatch, tmp_path, _Pages(first, last, first, last, *quiet, quiet[0]))
+    wire = _wired(
+        monkeypatch,
+        tmp_path,
+        _Pages(first, last, first, last, *quiet, first, clamped, quiet[0]),
+    )
     code, out, err = _run_list(capsys, *args)
     assert (code, err) == (0, "")
     assert out.splitlines()[-2:] == [
@@ -371,13 +377,21 @@ def test_history_list_prints_the_count_of_keys_left_out_and_sends_the_field_when
         "lists (ask for them with --include-per-item)",
         COVERAGE["summary"],
     ]
-    assert cli_history.left_out_line(1).startswith("left out: 1 key you may read,")
+    assert cli_history.left_out_lines(1, set())[0].startswith("left out: 1 key you may read,")
     code, out, _ = _run_list(capsys, *args, "--json")
     assert code == 0 and [json.loads(line) for line in out.splitlines()] == [first, last]
 
     for _ in quiet:
         code, out, _ = _run_list(capsys, "--known-as-of", "2030-01-01T09:00:00Z")
         assert code == 0 and "left out" not in out
+    # A clamped entry counts nothing for want of the flag: its line names the limit.
+    code, out, _ = _run_list(capsys, *args)
+    assert code == 0 and out.splitlines()[-3:-1] == [
+        "left out: 2 keys you may read, drawn from documents read through their own access "
+        "lists (ask for them with --include-per-item)",
+        "left out: keys drawn from documents read through their own access lists that a "
+        "collection's bulk_per_item limit withholds from you",
+    ]
     code, _, _ = _run_list(capsys, "--known-as-of", "2030-01-01T09:00:00Z", "--include-per-item")
     assert code == 0 and wire.calls[-1]["include_per_item"] is True
     assert all("include_per_item" not in call for call in wire.calls[:-1])

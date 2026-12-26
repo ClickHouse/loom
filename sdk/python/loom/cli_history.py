@@ -69,9 +69,10 @@ arrives, so a page the server refuses leaves those before it printed and the cur
 resume from.
 `--json` prints each page's answer on one line. `--include-per-item` sends
 `include_per_item: true`, which asks for every key drawn from documents read through
-their own access lists that you may read. When an answer counts keys it left out for
-want of it, a line before the coverage sentence gives the count: each page counts those
-of its own window, and `--all` adds the pages' counts up.
+their own access lists that you may read, within each collection's `bulk_per_item`
+limit. When an answer counts keys it left out for want of it, a line before the coverage
+sentence gives the count: each page counts those of its own window, and `--all` adds the
+pages' counts up. When a collection's limit withheld such keys, a line names the limit.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
 `--known-as-of`, or with `--as-of` the record that applied then for each key, with
@@ -368,7 +369,8 @@ def _add_list(actions: Any) -> None:
         "--include-per-item",
         action="store_true",
         help="send include_per_item: true, which asks for every key drawn from documents "
-        "read through their own access lists that you may read",
+        "read through their own access lists that you may read, within each collection's "
+        "bulk_per_item limit",
     )
     _shared_options(listed)
 
@@ -680,15 +682,21 @@ def list_request(args: argparse.Namespace, cursor: str | None) -> dict[str, Any]
     return body
 
 
-def left_out_line(count: int) -> str:
-    """The line that counts the keys the answers say a list left out for want of
-    `--include-per-item`, or '' when they counted none."""
-    if not count:
-        return ""
-    return (
-        f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
-        "their own access lists (ask for them with --include-per-item)"
+def left_out_lines(count: int, limits: set[str]) -> list[str]:
+    """The lines that say what the answers left out of a list: the count of keys left out
+    for want of `--include-per-item`, and each collection limit that withheld keys."""
+    lines = []
+    if count:
+        lines.append(
+            f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
+            "their own access lists (ask for them with --include-per-item)"
+        )
+    lines += (
+        "left out: keys drawn from documents read through their own access lists that a "
+        f"collection's {limit} limit withholds from you"
+        for limit in sorted(limits)
     )
+    return lines
 
 
 def render_entry(entry: Mapping[str, Any]) -> str:
@@ -708,18 +716,21 @@ def render_entry(entry: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part) for part in parts), text))
 
 
-async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str], int]:
+async def _list(
+    args: argparse.Namespace, base_url: str | None
+) -> tuple[bool, str, list[str], list[str]]:
     """Prints the page asked for, or with `--all` every page to the last, each as it
     arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
     whether any page was incomplete, the coverage sentence to end on (that of the last
     page that is not complete, else of the last page), the notes of the pages printed
-    as text and how many keys the pages say they left out for want of
-    `--include-per-item`: the sum of the pages' counts, each of the keys of its own window.
+    as text and the lines that say what the pages left out (`left_out_lines`): the sum
+    of the pages' counts, each of the keys of its own window, and the limits they name.
     Nothing else is kept of a page once it is printed, and a page that fails leaves the
     cursor it was asked with, then the notes of the pages before it."""
     incomplete, sentence = False, ""
     said: list[str] = []
     left_out = 0
+    limits: set[str] = set()
     cursor = args.cursor
     async with _session(args, base_url) as agent:
         while True:
@@ -744,12 +755,14 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
                     print(f"more: --cursor {cursor}")
                 said += notes(page)
             left_out += per_item.left_out(page)
+            if limit := per_item.clamped(page):
+                limits.add(limit)
             if not coverage.get("complete"):
                 incomplete, sentence = True, str(coverage.get("summary") or "")
             elif not incomplete:
                 sentence = str(coverage.get("summary") or "")
             if not more:
-                return incomplete, sentence, said, left_out
+                return incomplete, sentence, said, left_out_lines(left_out, limits)
 
 
 def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -1153,7 +1166,7 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
     if not args.json:
-        if line := left_out_line(left_out):
+        for line in left_out:
             print(line)
         print(_line(sentence))
         print_note_lines(said)
