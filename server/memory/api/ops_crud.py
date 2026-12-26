@@ -106,6 +106,7 @@ memory_set = Operation(
     idempotent=True,  # idempotent on (identity tuple, memory_key)
     required_role=Role.WRITER,
     stores_content=True,
+    contract=1,
     audit=False,
 )
 

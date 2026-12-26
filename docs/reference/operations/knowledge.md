@@ -90,7 +90,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 Batched ingestion: many documents in one CH round-trip.
 
-`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · stable
+`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1200,7 +1200,7 @@ Confirm an agent's finding: the link gains the calling admin's decided assertion
 | `basis` | `Literal['decided']` | The confirmation's basis: a person decided it. |
 | `authority` | `Literal['strong', 'lead']` | `strong`, or `lead` for a relation whose links are leads whoever asserts them. |
 | `asserters` | `list[str]` | The live asserters of the link after the write: the agent and each confirming person. |
-| `written` | `bool` | False: the caller's confirmation was already live, and nothing was written. |
+| `written` | `bool` | False: the caller's confirmation was already live with the record's identity tuple as it stands, and nothing was written; a record its user wrote again from another session or agent since is confirmed again, under that record's tuple. |
 
 ## `knowledge.list`
 

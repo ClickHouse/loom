@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import uuid
 from collections.abc import AsyncIterator
@@ -124,10 +125,20 @@ async def test_a_close_write_answered_pending_is_flagged_after_the_answer(
     assert (stored["memory_id"], stored["status"]) == (second["memory_id"], "conflicted")
 
 
+def _audit_rows(ch_client: Any, namespace: str, event_type: str) -> list[tuple[Any, ...]]:
+    return ch_client.query(
+        "SELECT org, namespace, actor, subject FROM loom.audit_log"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND event_type = {e:String}",
+        parameters={"org": ORG, "ns": namespace, "e": event_type},
+    ).result_rows
+
+
 @pytest.mark.asyncio
 async def test_a_duplicate_found_after_the_answer_points_at_the_row_it_repeats(
-    control_plane_url: str, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
+    """The verdict lands on the row after the answer, and its hash-only audit row records it
+    under the receipt's actor."""
     async with _agent(control_plane_url, mint_test_token) as a:
         first = await a.memory.set("style", FIRST, memory_type="semantic")
         await _searchable(a, "style")
@@ -137,9 +148,26 @@ async def test_a_duplicate_found_after_the_answer_points_at_the_row_it_repeats(
             row = await a.memory.get("style_again")
             return row if row["status"] == "duplicate" else None
 
+        async def audited() -> list[tuple[Any, ...]]:
+            return _audit_rows(ch_client, a.namespace, "memory.set.verdict")
+
         stored = await eventually(marked, max_wait=30.0, description="the repeat marked")
+        [(org, namespace, actor, subject)] = await eventually(
+            audited, max_wait=30.0, description="the verdict's audit row"
+        )
+        receipts = _audit_rows(ch_client, a.namespace, "memory.set")
     assert again["conflict_verdict"] == "pending"
     assert (stored["memory_id"], stored["duplicate_of"]) == (again["memory_id"], first["memory_id"])
+    assert (org, namespace) == (ORG, a.namespace)
+    assert {r[2] for r in receipts} == {actor}
+    assert json.loads(subject) == {
+        "memory_id": again["memory_id"],
+        "memory_key": "style_again",
+        "content_sha256": again["content_sha256"],
+        "verdict": "merge",  # a restatement under no run (`merge_or_run_duplicate`)
+        "status": "duplicate",
+        "peers": [first["memory_id"]],
+    }
 
 
 @pytest.mark.asyncio

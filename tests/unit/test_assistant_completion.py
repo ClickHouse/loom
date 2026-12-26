@@ -82,7 +82,7 @@ def test_an_answer_ends_with_its_completion_between_its_citations_and_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turns = [Turn(calls=[(SEARCH, {"query": "freeze"})]), ABSTAIN]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True)
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, progress=True)
     kinds = [e if isinstance(e, str) else e["object"] for e in events]
     assert kinds[-3:] == ["loom.citations", "loom.done", "[DONE]"]
     done = _done(events)

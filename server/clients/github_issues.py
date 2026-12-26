@@ -121,7 +121,7 @@ _ISSUE_FACTS = f"""
       }}
       closedByPullRequestsReferences(first: {CLOSED_BY_MAX}, includeClosedPrs: true)
           @include(if: $pulls) {{
-        totalCount nodes {{ state {_REF} }}
+        nodes {{ state {_REF} }}
       }}"""
 # A page of an issue's or a pull request's comments, newest first, by the parent's field;
 # an issue's with its facts when asked.
@@ -165,7 +165,7 @@ query($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: Stri
       baseRefName headRefName headRefOid mergeCommit {{ oid }}
       {_AUTHOR}
       labels(first: 100) {{ nodes {{ name }} }}
-      closingIssuesReferences(first: {CLOSES_MAX}) {{ totalCount nodes {{ {_REF} }} }}
+      closingIssuesReferences(first: {CLOSES_MAX}) {{ nodes {{ {_REF} }} }}
       {_REVIEWS}
       comments(last: $last) {{
         totalCount
@@ -859,8 +859,7 @@ async def pull_detail(
     a server error or no answer are asked again smaller as `policy` allows, as an issue's
     comment pages are, and page_step.PageStuck once they still fail. Reviews have no older
     page, so a query that answered only smaller and left some out has them asked again by
-    themselves at the size it asked, never smaller: a copy never holds fewer of them
-    because a request failed."""
+    themselves (`_more_reviews`)."""
     what = "github pull request"
     owner, name = github_values.repository(full_name).split("/")
     size = PAGE_SIZES[0]
@@ -881,14 +880,11 @@ async def pull_detail(
     if type(pull.get("number")) is not int:
         raise VendorError(f"{what}: unexpected answer")
     if answered < size and _reviews_cut(pull):
-        again, _ = await page_step.fetch_stepping(
-            functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
-            size=size,
-            policy=replace(policy, floor=size),
-            position="pull request reviews",
-            transient=transient,
+        reviews = await _more_reviews(
+            inst, owner, name, number, size=size, answered=answered, policy=policy
         )
-        pull["reviews"] = _graphql_field(again, what, "pullRequest").get("reviews")
+        if reviews is not None:
+            pull["reviews"] = reviews
     pull = await pull_commits(inst, full_name, number, pull, commits_max=commits_max)
     found = pull.get("comments")
     if not isinstance(found, dict):
@@ -916,6 +912,38 @@ async def pull_detail(
         )
     ordered = [n for page in reversed(pages) for n in page] + first
     return pull | {"comments": found | {"nodes": ordered}}
+
+
+async def _more_reviews(
+    inst: Installation,
+    owner: str,
+    name: str,
+    number: int,
+    *,
+    size: int,
+    answered: int,
+    policy: page_step.StepPolicy,
+) -> Any:
+    """The pull request's latest reviews asked by themselves at `size`, the size its
+    detail query asked before it answered only `answered` of them. A failure is asked
+    again at that size and never smaller (`policy` floored there), so a copy never holds
+    fewer reviews because a request failed; page_step.PageStuck once it still fails. An
+    answer past PAGE_MAX_BYTES is asked again smaller while that still reads more than
+    `answered`, as the detail query is; None after that, so the detail's own stand."""
+    while size > answered:
+        try:
+            again, _ = await page_step.fetch_stepping(
+                functools.partial(_pull_page, _REVIEWS_QUERY, inst, owner, name, number),
+                size=size,
+                policy=replace(policy, floor=size),
+                position="pull request reviews",
+                transient=transient,
+            )
+        except TooLarge:
+            size = smaller_page(size)
+            continue
+        return _graphql_field(again, "github pull request", "pullRequest").get("reviews")
+    return None
 
 
 async def pull_commits(
