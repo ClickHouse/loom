@@ -147,10 +147,10 @@ async def mirror_status_to_embeddings(
     `invalid_at`, and `tombstoned_at` for a tombstone), at the memory row's `version`, or
     at read + 1 without one; a vector at or above that version (a newer write's) and one
     already mirrored are left alone, except that a tombstone retires one above it when the
-    key's head is deleted. Read by the full identity: a key repeats across identities, each
-    with its own status. Returns the rows re-emitted (with `dry_run`, the rows it would).
-    Never raises, unless `strict`. `sequential` reads the vector rows sequentially
-    consistent, so a vector row written just before is found.
+    key's head is deleted or 'high'. Read by the full identity: a key repeats across
+    identities, each with its own status. Returns the rows re-emitted (with `dry_run`, the
+    rows it would). Never raises, unless `strict`. `sequential` reads the vector rows
+    sequentially consistent, so a vector row written just before is found.
 
     `carry` names more columns copied from the memory row (a decision's `tags`): a vector
     whose carried column differs is re-emitted even when its status is mirrored already.
@@ -952,7 +952,8 @@ async def tombstone_embeddings_for_key(
     loom.memory keeps surfacing. `version` is the loom.memory row that retires
     the key (the delete's tombstone, the sweep's relabel): a late metadata copy
     of an older read writes read + 1, below it, so it cannot bring the vector
-    back; rows at or above it (a newer write's) are kept. Returns rows re-emitted."""
+    back. A row at or above it is kept as a newer write's, unless the key's head is deleted
+    or 'high': then it is retired too. Returns the rows re-emitted and those retired."""
     key = (org, namespace, agent, user_id, session_id, memory_key)
     return await reemit_embedding_rows_for_keys(
         [(key, {"tombstoned_at": ts, "version": int(version)})], ch=ch
@@ -992,7 +993,8 @@ async def retire_vectors_for_keys(
     the unembedded memory row that replaces them: its memory_embeddings rows below
     that version and its entity_vectors rows created no later than that second. A
     concurrent embedded write that lands a newer version keeps its memory_embeddings
-    rows, and its entity_vectors rows only when created in a later second. Residual:
+    rows (without `bare`, a row above the version whose key's head is deleted or 'high' is
+    retired too), and its entity_vectors rows only when created in a later second. Residual:
     created_at is whole seconds, so a newer write's entity vectors from the same
     second are retired too; that write loses only its entity boost. `bare`: each
     memory_embeddings tombstone holds no text or vector (`_bare_tombstones`) rather than

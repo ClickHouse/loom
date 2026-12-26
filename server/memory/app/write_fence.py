@@ -261,9 +261,9 @@ async def lift_after_insert(
     tombstones, each aimed at a version older than the rows, and copies of the live row
     they replace (`read`, by memory key; `_kind`), are written again just above the
     newest (their embedding rows too), and the rows given carry the new versions.
-    (memory_key, old version) → new, for each row written again. A key left deleted has
-    the embedding rows given retired: the deletion can have read the key's vectors before
-    they were in."""
+    (memory_key, old version) → new, for each row written again. A key left
+    deleted has the embedding rows given, or those written again, retired: the deletion can
+    have read the key's vectors before they were in."""
     import server.memory.store as memory_repo
 
     committed = await _committed_above(org, namespace, memory_rows, ch)
@@ -299,7 +299,7 @@ async def lift_after_insert(
     ]
     if lifted_vectors:
         await memory_repo.insert_embedding_rows(lifted_vectors, ch=ch)
-        # The same for a deletion of the row written again, before these were in.
+        # A deletion of the lifted row can have read the key's vectors before these.
         await memory_repo.retire_copies_under_unembedded_heads(
             lifted_vectors, ch=ch, sequential=True
         )
