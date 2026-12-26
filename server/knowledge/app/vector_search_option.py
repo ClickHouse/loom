@@ -39,10 +39,14 @@ bytes, or the clusters) and whether a search that sets only its query reads it n
 asking the read path's own plan (`vector_index_read.default_search_skip`). Its loaded
 bytes are the figure the namespace's `build` row records as its own, else the block
 model of its parts: a row the release before this one wrote as failed for the index
-cache sums every org's graphs. A graph or clusters that follow the class default are
-no build's, and say so: the class's scan serving, phase `queued`, reason
-`default_not_built`, and no build time, verification, recall or clusters. The class
-also carries its coded copy (`vector_copy`).
+cache sums every org's graphs. For a graph a search may read it lists each ClickHouse
+replica and whether that replica holds the graph loaded (`replicas`, from the build's
+warm-ups: `server/core/vectors/index/warm.py`), and a ready graph some replica has not
+loaded is in phase `warming`; a host name is deployment data, so only a platform admin
+reads it, and anyone else the replica's place in host-name order. A graph or clusters
+that follow the class default are no build's, and say so: the class's scan serving,
+phase `queued`, reason `default_not_built`, and no build time, verification, recall or
+clusters. The class also carries its coded copy (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -57,7 +61,7 @@ import logging
 from collections.abc import Awaitable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from server.auth import authz, machines
@@ -71,7 +75,7 @@ from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
 from server.core.read_envelope import Applied
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, ivf, methods, thresholds
+from server.core.vectors.index import budget, classes, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CLASS_TABLES, VECTOR_CLASSES, Method, VectorClass
@@ -82,6 +86,7 @@ from server.knowledge.api.models_vector_search import (
     DryRun,
     DryRunWarning,
     OrgBudget,
+    ReplicaWarmth,
     ScopeStatus,
     VectorCopyStatus,
     VectorIvfStatus,
@@ -233,6 +238,36 @@ def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int,
     return recorded, budget.OBSERVED if observed else budget.BLOCK_CAPACITY
 
 
+def _when(epoch: object) -> datetime | None:
+    """A replica's clock reading in epoch seconds as a time; None when there is none."""
+    return datetime.fromtimestamp(float(epoch), UTC) if isinstance(epoch, int | float) else None
+
+
+async def _replicas(index: vi.IndexState) -> list[ReplicaWarmth]:
+    """Each replica of the cluster and whether it holds the namespace's graphs loaded, as
+    the build's warm-ups recorded it against the replicas' starts now. With the
+    replicas unread, the replicas the warm-ups recorded, none of them warm: no search
+    reads the graphs then. A platform admin reads each host name, anyone else its place
+    in host-name order."""
+    reps = await warm.replicas()
+    known = {r.replica: r for r in reps or ()}
+    names = sorted(known) if reps is not None else sorted(index.detail.get(vi.WARM) or {})
+    hosts = authz.is_platform_admin(current_auth())
+    out = []
+    for place, name in enumerate(names, start=1):
+        found = warm.entry(index.detail, name) or {}
+        ms = found.get("ms")
+        out.append(
+            ReplicaWarmth(
+                replica=name if hosts else str(place),
+                warm=name in known and warm.warm_on(index.detail, known[name]),
+                warmed_at=_when(found.get("at")),
+                warmup_seconds=ms / 1000 if isinstance(ms, int | float) else None,
+            )
+        )
+    return out
+
+
 async def _not_serving(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState, *, disabled: bool
 ) -> str:
@@ -297,6 +332,10 @@ async def _graph(
         # failed.
         reason = rules.rebuild_reason(index)
     phase: methods.MethodPhase = "queued" if follows_default else state.phase
+    if reason == rules.REASON_WARMING and index.build == vi.READY:
+        # A ready graph some replica has not loaded: searches read it once every one has.
+        # The graph a rebuild keeps serving keeps the rebuild's phase and progress.
+        phase = "warming"
     built = {} if follows_default else index.detail
     ready = not (disabled or follows_default) and rules.graph_ready(
         index, model=docs.model, width=docs.width
@@ -308,6 +347,8 @@ async def _graph(
     if phase == "building" and reason not in _NOT_BUILDING:
         copied = await _copied(org, namespace, index, model=model, indexed=parts["n"])
         progress = rules.progress(copied, docs.rows)
+    # A graph a search may read: ready, or one a build keeps serving.
+    readable = ready or (index.serving_graph() is not None and not (disabled or follows_default))
     return {
         "serving": serving,
         "phase": phase,
@@ -327,6 +368,7 @@ async def _graph(
         "verified_at": (
             as_aware_utc(index.build_written_at) if ready and index.build_written_at else None
         ),
+        "replicas": await _replicas(index) if readable else [],
     }
 
 

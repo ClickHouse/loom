@@ -1252,6 +1252,8 @@ def request_work_columns(work: Any) -> dict[str, str]:
     time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
+    `out_vector_fallback`, why a vector leg read a scan in place of a graph (`cold`),
+    comma-joined;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
@@ -1299,19 +1301,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if facts or chunks:
             out[RESULT_PREFIX + "injected_facts"] = str(facts)
             out[RESULT_PREFIX + "injected_chunks"] = str(chunks)
-        skipped = getattr(work, "schema_skipped", None)
-        if isinstance(skipped, list) and skipped:
-            out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
-        marked = getattr(work, "marked_sections", None)
-        if isinstance(marked, list) and marked:
-            # JSON, as a source URI may hold a comma; bounded where it is noted (ten
-            # entries, each URI cut at 160 characters)
-            out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
-        sections = getattr(work, "document_sections", None)
-        if isinstance(sections, list) and sections:
-            # bounded where it is noted: three entries, each URI cut at 160 characters
-            out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
-        out.update(_trail_columns(work))
+        out.update(_list_columns(work) | _trail_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
@@ -1334,6 +1324,28 @@ def _answer_fact_columns(work: Any) -> dict[str, str]:
         for key, value in facts.items()
         if isinstance(key, str) and key.isidentifier() and isinstance(value, str) and value
     }
+
+
+def _list_columns(work: Any) -> dict[str, str]:
+    """The bag's lists that are not empty, each as its column holds it."""
+    out: dict[str, str] = {}
+    skipped = getattr(work, "schema_skipped", None)
+    if isinstance(skipped, list) and skipped:
+        out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
+    fallback = getattr(work, "vector_fallback", None)
+    if isinstance(fallback, list) and fallback:
+        # bounded where it is noted: four reasons
+        out[RESULT_PREFIX + "vector_fallback"] = ",".join(str(r) for r in fallback)
+    marked = getattr(work, "marked_sections", None)
+    if isinstance(marked, list) and marked:
+        # JSON, as a source URI may hold a comma; bounded where it is noted (ten
+        # entries, each URI cut at 160 characters)
+        out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
+    sections = getattr(work, "document_sections", None)
+    if isinstance(sections, list) and sections:
+        # bounded where it is noted: three entries, each URI cut at 160 characters
+        out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+    return out
 
 
 def _writer_columns(work: Any) -> dict[str, str]:

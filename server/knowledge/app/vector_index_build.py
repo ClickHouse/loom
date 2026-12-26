@@ -61,6 +61,7 @@ DOCUMENTS = build.Plane(
     worn=docs.worn,
     indexes=INDEX_SPECS,
     after_pass=_after_pass,
+    searched=True,
 )
 
 

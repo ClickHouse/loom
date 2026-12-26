@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors.index import warm
 from server.memory.store import vector_index as repo
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -186,8 +187,10 @@ def test_the_recall_check_reads_one_scope_without_the_vectors_own_key(tmp_path: 
     one_scope = " SETTINGS max_rows_in_set = 3, set_overflow_mode = 'throw'"
     exact = ch.run(repo.EXACT_NEIGHBOURS_STAGING + one_scope, **of, dim=WIDTH, k=10)
     assert [(r["memory_key"], int(r["version"])) for r in exact] == [("near", 1), ("far", 1)]
-    stored = ch.run(repo.CANDIDATES_OF_STORED, **of, c=160)
-    assert {r["scope_name"] for r in stored} == {"private"}
+    # The warm-up reads the graphs of both partitions on the one server, which answers
+    # once with its clock's time.
+    warmed = ch.run(warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})"), **of, c=160)
+    assert len(warmed) == 1 and float(warmed[0]["at"]) > 0
     sampled = ch.run(repo.SAMPLE_STAGING, org="o", ns="n", model="m", n=30)
     assert len(sampled) == 5 and {r["scope_name"] for r in sampled} == {"private", "shared"}
     held = ch.run(
