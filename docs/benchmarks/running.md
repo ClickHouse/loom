@@ -2795,14 +2795,14 @@ baseline's per class. It spends one judge call per pooled document, and two per 
 query with `--pairwise`, so run it only when a paid run is asked for. `loom parity run`
 never runs it.
 
-| Step     | What it does                                                                                                                                                                                                                                     |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                                             |
-| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time (the passages of that time for a document edited since)                             |
-| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                                                    |
-| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                                               |
-| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries; a class of fewer than 50 queries keeps a pass or fail only when the paired sign-flip test confirms it, and reads `unresolved` otherwise |
-| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                                               |
+| Step     | What it does                                                                                                                                                                                                                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pool     | per measured query, the union of each system's first k documents, one item per document: a hit joins an earlier one of its link, else of its address                                                                                                              |
+| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time, or at the present under `--op search.query` (the passages of that time for a document edited since) |
+| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades                                                                                                     |
+| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking                                                                                                                |
+| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries; a class of fewer than 50 queries keeps a pass or fail only when the paired sign-flip test confirms it, and reads `unresolved` otherwise                  |
+| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                                                                                                                                |
 
 A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
 missing one, is unjudged: the report counts it per system and never grades it 0, which would
@@ -2846,7 +2846,7 @@ with corrected labels.
 `--judge-workers` are refused beside it. It draws the sample again with the share the file
 records, so `--human-audit-share` is refused beside it too. Once the replay has run, and
 before any report is written, it refuses a file of another replay (its recording, map,
-`--k`, `--classes`, `--as-of`, `--sample` or `--seed` differ, or Loom pooled other
+`--k`, `--classes`, `--as-of`, `--sample`, `--seed` or `--op` differ, or Loom pooled other
 documents), one that judges a document the replay did not pool, and one that compares a
 query in one order only under `--pairwise`. With `--from-judged`, `--judge-model` may name only the judge the
 file's fingerprint is of, and the report then names it. The report gives the judge's exact

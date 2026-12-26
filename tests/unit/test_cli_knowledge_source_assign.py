@@ -142,17 +142,17 @@ def test_the_identity_options_are_sent_only_when_given(
     """Fails when `--identity-stream` or `--identity-kind` is not sent to the assignment
     and its preview, when an assign without them sends either (an assigned source keeps
     its own), or when a confirming command drops them."""
-    assert _run([*ASSIGN, "--identity-stream", "--identity-kind", "staff"]) == 0
+    assert run_source([*ASSIGN, "--identity-stream", "--identity-kind", "staff"]) == 0
     assert server.requests[-1][1]["identity_stream"] is True
     assert server.requests[-1][1]["identity_kind"] == "staff"
-    assert _run([*ASSIGN, "--no-identity-stream", "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--no-identity-stream", "--dry-run"]) == 0
     assert server.requests[-1][0] == "knowledge.source.worker_assign_preview"
     assert server.requests[-1][1]["identity_stream"] is False
     assert "identity_kind" not in server.requests[-1][1]
-    assert _run(ASSIGN) == 0
+    assert run_source(ASSIGN) == 0
     assert {"identity_stream", "identity_kind"}.isdisjoint(server.requests[-1][1])
     capsys.readouterr()
-    assert _run([*ASSIGN, "--access", "namespace", "--identity-stream", "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--access", "namespace", "--identity-stream", "--dry-run"]) == 0
     (confirm,) = [
         line for line in capsys.readouterr().out.splitlines() if line.startswith("To confirm: ")
     ]

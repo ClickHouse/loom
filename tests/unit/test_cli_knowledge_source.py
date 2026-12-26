@@ -1259,7 +1259,9 @@ def test_a_mismatch_prints_the_commands_that_resolve_it(
     ]
     assert "wiki: tier staging, override recorded for this production deployment" in err
     assert not any("notes" in line for line in err)
-    sent = answer_every_call(monkeypatch, 200, {"name": "decks", "tier_check": _tier_check("mismatch")})
+    sent = answer_every_call(
+        monkeypatch, 200, {"name": "decks", "tier_check": _tier_check("mismatch")}
+    )
     update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
     assert run_source([*update, "--tier", "staging"]) == 0
     assert [(b["op"], b["name"], b["tier"]) for b in sent] == [
@@ -2906,7 +2908,9 @@ def test_a_refused_mailbox_prints_each_refusal(
         ],
     }
     answer_every_call(monkeypatch, 422, {"detail": refusal})
-    assert run_source([*UPDATE, "--mailbox", "kim@example.com", "--mailbox", "lee@example.com"]) == 1
+    assert (
+        run_source([*UPDATE, "--mailbox", "kim@example.com", "--mailbox", "lee@example.com"]) == 1
+    )
     assert capsys.readouterr().err.splitlines()[-2:] == texts
     answer_every_call(monkeypatch, 422, {"detail": refusal})
     assert run_source([*ASSIGN_MAIL, "--org", "acme", "--mailbox", "kim@example.com"]) == 1
@@ -3186,7 +3190,10 @@ def test_a_workspace_s_exclusions_are_given_by_link_or_id(tmp_path: Path, calls:
     person = "66666666-6666-4666-8666-666666666666"
     add = ["add", "--namespace", "docs", "--name", "wiki", "--kind", "notion"]
     add += ["--credential-file", str(key), "--item", "workspace"]
-    assert run_source([*add, "--exclude-data-source", rows, "--item", f"exclude_creator:{person}"]) == 0
+    assert (
+        run_source([*add, "--exclude-data-source", rows, "--item", f"exclude_creator:{person}"])
+        == 0
+    )
     assert calls[-1][1]["items"] == [
         {"type": "workspace"},
         {"type": "exclude_creator", "id": person},
@@ -4020,7 +4027,9 @@ def test_a_server_that_ignores_the_profile_exits_1_with_no_hint(
 ) -> None:
     """An older server answers 200 and names the profile in `ignored_args`: nothing was
     previewed or applied, so the run fails and says so instead of printing the hint."""
-    answer_every_call(monkeypatch, 200, {"name": "handbook", "ignored_args": ["profile", "dry_run"]})
+    answer_every_call(
+        monkeypatch, 200, {"name": "handbook", "ignored_args": ["profile", "dry_run"]}
+    )
     assert run_source([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 1
     out, err = capsys.readouterr()
     assert out == "" and "profile, dry_run" in err and cli.PROFILE_APPLY_HINT not in err
@@ -4200,7 +4209,9 @@ def test_a_preview_prints_its_backfill_and_an_apply_the_lap_it_starts(
     assert run_source([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
     assert "backfill:" not in capsys.readouterr().out
     derivation = {"state": "backfill", "profile_version": 2}
-    answer_every_call(monkeypatch, 200, {"name": "handbook", "profile": APPLIED, "derivation": derivation})
+    answer_every_call(
+        monkeypatch, 200, {"name": "handbook", "profile": APPLIED, "derivation": derivation}
+    )
     assert run_source([*UPDATE, "--profile-file", _profile_file(tmp_path), "--apply"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "profile: version 2, digest links=0123456789abcdef, changed true",

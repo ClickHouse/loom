@@ -60,8 +60,8 @@ from server.live.app.broker import request_reach
 from server.observability import genai
 from server.settings import settings
 from tests.unit import test_assigned_source as assigned
-from tests.unit.principals import acting_as, principal
 from tests.unit.knowledge_source_cli import answer_every_call, run_source
+from tests.unit.principals import acting_as, principal
 from tests.unit.test_cli_knowledge_source import UPDATE
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture

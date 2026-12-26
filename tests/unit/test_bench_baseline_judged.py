@@ -1,8 +1,9 @@
 """The parity replay's judged phase (`bench/baseline_judged.py`) against the parity fake
 server and a scripted judge: the refusals before any request, no judge call without
-`--judge`, the pool, the graded measures, a judge error, the human audit sample and the
-agreement it gives, the gate's trust, both presentation orders, judgements read back, an
-interrupted phase, and a report that is deterministic and holds no text."""
+`--judge`, the pool, the reads of a `search.query` replay at the present time, the graded
+measures, a judge error, the human audit sample and the agreement it gives, the gate's
+trust, both presentation orders, judgements read back, an interrupted phase, and a report
+that is deterministic and holds no text."""
 
 from __future__ import annotations
 
@@ -329,6 +330,34 @@ def test_labels_that_share_a_token_read_each_document_once(srv: ParityServer) ->
         "doc:s1-a",
         f"Bearer {TOKENS['BOT_TOKEN']}",
     )
+
+
+def test_a_search_query_replay_judges_the_text_of_now(srv: ParityServer) -> None:
+    """Fails when the judged phase of a `search.query` replay, which reads at the present,
+    sends a time with its reads, or reads back the judged file of a replay through the
+    other op."""
+    recording = read_recording(RECORDING)
+    tokens = {"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["PERSON_TOKEN"]}
+    result = asyncio.run(
+        replay.replay(
+            recording,
+            read_id_map(FIXTURES / "idmap.csv"),
+            base_url=BASE,
+            tokens=tokens,
+            default_token=None,
+            options=replay.ReplayOptions(k=3, classes=frozenset({"semantic"}), op="search.query"),
+        )
+    )
+    replayed = replay.Replayed(recording, result, BASE, tokens, None)
+    queries = [q for q in recording.queries if q.query_id == "s1"]
+    pools = {"s1": [bj.PoolItem("s1", LINK, "doc:s1-a", "docs", 1, 1)]}
+    sent = len(srv.requests)
+    texts = asyncio.run(bj.read_texts(replayed, queries, pools, "digest"))
+    assert texts == {"s1": {LINK: "doc:s1-a. " + BODY}}
+    [(path, body, _)] = srv.requests[sent:]
+    assert path == "/v1/knowledge.get" and "known_as_of" not in body
+    by_time = {**result.inputs, "op": "knowledge.search"}
+    assert bj.replay_id(result.inputs, pools) != bj.replay_id(by_time, pools)
 
 
 def test_metrics_match_hand_computed_values(

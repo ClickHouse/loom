@@ -677,7 +677,9 @@ def test_a_refused_secret_prints_the_servers_message_without_the_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     message = "the signing secret must be a whsec_ value of 24 to 64 bytes"
-    answer_every_call(monkeypatch, 422, {"detail": {"code": "VALIDATION_FAILED", "message": message}})
+    answer_every_call(
+        monkeypatch, 422, {"detail": {"code": "VALIDATION_FAILED", "message": message}}
+    )
     held = tmp_path / "held"
     held.write_text(SECRET, encoding="utf-8")
     assert run_source(_by_secret(str(held))) == 1

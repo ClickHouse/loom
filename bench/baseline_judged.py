@@ -11,8 +11,9 @@ on request: it spends one judge call per pooled document, two per compared query
    is unjudged: counted per system and never graded as irrelevant, which would reward the
    system that missed it for the other's broken link.
 2. Grade. The judge grades each pooled document's text, read with `knowledge.get` under
-   the query's principal's token at the query's time (for a document edited since, the
-   passages of that time), 0, 1 or 2 against the query, at temperature 0 and in sorted
+   the query's principal's token at the query's time, or at the present as the replay
+   reads under `--op search.query` (for a document edited since, the passages of that
+   time), 0, 1 or 2 against the query, at temperature 0 and in sorted
    (query, link) order; a request the provider fails (a 429, a 5xx, a transport error)
    is sent again after the answer's `Retry-After`, else with a doubling backoff, up to
    `JUDGE_ATTEMPTS` sends, before it counts as a judge error. Every grade goes to
@@ -213,8 +214,7 @@ async def _ask(client: httpx.AsyncClient, model: str, system: str, prompt: str) 
     for attempt in range(JUDGE_ATTEMPTS - 1):
         failed: httpx.Response | None = None
         try:
-            reply, _ = await send()
-            return reply
+            return await send()
         except httpx.HTTPStatusError as e:
             if e.response.status_code != 429 and e.response.status_code < 500:
                 raise
@@ -222,8 +222,7 @@ async def _ask(client: httpx.AsyncClient, model: str, system: str, prompt: str) 
         except httpx.TransportError:
             pass
         await asyncio.sleep(_backoff(attempt, failed))
-    reply, _ = await send()
-    return reply
+    return await send()
 
 
 def _backoff(attempt: int, failed: httpx.Response | None) -> float:
@@ -528,7 +527,7 @@ def judge_client() -> httpx.AsyncClient:
 
 # The replay's inputs that choose the queries, the documents Loom holds and the time each
 # is read at: a judged file is read back only by a replay of the same ones.
-REPLAY_INPUTS = ("recording_sha256", "map_sha256", "k", "classes", "as_of", "sample", "seed")
+REPLAY_INPUTS = ("recording_sha256", "map_sha256", "k", "classes", "as_of", "sample", "seed", "op")
 
 
 def replay_id(inputs: Mapping[str, Any], pools: Mapping[str, Sequence[PoolItem]]) -> str:
@@ -563,10 +562,12 @@ async def read_texts(
     digest: str,
 ) -> dict[str, dict[str, str]]:
     """Query id -> link -> the text the judge reads (`_text`), for each pooled document Loom
-    holds, read under its query's principal's token at the query's time, through the
+    holds, read under its query's principal's token at the time the replay read it
+    (`replay.known_as_of`: the query's, or the present under `search.query`), through the
     replay's reader of each label (`replay.reader_labels`), so each token reads a document
     once per namespace and time. A read at a past time answers the whole text: it takes no
-    `chars`, so it has no next page.
+    `chars`, so it has no next page; a read of now answers at least its first page, which
+    the reply budget's floor keeps longer than JUDGE_DOC_CHARS.
 
     A baseline document's read repeats the one the coverage phase sent, under its own
     request id (`judged-get`): the replay keeps no document text, so phases 1 and 2 hold
@@ -595,7 +596,9 @@ async def read_texts(
 
         async def fetch(_: int, key: tuple[str, str, str, str]) -> None:
             reader, namespace, address, as_of = key
-            body = {"namespace": namespace, "source_uri": address, "known_as_of": as_of}
+            body = {"namespace": namespace, "source_uri": address}
+            if as_of:
+                body["known_as_of"] = as_of
             rid = replay.request_id(
                 digest, "judged-get", reader, "|".join((namespace, address, as_of))
             )

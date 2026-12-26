@@ -1078,7 +1078,9 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
         ),
     ]
     notice = "Loom now reads the public messages of this channel."
-    answer_every_call(monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice))
+    answer_every_call(
+        monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice)
+    )
     assert run_source(INSPECT) == 0
     err = capsys.readouterr().err.strip().split("\n")
     at = err.index(f"#eng-api (C0000ENG1) waits for its notice since {since}")
