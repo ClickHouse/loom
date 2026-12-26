@@ -619,9 +619,12 @@ def mask_entity(
     other name and attribute is masked by the values those hold. A catalogue's record with
     no `columns`, whose live source declares the catalogue no more, cannot tell which
     column filled each, so all of them read masked, counted under the first hidden class.
-    Its own address, key and live call name the address the caller sent, so they stay."""
+    Its own address, key and live call name the address the caller sent, so they stay.
+    With no name hidden it is left whole."""
+    if not hidden:
+        return
     unknown = columns is None and catalogue_of(entity.origin) is not None
-    first = min(hidden.values())
+    first = min(hidden.values()) if unknown else ""
 
     def class_of(*names: str) -> str | None:
         """The class of the first of `names` hidden: `first` when the columns are unknown."""
@@ -894,7 +897,7 @@ _MASKING_READS: Final = (
 # only where each of its parties does, and the refusal does not say which one lacks it.
 _GRANT_STEP: Final = (
     "ask an admin of the namespace to add the class to the grant that lacks it: yours, that "
-    "of a bot the request runs through, or that of the audience it reads for"
+    "of a bot or trusted caller the request runs through, or that of the audience it reads for"
 )
 
 

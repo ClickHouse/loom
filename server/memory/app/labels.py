@@ -13,10 +13,8 @@ writer may cite it; the items `derived_from` names that the writer reads; and th
 namespaces `labels` declares, with `@me` read as the writer's personal collection. The
 pure rules (`server.memory.domain.labels.compute`) drop what every reader of the target
 reaches anyway, and refuse a label that names an access mirror or more namespaces than
-`write_label_max_namespaces`, and a bot's write that declares no derivation. A bot's
-write that declares nothing after reading nothing is stored without a label on a stable
-op, and on every op until every live replica keeps the record of runs' reads
-(`run_reads.gate`).
+`write_label_max_namespaces`, and a bot's write that declares no derivation after reading
+nothing, on every op.
 
 A write whose label names a namespace is stored in its target's derived shadow
 (`store_namespace`) with the label columns (`label_columns`), once every live build stores
@@ -356,8 +354,9 @@ async def _once[T](key: tuple[str, ...], read: Callable[[], Awaitable[T]]) -> T:
 @dataclass(frozen=True, slots=True)
 class WriteContext:
     """The write a label is computed for: its org, target namespace and op, the request's
-    authorization, its writer (None with auth off) and the audience it reads for ('' for
-    the caller alone)."""
+    authorization, its writer (None with auth off), the audience it reads for ('' for
+    the caller alone), and whether it is a dry run, which stores nothing and so counts
+    no refusal."""
 
     org: str
     target: str
@@ -365,9 +364,10 @@ class WriteContext:
     auth: AuthInfo | None
     principal: Principal | None
     audience: str
+    dry_run: bool = False
 
     @classmethod
-    def current(cls, org: str, target: str, op: str) -> WriteContext:
+    def current(cls, org: str, target: str, op: str, *, dry_run: bool = False) -> WriteContext:
         """The context of the bound request's write of `op` into `target`."""
         from server.auth.context import current_auth
         from server.operations.registry import OPERATIONS_BY_NAME
@@ -381,6 +381,7 @@ class WriteContext:
             auth=auth,
             principal=run_reads.principal(auth),
             audience=bound.audience.wire() if bound is not None else "",
+            dry_run=dry_run,
         )
 
 
@@ -392,16 +393,15 @@ async def label_for_write(
     item's namespace or in a person's `labels`, or `@me` without a personal collection,
     `declares_derivation_required` for `derived_from_complete` from a writer not
     registered to declare, `derivation_unknown` for a run it may not cite,
-    `derived_from_mirror`, `label_too_wide` and `derivation_required`, which a personal
-    agent's undeclared write into a namespace that labels people's writes gets on every op;
-    503 `derivation_pending` when a record, label state, grant or item it needs could not be
+    `derived_from_mirror`, `label_too_wide` and `derivation_required`, which a bot's write
+    that declares nothing after reading nothing gets on every op, as does a personal
+    agent's undeclared write into a namespace that labels people's writes; 503
+    `derivation_pending` when a record, label state, grant or item it needs could not be
     read, or when a person's run, a run it continues or the run it cites lost reads there.
-    A bot's write that declares nothing after reading nothing is stored without a label
-    (`checked` false) instead, when `_stores_unchecked` says so. Last, a label that names a
-    namespace waits for every live build to store labelled rows, and one that drops a
-    namespace for every reader of the target for every build to apply removals: 503
-    `rollout_incomplete` until then. `replaced`: the label of the version the write
-    revises, when that version is served to the writer, which the answer keeps
+    Last, a label that names a namespace waits for every live build to store labelled rows,
+    and one that drops a namespace for every reader of the target for every build to apply
+    removals: 503 `rollout_incomplete` until then. `replaced`: the label of the version the
+    write revises, when that version is served to the writer, which the answer keeps
     (`labels.union`), refused `label_too_wide` as a computed label is where the union
     widens past the limit (`held_to_width`). The writer rule and kind go on the call's
     ledger row."""
@@ -446,14 +446,16 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     if isinstance(out, Refusal):
         if out.reason == "derivation_pending":
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
-        if not await _stores_unchecked(ctx.op, out):
-            if out.reason == "derivation_required":
-                raise _derivation_refused(out, _derivation_fields(ctx.op))
-            raise _refused(out, limit)
-        # The write declared nothing: no run or item to keep.
-        return LabelSet(
-            (), (), p.rule, p.kind, checked=False, unchecked_reason="derivation_required"
-        )
+        if out.reason == "derivation_required":
+            if not out.namespaces and p.rule == "bot" and not declared.complete:
+                # A bot's write that declared nothing and whose runs read nothing: the
+                # call's ledger row names the rule that refused it, and the refusal of a
+                # write, not of a dry run, is counted.
+                request_work.note_writer(p.rule, p.kind)
+                if not ctx.dry_run:
+                    metrics.count_write_derivation_missing(ctx.op.name)
+            raise _derivation_refused(out, _derivation_fields(ctx.op))
+        raise _refused(out, limit)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (
         out.reach_removed and not await namespace_labels.removals_ready()
     ):
@@ -503,17 +505,6 @@ def _named(ctx: WriteContext, declared: Declared, rule: WriterRule) -> Declared:
             labels=None if labels is None else tuple(dict.fromkeys(labels)),
         )
     return declared
-
-
-async def _stores_unchecked(op: Operation, out: Refusal) -> bool:
-    """Whether a refusal for want of a declaration stores the write without a label
-    instead: only when the writer's runs read nothing, and then on a stable op, or on any
-    op while the run-reads gate is not open (no read is recorded then, so an empty record
-    proves nothing). `labels: []` after a recorded read, and a refusal that names the
-    setting it rests on, stay refused."""
-    if out.reason != "derivation_required" or out.namespaces or out.setting:
-        return False
-    return op.maturity == "stable" or await run_reads.gate() != "open"
 
 
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
@@ -1429,19 +1420,15 @@ def reply_fields(label: LabelSet, *, stored: bool) -> dict[str, Any]:
     a restatement or a dry run)."""
     return {
         "label_checked": label.checked,
-        "label_unchecked_reason": label.unchecked_reason,
         "input_namespaces": list(label.names) if stored else [],
     }
 
 
 def count_stored(op: str, label: LabelSet) -> None:
-    """Count a stored write that rests on what it declared: one stored without a label
-    for want of a declared derivation, one declared as content from outside Loom, sent
-    (`external`) or an ingest op's own (`implicit`), or one declared complete; and a bot's
-    write whose label left out what only its token run read."""
-    if not label.checked:
-        metrics.count_write_derivation_missing(op)
-    elif label.declaration in ("external", "implicit"):
+    """Count a stored write that rests on what it declared: one declared as content from
+    outside Loom, sent (`external`) or an ingest op's own (`implicit`), or one declared
+    complete; and a bot's write whose label left out what only its token run read."""
+    if label.declaration in ("external", "implicit"):
         metrics.count_write_label_declared_empty(op, label.declaration)
     elif label.declaration == "complete":
         metrics.count_write_derivation_declared_complete(op)
@@ -1461,7 +1448,6 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
         "writer_rule": label.writer_rule,
         "writer_kind": label.writer_kind,
         "label_checked": label.checked,
-        "label_unchecked_reason": label.unchecked_reason,
         "declaration": label.declaration,
         "derived_from_run": label.derived_from_run,
     }
@@ -1480,7 +1466,6 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
 # writer's reads alone.
 _FROM_READS: Final[dict[str, Any]] = {
     "label_checked": True,
-    "label_unchecked_reason": "",
     "declaration": "",
     "derived_from_run": "",
 }
@@ -1500,12 +1485,12 @@ def bulk_audit_fields(
     label): those of the call (the writer rule and kind, a public client's bot),
     `token_run_excluded` once when every entry leaves out the same namespaces of the token
     run, and by key the other fields (`audit_fields`) of each entry whose label is not
-    computed from the writer's reads alone: one it declared, one stored unchecked, one that
-    cites a run or items, and each whose `token_run_excluded` is not every entry's.
-    `most`: of the first that many such entries alone, for a row that names no entry
-    besides them (a source worker's batch). A row that names its first `AUDITED_ENTRIES`
-    entries (knowledge.bulk_add, memory.bulk_set) passes those entries and no bound, so
-    each label it keeps is a named entry's."""
+    computed from the writer's reads alone: one it declared, one that cites a run or
+    items, and each whose `token_run_excluded` is not every entry's. `most`: of the first
+    that many such entries alone, for a row that names no entry besides them (a source
+    worker's batch). A row that names its first `AUDITED_ENTRIES` entries
+    (knowledge.bulk_add, memory.bulk_set) passes those entries and no bound, so each label
+    it keeps is a named entry's."""
     rows = [(key, audit_fields(label)) for key, label in entries]
     out: dict[str, Any] = {}
     for _, fields in rows:

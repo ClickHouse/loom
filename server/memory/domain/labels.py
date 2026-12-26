@@ -322,9 +322,9 @@ class LabelSet:
     ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind
     (`NOT_COMPUTED` for a label no write computed), the declaration it rests on
     (`external` for content from outside Loom, `implicit` for an ingest write whose runs
-    recorded no read, `complete` for one built from its declarations alone), whether it
-    was computed (`checked`; false with `unchecked_reason` when the write is stored without
-    one), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
+    recorded no read, `complete` for one built from its declarations alone), whether a
+    write computed it (`checked`; false for a stored label that a server-internal write
+    keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
     The write's audit row keeps those, the namespaces only the bot's token run read, left
     out because its run recorded reads (`token_run_excluded`), those its runs read that a
     declared-complete label leaves out (`excluded_reads`), and the bot a public client's
@@ -336,7 +336,6 @@ class LabelSet:
     writer_kind: WriterKind | Literal[""]
     declaration: Declaration = ""
     checked: bool = True
-    unchecked_reason: str = ""
     derived_from_run: str = ""
     derived_from: tuple[str, ...] = ()
     token_run_excluded: tuple[str, ...] = ()

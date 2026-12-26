@@ -1456,7 +1456,7 @@ def _sources_leg(
     optout: Any = None,
     rolling: Any = None,
     revoked: Any = None,
-    floor: int | Exception = 0,
+    floor: int | Exception | None = 0,
 ) -> None:
     """The revocation leg answers `revoked`, the sources leg `tally`, the rolling leg
     `rolling`, the catalogue leg `catalog`, the opt-out leg `optout` (empty tallies by
@@ -1503,7 +1503,7 @@ def _sources_leg(
 
     monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
-    async def below_floor_count(*, stop_at: float) -> int:
+    async def below_floor_count(*, stop_at: float) -> int | None:
         floor_stops.append(stop_at)
         if isinstance(floor, Exception):
             raise floor
@@ -1752,8 +1752,8 @@ def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the floor leg leaves the gauge unset, runs past the pass's deadline,
-    or when a failed count fails the pass, takes the other legs' counts with it or
-    overwrites the last published count."""
+    or when a failed count, or one that has not reached every labelled org, fails the
+    pass, takes the other legs' counts with it or overwrites the last published count."""
 
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult(released=2)
@@ -1766,7 +1766,7 @@ def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
     monkeypatch.setattr(source_governance, "record_pass", _record)
     floor_stops.clear()
     failures = []
-    for floor in (3, OverloadedError("the label counts read failed"), 0):
+    for floor in (3, OverloadedError("the label counts read failed"), None, 0):
         _sources_leg(monkeypatch, source_governance.source_governance.Tally(), floor=floor)
         ctx = pass_context.begin(source_governance.WORKER)
         started = time.monotonic()
@@ -1779,7 +1779,7 @@ def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
         assert started + bound <= floor_stops[-1] <= time.monotonic() + bound
         failures.append([f[:2] for f in ctx.failures])
     assert published == [3, 0]
-    assert failures == [[], [("extractor floor", "OverloadedError")], []]
+    assert failures == [[], [("extractor floor", "OverloadedError")], [], []]
 
 
 def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:

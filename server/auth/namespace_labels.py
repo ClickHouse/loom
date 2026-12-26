@@ -594,7 +594,8 @@ async def _whole_summary(org: str) -> tuple[Removal, ...]:
 
 async def lapsed_targets(org: str) -> frozenset[str]:
     """The targets whose removal summary, as this process holds it, holds an entry that
-    no longer holds (`lapsed_of`). Raises `LabelStateUnavailable` when the summary or the
+    no longer holds (`lapsed_of`). Raises `LabelStateUnavailable` when the summary is not
+    held (its read failed, or the org has more entries than `label_removals_max`) or the
     label state cannot be read."""
     return frozenset(t for t, _ in await lapsed_of(org, await _whole_summary(org)))
 
@@ -602,7 +603,8 @@ async def lapsed_targets(org: str) -> frozenset[str]:
 async def lapses(org: str, target: str) -> dict[str, tuple[Removal, LapseReason]]:
     """The removal entries of `target` that no longer hold, by entry, each with its removal
     and why it lapsed (`lapsed_of`), from the summary this process holds. Raises
-    `LabelStateUnavailable` when the summary or the label state cannot be read."""
+    `LabelStateUnavailable` when the summary is not held (its read failed, or the org has
+    more entries than `label_removals_max`) or the label state cannot be read."""
     held = [r for r in await _whole_summary(org) if r.target == target]
     return {entry: lapse for (_, entry), lapse in (await lapsed_of(org, held)).items()}
 

@@ -85,10 +85,11 @@ export function durationText(seconds: number): string {
 const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 /** A scope's state in words: its phase with its progress, the server's sentence, and for
- *  a graph that serves, its checked recall and its sizes. */
+ *  a graph that serves, its checked recall and its sizes. A scope that follows a default
+ *  no build reads waits for no build: the server's sentence says so without the phase. */
 function stateText(scope: VectorScopeStatus): string {
   const progress = typeof scope.progress === "number" ? ` ${scope.progress}%` : "";
-  const words = [`${PHASE_TEXT[scope.phase] ?? scope.phase}${progress}.`];
+  const words = scope.reason === "default_not_built" ? [] : [`${PHASE_TEXT[scope.phase] ?? scope.phase}${progress}.`];
   if (scope.detail) words.push(scope.detail);
   if (scope.phase === "ready" && scope.serving === scope.configured && typeof scope.recall === "number") {
     words.push(

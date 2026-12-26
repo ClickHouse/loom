@@ -9625,10 +9625,8 @@ export interface DocumentChecksHeld {
 }
 
 export interface KnowledgeBulkEntryOutcome {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   source_uri: string;
@@ -12495,7 +12493,7 @@ export interface KnowledgeLinksAuditOutput {
   upper_bound?: number | null;
   floor: number;
   min_labels: number;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
   samples?: LinkAuditSample[];
 }
 
@@ -12919,8 +12917,8 @@ export interface KnowledgeReportDetail {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
-  /** For a removal request: what its document is, meeting for a transcript, chat for a chat, issue, change request or email thread, or page for another page that nam */
-  target_discussion?: "" | "meeting" | "chat" | "page";
+  /** What a removal request's document, or a decision's cited one, is: meeting, chat (a chat, issue, change request or email thread) or page; '' where not served. */
+  removal_item?: "" | "meeting" | "chat" | "page";
   target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
@@ -13034,8 +13032,8 @@ export interface KnowledgeReport {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
-  /** For a removal request: what its document is, meeting for a transcript, chat for a chat, issue, change request or email thread, or page for another page that nam */
-  target_discussion?: "" | "meeting" | "chat" | "page";
+  /** What a removal request's document, or a decision's cited one, is: meeting, chat (a chat, issue, change request or email thread) or page; '' where not served. */
+  removal_item?: "" | "meeting" | "chat" | "page";
 }
 
 export interface KnowledgeReportTarget {
@@ -15485,7 +15483,7 @@ export interface SourceExtractor {
   serving?: "strong" | "lead" | null;
   labels?: number | null;
   lower_bound?: number | null;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {
@@ -18046,10 +18044,8 @@ export interface KnowledgeUpsertOutput {
   draft_id?: string;
   content_sha256?: string;
   last_decision?: LastDecisionOut | null;
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   doc_id: string;
@@ -18941,10 +18937,8 @@ export interface MemoryAppendBatchInput {
 }
 
 export interface BulkSetResult {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   memory_key: string;
@@ -21441,10 +21435,8 @@ export interface MemoryImportTotals {
 }
 
 export interface MemoryImportResult {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   index: number;
@@ -22305,10 +22297,8 @@ export interface OlderNote {
 
 export interface MemorySetOutput {
   audience?: string | null;
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   version: number;
@@ -30503,10 +30493,8 @@ export interface WorkingMemoryAppendInput {
 }
 
 export interface WorkingMemoryMutationOutput {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   block_key: string;

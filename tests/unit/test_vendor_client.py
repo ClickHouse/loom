@@ -85,6 +85,28 @@ def test_an_error_answer_maps_to_its_error_without_the_body(
     assert SECRET not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (httpx.Response(404, json={"code": 3301, "message": SECRET}), 3301),
+        (httpx.Response(400, json={"code": 1010, "message": SECRET}), 1010),
+        (httpx.Response(429, json={"code": 429}), 429),
+        (httpx.Response(404, json={"code": "3301"}), None),  # not an integer
+        (httpx.Response(404, json={"code": True}), None),
+        (httpx.Response(404, json=[3301]), None),
+        (httpx.Response(404, text="not json"), None),
+        (httpx.Response(404), None),
+    ],
+)
+def test_an_error_carries_its_body_s_integer_code_alone(
+    answer: httpx.Response, code: int | None
+) -> None:
+    with pytest.raises(_vendor.VendorError) as caught:
+        _vendor.raise_for_status(answer, "thing")
+    assert caught.value.error_code == code
+    assert SECRET not in str(caught.value)
+
+
 def test_a_403_whose_body_is_not_json_is_a_refusal() -> None:
     with pytest.raises(_vendor.CredentialRefused, match="^thing: http_403$"):
         _vendor.raise_for_status(httpx.Response(403, text="not json"), "thing")

@@ -3110,10 +3110,11 @@ each cluster that holds an erased row to the mean of the rows left, and every cl
 each namespace that serves a generation and holds a document of the user, or of the held
 namespaces, since the copy's retention TTL takes rows with no record; a namespace's with
 no hold deletes the namespace's centroids with its rows
-([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition of the table holds other namespaces' rows, so the step
-drops none. The census counts the table, so a copy row a write lands after the delete
-fails the saga and its resume runs the step again. A legal hold's release runs it for the
-released documents ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
+([clusters of the coded copy](clickhouse.md#clusters-of-the-coded-copy)). A partition
+of the table holds other namespaces' rows, so the step drops none. The census counts the
+table, so a copy row a write lands after the delete fails the saga and its resume runs
+the step again. A legal hold's release runs it for the released documents
+([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

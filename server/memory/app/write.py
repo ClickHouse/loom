@@ -329,7 +329,7 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     set and removal entries of the label its row stores are stored right before the row
     (`_store_label_state`). A label that holds a person's entry makes the row that
     person's (`user_id`)."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = labels.WriteContext.current(input.org, input.namespace, op, dry_run=input.dry_run)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
     await labels.file_under_person(ctx, label, input)

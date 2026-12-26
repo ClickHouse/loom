@@ -654,8 +654,11 @@ build before answers the op 404, and the worker sends the rest of that turn by
 `knowledge.source.worker.put`, one document a call and a token of the namespace's
 `source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
 documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
-the worker binary before a settings file names `batch_entries`: a worker release without
-the key stops at start on a key it does not know.
+the worker binary before a settings file names `batch_entries` or sets
+`documents_per_turn` above 1,000: a worker release without the key stops at start on a
+key it does not know, and one whose bound is 1,000 on a value past it. Before rolling a
+worker back to such a release, remove `batch_entries` and set `documents_per_turn` to
+1,000 or less.
 
 ## Table walks and turns at once in source workers
 
@@ -1398,6 +1401,51 @@ reads no shadow: it leaves a labelled row behind without refusing, so run
 ([consolidation](./consolidation.md#procedure), step 3). Do not roll back below migration
 350 once a labelled row is stored: a build before it reads a shadow as an ordinary
 namespace.
+
+## Undeclared bot writes
+
+A bot's write that declares nothing after its runs read nothing is refused 422
+`VALIDATION_FAILED` with reason `derivation_required` on every op that labels what it
+stores, and stores nothing. `memory.set`, `memory.bulk_set`, `knowledge.bulk_add` and
+`working_memory.set` are at contract 2: a bulk entry is refused on its own result, and no
+answer carries `label_unchecked_reason`
+([stable contracts](../reference/operations.md#stable-contracts)). Before the upgrade,
+read `loom.write.derivation_missing` by op: each write it counts is refused after the
+upgrade. Make each such bot send `derived_from`, `derived_from_run` or `labels` (`[]` for
+content from outside Loom)
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
+During the upgrade a replica of the previous release still stores such a write unlabelled,
+answers `label_checked: false` and counts it with no `outcome`; this release's replicas
+refuse it and count it with `outcome` `refused`. Read the counter's sum over both.
+
+The Python SDK sends a burst of `memory.set` calls as one `memory.bulk_set`, and one that
+predates the resend of an entry refused for its label
+([coalesced sets](../architecture/labels.md#each-entry-of-a-bulk-write)) reads an entry
+refused this way as a write that changed nothing, with no error. Upgrade such a bot to
+this release's SDK before the server, or build its `Agent` with `coalesce_sets=False`, so
+each refused set raises. The Dify, n8n, Langflow and Hermes integrations send such a
+write once more with `labels: []`, the text they write coming from outside Loom. So do
+the SDK framework adapters that write `memory.set`, from this release's SDKs: in Python,
+CrewAI's `remember`, AutoGen's `add`, Google ADK's `add_memory`, Agno's `LoomMemoryDb`,
+LangGraph's `put` and Strands' `add`; in TypeScript, LangGraph.js's `put`, Mastra's
+`LoomMemoryStorage` and Strands' `add`. Each write such a token sends before any of its
+writes is stored counts one refusal: one for writes sent one after another, one per write
+for writes sent at once. A set the Python SDK coalesces into `memory.bulk_set` counts
+under that op, and can count again under `memory.set` when the SDK sends it alone before
+another write is stored. Once one write is stored, the token's later writes count none.
+An adapter of an earlier SDK has each such write refused, so upgrade the SDK of a bot
+that uses one before the server.
+
+Three changes to bot writes reach every bot, each applied by the release named:
+
+- A bot's undeclared write on a stable op is refused: this release.
+- A labelled row is stored in and served from its target's derived shadow: the release
+  that runs migration 373 ([labelled writes](#labelled-writes)).
+- Every credential that is not a person's own follows the bot writer rules, agents from
+  `loom init --agent` and plugin self-signup, service-account tokens, `loom token create`,
+  `admin/token.mint`, and minted and workload subjects included: the release whose tokens
+  name their credential kind
+  ([which writer rule a credential follows](../guides/headless-bots.md#which-writer-rule-a-credential-follows)).
 
 ## Person entries and people's writes
 
@@ -3335,8 +3383,8 @@ serves again clear each with
 `loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
 for a row of `loom.memory_vector_state`).
 
-Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
-under either authority, and on `loom.chunk_vector_state`:
+Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
+`loom.memory_vector_state` in its place, which is in ClickHouse under either authority:
 
 ```sql
 SELECT org, namespace, anyIf(value, slot = 'method') AS method

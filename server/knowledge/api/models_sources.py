@@ -2778,7 +2778,7 @@ class SourceExtractor(BaseModel):
     lower_bound: float | None = None
     # More correct labels after which its links serve strong (as the audit op answers
     # it); null when they serve strong already or no number does.
-    labels_to_pass: int | None = None
+    labels_to_promote: int | None = None
 
 
 class ExtractorDefault(BaseModel):

@@ -2532,12 +2532,13 @@ namespaces. Such an erasure goes on, at the first hold of a run of its step, onl
 the holds of its own saga, which the row names (`members_by`, a digest of the saga and
 the rows it erases): another writer's mean may hold a vector of the erasure's that the
 TTL took since, and a writer that moves a cluster such a re-centre covers drops the
-name. A namespace where its own re-centre ended (`recentred_by`) and none of its rows is
-left is not moved again: they went in the hold that ended it. So no centroid keeps the
-vector of a row an erasure reaches; a user whose documents the documents' own retention
-took as well leaves nothing for an erasure to find. The means are read a statement per
-batch of clusters holding at most 1,000,000 rows by the generation's counts, whose sort
-key leads to those clusters' granules alone. Each re-centre is counted in
+name. A namespace where its own re-centre ended (`recentred_by`), where no other writer
+moved a cluster since and none of its rows is left, is not moved again: no centroid
+holds one. So no centroid keeps the vector of a row an erasure reaches; a user whose
+documents the documents' own retention took as well leaves nothing for an erasure to
+find. The means are read a statement per batch of clusters holding at most 1,000,000
+rows by the generation's counts, whose sort key leads to those clusters' granules alone.
+Each re-centre is counted in
 `loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
 namespace's rows, every generation of its centroids and its `generation` and
 `maintenance` rows under the lease, then the clusters it read from its `recentre` row,
@@ -3111,13 +3112,13 @@ Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every o
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
 Only a removal that recorded no permanent refusal has a restore window: an automatic
 retirement, or a version withdrawn by `memory.delete_version` with `withdraw_version`.
-Physical removal
-is for erasure, documents removed for privacy and the decisions mined from them, stale
-vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
-chunk versions of imported documents, an instance transfer's stored bundle and older
-versions, the audit chain's markers of removed receipts once expiry covers their windows,
-the lineage links `assert_lineage_links` erases, and the entity records a catalogue retired
-longer ago than `knowledge_entity_catalog_history_days`.
+Physical removal is for erasure, documents removed for privacy and the decisions mined from
+them, stale vector caches, runner state, the supersession rows `knowledge.restore` removes,
+the retired chunk versions of imported documents, an instance transfer's stored bundle and
+older versions, the audit chain's markers of removed receipts once expiry covers their
+windows, the lineage links `assert_lineage_links` erases, the entity records a catalogue
+retired longer ago than `knowledge_entity_catalog_history_days`, and the triples of one
+adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3416,6 +3417,15 @@ longer ago than `knowledge_entity_catalog_history_days`.
   mutation on either table waits and names a failing one's reason in its outcome; it
   never kills one.
 
+- **An adapter's expired triples** (`facts.expire_by_adapter`,
+  `server/memory/app/facts.py`) leave by one `ALTER TABLE loom.entity_triples DELETE` and
+  one `ALTER TABLE loom.entity_triple_memories DELETE`, each scoped to the org, the
+  namespace and the adapter the caller names, and to the rows at or below the
+  `max_confidence` it names. A count reads both tables first, and each delete is sent only when its table
+  holds such a row, inside the removal's governance journal entry, and is not waited for.
+  A mutation is no insert, so the op then raises the namespace's graph-write mark itself:
+  without it, a walk remembered before the delete would serve the expired triples.
+
 - **The `entity_communities` pass** removes a namespace's rows of
   `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds
   no pair a live row names (`server/memory/app/entity_communities.py`): a pass with no
@@ -3707,6 +3717,13 @@ longer ago than `knowledge_entity_catalog_history_days`.
   version could restore it after a concurrent erasure; this mutation changes no payload or
   version and cannot create a row. The request returns when the mutation is accepted, and
   a retry asked again while its mutation is unfinished in `system.mutations` submits none.
+- **A pattern's hit count** (`blacklist_guard.note_hit`) is an
+  `ALTER TABLE loom.blacklist UPDATE hit_count = hit_count + …, last_hit_at = …` of the
+  pattern that refused a write, by its `pattern_id`, journaled (`governed_write`) and not
+  waited for (`mutations_sync = 0`). Each process writes a pattern's count at most once
+  every 30 seconds, adds the refusals in between to the next write, and writes what is
+  left at shutdown (`flush_hits`), so a client retrying a refused write does not queue a
+  mutation per refusal. A write that fails is dropped: counting never fails the refusal.
 - **A table moved to Postgres** is emptied once, by the first boot under the Postgres
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with
@@ -3762,6 +3779,12 @@ longer ago than `knowledge_entity_catalog_history_days`.
   mutation. Under the Postgres authority the budgets are `loom.upstream_budgets` rows
   and no request reaches the KeeperMap; under either authority an org's deletion drops
   the org's keys ([upstream budgets](upstream-budgets.md)).
+- **Leases** (`server.core.leases`) held as keys of the KeeperMap table
+  `loom._migration_lock`, as every lease is under the ClickHouse authority, are taken by
+  a strict-mode `INSERT`. The takeover of an expired key and a renewal are strict-mode
+  `ALTER … UPDATE`s conditioned on the holder, and the release of one key or of a wave
+  is a strict-mode `ALTER … DELETE` of the caller's own keys. All are Keeper key
+  operations, not MergeTree mutations ([leases](storage-layout.md#leases)).
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
   change holds the grant's claim from its read to its write, so a concurrent change of
@@ -3790,6 +3813,14 @@ longer ago than `knowledge_entity_catalog_history_days`.
   delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
   next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
   past their expiry ([leases](storage-layout.md#leases)).
+- **Retired process registrations.** At most once an hour in the leading process, the
+  workers leader's sweep of stopped processes deletes the participants of
+  `loom._provider_participants` retired more than a day ago
+  (`provider_participants.prune_retired`). It reads up to 1,000
+  whose newest row is a certified retirement that old, reads their newest rows again,
+  and sends one `ALTER TABLE … DELETE` by participant id, not waited for, of every
+  version of each still at that retirement. A retired id never registers again, so no
+  later row of it is lost, and the table holds no content.
 - **Cell probe nonce.** `loom cell prepare` writes a nonce under the `cell-probe` key
   of `loom._migration_lock` for the router to read back through the cell's probe
   listener, then drops that key while it still holds that nonce, as a lease is released:
@@ -3804,7 +3835,8 @@ longer ago than `knowledge_entity_catalog_history_days`.
   again, and the orgs' rows that pass attached to it here go first, with
   `ALTER TABLE … DELETE IN PARTITION ID … WHERE org IN …` and `mutations_sync = 2`; an org
   the source no longer holds at a later pass loses every row earlier passes copied of it,
-  table by table, with `ALTER TABLE … DELETE WHERE org IN …`. Those rows are the absorb's
+  table by table, with `ALTER TABLE … DELETE WHERE org IN …`, and so does every org the
+  absorb's record names when `--abandon` ends it. Those rows are the absorb's
   own copy: its first pass refuses orgs with any row here in a table it copies, the SLI
   roll-up's included (`held_rows`), and their accounts, grants and sign-in links land
   last, in the last pass with the source stopped. Once the Postgres copy committed,

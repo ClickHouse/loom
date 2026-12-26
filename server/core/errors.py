@@ -6,11 +6,12 @@ server `code` is a class the SDK deserializes via `errors.from_response`.
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
@@ -768,6 +769,22 @@ def unknown_source(
         index=index,
         nearest=list(nearest),
     )
+
+
+def refuse_unknown_source(
+    names: Sequence[str],
+    known: Collection[str],
+    *,
+    among: Iterable[str] | None = None,
+    kinds: Sequence[str] = (),
+) -> None:
+    """Refuse the first of `names` not in `known` (`unknown_source` of field `sources`,
+    with `kinds`), with the names of `among`, `known` when not given, close to it."""
+    for index, name in enumerate(names):
+        if name not in known:
+            pool = sorted(known if among is None else among)
+            nearest = difflib.get_close_matches(name, pool, n=NEAREST_SOURCES_MAX)
+            raise unknown_source("sources", index, nearest, kinds=kinds)
 
 
 def _of_kinds(kinds: Sequence[str]) -> str:

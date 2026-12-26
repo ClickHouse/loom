@@ -3209,12 +3209,18 @@ def same_content(held: dict[str, Any], seen: screening.Screened) -> bool:
     return bool(held["searchable"]) and (own or held["content_sha256"]) == item_digest(seen)
 
 
+def secret_refusal(e: SecretRefusedError) -> ValidationError:
+    """A secret policy's refusal as a worker's upload answers it: VALIDATION_FAILED,
+    reason `secret_refused`, with the same `kinds`, a code every worker build counts
+    against the one document and goes on past."""
+    return ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"])
+
+
 async def screened_upload(
     src: KnowledgeSource, uri: str, content: str, title: str, policy: screening.ScreenPolicy
 ) -> screening.Screened:
     """A copy's `content` and `title` screened under `policy`: a refusal is
-    VALIDATION_FAILED, reason `secret_refused`, a code every worker build counts against
-    the one document and goes on past."""
+    `secret_refusal`'s."""
     try:
         return await screening.screen_text(
             org=src.org,
@@ -3226,7 +3232,7 @@ async def screened_upload(
             policy=policy,
         )
     except SecretRefusedError as e:
-        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
+        raise secret_refusal(e) from e
 
 
 async def unfurled_upload(
