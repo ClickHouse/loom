@@ -32,6 +32,8 @@ LocateState = Literal["indexed", "excluded", "retired", "pending", "withheld", "
 LOCATE_STATE: Final[Mapping[Reason, LocateState]] = MappingProxyType(
     {
         "excluded": "excluded",
+        "ignored_label": "excluded",
+        "creator_excluded": "excluded",
         "shared_channel": "excluded",
         "pending_notice": "pending",
         "acl_stale": "withheld",

@@ -276,6 +276,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("stamps")
         return {ns: s.stamps.get(ns, ()) for ns in namespaces}
 
+    async def no_withholding_cards(org: str, namespaces: Any, **_: Any) -> list[Any]:
+        return []  # read beside the stamps; no native source withholds here
+
     async def listings(org: str, pairs: Any) -> list[dict[str, Any]]:
         read("listings")
         return [
@@ -308,6 +311,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
     monkeypatch.setattr(app.access_store, "listings", listings)
     monkeypatch.setattr(app.access_store, "metadata", metadata)
     monkeypatch.setattr(app.copy_freshness, "stamps", stamps)
+    monkeypatch.setattr(app.copy_freshness.catalog_store, "withholding_cards", no_withholding_cards)
     monkeypatch.setattr(app.source_access.pg, "enabled", lambda: False)
     monkeypatch.setattr(app, "current_auth", lambda: object())
     monkeypatch.setattr(app.authz, "is_platform_admin", lambda auth: s.platform_admin)

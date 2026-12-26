@@ -14377,36 +14377,6 @@ type KnowledgeSourceLiveOutput struct {
 	Document    Optional[KnowledgeSourceLiveDocument] `json:"document,omitempty"`
 }
 
-// KnowledgeSourceMailbox is a model used by Loom operations.
-type KnowledgeSourceMailbox struct {
-	Address                 string                                   `json:"address"`
-	Verdict                 string                                   `json:"verdict"`
-	Rule                    *string                                  `json:"rule,omitempty"`
-	Text                    *string                                  `json:"text,omitempty"`
-	ScopeText               *string                                  `json:"scope_text,omitempty"`
-	Refusal                 *string                                  `json:"refusal,omitempty"`
-	CredentialScopeVerified *bool                                    `json:"credential_scope_verified,omitempty"`
-	Evidence                Optional[KnowledgeSourceMailboxEvidence] `json:"evidence,omitempty"`
-	Purpose                 *string                                  `json:"purpose,omitempty"`
-	Owner                   *string                                  `json:"owner,omitempty"`
-}
-
-// KnowledgeSourceMailboxAttestation is a model used by Loom operations.
-type KnowledgeSourceMailboxAttestation struct {
-	Address  string  `json:"address"`
-	Purpose  *string `json:"purpose,omitempty"`
-	Owner    *string `json:"owner,omitempty"`
-	Withdraw *bool   `json:"withdraw,omitempty"`
-}
-
-// KnowledgeSourceMailboxEvidence is a model used by Loom operations.
-type KnowledgeSourceMailboxEvidence struct {
-	Type            *string `json:"type,omitempty"`
-	ConvertedFrom   *string `json:"converted_from,omitempty"`
-	CredentialScope *string `json:"credential_scope,omitempty"`
-	ReportedAt      *string `json:"reported_at,omitempty"`
-}
-
 // KnowledgeSourceLocateEntry is a model used by Loom operations.
 type KnowledgeSourceLocateEntry struct {
 	Entry        string                                      `json:"entry"`
@@ -14457,6 +14427,36 @@ type KnowledgeSourceLocateUnrecognised struct {
 	State           *string   `json:"state,omitempty"`
 	Message         string    `json:"message"`
 	KindsNotReading *[]string `json:"kinds_not_reading,omitempty"`
+}
+
+// KnowledgeSourceMailbox is a model used by Loom operations.
+type KnowledgeSourceMailbox struct {
+	Address                 string                                   `json:"address"`
+	Verdict                 string                                   `json:"verdict"`
+	Rule                    *string                                  `json:"rule,omitempty"`
+	Text                    *string                                  `json:"text,omitempty"`
+	ScopeText               *string                                  `json:"scope_text,omitempty"`
+	Refusal                 *string                                  `json:"refusal,omitempty"`
+	CredentialScopeVerified *bool                                    `json:"credential_scope_verified,omitempty"`
+	Evidence                Optional[KnowledgeSourceMailboxEvidence] `json:"evidence,omitempty"`
+	Purpose                 *string                                  `json:"purpose,omitempty"`
+	Owner                   *string                                  `json:"owner,omitempty"`
+}
+
+// KnowledgeSourceMailboxAttestation is a model used by Loom operations.
+type KnowledgeSourceMailboxAttestation struct {
+	Address  string  `json:"address"`
+	Purpose  *string `json:"purpose,omitempty"`
+	Owner    *string `json:"owner,omitempty"`
+	Withdraw *bool   `json:"withdraw,omitempty"`
+}
+
+// KnowledgeSourceMailboxEvidence is a model used by Loom operations.
+type KnowledgeSourceMailboxEvidence struct {
+	Type            *string `json:"type,omitempty"`
+	ConvertedFrom   *string `json:"converted_from,omitempty"`
+	CredentialScope *string `json:"credential_scope,omitempty"`
+	ReportedAt      *string `json:"reported_at,omitempty"`
 }
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.

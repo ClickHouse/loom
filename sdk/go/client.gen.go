@@ -3260,15 +3260,6 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
-// KnowledgeSourceMailbox is a model used by Loom operations.
-type KnowledgeSourceMailbox = wire.KnowledgeSourceMailbox
-
-// KnowledgeSourceMailboxAttestation is a model used by Loom operations.
-type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
-
-// KnowledgeSourceMailboxEvidence is a model used by Loom operations.
-type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
-
 // KnowledgeSourceLocateEntry is a model used by Loom operations.
 type KnowledgeSourceLocateEntry = wire.KnowledgeSourceLocateEntry
 
@@ -3286,6 +3277,15 @@ type KnowledgeSourceLocateOutput = wire.KnowledgeSourceLocateOutput
 
 // KnowledgeSourceLocateUnrecognised is a model used by Loom operations.
 type KnowledgeSourceLocateUnrecognised = wire.KnowledgeSourceLocateUnrecognised
+
+// KnowledgeSourceMailbox is a model used by Loom operations.
+type KnowledgeSourceMailbox = wire.KnowledgeSourceMailbox
+
+// KnowledgeSourceMailboxAttestation is a model used by Loom operations.
+type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
+
+// KnowledgeSourceMailboxEvidence is a model used by Loom operations.
+type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope

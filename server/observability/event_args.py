@@ -1936,6 +1936,17 @@ def _fetched_hash_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "content_sha256": _clip(sha)} if isinstance(sha, str) and sha else {}
 
 
+# The ops with columns of their own read from their answer alone, and what reads them.
+_ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = MappingProxyType(
+    {
+        "context.pack": _pack_size_columns,
+        "knowledge.source.locate": _locate_columns,
+        "memory.for_file": _documents_columns,
+        "search.query": _catalog_column,
+    }
+)
+
+
 def project_result(
     result: Any,
     *,
@@ -1973,8 +1984,8 @@ def project_result(
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))
-        if op_name == "memory.for_file":
-            out.update(_documents_columns(result))
+        if (columns := _ANSWER_COLUMNS.get(op_name)) is not None:
+            out.update(columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
@@ -1982,8 +1993,6 @@ def project_result(
             out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
-        if op_name == "search.query":
-            out.update(_catalog_column(result))
         if op_name == "skill.get" and names:
             out.update(_fetched_hash_column(result))
         if op_name == "knowledge.get":
@@ -1991,12 +2000,8 @@ def project_result(
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
             out.update(_graph_columns(result.get("graph")))
-        if op_name == "context.pack":
-            out.update(_pack_size_columns(result))
         if op_name == "insights.query":
             out.update(_doc_set_columns(result, names=names))
-        if op_name == "knowledge.source.locate":
-            out.update(_locate_columns(result))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"

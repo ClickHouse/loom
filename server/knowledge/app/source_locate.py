@@ -68,7 +68,11 @@ from server.knowledge.app.document_state import HeadFacts, head_facts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, catalog_card, source_exclusions
 from server.knowledge.domain import source_locate as domain
-from server.knowledge.domain.assigned_source import AssignedSourceRefused, copy_source_id
+from server.knowledge.domain.assigned_source import (
+    AssignedSourceRefused,
+    copy_source_id,
+    is_copy_address,
+)
 from server.knowledge.domain.document_access import source_id as tagged_source_id
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_locate import (
@@ -638,17 +642,26 @@ async def _unverified(
 ) -> dict[Pair, str]:
     """The live copies of the home namespace that no reader is served because no worker
     verified their source within the bound (`copy_freshness`), each with its reason:
-    `stale_copy` past the copy age bound, else `unverified_copy`. Stamps that cannot be
-    read raise StampsUnread: read as none, every such copy would answer `indexed`."""
+    `stale_copy` past the copy age bound, else `unverified_copy`. No copy address, no
+    read. Stamps that cannot be read raise StampsUnread: read as none, every such copy
+    would answer `indexed`."""
     home = view.namespace
-    live = [(home, uri) for uri in sorted(uris) if _live(heads.get((home, uri)))]
+    live = [
+        (home, uri)
+        for uri in sorted(uris)
+        if is_copy_address(uri) and _live(heads.get((home, uri)))
+    ]
+    if not live:
+        return {}
     # The stamps' read tags its own statement: the call's tag is back for every read after.
     with query_tag(current_query_tag()):
-        held = await copy_freshness.withheld_at(view.org, live, refuse_unread=True)
+        held = await copy_freshness.withheld_for(view.org, live)
+    if held.unread:
+        raise StampsUnread("the namespace's copy stamps were not read")
     return {
-        pair: "stale_copy" if (home, copy_source_id(pair[1])) in held.stale else "unverified_copy"
+        pair: "stale_copy" if source in held.stale else "unverified_copy"
         for pair in live
-        if held.hides(*pair)
+        if (source := (home, copy_source_id(pair[1]))) in held.pairs
     }
 
 
