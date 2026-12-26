@@ -723,6 +723,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.core.pg_profile:_require_authority",
+            "server.core.schema.prechecks:_say_other_widths",
             "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
@@ -793,6 +794,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.core.schema.prechecks:_fill_copy": _WRITE,
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),

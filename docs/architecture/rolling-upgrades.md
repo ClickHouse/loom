@@ -21444,12 +21444,25 @@ in ClickHouse as before.
 
 881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
      reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
-     `vector_copy.VECTORS_IN_COPY_MIGRATION`): the runner applies the migration only
-     once every namespace that holds chunk vectors has a `ready` copy of their model
-     (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
-     back-fill writes, in Postgres under the Postgres authority), and otherwise refuses,
-     naming the first ones, while N-1 serves on. N reads the vectors of every namespace
-     but a derived shadow from the copy, whatever its row says, as N-1 reads every
+     `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
+     runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
+     stamped, a retired version's too, of every namespace that holds chunk vectors and
+     has no `ready` copy of their model (`prechecks.copy_backfill_complete`, which reads
+     the `copy/documents` rows N-1's back-fill writes, in Postgres under the Postgres
+     authority). A coded copy takes vectors of its codec's width alone, so a chunk vector
+     of another width, an earlier model's that no search of the serving model reads, is
+     left out and counted in the run's output. An N-1 that writes copy rows serves on
+     meanwhile, and a key its back-fill copies too is read once. An erasure N-1 runs
+     waits for no statement of the fill, which records no start
+     (`saga_steps.wait_out_copy_fill` waits for the back-fill's): a statement that read a
+     chunk row before the erasure stamped it can write its copy row after the erasure's
+     copy step, the saga's final census, which counts `loom.chunk_ivf`, fails the saga on
+     that row so its next run deletes it, and the census of `loom erasure-re-verify`
+     counts one written after that. Only an unreleased build has the back-fill. From 1.4,
+     whose builds keep no copy, the runner copies every chunk vector, and nothing serves
+     meanwhile, so no chunk is written without its copy row and no erasure runs: the
+     first release after 1.4 is a full stop. N reads the vectors of every namespace but a
+     derived shadow from the copy, whatever its row says, as N-1 reads every
      `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
      erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
@@ -21483,11 +21496,11 @@ in ClickHouse as before.
      chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
      point needs an embedding rebuild of the affected namespaces, and a rollback to a
      build before N-1, which ranks `chunks.embedding`, is not supported.
-     `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
+     `tests/unit/test_copy_fill_before_migration.py` checks the fill,
      `tests/unit/test_chunk_copy_writes.py` the write gate,
      `tests/unit/test_chunk_vector_clear.py` the clear pass,
      `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
-     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the precheck
+     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the fill
      under the Postgres authority and the clear on a plain column, and
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
