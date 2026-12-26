@@ -260,7 +260,7 @@ def _budget_table(placed: str | None, chosen: placement.Placement | None) -> str
     take, the one with the most room when none has; None when neither could be read."""
     table = placed or (chosen.table if chosen is not None else None)
     if table is None and chosen is not None and chosen.parts:
-        table = min(chosen.parts, key=lambda t: chosen.parts[t])
+        table = min(chosen.parts, key=chosen.parts.__getitem__)
     return table
 
 

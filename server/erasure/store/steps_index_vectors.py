@@ -108,16 +108,13 @@ MEMORY_STAGING_DROP_PARTITION = (
 # The partition drop of each table, keyed by the table its statement names
 # (tests/unit/test_erasure_chunk_vectors.py holds one for every graph table).
 _DROPS = {
-    drop.split()[2]: drop
-    for drop in (
-        DROP_PARTITION,
-        DROP_PARTITION_2,
-        DROP_PARTITION_3,
-        DROP_PARTITION_4,
-        MEMORY_DROP_PARTITION,
-        STAGING_DROP_PARTITION,
-        MEMORY_STAGING_DROP_PARTITION,
-    )
+    CHUNK_TABLE: DROP_PARTITION,
+    "loom.chunk_vectors_2": DROP_PARTITION_2,
+    "loom.chunk_vectors_3": DROP_PARTITION_3,
+    "loom.chunk_vectors_4": DROP_PARTITION_4,
+    MEMORY_TABLE: MEMORY_DROP_PARTITION,
+    CHUNK_STAGING: STAGING_DROP_PARTITION,
+    MEMORY_STAGING: MEMORY_STAGING_DROP_PARTITION,
 }
 # The user's namespaces of an index's graph tables, named by the first, and of each
 # staging table.

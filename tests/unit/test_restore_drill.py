@@ -175,8 +175,10 @@ def _state(
     built_for: int | None,
     method: str = vi.HNSW,
     org: str = "acme",
+    placed: str = "",
 ) -> IndexState:
-    """A scope's state, its build begun for the reset `built_for`, or for none (`off`)."""
+    """A scope's state, its build begun for the reset `built_for`, or for none (`off`),
+    its index in the graph table `placed` names."""
     return IndexState(
         org=org,
         namespace=ns,
@@ -188,6 +190,7 @@ def _state(
         build_age_ms=0,
         detail={} if built_for is None else {"reset": built_for},
         ages_ms={},
+        placed=placed,
     )
 
 
@@ -732,15 +735,11 @@ def _warm_planes(store: _Store, model: Any = lambda: "model-1") -> dict[str, Any
 def ready_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
     async def build_states(_spec: Any) -> list[IndexState]:
         return [
-            _state("docs", vi.READY, reset=1, built_for=1),
+            _state("docs", vi.READY, reset=1, built_for=1, placed=DOCUMENT_INDEX.tables[1]),
             _state("off", vi.READY, reset=1, built_for=1, method=vi.BRUTE_FORCE),
         ]
 
-    async def graph_slots(spec: Any, **_: Any) -> dict[tuple[str, str], str]:
-        return {("acme", "docs"): DOCUMENT_INDEX.tables[1]}
-
     monkeypatch.setattr(index_state, "build_states", build_states)
-    monkeypatch.setattr(index_state, "graph_slots", graph_slots)
 
 
 def test_the_warm_up_loads_each_ready_hnsw_scope_and_times_it(ready_scopes: None) -> None:
@@ -787,11 +786,7 @@ def test_a_ready_build_of_an_older_reset_is_not_loaded(monkeypatch: pytest.Monke
             _state("old", vi.READY, reset=2, built_for=1),
         ]
 
-    async def graph_slots(spec: Any, **_: Any) -> dict[tuple[str, str], str]:
-        return {}
-
     monkeypatch.setattr(index_state, "build_states", build_states)
-    monkeypatch.setattr(index_state, "graph_slots", graph_slots)
     warm, graphs = asyncio.run(restore_drill.warm_up(_warm_planes(_Store()), float("inf"), []))
     assert list(warm) == ["documents:acme/docs"] and graphs
 
@@ -976,13 +971,8 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
         seen.append((spec.vector_class, statement_timeout_var.get()))
         return [_state("docs", vi.READY, reset=1, built_for=1)]
 
-    async def graph_slots(spec: Any, **_: Any) -> dict[tuple[str, str], str]:
-        seen.append(("placements", statement_timeout_var.get()))
-        return {}
-
     monkeypatch.setattr(restore, "reconcile", reconcile)
     monkeypatch.setattr(index_state, "build_states", build_states)
-    monkeypatch.setattr(index_state, "graph_slots", graph_slots)
     journal: Any = SimpleNamespace(points=[SimpleNamespace(point=NOW)], report=None)
     out = restore_drill.Measured()
     with restore.bulk_deadline(dry_run=False):
@@ -992,14 +982,8 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
             )
         )
         assert statement_timeout_var.get() == STATEMENT_TIMEOUT_S
-    # The rebuild's read of the scopes, then the warm-up's of the placements and the
-    # scopes, then the centroid check's.
-    assert seen == [
-        ("reconcile", STATEMENT_TIMEOUT_S),
-        ("documents", 0.0),
-        ("placements", 0.0),
-        *[("documents", 0.0)] * 2,
-    ]
+    # The rebuild's read of the scopes, then the warm-up's, then the centroid check's.
+    assert seen == [("reconcile", STATEMENT_TIMEOUT_S), *[("documents", 0.0)] * 3]
     assert out.errors == [] and list(out.scopes_warm_s) == ["documents:acme/docs"]
 
 
