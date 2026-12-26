@@ -171,7 +171,16 @@ most.
   one interval for each of its own requests since its listing's first already reaches
   the turn's end at the request it cut. The `pacing` then leaves a turn too few
   requests to read on. A wait for a qualification, the share or another turn's
-  requests, or a slow answer, does not count.
+  requests, or a slow answer, does not count toward the `pacing`.
+- A turn that moved nothing on ends `timeout` too when its share ran out inside a step
+  it had started, as between the parts of a listing page asked again smaller, and one
+  interval of the share's rate for each step since its listing's first already reaches
+  the turn's end: the next turn would stop at the same part. A pause or a share of 0
+  that Loom answered, or a qualification before the listing, does not count. A smaller
+  `list.pagination.page_size` in the mapping reads such a page in fewer parts, and a
+  longer turn (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) or a faster rate declared
+  for the source ([`rate_budget`](../features/knowledge.md#a-sources-upstream-rate))
+  leaves it more steps.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write

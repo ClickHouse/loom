@@ -1,7 +1,7 @@
-"""The pacer a turn's reader steps wait for: the pace a share allows, its end and
-renewal, the rate it asks for, a pause the server answers, the rate-limit answers it
-reports, a pacer that paces nothing, and the ops' bounds it keeps to. Every wait is on a
-scripted clock."""
+"""The pacer a turn's reader steps wait for: the pace a share allows and the spacing it
+counts, its end and renewal, the rate it asks for, a pause the server answers, the
+rate-limit answers it reports, a pacer that paces nothing, and the ops' bounds it keeps
+to. Every wait is on a scripted clock."""
 
 from __future__ import annotations
 
@@ -165,6 +165,20 @@ async def test_a_zero_share_waits_and_renews_without_a_step() -> None:
     assert await pacer.step(deadline=10_000.0) is Step.RENEW
     assert clock.t >= 100.0 + RENEW_LOW * LEASE_S
     assert await pacer.step(deadline=clock.t) is Step.SPENT
+
+
+async def test_the_spacing_counts_each_step_at_its_rate_and_no_wait() -> None:
+    """Fails when the share's spacing leaves out a step's interval at the rate it went at,
+    or counts a pause or a share of 0: a turn reads it as the share's rate alone."""
+    clock = _Clock()
+    pacer = _pacer(clock, _share(2.0, 100.0))
+    await _gos(pacer, clock, 3)
+    assert pacer.spaced_s == pytest.approx(1.5)
+    assert pacer.take(_share(0.0, 5.0, paused_for_s=10.0))
+    assert await pacer.step(deadline=10_000.0) is Step.RENEW
+    assert pacer.take(_share(4.0, 100.0))
+    await _gos(pacer, clock, 1)
+    assert pacer.spaced_s == pytest.approx(1.75)
 
 
 async def test_a_hold_answers_no_share_for_its_time_then_renews() -> None:
