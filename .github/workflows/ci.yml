@@ -1584,6 +1584,7 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
           tests/integration/test_new_op_roles.py
+          tests/integration/test_deployment_status_reach.py
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
@@ -2357,6 +2358,9 @@ jobs:
           tests/integration/test_conversation_states_pg.py
           tests/integration/test_shared_heads_pg.py
           tests/integration/test_knowledge_sources_pg.py
+          tests/integration/test_absorb_sealed_pg.py
+          tests/integration/test_move_pg.py
+          tests/integration/test_authority_switch_pg.py
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
@@ -2956,6 +2960,61 @@ jobs:
       # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
         run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+
+  # The upgrade from the newest release, every move up the deployment ladder, and team
+  # deployments absorbed into a central one of each shape, the same data read back after each
+  # (scripts/gates/deployment_moves.py). The release runs on the ClickHouse its chart pins;
+  # the moves' targets on the resolved release. One job a stage: each starts its own
+  # deployments, and together they outrun one job's limit.
+  deployment-moves:
+    needs: [validate-ref, clickhouse]
+    name: deployment moves (${{ matrix.stage }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [ladder, lite, consolidate, consolidate-pg]
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release tags
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Only the lite stage opens chDB.
+      - name: Install the newest engine Lite takes
+        if: matrix.stage == 'lite'
+        run: |
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+      # The ladder's moves each carry 3000 memories and 200000 agent events.
+      - name: The ${{ matrix.stage }} stage
+        env:
+          STAGE: ${{ matrix.stage }}
+        run: >-
+          python scripts/gates/deployment_moves.py --require --bulk 200000
+          --work "$RUNNER_TEMP/moves" --stage "$STAGE"
+      - name: Upload the logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deployment-moves-logs-${{ matrix.stage }}
+          path: ${{ runner.temp }}/moves/*.log
 
   sdk-rust:
     needs: validate-ref

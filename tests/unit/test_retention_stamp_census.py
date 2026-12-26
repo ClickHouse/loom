@@ -44,6 +44,9 @@ COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
+    ("server/cli/consolidate_pg.py", "_copy_over"): (
+        "an absorb's Postgres vector state (`WORKER_STATE`), each column as its source wrote it"
+    ),
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
     ("server/code/store/index/prefix_twin.py", "purge_sql"): (
         "a code index table: a twin's own rows, copied within one (org, namespace)"

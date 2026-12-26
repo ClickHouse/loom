@@ -201,6 +201,7 @@ OpName = Literal[
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
+    "deployment.status",
     "entity.decide",
     "entity.history",
     "entity.suggestions",
@@ -244,6 +245,7 @@ OpName = Literal[
     "insights.catalog",
     "insights.query",
     "insights.sql_access",
+    "instance.absorb",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -815,6 +817,7 @@ OP_NAMES: tuple[str, ...] = (
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
+    "deployment.status",
     "entity.decide",
     "entity.history",
     "entity.suggestions",
@@ -858,6 +861,7 @@ OP_NAMES: tuple[str, ...] = (
     "insights.catalog",
     "insights.query",
     "insights.sql_access",
+    "instance.absorb",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -2994,6 +2998,18 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "deployment.status": OpSpec(
+        "deployment.status",
+        "DeploymentStatusInput",
+        "DeploymentStatusBody",
+        "DeploymentStatusOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
     "entity.decide": OpSpec(
         "entity.decide",
         "EntityDecideInput",
@@ -3519,6 +3535,19 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "instance.absorb": OpSpec(
+        "instance.absorb",
+        "InstanceAbsorbInput",
+        "InstanceAbsorbBody",
+        "Transfer",
+        False,
+        "platform_admin",
+        "experimental",
+        200,
+        True,
+        False,
+        replays=False,
     ),
     "instance.bundle.get_part": OpSpec(
         "instance.bundle.get_part",
@@ -19582,6 +19611,71 @@ class DelegationRevokeOutput(TypedDict, total=False):
     opted_out: NotRequired[bool]
 
 
+class DeploymentStatusInput(TypedDict, total=False):
+    "This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."
+
+    moves_limit: NotRequired[int]
+
+
+class DeploymentStatusBody(TypedDict, total=False):
+    "This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."
+
+    moves_limit: NotRequired[int]
+
+
+class DeploymentStatusOutput(TypedDict, total=False):
+    shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    deployment_id: Required[str]
+    authority: Required[Literal["clickhouse", "postgres"]]
+    authority_epoch: Required[int]
+    clickhouse: Required["DeploymentStore"]
+    postgres: Required[Optional["DeploymentStore"]]
+    version: Required[str]
+    build_commit: Required[str]
+    moves: Required[list["DeploymentMove"]]
+    absorbs: Required[list["DeploymentAbsorb"]]
+    next_moves: Required[list["DeploymentNextMove"]]
+    bring_in: Required[list["DeploymentBringIn"]]
+
+
+class DeploymentStore(TypedDict, total=False):
+    kind: Required[Literal["chdb", "clickhouse", "postgres"]]
+    address: Required[str]
+    version: Required[str]
+    secure: Required[bool]
+
+
+class DeploymentMove(TypedDict, total=False):
+    move_id: Required[str]
+    role: Required[Literal["source", "target"]]
+    source: Required[str]
+    target: Required[str]
+    from_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    state: Required[Literal["copying", "copied", "moved", "released"]]
+    started_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    actor: Required[str]
+
+
+class DeploymentAbsorb(TypedDict, total=False):
+    absorb_id: Required[str]
+    deployment_id: Required[str]
+    source: Required[str]
+    orgs: Required[list[str]]
+
+
+class DeploymentNextMove(TypedDict, total=False):
+    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    what: Required[str]
+    command: Required[str]
+
+
+class DeploymentBringIn(TypedDict, total=False):
+    what: Required[str]
+    command: Required[str]
+
+
 class EntityDecideInput(TypedDict, total=False):
     "Record that two names, or two entity addresses, are the same entity, that they are"
 
@@ -22041,6 +22135,66 @@ class SqlAccessGrant(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
 
 
+class InstanceAbsorbInput(TypedDict, total=False):
+    "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
+
+    from_clickhouse: NotRequired[str]
+    clickhouse_password: NotRequired[str]
+    from_postgres: NotRequired[str]
+    postgres_password: NotRequired[str]
+    orgs: NotRequired[list[str]]
+    source_secret: NotRequired[str]
+    live: NotRequired[bool]
+    apply: NotRequired[bool]
+    abandon: NotRequired[str]
+
+
+class InstanceAbsorbBody(TypedDict, total=False):
+    "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
+
+    from_clickhouse: NotRequired[str]
+    clickhouse_password: NotRequired[str]
+    from_postgres: NotRequired[str]
+    postgres_password: NotRequired[str]
+    orgs: NotRequired[list[str]]
+    source_secret: NotRequired[str]
+    live: NotRequired[bool]
+    apply: NotRequired[bool]
+    abandon: NotRequired[str]
+
+
+class Transfer(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["export", "upload", "import", "absorb"]]
+    status: Required[
+        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
+    ]
+    requested_by: Required[str]
+    orgs: Required[list[str]]
+    namespaces: Required[list[str]]
+    bundle_id: Required[str]
+    map_yaml: Required[str]
+    apply: Required[bool]
+    expect_plan: Required[str]
+    parts: Required[int]
+    size: Required[int]
+    sha256: Required[str]
+    result: Required[dict[str, Any]]
+    error: Required[str]
+    attempts: Required[int]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    source: NotRequired[Optional["AbsorbSource"]]
+
+
+class AbsorbSource(TypedDict, total=False):
+    clickhouse: Required[str]
+    postgres: Required[str]
+    live: Required[bool]
+    abandon: NotRequired[str]
+
+
 class InstanceBundleGetPartInput(TypedDict, total=False):
     "One part of a stored bundle's tar, base64 (platform admin)."
 
@@ -22085,30 +22239,6 @@ class InstanceBundlePutPartBody(TypedDict, total=False):
     data_b64: Required[str]
     last: NotRequired[bool]
     sha256: NotRequired[str]
-
-
-class Transfer(TypedDict, total=False):
-    id: Required[str]
-    kind: Required[Literal["export", "upload", "import"]]
-    status: Required[
-        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
-    ]
-    requested_by: Required[str]
-    orgs: Required[list[str]]
-    namespaces: Required[list[str]]
-    bundle_id: Required[str]
-    map_yaml: Required[str]
-    apply: Required[bool]
-    expect_plan: Required[str]
-    parts: Required[int]
-    size: Required[int]
-    sha256: Required[str]
-    result: Required[dict[str, Any]]
-    error: Required[str]
-    attempts: Required[int]
-    created_at: Required[str]  # date-time as ISO-8601 text
-    updated_at: Required[str]  # date-time as ISO-8601 text
-    expires_at: Required[str]  # date-time as ISO-8601 text
 
 
 class InstanceExportInput(TypedDict, total=False):

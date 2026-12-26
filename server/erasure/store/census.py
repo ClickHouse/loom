@@ -1709,6 +1709,18 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.keyring_readers": "each process's host, pid and keyring refresh interval; 1-day TTL.",
     "loom.carry_acks": "each process's host, pid and column-list fingerprints; 1-day TTL.",
     "loom.storage_authority": "the deployment's memory authority, epoch and id; no tenant data.",
+    "loom.deployment_moves": (
+        "each `loom deployment move` and `loom instance absorb` this store took part in: its "
+        "id (an absorb's names its orgs, or `*` for all of them), role, the two stores' "
+        "addresses without credentials, their shapes, its state and who ran it (the "
+        "operator's process, or the platform admin who asked for an absorb through "
+        "`instance.absorb`); no tenant data."
+    ),
+    "loom.move_partitions": (
+        "the partitions a `loom deployment move` or `loom instance absorb` copied: table "
+        "name, partition id (a hash for a tenant key), the source part set's hash, row count "
+        "and checksum, and the org names an absorb copied; no tenant data."
+    ),
     "loom.authority_copy": (
         "whether a `loom authority migrate` pre-copy exists, its deployment id and copy id; "
         "no tenant data."

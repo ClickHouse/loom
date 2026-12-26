@@ -62,7 +62,14 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
+from server.core import (
+    absorbs_here,
+    governance_journal,
+    pg,
+    pg_grants,
+    pg_namespace_types,
+    pg_registry,
+)
 from server.core.ascii_case import ascii_lower
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
@@ -190,6 +197,7 @@ async def load_target(
     landed = {
         (str(r["org"]), str(r["name"]).lower()) for r in landings if r["event_type"] == LANDED
     }
+    absorbing = await absorbs_here.unlanded(ch, orgs)
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -242,6 +250,7 @@ async def load_target(
             merged=pairs(MERGED),
             done=pairs(DONE),
             revoked=frozenset(n for o, n in landed if o == org and revoked_subject(barred, org, n)),
+            absorbing=absorbing.get(org),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
     if pg.enabled():
@@ -2225,9 +2234,38 @@ async def _reindex(orgs: list[str]) -> None:
             )
 
 
+def check_source_version(source: Mapping[str, Any]) -> None:
+    """Refuse a bundle another type or version of Loom wrote: a consolidation brings in a
+    deployment of this deployment's type and version (`deployment_versions`)."""
+    from server.cli.deployment_version import clickhouse_standing, postgres_standing
+    from server.core import pg
+    from server.core.lite_command import lite_flags
+    from server.identity.domain import deployment_versions as rules
+    from server.identity.domain.deployment_shapes import LITE, POSTGRES, shape_of
+    from server.settings import settings
+
+    shape, migrations = source.get("shape"), source.get("migrations")
+    if not isinstance(shape, str) or not isinstance(migrations, dict):
+        raise TransferRefused(
+            "the bundle does not name the Loom version and type that wrote it, as a release "
+            "before this one exports it: upgrade the source to this version, then export again"
+        )
+    here = shape_of(settings.storage, pg.authority())
+    # The move a refusal names runs on this deployment when it is the Lite one.
+    flags = lite_flags(settings.chdb_path) if here == LITE else ""
+    if why := rules.shape_refusal(shape, here, flags):
+        raise TransferRefused(why)
+    standings = [clickhouse_standing(list(migrations.get("clickhouse") or []))]
+    if shape == POSTGRES:
+        standings.append(postgres_standing(list(migrations.get("postgres") or [])))
+    if why := rules.source_refusal(standings):
+        raise TransferRefused(why)
+
+
 async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
+    check_source_version(bundle.manifest["source"])
     # The orgs the plan reads: the manifest's namespaces name them.
     orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
     targets, signs_in = await load_target(ch, orgs)

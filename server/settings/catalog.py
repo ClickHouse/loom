@@ -6536,8 +6536,9 @@ class NamespaceSettings(BaseModel):
     instance_bundle_retention_hours: int = Field(default=72, ge=1, le=8760)
     # Seconds between instance-transfer passes. A pass runs one queued transfer.
     instance_transfer_interval_seconds: int = Field(default=30, ge=1)
-    # Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped
-    # three times is failed (a cancelled run counts, one a rollback held does not).
+    # Seconds one export, upload, import or absorb may run before its pass is cancelled; a
+    # transfer stopped three times is failed (a cancelled run counts, one a rollback held
+    # does not).
     instance_transfer_max_pass_seconds: int = Field(default=21600, ge=60)
     # Where a transfer writes its bundle, which it holds twice (the files and their tar);
     # "" = the system temp dir.
@@ -9965,6 +9966,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # then, under the consent's claim, its version read, the revocation, the restrictive
     # record and the tombstone version.
     "delegation.revoke": 300,
+    # The deployment's record, its last moves and both stores' versions: small reads.
+    "deployment.status": 200,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
@@ -10067,7 +10070,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "insights.sql_access": 300,
     # A ledger row or two, a part one 4 MiB insert or read; a delete adds a lease and two
     # lightweight DELETEs. An import parses its map and reads the orgs its keys name, in a
-    # thread (about 1.2 s at the 1,000,000-character cap).
+    # thread (about 1.2 s at the 1,000,000-character cap). An absorb parses two addresses,
+    # seals its credentials and reads the fleet's migrations before its row.
+    "instance.absorb": 200,
     "instance.export": 200,
     "instance.import": 2000,
     "instance.transfer.get": 50,

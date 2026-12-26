@@ -32,11 +32,20 @@ from server.cli.instance_import import merge_patterns
 from server.cli.instance_plan import NsDecision, TargetOrg, plan
 from server.core import org_quota
 from server.core.naming import new_mirror_name
+from server.core.schema.status import repo_migrations
 from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 SOURCE = "dep-1"
+# The source an export of this build records on ClickHouse: its type, and the migrations
+# its store applied, which an import matches.
+AT_THIS_VERSION = {
+    "deployment_id": SOURCE,
+    "authority": "clickhouse",
+    "shape": "clickhouse",
+    "migrations": {"clickhouse": repo_migrations()},
+}
 EMPTY = TargetOrg({}, frozenset())
 # A source row's created_at as the bundle holds it; its landed row reads back naive UTC.
 AT = "2025-03-04T05:06:07Z"
@@ -288,6 +297,29 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         asyncio.run(cut_off())
     assert list(failed.iterdir()) == []
     assert discarded_in and discarded_in[0] is not threading.main_thread()
+
+
+def test_an_org_an_absorb_not_landed_brings_takes_no_import_until_it_lands() -> None:
+    """Each pass of that absorb deletes the org's rows on the target as its own copies, an
+    import's among them: the plan refuses the org under that name and names the absorb's
+    source, and lands it under another."""
+    rows = [_ns("acme", "team", "alice")]
+    absorbing = TargetOrg({}, frozenset(), absorbing=("d2", "http://team-b:8123/loom"))
+    dropped: dict[str, Any] = {"subjects": {"acme/alice": "drop"}}
+    p = _plan(rows, subjects={"alice"}, target=absorbing, rules=dropped)
+    assert p.problems == [
+        "acme: orgs.acme: an absorb begun on the target and not landed brings 'acme', from "
+        "deployment d2 (http://team-b:8123/loom), and each of its passes deletes that org's "
+        "rows there as its own copies: map this org to another name, or let that absorb land "
+        "first"
+    ]
+    renamed = _plan(
+        rows,
+        subjects={"alice"},
+        targets={"acme": absorbing, "acme-b": EMPTY},
+        rules={**dropped, "orgs": {"acme": "acme-b"}},
+    )
+    assert renamed.problems == [] and renamed.orgs == {"acme": "acme-b"}
 
 
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
@@ -592,7 +624,9 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(imp, "load_target", load_target)
     monkeypatch.setattr(imp, "check", check)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: [])
-    bundle: Any = SimpleNamespace(manifest={"namespaces": {}}, arecords=lambda _: _aiter([]))
+    bundle: Any = SimpleNamespace(
+        manifest={"namespaces": {}, "source": AT_THIS_VERSION}, arecords=lambda _: _aiter([])
+    )
     await imp.plan_import(None, bundle, parse_map(None))
     assert planned_in and planned_in[0] is not threading.main_thread()
 
@@ -687,7 +721,9 @@ async def test_the_plan_reads_every_section_before_any_write() -> None:
         return {}, {}
 
     plan = SimpleNamespace(problems=[], digest="d1")
-    bundle = SimpleNamespace(manifest={"namespaces": {"a": ["n"]}}, arecords=arecords)
+    bundle = SimpleNamespace(
+        manifest={"namespaces": {"a": ["n"]}, "source": AT_THIS_VERSION}, arecords=arecords
+    )
     with pytest.MonkeyPatch.context() as mp:
         for name, fake in (("load_target", nothing), ("check", nothing)):
             mp.setattr(imp, name, fake)
@@ -1552,6 +1588,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         ddl("audit_log"),
         ddl("revoked_tokens"),
         ddl("scim_users"),
+        ddl("move_partitions"),
+        ddl("deployment_moves"),
     )
     await ch.execute(
         "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', now() + 3600), "
@@ -1598,10 +1636,22 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
             yield r
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    # An absorb from d2 not landed claims u, and one from d3 that landed claimed t.
+    await ch.execute(
+        "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
+        """VALUES ('absorb:d2:u', '', 'claim', '["u"]'), ('absorb:d3:t', '', 'claim', '["t"]')"""
+    )
+    await ch.execute(
+        "INSERT INTO loom.deployment_moves (move_id, role, source, state) VALUES "
+        "('absorb:d2:u', 'target', 'http://team-b:8123/loom', 'copying'), "
+        "('absorb:d3:t', 'target', 'http://team-c:8123/loom', 'moved')"
+    )
     targets, _ = await imp.load_target(ch, ["t", "u"])
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
     assert targets["u"].subjects == {"zed", "yan"}
     assert targets["t"].revoked == {"cy"} and targets["u"].revoked == frozenset()
+    assert targets["t"].absorbing is None
+    assert targets["u"].absorbing == ("d2", "http://team-b:8123/loom")
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1615,7 +1665,15 @@ async def test_the_target_rows_carry_the_join_policy_a_resume_narrows(
     from server.identity.domain.join_policy import OPEN, effective_join_policy
     from tests.unit.clickhouse_local import KeptCH
 
-    tables = ("namespaces", "namespace_grants", "audit_log", "revoked_tokens", "scim_users")
+    tables = (
+        "namespaces",
+        "namespace_grants",
+        "audit_log",
+        "revoked_tokens",
+        "scim_users",
+        "move_partitions",
+        "deployment_moves",
+    )
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, visibility, "
@@ -2036,12 +2094,16 @@ def _shadow_export(
     async def left(*_: Any) -> Any:
         return {"code_repos": [], "knowledge_sources": [], "rows": []}
 
+    async def applied(*_: Any) -> Any:
+        return {"clickhouse": repo_migrations()}
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     for name, fake in (
         ("_identity_sections", no_identity),
         ("_deletion_refusals", no_refusals),
         ("revocations", nothing),
         ("_left_behind", left),
+        ("_migrations", applied),
     ):
         monkeypatch.setattr(exp, name, fake)
     return Local(), sent
@@ -3456,7 +3518,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
 
     plan = SimpleNamespace(problems=[], digest="d1")
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
-    manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}}
+    manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}, "source": AT_THIS_VERSION}
     opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
     monkeypatch.setattr(Bundle, "open", lambda _: opened)
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
@@ -3467,7 +3529,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: ["plan d1"])
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
-    assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
+    assert instance.cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
     # Outside the run the value is refused as too long to check, without the regex run.
     assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
@@ -3475,7 +3537,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
-        instance._cmd_import(args)
+        instance.cmd_import(args)
 
 
 def test_the_import_command_names_the_bundle_whose_record_it_refuses(
@@ -3497,7 +3559,7 @@ def test_the_import_command_names_the_bundle_whose_record_it_refuses(
     args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
     said = "^b: section 'memories' holds a record that is not a JSON object$"
     with pytest.raises(SystemExit, match=said):
-        instance._cmd_import(args)
+        instance.cmd_import(args)
 
 
 def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -> None:
@@ -3508,7 +3570,7 @@ def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -
     args = argparse.Namespace(bundle=tmp_path, map=None, dry_run=True, expect_plan="")
     said = f"^{re.escape(str(tmp_path))}: the bundle has no manifest.json: "
     with pytest.raises(SystemExit, match=said):
-        instance._cmd_import(args)
+        instance.cmd_import(args)
 
 
 async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_plan(

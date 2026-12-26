@@ -235,6 +235,65 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
+    # `loom deployment move`: its staging copies and the target's partitions of the copied
+    # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
+    # `loom instance absorb` pass's); a cell refuses both commands.
+    "server/cli/move_ch.py": {
+        ("_copy_table", "ALTER TABLE", "{quoted(target.database)}"): 1,
+        ("_copy_table", "DROP TABLE IF EXISTS", "{_staged(target, staging)}"): 1,
+        ("create_staging", "DROP TABLE IF EXISTS", "{staging}"): 1,
+        ("_copy_partition", "TRUNCATE TABLE", "{staged}"): 1,
+        ("_copy_partition", "ALTER TABLE", "{quoted(target.database)}"): 2,
+        ("_copy_relaid", "TRUNCATE TABLE", "{staging}"): 1,
+        ("_copy_relaid", "ALTER TABLE", "{quoted(target.database)}"): 2,
+        ("_copy_relaid", "DROP TABLE IF EXISTS", "{staging}"): 1,
+        ("_copy_keys", "TRUNCATE TABLE", "{target}"): 1,
+    },
+    # `loom deployment move --abandon`'s delete of the records of the moves it abandons,
+    # on the deployment's own ClickHouse.
+    "server/cli/deployment_move.py": {
+        ("forget_moves", "DELETE FROM", "{move_ch.quoted(database)}"): 1
+    },
+    # Its Postgres copy: the partitions and triggers of the copied Postgres tables, on the
+    # target's own Postgres.
+    "server/cli/move_pg.py": {
+        ("_add_partitions", "CREATE TABLE", "{_qualified(name)}"): 1,
+        ("_copy_table", "ALTER TABLE", "{_qualified(table.name)}"): 2,
+        # The copied tables' user triggers, off for the TRUNCATE that empties them.
+        ("_truncate", "ALTER TABLE", "{name}"): 2,
+    },
+    # `loom instance absorb`: its staging copy of each Loom table, the attach of the orgs'
+    # rows to this deployment's table, and the delete of the rows an earlier pass attached
+    # there before a partition is copied again, or of every row copied of an org the
+    # source no longer holds, the delete of the claim a refused first pass wrote in
+    # `move_partitions`, and an abandoned absorb's deletes of its units, then of its record
+    # there; a cell refuses the absorb.
+    "server/cli/consolidate_ch.py": {
+        ("_Unit.absorb", "DROP TABLE IF EXISTS", "{self._q(staging)}"): 1,
+        ("_Unit._stage_checked", "TRUNCATE TABLE", "{self._q(staging)}"): 1,
+        ("_Unit._copy", "ALTER TABLE", "{self._q(self.table.name)}"): 1,
+        ("_delete_orgs", "ALTER TABLE", "{move_ch.quoted(database)}"): 1,
+        ("forget_claim", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+        ("forget_units", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+        ("forget_absorb", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+    },
+    # An abandoned absorb's delete of its record in `deployment_moves`.
+    "server/cli/instance_absorb.py": {
+        ("_forget_move", "DELETE FROM", "{move_ch.quoted(database)}"): 1
+    },
+    # Its Postgres copy: the absorbed orgs' rows of the state this deployment's workers
+    # write, each written over this deployment's row of its key (`WORKER_STATE`), and the
+    # delete of that state for an org the source no longer holds, before any copy.
+    "server/cli/consolidate_pg.py": {
+        ("_copy_over", "INSERT INTO", "{move_pg._qualified(table.name)}"): 1,
+        ("drop_worker_state", "DELETE FROM", "{move_pg._qualified(table)}"): 1,
+    },
+    # A restore's, a deployment move's and an absorb's staging table, built from the target
+    # table's own DDL.
+    "server/core/schema/staging_tables.py": {
+        ("staging_engine_ddl", "CREATE TABLE", "{staging}"): 1,
+        ("staging_ddl", "CREATE TABLE", "{staging}"): 1,
+    },
     # The vector index's ALTER over a fixed list of index tables, and the state rows of
     # an index spec's state table.
     "server/core/schema/vector_index_ddl.py": {
@@ -687,7 +746,7 @@ GENERIC_SQL_EXCLUSIONS = {
     # each named from its hour: the next one made and attached, one past the horizon
     # detached and dropped.
     "server/core/hourly_partitions.py": {
-        ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
+        ("add_partition_in", "CREATE TABLE", "loom.{name}"): 1,
         ("attach_sql", "ALTER TABLE", "loom.{table}"): 1,
         ("detach_sql", "ALTER TABLE", "loom.{table}"): 1,
         ("_drop", "DROP TABLE", "loom.{name}"): 1,
