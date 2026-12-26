@@ -695,11 +695,12 @@ async def _by_label(
     namespace out; with `both_names`, by its newest rows under `namespace`, a target, and
     under its derived shadow (`label_scope.judged_rows`). Each name is read apart, the
     reads sent at once (`_newest`): one ClickHouse statement, and under the Postgres
-    authority a read of the name's committed heads too, a second ClickHouse statement
-    at sequential consistency for a published head newer than the row ClickHouse showed,
-    or, with `own_write`, for a row no head answers for, and for a head still owed above
-    that row a read of the `purged` privacy removal records at its address
-    (`_of_purged_documents`)."""
+    authority a read of the name's committed heads too, for a head still owed above
+    ClickHouse's row a read of the `purged` privacy removal records at its address
+    (`_of_purged_documents`), and a second ClickHouse statement at sequential consistency
+    for a published head newer than the row ClickHouse showed, for a head at such a
+    record's address that is matched, gone or at another version, or, with `own_write`,
+    for a row no head answers for."""
     names = key_names(namespace) if both_names else [namespace]
     if both_names:
         columns = _SOURCE_JUDGED
@@ -858,7 +859,7 @@ async def _newest(
                 for r in await _read(org, namespace, unbacked + again + purged, True, ch, columns)
             }
         _adopt(newest, again, confirmed)
-        # An own-write read's source the first statement showed a row above its head of:
+        # A source of an own-write read whose first statement showed a row above its head:
         # the row read with sequential consistency decides whether the head is owed above it.
         late = {
             u: int(heads[u].row["version"])

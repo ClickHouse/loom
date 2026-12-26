@@ -605,7 +605,36 @@ async def test_under_postgres_a_matched_head_and_an_unbacked_head_share_one_sequ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confirmed", ["no row", "the row above the head"])
+async def test_under_postgres_a_matched_head_and_a_source_with_no_head_share_one_sequential_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An own-write read of a matched head still owed, with no row of its address, and of a
+    source with no head: both are read in one statement with sequential consistency, the
+    source with no head first. That source answers its row, the head does not answer, and
+    no text is read."""
+    held = _made_up(_TWO, 4)
+    world = _Removals(
+        monkeypatch,
+        _owed(),
+        records=(_record(),),
+        matched={_ONE: (3, True, False)},
+        first=(held,),
+        confirmed=(held,),
+    )
+    uris = [_ONE, _TWO]
+    rows = await get_many_by_uris(
+        "org-a", "a", uris, include_superseded=True, own_write=True, ch=world.ch
+    )
+    assert [r.source_uri for r in rows] == [_TWO]
+    assert world.asked_once_for(_ONE) and len(world.compared) == 1
+    assert world.statements == [(uris, False), ([_TWO, _ONE], True)]
+    assert world.texts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "confirmed", ["no row", "the row above the head", "the row at the head's version"]
+)
 async def test_under_postgres_an_own_write_read_judges_an_owed_head_by_the_row_it_confirms(
     monkeypatch: pytest.MonkeyPatch, confirmed: str
 ) -> None:
@@ -613,23 +642,28 @@ async def test_under_postgres_an_own_write_read_judges_an_owed_head_by_the_row_i
     the source again with sequential consistency. Where that statement answers no row, the
     `purged` records at the head's address are read once, the comparison matches the
     head, and the read answers no document and reads no text. Where it answers the row
-    above the head, that row answers and no record is read. Each arm sends the same two
-    statements."""
+    above the head, or a row at the head's version, that row answers and no record is
+    read. Each arm sends the same two statements."""
     above = _made_up(_ONE, 4, title="clickhouse")
-    held = confirmed == "the row above the head"
+    held = {
+        "no row": (),
+        "the row above the head": (above,),
+        "the row at the head's version": (_made_up(_ONE, 3, title="clickhouse"),),
+    }[confirmed]
     world = _Removals(
         monkeypatch,
         _owed(title="head"),
         records=(_record(),),
         matched={_ONE: (3, True, False)},
         first=(above,),
-        confirmed=(above,) if held else (),
+        confirmed=held,
     )
     out = await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
     assert world.statements == [([_ONE], False), ([_ONE], True)]
     assert world.texts == []
     if held:
-        assert out is not None and (out.version, out.title) == (4, "clickhouse")
+        assert out is not None
+        assert (out.version, out.title) == (held[0]["version"], "clickhouse")
         assert world.asked == [] and world.compared == []
     else:
         assert out is None
@@ -774,6 +808,43 @@ async def test_under_postgres_a_read_whose_removal_records_cannot_be_read_raises
     confirming = [([_ONE], True)] if fails == "confirming statement" else []
     assert world.statements == [([_ONE], False), *confirming]
     assert world.texts == [] and world.ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["records", "comparison", "second heads read"])
+async def test_under_postgres_an_own_write_read_whose_removal_records_cannot_be_read_raises(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """An own-write read whose first statement shows a row above a head still owed and
+    whose statement with sequential consistency shows none: the read of the `purged`
+    records, the comparison or the second heads read fails, and the document read raises
+    that error, sends no statement after it and reads no text."""
+    world = _Removals(
+        monkeypatch, _owed(), records=(_record(),), first=(_made_up(_ONE, 4),), fails=fails
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
+    assert raised.value is world.error
+    assert world.asked_once_for(_ONE)
+    assert len(world.compared) == (fails != "records")
+    assert world.statements == [([_ONE], False), ([_ONE], True)]
+    assert world.texts == [] and world.ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_an_own_write_read_asks_no_record_for_a_head_that_owes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An own-write read whose first statement shows a row above a head that owes nothing
+    reads the source again with sequential consistency, asks for no removal record and
+    sends no Postgres statement after the heads read."""
+    from server.knowledge.store import pg_documents
+
+    heads = {_ONE: pg_documents.Head(_made_up(_ONE, 3), owed=False)}
+    world = _Removals(monkeypatch, heads, first=(_made_up(_ONE, 4),), fails="records")
+    await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
+    assert world.statements[:2] == [([_ONE], False), ([_ONE], True)]
+    assert world.asked == [] and world.compared == [] and world.head_reads == [()]
 
 
 @pytest.mark.asyncio
