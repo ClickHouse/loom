@@ -16752,6 +16752,7 @@ class ConflictRow(TypedDict, total=False):
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     version: Required[int]
     version_text: NotRequired[str]
+    claim_order: NotRequired[Optional["ClaimOrder"]]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
@@ -16759,6 +16760,15 @@ class ConflictRow(TypedDict, total=False):
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
     capture_origin: NotRequired[str]
+
+
+class ClaimOrder(TypedDict, total=False):
+    "Times used to check whether a suggested update can be accepted in bulk."
+
+    effective_ns: Required[str]
+    asserted_ns: Required[str]
+    dated_day: NotRequired[str]
+    restored: NotRequired[dict[str, str]]
 
 
 class ConflictBacklog(TypedDict, total=False):

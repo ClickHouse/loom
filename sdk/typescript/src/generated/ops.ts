@@ -4889,6 +4889,7 @@ export interface ConflictRow {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   version: number;
   version_text?: string;
+  claim_order?: ClaimOrder | null;
   pinned: boolean;
   created_at: string; // date-time
   conflict_with: string[];
@@ -4896,6 +4897,13 @@ export interface ConflictRow {
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
+}
+
+export interface ClaimOrder {
+  effective_ns: string;
+  asserted_ns: string;
+  dated_day?: string;
+  restored?: Record<string, string>;
 }
 
 export interface ConflictBacklog {

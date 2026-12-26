@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from server.core import ch_params, pg
+from server.core.hashing import sha256_text
 from server.knowledge.app import document_removals as app
 from server.knowledge.app import document_state, removal_requests
 from server.knowledge.app.document_state import HeadFacts
@@ -290,14 +291,21 @@ class _Stores:
         self.heads: dict[str, _Row] = {}  # Postgres
         self.rows: dict[str, _Row] = {}  # ClickHouse
         self.committed_since = 0  # versions a write added to each head after the facts read
+        # each read of the `purged` privacy removal records: the addresses it asked for
+        self.records_asked: list[list[tuple[str, str, str]]] = []
 
 
 @pytest.fixture
 def stores(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Stores:
     """`privacy_remove` on the real `document_state.head_facts` and the real
     `writes.unpublished_head`, under the Postgres authority, over stand-ins for the store
-    functions the two read."""
+    functions the two read. The read of the `purged` privacy removal records, which the
+    facts read sends for a head still owed above ClickHouse's row, answers no record."""
     s = _Stores()
+
+    async def purges(addresses: Sequence[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+        s.records_asked.append(list(addresses))
+        return []
 
     async def heads(
         org: str, ns: str, uris: Sequence[str], *, columns: tuple[str, ...] = ()
@@ -338,6 +346,7 @@ def stores(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Stores:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", heads)
     monkeypatch.setattr(pg_documents, "head_hashes", head_hashes)
+    monkeypatch.setattr(store, "purges", purges)
     monkeypatch.setattr(documents, "_read", read)
     monkeypatch.setattr(documents, "_head_rows", head_rows)
     monkeypatch.setattr(documents, "_default_client", lambda: object())
@@ -362,7 +371,9 @@ async def test_a_removal_is_refused_over_a_published_head_clickhouse_holds_no_ro
     assert _nothing_written(world, settled)
 
 
-# Fails when the head read refuses a head ClickHouse holds, or is owed, at its version.
+# Fails when the head read refuses a head ClickHouse holds, or is owed, at its version,
+# or when the facts read answers a head still owed above ClickHouse's row without asking
+# once for the `purged` privacy removal records at its address.
 @pytest.mark.parametrize(
     ("head", "row", "doc_id"),
     [
@@ -390,6 +401,8 @@ async def test_a_removal_goes_on_where_the_facts_read_answered_the_head(
     assert [(r["state"], r["doc_id"]) for r in world.records(ONE)] == [("removed", doc_id)]
     assert world.records(TWO) == []
     assert world.tombstoned == [([ONE], app.REVIEW_ROUTE, ACTOR)]
+    owed = head is not None and head.owed
+    assert stores.records_asked == ([[(ORG, NS, sha256_text(ONE))]] if owed else [])
 
 
 # Fails when a head one version above the row the facts read answered does not refuse

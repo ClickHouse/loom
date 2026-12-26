@@ -1316,6 +1316,27 @@ function RelatedMemories({
   );
 }
 
+const REVIEW_REASON = {
+  retry: "The last decision needs another look. Check the current memories before deciding.",
+  protected: "A pinned or sensitive memory needs an individual decision.",
+  unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
+  unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
+  changed: "At least one memory has changed since the comparison. Check the current versions below.",
+  contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
+  different:
+    "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.",
+  individual: "The resolver flagged this update for individual review. Check which version still applies.",
+  noOrder: "Loom could not confirm when both claims took effect. Compare their sources and dates before deciding.",
+  older: "The suggested replacement is older. Check both sources before choosing which memory to keep.",
+  sameDay: "The two claims have the same effective date. Check the sources to decide which value applies.",
+  sameTime: "The dates do not establish which claim came first. Choose which memory still applies.",
+  restored:
+    "A reviewer reversed an earlier retirement of one of these memories. Compare both before making a new decision.",
+  tied: "Two comparisons have the same time. Review the memories before choosing which to keep.",
+  missing: "No recorded comparison was found for this pair. Check both sources before deciding.",
+};
+type ManualReason = keyof typeof REVIEW_REASON;
+
 /** Only a verified update of the same fact can retire another memory in bulk. */
 function whyReviewPair(
   target: ConflictRow,
@@ -1323,27 +1344,101 @@ function whyReviewPair(
   pair: Record<string, unknown>,
   judgedSha: string,
   unsettled: boolean,
-): string | null {
-  if (unsettled) return "The last decision needs another look. Check the current memories before deciding.";
-  if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high")
-    return "A pinned or sensitive memory needs an individual decision.";
-  if (pair.action !== "flag")
-    return "The last comparison found no update to apply. Check whether both claims can be true.";
+): ManualReason | null {
+  if (unsettled) return "retry";
+  if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high") return "protected";
+  if (pair.action !== "flag") return "unchanged";
   if (!judgedSha || !target.content_sha256 || !peer.content_sha256 || !pair.memory_sha256 || !pair.peer_sha256)
-    return "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.";
+    return "unknown";
   if (
     judgedSha !== target.content_sha256 ||
     pair.memory_sha256 !== target.content_sha256 ||
     pair.peer_sha256 !== peer.content_sha256
   )
-    return "At least one memory has changed since the comparison. Check the current versions below.";
-  if (pair.verdict === "contradiction")
-    return "The resolver found a contradiction. It could not tell which memory to keep.";
-  if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true)
-    return "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.";
-  if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence))
-    return "The resolver flagged this update for individual review. Check which version still applies.";
-  return null;
+    return "changed";
+  if (pair.verdict === "contradiction") return "contradiction";
+  if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true) return "different";
+  if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence)) return "individual";
+  return checkUpdateOrder(target, peer);
+}
+
+function validClaimTime(ns: string): boolean {
+  return typeof ns === "string" && /^-?\d{1,20}$/.test(ns);
+}
+
+function ClaimTime({ order, created }: { order?: ConflictRow["claim_order"]; created?: string | null }) {
+  if (order?.dated_day)
+    return (
+      <span>
+        Effective date <time dateTime={order.dated_day}>{order.dated_day}</time>
+      </span>
+    );
+  if (order && validClaimTime(order.asserted_ns)) {
+    const time = new Date(Number(BigInt(order.asserted_ns) / 1_000_000n)).toISOString();
+    return (
+      <span>
+        Value recorded <ListTime time={time} quiet />
+      </span>
+    );
+  }
+  return created ? (
+    <span>
+      Record created <ListTime time={created} quiet />
+    </span>
+  ) : null;
+}
+
+/** Bulk acceptance compares the effective time, then the first assertion
+ * of this text. A touch or pin can change a row's version after either. */
+function checkUpdateOrder(winner: ConflictRow, loser: ConflictRow): ManualReason | null {
+  const target = winner.claim_order;
+  const peer = loser.claim_order;
+  if (
+    !target ||
+    !peer ||
+    !validClaimTime(target.effective_ns) ||
+    !validClaimTime(peer.effective_ns) ||
+    !validClaimTime(target.asserted_ns) ||
+    !validClaimTime(peer.asserted_ns)
+  )
+    return "noOrder";
+  // Restoring either value protects this pair until one of the claims changes.
+  const restored = [target.restored?.[loser.memory_id], peer.restored?.[winner.memory_id]];
+  for (const ns of restored) {
+    if (ns === undefined) continue;
+    if (!validClaimTime(ns)) return "noOrder";
+    if (BigInt(ns) > BigInt(target.asserted_ns) && BigInt(ns) > BigInt(peer.asserted_ns)) return "restored";
+  }
+  if (target.dated_day && target.dated_day === peer.dated_day) return "sameDay";
+  const difference = BigInt(target.effective_ns) - BigInt(peer.effective_ns);
+  const order = difference || BigInt(target.asserted_ns) - BigInt(peer.asserted_ns);
+  if (order === 0n) return "sameTime";
+  return order < 0n ? "older" : null;
+}
+
+/** The backlog counts memories. An update requires a comparison of this exact pair. */
+function noUpdates(queued: QueuedConflict[], manual: Map<string, ManualReason>): string {
+  let pairs = 0;
+  const totals = { missing: 0, unchanged: 0, versions: 0, individual: 0 };
+  for (const { row, peer } of queued) {
+    if (!peer) continue;
+    pairs++;
+    const reason = manual.get([row.memory_id, peer.memory_id].sort().join("/")) ?? "missing";
+    if (reason === "missing" || reason === "unchanged") totals[reason]++;
+    else if (reason === "changed" || reason === "unknown") totals.versions++;
+    else totals.individual++;
+  }
+  if (!pairs) return "None of the loaded memories flag each other. Review them one at a time.";
+  if (pairs === totals.missing)
+    return "The resolver has no saved comparisons for these pairs. Compare the two memories below.";
+  if (pairs === 1) return "Check both memories before deciding.";
+  const parts = [
+    totals.missing && `${fmtInt(totals.missing)} without a saved comparison`,
+    totals.unchanged && `${fmtInt(totals.unchanged)} with no update to apply`,
+    totals.versions && `${fmtInt(totals.versions)} with changed or unverified versions`,
+    totals.individual && `${fmtInt(totals.individual)} needing an individual decision`,
+  ].filter(Boolean);
+  return `${fmtInt(pairs)} pairs checked. ${parts.join(" · ")}. Check each pair below.`;
 }
 
 interface DecisionScope {
@@ -2029,7 +2124,7 @@ function ConflictsPanel() {
   const other = flip ? picked.row : picked.peer;
   const suggestions = new Map<string, ResolverSuggestion>();
   const firstByPair = new Map<string, { ts: string; hash: string }>();
-  const manual = new Map<string, string>();
+  const manual = new Map<string, ManualReason>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
     const subject = parseAuditSubject(event.subject);
@@ -2045,7 +2140,7 @@ function ConflictsPanel() {
       if (first) {
         if (first.ts === event.ts && first.hash !== event.row_hash) {
           suggestions.delete(pairKey);
-          manual.set(pairKey, "Two comparisons have the same time. Review the memories before choosing which to keep.");
+          manual.set(pairKey, "tied");
         }
         continue;
       }
@@ -2454,12 +2549,7 @@ function ConflictsPanel() {
             "Could not check the full resolver history. Review each conflict individually."
           ) : (
             <>
-              <span>No verified updates to review in bulk.</span>{" "}
-              {!queued.some((q) => q.peer)
-                ? "None of the loaded memories flag each other. Review them one at a time."
-                : resolverEvents.length === 0
-                  ? "The resolver has no saved comparisons for these pairs."
-                  : "Only confirmed updates to the same fact can be accepted together. Check each pair below."}
+              <span>No verified updates to review in bulk.</span> {noUpdates(queued, manual)}
               {next !== null && " Load more conflicts to check additional pairs."}
             </>
           )}
@@ -2538,6 +2628,9 @@ function ConflictsPanel() {
                         {memory.capture_origin && (
                           <span className="break-all text-xs text-text-muted">{memory.capture_origin}</span>
                         )}
+                      </div>
+                      <div className="text-xs text-text-muted mt-1">
+                        <ClaimTime order={memory.claim_order} created={memory.created_at} />
                       </div>
                       <p className="m-0 mt-1 break-words text-sm">{truncate(formatValue(memory.value), 220)}</p>
                     </div>
@@ -2634,15 +2727,12 @@ function ConflictsPanel() {
           )}
         {pair && current.memory_key && peerKey && current.memory_key !== peerKey && (
           <p className="m-0 mb-3 text-sm text-text-muted">
-            Allow both saves an exception. It can cover any text under these keys, even after edits. Check its scope in
-            Exceptions.
+            Allow both usually saves an exception for these two values. Some exceptions cover any text under the keys,
+            even after edits. Check the scope in Exceptions.
           </p>
         )}
         {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
-          <p className="m-0 mb-3 text-sm">
-            {manual.get(selectedPair) ??
-              "No recorded comparison was found for this pair. Check both sources before deciding."}
-          </p>
+          <p className="m-0 mb-3 text-sm">{REVIEW_REASON[manual.get(selectedPair) ?? "missing"]}</p>
         )}
         <section
           ref={comparison}
@@ -2658,6 +2748,7 @@ function ConflictsPanel() {
             value={current.value}
             pinned={current.pinned}
             writtenAt={current.created_at}
+            order={current.claim_order}
             sensitive={current.sensitivity === "high"}
           />
           <PeerSide
@@ -2858,7 +2949,8 @@ function BacklogSources({ backlog }: { backlog: ConflictBacklog }) {
           ))}
         </div>
         <p className="m-0 mt-2 text-xs text-text-muted">
-          These totals count memories. A memory can appear in several conflicts.
+          These totals count memories. A memory can appear in several conflicts. Comparing it with one memory doesn't
+          cover its other pairs.
         </p>
       </details>
     </div>
@@ -4044,6 +4136,7 @@ function PeerSide({
       value={peer.value}
       pinned={peer.pinned}
       writtenAt={peer.created_at}
+      order={listed?.claim_order}
       // A high peer's value is read by key in Memories, as side A's is.
       sensitive={peer.sensitivity === "high"}
     />
@@ -4138,6 +4231,7 @@ function Side({
   value,
   pinned,
   writtenAt,
+  order,
   peerId,
   sensitive,
 }: {
@@ -4149,6 +4243,7 @@ function Side({
   pinned?: boolean;
   /** When the memory was first written (`created_at`). */
   writtenAt?: string | null;
+  order?: ConflictRow["claim_order"];
   peerId?: string;
   sensitive?: boolean;
 }) {
@@ -4185,11 +4280,7 @@ function Side({
       </div>
       <div className="flex items-center gap-2 text-xs text-text-muted tabular">
         {pinned && <span>Pinned</span>}
-        {writtenAt && (
-          <span>
-            Written <ListTime time={writtenAt} quiet />
-          </span>
-        )}
+        <ClaimTime order={order} created={writtenAt} />
       </div>
       {resting && <div className="mt-1.5 text-xs text-text-muted">{restOnThis(resting.n)}</div>}
     </Panel>
