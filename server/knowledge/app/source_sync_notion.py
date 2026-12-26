@@ -55,8 +55,9 @@ from server.knowledge.app import native_write
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion_unshare as unshare
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import convert, failures, kinds
+from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
+from server.knowledge.domain.kinds.base import NativeDocument
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
     KnowledgeSource,
@@ -638,7 +639,7 @@ async def _write(
     src: KnowledgeSource,
     result: sync.TurnResult,
     f: dict[str, Any],
-    doc: kinds.NativeDocument,
+    doc: NativeDocument,
     skipped: dict[str, int],
     read_at: datetime,
 ) -> str:

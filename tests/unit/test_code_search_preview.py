@@ -163,6 +163,7 @@ def test_preview_is_listed_for_agent_code_search():
     for profile in ("standard", "compact", "plugin"):
         operation = listed_tools("coding", profile, code=True)["loom_code_search"]
         field = operation["inputSchema"]["properties"]["bodies"]
+        assert "paths" in field["description"] and "paths" in str(field)
         assert "preview" in field["description"] and "preview" in str(field)
 
 
@@ -440,3 +441,40 @@ async def test_preview_stops_at_the_first_line_that_exceeds_budget(ranked, skip)
     (unit,) = (await preview(top_k=1, token_budget=budget)).results
     assert unit.body == expected
     assert unit.elided == (not expected)
+
+
+async def test_paths_keeps_first_scoped_hit_per_file_without_reading_content(ranked):
+    from server.code.app.result_lessons import search_paths
+
+    for path in ("other.py", "src/e.py", "src/f.py"):
+        ranked.units.append(ranked.units[-1].model_copy(update={"path": path, "unit_id": path}))
+    args = dict(query=QUERY, bodies="paths", top_k=8, token_budget=500)
+    ranked.as_of.update(status="lagging", stale=True, lag_commits=4)
+    inp = CodeSearchInput(**args)
+    out = await handler.handle_code_search(inp)
+    assert [u.unit_id for u in out.results] == ["0", "2", "3", "4", "src/e.py"]
+    assert all(u.elided and not u.body and not u.description for u in out.results)
+    assert not ranked.fetched and not search_paths(inp, out)
+    assert out.tokens_returned == sum(estimate_unit_tokens(u) for u in out.results) <= 500
+    assert not lean_results.search_reply_is_places(args)
+    reply = lean_results.mcp_op_result("code.search", out.model_dump(mode="json"), args, None)
+    assert reply["results"] == [{"path": u.path} for u in out.results]
+    assert reply["as_of"]["stale"] and "bodies=auto" in reply["note"]
+    assert "next_cursor" not in reply and "history" not in reply
+
+
+async def test_paths_respects_page_and_token_limits(ranked):
+    for top_k, budget, expected in [(2, 500, 1), (4, 1, 0)]:
+        out = await handler.handle_code_search(
+            CodeSearchInput(query=QUERY, bodies="paths", top_k=top_k, token_budget=budget)
+        )
+        assert len(out.results) == expected and out.tokens_returned <= budget
+        assert not ranked.fetched
+
+
+@pytest.mark.parametrize(
+    "extra", [{"repo_group": "group"}, {"namespaces": ["a", "b"]}, {"cursor": "x"}]
+)
+def test_paths_rejects_fanout_and_continuation(extra):
+    with pytest.raises(ValueError, match="paths needs one namespace"):
+        CodeSearchInput(query=QUERY, bodies="paths", **extra)

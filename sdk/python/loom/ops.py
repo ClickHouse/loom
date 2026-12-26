@@ -64,6 +64,7 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
@@ -682,6 +683,7 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
@@ -1331,6 +1333,19 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         30000,
+        False,
+        False,
+        replays=False,
+    ),
+    "assistant.feedback.list": OpSpec(
+        "assistant.feedback.list",
+        "AssistantFeedbackListInput",
+        "AssistantFeedbackListBody",
+        "AssistantFeedbackListOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
         False,
         False,
         replays=False,
@@ -9283,6 +9298,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "labels": "label_checked",
     },
     "agents.connected": {"reply_offset": ""},
+    "assistant.feedback.list": {"audience": "audience"},
     "blacklist.list": {"reply_offset": "", "audience": "audience"},
     "calibration.get": {"reply_offset": ""},
     "code.agent_sessions": {"reply_offset": ""},
@@ -10297,6 +10313,7 @@ class AssistantAskInput(TypedDict, total=False):
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
+    charts: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10319,6 +10336,7 @@ class AssistantAskBody(TypedDict, total=False):
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
     live: NotRequired[Optional[bool]]
+    charts: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10336,6 +10354,8 @@ class AssistantAskOutput(TypedDict, total=False):
     wrapped_up: NotRequired[bool]
     not_checked: NotRequired[list["AssistantNotChecked"]]
     history_used: NotRequired["AssistantHistoryUsed"]
+    charts: NotRequired[list["AssistantChart"]]
+    charts_dropped: NotRequired[list["ChartDropped"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
@@ -10596,6 +10616,37 @@ class AssistantHistoryUsed(TypedDict, total=False):
     cut: NotRequired[int]
 
 
+class AssistantChart(TypedDict, total=False):
+    "A chart an answer declared over the rows of one of its own query results."
+
+    title: Required[str]
+    mark: Required[Literal["bar", "line", "point", "arc"]]
+    x: Required[str]
+    y: Required[str]
+    color: NotRequired[Optional[str]]
+    receipt: Required[str]
+    points: Required[int]
+    lower_bound: Required[bool]
+    spec: Required[dict[str, Any]]
+
+
+class ChartDropped(TypedDict, total=False):
+    "A chart an answer declared and left out, with why."
+
+    title: Required[str]
+    reason: Required[
+        Literal[
+            "unknown_receipt",
+            "missing_column",
+            "non_numeric",
+            "too_many_points",
+            "too_many_series",
+            "too_many_charts",
+            "rows_cut",
+        ]
+    ]
+
+
 class AssistantCompletion(TypedDict, total=False):
     "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and"
 
@@ -10624,6 +10675,73 @@ class AssistantUsage(TypedDict, total=False):
     cache_read: Required[int]
     cache_write: Required[int]
     reasoning: NotRequired[Optional[int]]
+
+
+class AssistantFeedbackListInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    labels: NotRequired[list[Literal["correct", "partly_correct", "wrong", "unsure"]]]
+    labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
+    run_id: NotRequired[str]
+    include_notes: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class AssistantFeedbackListBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    labels: NotRequired[list[Literal["correct", "partly_correct", "wrong", "unsure"]]]
+    labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
+    run_id: NotRequired[str]
+    include_notes: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class AssistantFeedbackListOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    items: NotRequired[list["AnswerFeedbackItem"]]
+    next_cursor: NotRequired[str]
+
+
+class AnswerFeedbackItem(TypedDict, total=False):
+    run_id: Required[str]
+    answered_at: Required[str]  # date-time as ISO-8601 text
+    effective: Required["EffectiveLabel"]
+    labels: Required[list["AnswerLabelItem"]]
+    cited_items: NotRequired[list["AnswerCitedItem"]]
+    cited_hidden: NotRequired[int]
+    namespaces_read_count: NotRequired[int]
+
+
+class EffectiveLabel(TypedDict, total=False):
+    label: Required[str]
+    labeler_kind: Required[Literal["person", "automation", "judge"]]
+
+
+class AnswerLabelItem(TypedDict, total=False):
+    label: Required[str]
+    labeler: Required[str]
+    labeler_kind: Required[Literal["person", "automation", "judge"]]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
+    fingerprint: NotRequired[str]
+    note: NotRequired[str]
+    note_withheld: NotRequired[bool]
+    closed: NotRequired[bool]
+
+
+class AnswerCitedItem(TypedDict, total=False):
+    kind: Required[Literal["document", "memory"]]
+    namespace: Required[str]
+    key: Required[str]
+    version: Required[int]
 
 
 class AssistantFeedbackSubmitInput(TypedDict, total=False):
@@ -15435,7 +15553,7 @@ class CodeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none", "preview"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -15494,7 +15612,7 @@ class CodeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none", "preview"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview", "paths"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -29129,7 +29247,7 @@ class KnowledgeSourceRepositoryState(TypedDict, total=False):
 
 
 class KnowledgeSourceTraversal(TypedDict, total=False):
-    "A notion source's reading of its workspace, as its sync passes left it: ids-free"
+    "A notion source's workspace reading as its sync passes left it: counts and times, no ids."
 
     generation: NotRequired[int]
     phase: NotRequired[Literal["listing", "retiring", "done"]]

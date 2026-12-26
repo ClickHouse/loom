@@ -72,7 +72,7 @@ async def _symbol_shaped_route(
         path_prefix,
         limit,
         work,
-        symbol_prefix=path_prefix if bodies == "preview" else "",
+        symbol_prefix=path_prefix if bodies in ("preview", "paths") else "",
     )
     found = [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in rows]
     if bodies == "preview":

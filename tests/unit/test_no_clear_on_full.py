@@ -157,6 +157,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
     "server/core/rmt_carry.py::_prints": "in-flight: an entry leaves when its generation's writes end",
     "server/core/runtime_files.py::_pruned": _CODE_KEYED,
+    "server/core/runtime_overrides.py::_newest": "code-keyed: one version per override kind, replaced whole at each load",
     "server/core/runtime_overrides.py::_own": _CODE_KEYED,
     "server/core/schema/status.py::_created_cache": _CODE_KEYED,
     "server/core/settings_overrides.py::_applied": _CODE_KEYED,

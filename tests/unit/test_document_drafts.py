@@ -390,9 +390,9 @@ async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.Monke
     from server.knowledge.app.link_targets import LinkPlan, ResolvedSource, ResolvedTarget
     from server.knowledge.domain.document_links import TargetHead
     from server.knowledge.store import document_drafts as store
-    from tests.unit.test_bulk_add_replace import _Store
+    from tests.unit.document_store_fake import DocumentStore
 
-    world = _Store(monkeypatch)
+    world = DocumentStore(monkeypatch)
     uris = ("a.md", "built.md", "kept.md", "ended.md", "same.md", "old.md", "old2.md", "src.md")
     world.documents = {uri: _head(uri) for uri in uris}
     # holds what kept.md sends: `derived_from` stores the text as `derived`

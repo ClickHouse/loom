@@ -17504,7 +17504,9 @@ in ClickHouse as before.
      listing over it, so N sweeps that repository after the following full listing. N-1
      writes again an issue `ruled` names once no ignore list leaves it out, and moves its
      stamp past it; N keeps each entry with the revision of the issue's copy and drops one
-     whose copy no longer has it, so the stale entry retires nothing. N-1 reads a
+     whose copy no longer has it, so the stale entry retires nothing. N-1 keeps `ruled`
+     when it takes up a change of the ignore lists; N drops it once `cursors_left` shows
+     such a turn, so an entry the lists before it left out retires nothing. N-1 reads a
      repository status of `withdrawn_pending` as a status its sync block shows as `""`,
      and its next read of the repository writes `ok` or `no_access` again, which only
      delays the second listing that retires it. A Rust crate built before this rule has a
@@ -17520,12 +17522,16 @@ in ClickHouse as before.
      (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
      answered), and no N-1 process is live when the first such row exists. The
      `ops.incidents` field `no_access` is additive: N-1 serves none, and an older SDK
-     ignores it. Rolled back to N-1 with a retention stored on a `github` source: that
-     source's turns stop until its retention is set to 0 on N before the rollback or the
-     fleet runs N again. `tests/unit/test_source_set_retention.py` and
+     ignores it. Since an N-1 turn keeps the detail's `no_access`, N's `ops.incidents` can
+     show the list N's last turn left beside a failure a later N-1 turn recorded, naming
+     repositories other than the ones failing now, until N's next turn of the source.
+     Rolled back to N-1 with a retention stored on a `github` source: that source's turns
+     stop until its retention is set to 0 on N before the rollback or the fleet runs N
+     again. `tests/unit/test_source_set_retention.py` and
      `tests/unit/test_source_controls.py` check the gate, and
      `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
-     another build wrote again; the mixed-version gate does not check this rule.
+     another build wrote again and one kept past a change of the ignore lists another
+     build took up; the mixed-version gate does not check this rule.
 
 742. **The surfaces that say a memory names something of a replaced decision** (no
      migration, nothing stored; wire change: `names_replaced` and `names_replaced_more` on
@@ -21609,6 +21615,26 @@ in ClickHouse as before.
      `tests/unit/test_speaker_erasure_request.py` the refusal of a record without the
      row, and `tests/unit/test_erasure_census_speaker.py` ties the constant to the
      file; the mixed-version gate does not check this rule.
+
+888. **An org admin administers access on every namespace of its org but a personal
+     collection** (no migration and no wire field; an authorization answer changes). On N
+     the grant ops (`Operation.administers_access`: `grants.create`, `grants.list`,
+     `grants.resolve`, `grants.revoke`, `grants.approve`, `grants.invite`,
+     `grants.list_invites`, `grants.cancel_invite`), `/v1/admin/namespace.adopt` and
+     `/v1/admin/claim_release` admit an org admin's own token of the org on a restricted
+     namespace, a repository and a shared collection (a grant of one to `public` still
+     takes the caller's own admin grant there, `public_grant.handle_public_grant`), and
+     `grants.pending_for_me` lists it the requests on a restricted namespace or a repository
+     with no admin, which `namespace.join` files where N-1 answers 409 `no_admin`. N-1
+     refuses all of these, so beside N an org admin's grant on such a namespace would pass
+     or fail by the replica that served it. N is the first release after 1.4, whose upgrade
+     is a full stop, so no N-1 process serves beside it. Rows N writes are ordinary grant
+     rows that N-1 reads as any grant; a request N filed on a restricted namespace with no
+     admin waits on N-1 off every list until the namespace has an admin. A rollback is the
+     full stop's restore, and the grants an org admin wrote on N stay in force on N-1. No
+     gate holds the rollout. `tests/unit/test_org_admin_administers_access.py` and
+     `tests/integration/test_org_admin_administers_access.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -514,6 +514,11 @@ _INSTEAD: dict[str, str] = {
         "their own credential",
         "the CLI's `loom call` with this operation, the answer's run id and the label",
     ),
+    "assistant.feedback.list": operator_read(
+        "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
+        "assistant answers",
+        "the CLI's `loom call` with this operation and the namespace",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),

@@ -78,7 +78,7 @@ def _gate(op_name: str, auth: AuthInfo, org: str = "acme") -> None:
     assert op.skip_namespace_authz
     asyncio.run(
         authz.check_authorized(
-            auth, required_role=op.required_role, org=org, namespace=None, **authz.scope_flags(op)
+            auth, required_role=op.required_role, org=org, namespace=None, **authz.gate_flags(op)
         )
     )
 

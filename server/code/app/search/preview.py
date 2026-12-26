@@ -12,6 +12,7 @@ from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
 from server.code.app.index.denylist import under_prefixes
+from server.code.app.search.preview_delegation import delegate_slot
 from server.code.app.search.state import CodeSearchResult
 from server.code.domain.deadline import Budget
 from server.code.domain.index.repos import repo_for_namespace
@@ -21,18 +22,22 @@ from server.core import ch
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
 
-_MAX_FILES = 3  # not a setting: the preview's wire shape, which the `bodies` field documents
-_MAX_LINES = 3  # not a setting: the preview's wire shape, which the `bodies` field documents
+_MAX_PATHS = 5  # not a setting: the file count in the paths contract
+_MAX_FILES = 3  # not a setting: fixed preview bounds in the wire contract
+_MAX_LINES = 3  # not a setting: fixed preview bounds in the wire contract
 _LINE_CHARS = 144
 _MAX_SECONDS = 0.5  # not a setting: the optional verification's share of one search
 _PAGE_RESERVE_MS = 50  # not a setting: leave time for the freshness check
 _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
 
-def _locations(org: str, ns: str, units: list[CodeUnit], budget: int) -> tuple[list[CodeUnit], int]:
+def _locations(
+    org: str, ns: str, units: list[CodeUnit], budget: int, result: CodeSearchResult, limit: int
+) -> tuple[list[CodeUnit], int]:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
     cards: list[CodeUnit] = []
+    files: list[CodeUnit] = []
     spent = 0
     for u in units:
         if (
@@ -61,11 +66,22 @@ def _locations(org: str, ns: str, units: list[CodeUnit], budget: int) -> tuple[l
             next="code.read",
         )
         cost = estimate_unit_tokens(card)
+        if len(cards) == limit:
+            slot = delegate_slot(files, u, result.preview_terms)
+            if slot is not None:
+                total = spent - estimate_unit_tokens(cards[slot]) + cost
+                if not budget or total <= budget:
+                    cards.pop(slot)
+                    cards.append(card)
+                    spent = total
+                    result.retrieval_work["preview_delegates"] = 1
+            break
         if budget and spent + cost > budget:
             break
         cards.append(card)
+        files.append(u)
         spent += cost
-        if len(cards) == _MAX_FILES:
+        if len(cards) == limit and not result.preview_terms:
             break
     return cards, spent
 
@@ -137,14 +153,19 @@ async def serve_preview(
     res: CodeSearchResult,
     ranked: list[CodeUnit],
     token_budget: int,
+    *,
+    paths_only: bool,
 ) -> None:
     # A file shortlist is not a contiguous page of the unit pool.
-    res.units, res.tokens_returned = _locations(org, ns, ranked, token_budget)
+    res.units, res.tokens_returned = _locations(
+        org, ns, ranked, token_budget, res, _MAX_PATHS if paths_only else _MAX_FILES
+    )
+    res.preview_terms = frozenset()
     if len(res.units) < max(len(ranked), len(res.pool)):
-        res.retrieval_work["preview_omitted"] = 1
+        res.retrieval_work["paths_omitted" if paths_only else "preview_omitted"] = 1
     res.pool = []
     res.history = {}
-    if not res.units or res.abstain:
+    if paths_only or not res.units or res.abstain:
         return
     spans = [
         CodeReadRange(

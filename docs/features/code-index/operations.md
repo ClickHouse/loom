@@ -925,12 +925,32 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Find files by path
+
+When you only need file names, pass `{"query":"where does the queue process jobs","bodies":"paths","top_k":8}`
+to `code.search`. Loom takes the first hit per file from the top eight hits in
+rank order, up to five files. Compact MCP returns a `path` per hit and keeps
+the search status and trace. HTTP and `explain: true` keep the hit locations.
+The token budget pays for the location cards. No source verification runs.
+
+Like a preview, the list takes one namespace and no cursor. History can
+contribute hits. The list omits the history section and risk annotations,
+and skips the shared reply cache. Request `include_lessons: true`
+for related lessons. Use `bodies: "auto"` to page the ranking.
+
 ### Preview files
 
 To locate implementation files in one namespace, call `code.search` with
 `{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
-The reply takes the first hit per file from the ranked page in order, up to
-three files. It keeps each hit's original `path`, `start_line` and `end_line`.
+The reply takes the first hit per file from the ranked page, up to three
+files in rank order. For a plain question about an implementation, a Python
+function that forwards a call to an earlier method can give up its slot.
+Both must have the same name and matching documentation. The next distinct
+file on the page must contain a method on a class the question names, and
+its location must fit the budget. In that case `retrieval_work.preview_delegates`
+is 1. Explicit lookups and reranked results keep their order.
+
+Each hit keeps its original `path`, `start_line` and `end_line`.
 Use those fields with `code.read` for the full span. The `next` hint names
 the file's `expected_commit` when a preview was verified. An unchanged file
 can have an older revision than the index head in `as_of`. For an exact
@@ -959,8 +979,8 @@ results. Use `bodies: "auto"` for the regular page and its cursor.
 
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`
-or `bodies: "preview"`.
+Over MCP a `code.search` reply lists places unless the call passes
+`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 
