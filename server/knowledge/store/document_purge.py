@@ -43,7 +43,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.code.domain import pr_links
 from server.core import authority_copy, ch_params, pg
@@ -289,20 +289,13 @@ _OWNER_COLUMN: Final[Mapping[str, str]] = MappingProxyType(
         RUN_READS_TABLE: "item",
     }
 )
-# The code plane's rows at a change's closing owner (`pr_links.OWNER_PREFIX`), where no
-# caller's write stores a document but an import or an earlier build may have stored
-# one: the closing extractor's links (`pr_links.ASSERTER_CLASS`) with their ends and
-# their targets' checks, and the change's derivation record (`pr_links.CODE_SOURCE_KEY`).
-# A whole purge of that document leaves them. The closing catch-up wrote them from the
-# change's ledger row, and they hold the change's and its issues' addresses, no text of
-# the document; every row the document's own writes left still goes, so the purge stays
-# complete for what the document wrote. A namespace's erasure deletes them with the rest.
-# The record table keeps one row per address, so the document's record and the change's
-# are versions of one row: the change's versions stay only where none of the document's
-# is newer (`_closing_records`). Where an earlier build's wave of the document wrote the
-# newest, the change's versions up to it go too, as the merge would otherwise serve the
-# change's older record again and the closing catch-up would read the change as derived;
-# a version the catch-up writes since the read stays.
+# The code plane's rows at a change's closing owner (`pr_links.OWNER_PREFIX`), which a
+# whole purge of a document an import or an earlier build stored there leaves: the
+# closing extractor's links (`pr_links.ASSERTER_CLASS`) with their ends and their
+# targets' checks, and the change's derivation record (`pr_links.CODE_SOURCE_KEY`) while
+# it was the newest when the purge read the records (`_closing_records`); a record
+# written since that read stays for the next pass to judge (docs/architecture/links.md,
+# "Closure in the code plane").
 _CLOSING_LINK: Final = (
     " AND NOT (startsWith(owner_uri, {closing_owner:String})"
     " AND startsWith(asserter, {closing_asserter:String}))"
@@ -311,10 +304,12 @@ _KEEPS_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
     {
         **dict.fromkeys((ENDS_TABLE, CHECKS_TABLE, LINK_TABLE), _CLOSING_LINK),
         DERIVATION_TABLE: (
-            " AND NOT (startsWith(source_uri, {closing_owner:String})"
-            " AND source_name = {closing_source:String}"
-            " AND version > transform(source_uri, {closing_uris:Array(String)},"
-            " {closing_tops:Array(UInt64)}, toUInt64(0)))"
+            " AND NOT (startsWith(source_uri, {closing_owner:String}) AND version > if("
+            "source_name = {closing_source:String},"
+            " transform(source_uri, {closing_uris:Array(String)},"
+            " {closing_changes:Array(UInt64)}, toUInt64(0)),"
+            " transform(source_uri, {closing_uris:Array(String)},"
+            " {closing_tops:Array(UInt64)}, toUInt64(0))))"
         ),
     }
 )
@@ -524,14 +519,16 @@ def _whole_only(
     namespace: str,
     full: list[str],
     removed_at: Mapping[str, datetime],
-    closing: Mapping[str, int],
+    closing: Mapping[str, _Newest],
 ) -> Iterator[tuple[str, str, str, dict[str, Any]]]:
     """Each table of `WHOLE_ONLY` with the column naming its owner document, its predicate
     over the whole addresses `full` and its parameters: a table of `WRITTEN_FIRST` only
     below each address's removal time, the decision proposals by the document they quote,
     the label items by their mirror, and the code plane's closing rows left out
-    (`_KEEPS_CLOSING`), the change's records but those at or below `closing`'s version for
-    their address (`_closing_records`)."""
+    (`_KEEPS_CLOSING`). Of the derivation records at a closing owner, those above the
+    newest version `closing` gives the address are left out, and so are the change's at or
+    below it where that newest record is the change's; an address `closing` does not name
+    held no record when it was read, so all of its records are left out."""
     scope = {"org": org, "ns": namespace, "full": full}
     before = {**scope, "removed_at": [removed_at[u] for u in full]}
     for table in WHOLE_ONLY:
@@ -546,21 +543,33 @@ def _whole_only(
             where = f"{_NS} AND {col} IN {{full:Array(String)}}{_KEEPS_CLOSING[table]}"
             params: dict[str, Any] = {**scope, **_CLOSING}
             if table == DERIVATION_TABLE:
-                params |= {"closing_uris": list(closing), "closing_tops": list(closing.values())}
+                params |= {
+                    "closing_uris": list(closing),
+                    "closing_tops": [n.version for n in closing.values()],
+                    "closing_changes": [0 if n.change else n.version for n in closing.values()],
+                }
             yield table, col, where, params
         else:
             col = _OWNER_COLUMN.get(table, "source_uri")
             yield table, col, f"{_NS} AND {col} IN {{full:Array(String)}}", scope
 
 
+class _Newest(NamedTuple):
+    """The newest derivation record at a closing owner when the purge read the records."""
+
+    version: int
+    change: bool  # the change's record (`pr_links.CODE_SOURCE_KEY`)
+
+
 async def _closing_records(
     org: str, namespace: str, full: Sequence[str], ch: _CHClient
-) -> dict[str, int] | None:
+) -> dict[str, _Newest] | None:
     """Of the whole addresses `full` at a change's closing owner (`pr_links.OWNER_PREFIX`),
-    each whose newest derivation record is not the change's (`pr_links.CODE_SOURCE_KEY`),
-    with that record's version: the purge deletes the change's records up to it
-    (`_KEEPS_CLOSING`). None when no address is a closing owner, and nothing is read. Read
-    as a decision with sequential consistency, before the deletes it bounds."""
+    each that holds a derivation record, with its newest record: the purge deletes the
+    records at or below it but the change's, which it keeps where that newest record is
+    the change's (`_KEEPS_CLOSING`). None when no address is a closing owner, and nothing
+    is read. Read as a decision with sequential consistency, before the deletes it
+    bounds."""
     if not (owners := [u for u in full if u.startswith(pr_links.OWNER_PREFIX)]):
         return None
     with sequential_reads():
@@ -571,7 +580,8 @@ async def _closing_records(
             settings=decision_settings(),
         )
     return {
-        str(r["source_uri"]): int(r["top"]) for r in rows if r["newest"] != pr_links.CODE_SOURCE_KEY
+        str(r["source_uri"]): _Newest(int(r["top"]), r["newest"] == pr_links.CODE_SOURCE_KEY)
+        for r in rows
     }
 
 
@@ -1242,15 +1252,17 @@ async def purge_revisions(
     revisions: Mapping[str, Sequence[int]],
     *,
     ch: _CHClient | None = None,
+    sagas: Sequence[str] = (),
 ) -> RevisionPlan:
     """Delete the named revisions of each document (address -> revisions, at most
     `MAX_ADDRESSES` addresses) with every row that holds them (`_NAMED`, their postings,
     vectors, extractor audit samples and the originals only they name), the head and every
     other revision untouched: a revision at or above the head is never named. Their index
     rows leave at the rebuild the purge asks for at the next audit. Under the Postgres
-    authority their undelivered deliveries go first and their publishers are waited out,
-    then their published copies go. A released or purged held value of a named revision is
-    stored again at the head's revision without its text first
+    authority their deliveries and published copies go first, with each document's content
+    key rotated, and their publishers are waited out (`pg_documents.delete_revisions`);
+    `sagas` are the erasures whose receipts count the key. A released or purged held value
+    of a named revision is stored again at the head's revision without its text first
     (`held_items.carry_decisions`). Each delete names literal keys read before the first,
     so a repeat is a no-op. Answers the plan it purged."""
     client = ch or _default_client()
@@ -1258,8 +1270,8 @@ async def purge_revisions(
     if not plan.pairs:
         return plan
     if pg.enabled():
-        await pg.wait_out(await pg_documents.delete_revision_deliveries(org, namespace, plan.pairs))
-        await pg_documents.delete_revision_copies(org, namespace, plan.pairs)
+        leases = await pg_documents.delete_revisions(org, namespace, plan.pairs, sagas=sagas)
+        await pg.wait_out(leases)
     bound = plan.bind(org, namespace)
     for part in ch_params.chunks(plan.vpairs):
         await chunks.delete_versions(org, namespace, part, ch=client)

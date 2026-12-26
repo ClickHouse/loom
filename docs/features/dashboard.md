@@ -2911,7 +2911,10 @@ searched ("Searched: Wiki; all sources") and each part it did not search, with i
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
-the sources. While it answers, its working line shows the label of its latest step
+the sources. An answer that charted its query results draws each chart under its text,
+before its sources, with **Show data** to open the chart's values as a table, and a muted
+line for each chart it left out, with why ([charts](../architecture/assistant.md#charts)).
+While it answers, its working line shows the label of its latest step
 ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its
 text starts), or "Answering…" before the first. Under the finished answer the disclosure
 **What it read (n)** opens with a muted line that says what the answer cost and how long it
@@ -4748,6 +4751,11 @@ Where a person reaches each operation of this page that is not served the same w
 everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `assistant.feedback.list` ([reference](../reference/operations/assistant.md#assistantfeedbacklist)):
+  the dashboard's client can list a namespace's answer labels, and no page shows them yet;
+  `loom call assistant.feedback.list namespace=<ns> include_notes=true`. Not served over
+  MCP: an admin reads answer labels outside the chat
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 - `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
   the dashboard's Ask AI client can send a label, and no control under an answer calls it
   yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an

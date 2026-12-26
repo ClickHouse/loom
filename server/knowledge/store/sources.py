@@ -3260,8 +3260,9 @@ async def count_documents(
     org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
 ) -> int:
     """How many live documents the sync wrote under `tag` (`domain.home`). A decision
-    statement: the count decides an incremental turn's room for new documents, and
-    whether a removal left a copy."""
+    statement: the count decides an incremental turn's room for new documents, whether a
+    removal left a copy, and whether a recording source's follow candidates are past the
+    absent share of its copies (`source_governance._follow_held`)."""
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",

@@ -1598,6 +1598,16 @@ GROUP BY namespace
 ORDER BY escaped DESC
 ```
 
+## Letting one kept-out document back in
+
+`erasure.suppressions_remove` with `address` lets one document a keep-out entry holds whole back
+in, confirmed with the address. A build without it ignores `address` and refuses a `confirm` other
+than the entry id with `CONFIRM_REQUIRED`, removing nothing. While such a build serves, a request
+with `address` may answer that code: the dashboard, the CLI and the Python SDK say "This server
+cannot remove one document yet; nothing was removed." and do not resend. Resend once every replica
+runs the new build. Never resend with the entry id as `confirm`: an older build takes that as a
+removal of the whole entry, and the person's words come back in every later sync of the namespace.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

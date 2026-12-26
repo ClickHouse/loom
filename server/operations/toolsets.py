@@ -271,6 +271,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "ops.projection_failures.retry",
         # An org-wide operator view; an agent reads one namespace's sources.
         "knowledge.source.list_org",
+        # An admin reads people's labels and notes on the namespace's assistant answers
+        # outside the chat.
+        "assistant.feedback.list",
         # The memory search is collapsed behind loom_search, one parallel
         # round-trip across all stores: both surfaces visible caused agent
         # indecision. SDK + HTTP keep the per-store endpoint reachable. The
@@ -677,7 +680,9 @@ def namespace_from_connection(op_name: str) -> bool:
 
 # An answer that reads several namespaces (its answer set, home first): the ops a call may
 # point at one namespace of the set by `namespace`, and the searches that read the whole
-# set in one call, through their `namespaces` field. Every other op reads the home
+# set in one call, through their `namespaces` field: `knowledge.search` too, the one search
+# of documents an answer outside corpus mode is offered, as its roster leaves out
+# `search.query` (`server.assistant.domain.context.ROSTER`). Every other op reads the home
 # namespace (`server.assistant.app.tools.Tools.allowed`).
 ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
 ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search", "search.query"})

@@ -598,7 +598,11 @@ export function MemoryInspector({
     inspect(key, { ...writer, namespace });
   };
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
-    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
+    const row = await getMemory(identity, memoryKey, {
+      include_recall_breakdown: true,
+      include_shared: true,
+      with_entity_types: true,
+    });
     // The same writer can save the key again after a deletion.
     if (expectedId && row.memory_id !== expectedId) return NOT_FOUND;
     // The namespace holds no such key and the reader has a private note under it, which is
@@ -2467,6 +2471,7 @@ export function MemoryInspector({
                         <EntityChip
                           key={en}
                           entity={en}
+                          type={detail.entity_types?.[en]}
                           identity={identity}
                           readMentions={readMentions}
                           onInspect={inspectInPlace}
@@ -2474,6 +2479,13 @@ export function MemoryInspector({
                         />
                       ))}
                     </div>
+                    {/* Only a failed read answers null; a server that does not read types
+                    answers without the field, and the chips show none. */}
+                    {detail.entity_types === null && (
+                      <p role="status" className="mt-1.5 text-xs text-text-muted">
+                        Entity types could not be read.
+                      </p>
+                    )}
                   </section>
                 )}
 
@@ -4221,12 +4233,15 @@ const POPOVER_LIST = 5;
  */
 function EntityChip({
   entity,
+  type,
   identity,
   readMentions,
   onInspect,
   onWalk,
 }: {
   entity: string;
+  /** Its served entity type, named after it in brackets. */
+  type?: string;
   identity: Identity;
   readMentions: () => Promise<RelatedMemoryRow[]>;
   onInspect: (key: string) => void;
@@ -4246,6 +4261,7 @@ function EntityChip({
   // whose Graph shows the page's.
   const pageNamespace = useStore((s) => s.identity?.namespace);
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
+  const label = `Entity ${entity}${type ? ` (${type})` : ""}`;
   return (
     <AnchoredPopover
       open={open}
@@ -4255,7 +4271,7 @@ function EntityChip({
           ref={chipRef}
           href={graphSeedHref(entity, elsewhere ? identity.namespace : undefined)}
           data-focus-key={entityFocusKey(entity)}
-          aria-label={`Entity ${entity}`}
+          aria-label={label}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={(e) => {
@@ -4268,9 +4284,17 @@ function EntityChip({
         >
           <Icon name="share-network" size="xs" aria-hidden="true" />
           {entity}
+          {/* A text space, so the chip's text reads "acme (account)" when copied; it ends the
+          name's flex item, where it takes no width beside the gap. */}
+          {type && (
+            <>
+              {" "}
+              <span className="text-text-muted">({type})</span>
+            </>
+          )}
         </a>
       }
-      aria-label={`Entity ${entity}`}
+      aria-label={label}
       // The summary takes the focus and hands it to its first link once the links have
       // loaded (Radix would focus the one link drawn before they arrive).
       onOpenAutoFocus={(e) => {

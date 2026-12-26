@@ -29,6 +29,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
+from loom.audience import asker_note
+
 from loom_chat_app import logs
 from loom_chat_app.adapters.base import (
     TOO_MANY_PEOPLE,
@@ -187,29 +189,13 @@ def echo_ok(answer: AnswerResult, res: Resolution, loom: LoomConfig) -> bool:
 
 
 def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
-    """Whether Loom left out something the asker may read and the audience may not: its
-    coverage counts items withheld for the audience or a label, or a source it skipped
-    or partly searched for the audience, as Loom marks a source fed by a namespace the
-    audience cut. The coverage counts only what the asker may read, so an asker with
-    nothing more never gets the note; and a direct conversation has no other reader."""
-    if res.rule == "direct":
-        return False
-    coverage = answer.coverage or {}
-    withheld = coverage.get("withheld")
-    counts = withheld if isinstance(withheld, Mapping) else {}
-    if any(_as_count(counts.get(reason)) > 0 for reason in ("audience", "label")):
-        return True
-    legs = coverage.get("legs")
-    return any(
-        isinstance(leg, Mapping)
-        and leg.get("reason") == "audience"
-        and leg.get("state") in ("partial", "skipped")
-        for leg in (legs if isinstance(legs, list) else ())
-    )
-
-
-def _as_count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    """Whether Loom left out something the asker may read and the audience may not, as
+    the SDK reads a reply's coverage (`loom.audience.asker_note`): items withheld for
+    the audience or a label, or a source skipped or partly searched for the audience, as
+    Loom marks a source fed by a namespace the audience cut. The coverage counts only
+    what the asker may read, so an asker with nothing more never gets the note; and a
+    direct conversation has no other reader."""
+    return res.rule != "direct" and asker_note({"coverage": answer.coverage}) is not None
 
 
 def readers(members: Iterable[Person]) -> list[Person]:

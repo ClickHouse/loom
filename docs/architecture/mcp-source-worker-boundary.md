@@ -649,14 +649,14 @@ only whole: a reason that does not fit the status, a parameter outside `param_in
 a wait outside `rate_limited`, rows outside `ok`, a row whose cells do not match the
 columns, a key it does not know or another request's id is `denied`.
 
-| Status         | Reason            | Meaning                                                                                                                   |
-| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                          |
-| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share    |
-| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called |
-| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer; nothing was sent                                 |
-| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                              |
-| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                |
+| Status         | Reason            | Meaning                                                                                                                                                                  |
+| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                                                                         |
+| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share                                                   |
+| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called                                                |
+| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer, or a path and query past 2,048 characters once percent-encoded, named by none; nothing was sent |
+| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                                                                             |
+| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                                                               |
 
 The worker's own refusals keep the channel's words: `denied` for a grant, profile,
 organization, operation, mode or record it does not serve, and for the upstream's `403`,

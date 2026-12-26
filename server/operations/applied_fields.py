@@ -450,8 +450,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind answers no `embedding_models`, which a miss, an unchanged
-    # poll and a chunk key leave out too: `ignored_args` alone tells.
-    "memory.get": {"include_embedding_models": ""},
+    # poll and a chunk key leave out too, nor `entity_types`, which a miss leaves out too:
+    # `ignored_args` alone tells.
+    "memory.get": {"include_embedding_models": "", "with_entity_types": ""},
+    # As memory.get's.
+    "memory.get_by_id": {"with_entity_types": ""},
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`; it drops the entries' label fields without naming
     # them, stores the entries unlabelled and answers no `labels_applied`.
@@ -470,16 +473,32 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # open idea as decided and a private note in the team's namespace, and names the fields
     # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
     # writes answers `label_checked` (true, or false with the reason); one a release behind
-    # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
-    # takes memory.set's fields.
-    "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # names the label fields in `ignored_args` and stores the write unlabelled. It stores
+    # no entity type and names `entity_types` there too, as memory.update and
+    # memory.update_by_id do. memory.pin takes memory.set's fields.
+    "memory.pin": {
+        **_LABEL_FIELDS,
+        "entity_types": "",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+    },
     # A server a release behind writes the record unconditionally, whatever the key's
     # active record is; `ignored_args` alone tells.
     "memory.record.write": {"if_record_version": ""},
-    "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
-    # A release behind drops the entries' label fields without naming them, stores the
-    # entries unlabelled and answers no `labels_applied`.
-    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
+    "memory.set": {
+        **_LABEL_FIELDS,
+        "entity_types": "",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+    },
+    "memory.update": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": ""},
+    # A release behind drops the entries' label fields and entity types without naming
+    # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
+    # no `types_resolved`.
+    "memory.bulk_set": {**_ENTRY_LABEL_FIELDS, "entries[].entity_types": "types_resolved"},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

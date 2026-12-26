@@ -5,7 +5,8 @@ an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), a
 type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
 and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
-verbs, `facts.list` and `facts.related` read the accepted types (`load_ontology`), link
+verbs (`load_ontology`), the facts reads' types and type filters and a memory write's
+types take the accepted types from the snapshot's type tree (`types`), link
 writers and readers read the relation registry, the seed vocabulary merged under the
 namespace's relation verbs (`load_relations`), and the cardinality of stored triples
 (`load_relation_cardinality`) and a closure walk read the relation map, the verbs memory

@@ -1169,10 +1169,13 @@ RESUME_ARGS: Final = ("reply_offset", "reply_item_offset", "reply_set")
 
 
 def continues(call: Any) -> bool:
-    """Whether `call`, an op's validated input, continues a cut answer: it names a position
-    earlier pages served, a `reply_offset` past 0 or characters of the item there
-    (`reply_item_offset`), as every `next` that replays a call does. A `reply_offset` of 0
-    alone names none: its call is served and counted as a first page."""
+    """Whether `call`, an op's validated input or its arguments as a mapping, continues a
+    cut answer: it names a position earlier pages served, a `reply_offset` past 0 or
+    characters of the item there (`reply_item_offset`), as every `next` that replays a
+    call does. A `reply_offset` of 0 alone names none: its call is served and counted as a
+    first page."""
+    if isinstance(call, Mapping):
+        return bool(call.get("reply_offset") or call.get("reply_item_offset"))
     return bool(getattr(call, "reply_offset", None) or getattr(call, "reply_item_offset", None))
 
 

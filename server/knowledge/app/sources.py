@@ -766,7 +766,8 @@ def _probe_options(
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
     the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
-    whether it has board rules (`source_probes.GITHUB_BOARD_RULES`)."""
+    whether it has board rules or boards on items the probe does not read
+    (`source_probes.GITHUB_BOARD_RULES`)."""
     if kind != "github":
         return config
     return {
@@ -1797,10 +1798,8 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
     A worker source shows none of its private details, and whether the caller owns a
     source worker's registration is `_worker_registration`'s answer."""
-    if domain.is_worker_source(src):
-        return False, False
-    if src.credential_mode == "shared":
-        return False, True
+    if domain.is_worker_source(src) or src.credential_mode == "shared":
+        return False, _details_for_any_reader(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 
@@ -5430,10 +5429,17 @@ async def _update_plan(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
     probe = KnowledgeSourceProbe()
+    # A board a held item selects, or a board rule, needs the projects read as an added
+    # item's boards do, though the probe reads the added items alone.
+    boards = bool(github_boards.selected(pending.items)) or bool(
+        pending.kind_options.get(github.BOARD_RULES.key)
+    )
     options = (
         {"include": include}
         if include is not None
-        else _probe_options(src.kind, src.config, github.attested_ids(src.kind_options))
+        else _probe_options(
+            src.kind, src.config, github.attested_ids(src.kind_options), board_rules=boards
+        )
     )
     probed = new
     if new and probe_added:

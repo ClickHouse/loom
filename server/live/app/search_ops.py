@@ -227,11 +227,10 @@ def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
     table = result.table
     if table is None:
         return [], 0
-    excerpt = len(table.columns) > len(cards.SEARCH_COLUMNS)
     address = f"{result.namespace}/{result.source_name}/{result.operation_id}"
     hits: list[LiveRowHit] = []
     for row in table.rows:
-        row_id, title, url = (value_text(v) for v in row[:3])
+        row_id, title, url, *excerpt = map(value_text, row)
         if not 0 < len(row_id) <= cards.HIT_ID_MAX or not linkable(url):
             continue
         hits.append(
@@ -242,7 +241,7 @@ def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
                 id=row_id,
                 title=title[: cards.HIT_TITLE_MAX],
                 url=url,
-                content=value_text(row[3])[: cards.HIT_EXCERPT_MAX] if excerpt else "",
+                content=excerpt[0][: cards.HIT_EXCERPT_MAX] if excerpt else "",
             )
         )
     return hits, len(table.rows) - len(hits)

@@ -64,9 +64,10 @@ from server.auth import (
 from server.auth.alias_rows import AliasClaim
 
 # Imported before the unit suite's stand-ins replace the module's function for every gate
-# check and its read of an org's removal entries for every test (`_no_label_state`).
+# check and its reads of an org's removal entries and label sets for every test
+# (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
-from server.auth.namespace_labels import _load_removals
+from server.auth.namespace_labels import _load_any_set, _load_removals
 from server.auth.reader_identity import ReaderIdentity
 from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
@@ -2535,6 +2536,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     # The removal entries that decide which labelled rows a read hides.
     "label removals": lambda c: _load_removals("acme"),
+    # Whether the org holds a label set: a keyed call's refusal row keeps its arguments
+    # where it holds none and no removal entry.
+    "label sets held": lambda c: _load_any_set("acme"),
     "restricted namespaces of an org": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_set("acme")
     ),
@@ -3432,7 +3436,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
-    "public grant dry run": lambda c: public_previews.recorded(
+    "public grant confirm's dry run record": lambda c: public_previews.recorded(
         "acme",
         "col-launch",
         "a" * 64,

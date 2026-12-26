@@ -1886,7 +1886,29 @@ compiler pins the caller, so a rule never reads another principal's events. `arg
 a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
 argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
 counts as false (`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the
-leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call.
+leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row
+of a call that touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store
+answered whether it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a
+resend while the first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
+[the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and a leaf whose
+`args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
+about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,
+and is judged by them. Its verdict is unknown only when those calls could change it: a `formerly` leaf that matched a
+call holds, a `count_within` leaf keeps its verdict when every count from its matching calls to that plus the withheld
+ones gives the same answer, and a `not_since` leaf is unknown whenever one sits in its window. An enforcing rule then
+refuses the judged call with `errors: ["protected history unavailable"]`. So `require formerly memory.get` with the same
+key lets a bot that read a labelled key delete a plain key it read, and is unknown for a key it did not read. A withheld
+row names no key, so it counts against every key of its op: one refused keyed call in the window leaves a `formerly`
+leaf with `args_equal`, no `success` condition and no match unknown for every key until the row leaves the window, and a
+`count_within` leaf within one call of its bound likewise. `forbid count_within memory.set` with the same key `gte 2`
+over a plain call and a retry refused while that call ran is unknown, and refuses, where the retry would be the second
+call. In an org that holds or held a label set, or holds a removal entry, such rows come from every resend answered
+`IDEMPOTENT_IN_PROGRESS` (`loom memory import` sends them in a loop while its first send runs), from every keyed call
+while the idempotency store does not answer, and from keyed calls a rate tier, the bot's cost, the admission or a policy
+refuses; the Python SDK sends a key with every call that is not read-only, and a policy's refusal over such a row is
+another one. A refused call has `success = 0`, so a leaf that judges writes and asks for `success: true` counts none of
+them. In an org that holds neither, a keyed call's refusal keeps its arguments, but for one refused before authorization
+under a token that names no org or acts in another org than its own: authorization reads the org the call acts in.
 
 The session of a call that names none, or sends an empty one, is the conversation its client declared
 (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts
@@ -1987,7 +2009,8 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 `namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
 the handler admits on the org, the first `namespace.register` of a name, which needs no role on it, or an
 `assistant.feedback.submit` label by the run's asker or a member of its audience who does not read the answer's home
-namespace.
+namespace. Such a caller whose check on the home namespace cannot be verified is refused with a retry (503), rather
+than label with no rule asked.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
 namespace that holds the decision.

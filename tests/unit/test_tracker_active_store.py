@@ -45,9 +45,7 @@ def _external() -> DbSource:
 
 def _switched() -> DbSource:
     """The same binding switched to Loom's store, keeping its external database."""
-    return dataclasses.replace(
-        _external(), store="loom", store_spec_json=store_loom.spec_json(SPEC)
-    )
+    return dataclasses.replace(_external(), store="loom", store_spec_json=SPEC.stored)
 
 
 def _with_repos(s: DbSource, repo: str) -> DbSource:
@@ -580,7 +578,7 @@ async def test_a_spec_change_on_another_replica_is_served_with_its_spelling(
     kept_case = store_loom.filled(store_loom.StoreSpec.model_validate(tl.TICKETS_SPEC))
     registry_sources.reset_for_tests([_with_repos(_switched(), "acme/widgets")])
     registry.row = dataclasses.replace(
-        _with_repos(_switched(), "Acme/Widgets"), store_spec_json=store_loom.spec_json(kept_case)
+        _with_repos(_switched(), "Acme/Widgets"), store_spec_json=kept_case.stored
     )
     s = _source()
     await s.items_by_number(tl.ORG, tl.NAMESPACE, [7])

@@ -14,6 +14,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
 from server.assistant.domain.live_cites import LIVE_OP
@@ -129,6 +130,9 @@ _NAMED_CALL: Final = (
 # not a setting: the least time worth sending a live call in, before the answer's
 # wrap-up threshold; with less left, the call is refused
 LIVE_MIN_DEADLINE_MS: Final = 1000
+# The refusal of a chart declaration past the tool budget, uncounted: it spends nothing,
+# so it never ends the answer as an op call past the budget does.
+_NO_CALLS_LEFT: Final = Recoverable("TOOL_BUDGET", "the answer has no tool calls left")
 
 
 def set_app(app: Any) -> None:
@@ -273,7 +277,8 @@ class Tools:
             and not (narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
-        # Every call in call order, and the receipts of those that answered.
+        # Every call in the order it ran, a turn's chart declarations after its op calls,
+        # and the receipts of those that answered.
         self.calls: list[CallRecord] = []
         self.receipts: list[Receipt] = []
         # The calls the tool budget counts: those sent, each call of a live request, and a
@@ -283,6 +288,9 @@ class Tools:
         # from the moment its call passes its checks; a call the op refused as the model
         # can correct holds its `repeat.sent_key` instead.
         self.seen: dict[str, Sent] = {}
+        # The repeat keys of the chart declarations refused since the answer last held a
+        # new query result (`hold_refusal`, `recheck`).
+        self.refusals: list[str] = []
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by. A live call's
         # handle maps to the key of the request that stored it.
@@ -430,7 +438,10 @@ class Tools:
         call's id (`_repeat_of`), uncounted; past the tool budget the answer ends; a live
         request is then checked before it is sent (`_live_refusal`). A call that passes
         holds its repeat key and is counted, a live request once per call. Returns the call
-        to send, or the record of one that is not sent."""
+        to send, or the record of one that is not sent. A chart declaration is checked as
+        `_declaration` says."""
+        if name == CHART_TOOL:
+            return self._declaration(CallRecord(call_id, name, raw, origin, "ok"))
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError(
@@ -523,6 +534,38 @@ class Tools:
         self.seen[key] = Sent(call_id, search)
         self.calls_used += counted
         return Prepared(record, name, key, search, timing=timing)
+
+    def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
+        """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
+        nothing, so no scope, schema or wrap-up check applies, and past the tool budget it
+        is refused unrun and uncounted (`_NO_CALLS_LEFT`), never ending the answer. As an
+        op call, a repeat of an identical one is answered with that call's id, uncounted;
+        any other is counted. The host runs it, never `dispatch`, and holds the key of one
+        it refused only until the answer holds a new query result (`hold_refusal`)."""
+        key = repeat_key(record.op, record.arguments)
+        if (first := self.seen.get(key)) is not None:
+            record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
+            return record
+        if self.calls_used >= settings.assistant_max_tool_calls:
+            metrics.record_assistant_recoverable(_NO_CALLS_LEFT.code)
+            return _refused(record, "recoverable", _NO_CALLS_LEFT)
+        self.seen[key] = Sent(record.call_id, key)
+        self.calls_used += 1
+        return Prepared(record, record.op, key, key)
+
+    def hold_refusal(self, p: Prepared) -> None:
+        """Hold a refused declaration's repeat key until `recheck`: until then the same
+        declaration sent again repeats its refusal, uncounted, as nothing it is checked
+        against has changed."""
+        self.refusals.append(p.key)
+
+    def recheck(self) -> None:
+        """Free the repeat keys of the declarations refused so far, so each one sent again
+        is checked again and counted: the answer holds a new query result, which may be
+        what it names or change the rows it names."""
+        for key in self.refusals:
+            self.seen.pop(key, None)
+        self.refusals.clear()
 
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str

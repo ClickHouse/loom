@@ -1523,10 +1523,10 @@
  ],
  "loom erasure suppressions": [
   "usage: loom erasure suppressions [-h] {list,remove} ...",
-  "`loom erasure suppressions list` and `remove`: the words speaker erasures keep out of a namespace's later syncs, and letting one person's words back in.",
-  "loom erasure suppressions list --namespace eng [--email ana@acme.com] [--limit N] [--cursor C] loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --confirm sx_41a2c9e0b7d1",
-  "`list` prints two lines per entry: its full id (what `remove` and `--confirm` take), the day it was written and what it kept out, then the identifiers it holds as counts, the reference, the erasure and who asked for it. `--email` lists only that person's entry (Loom matches the email's hash). When more entries follow, the last line is the command that lists the next page, with its `--cursor`. `remove` asks for the id at a terminal; elsewhere it needs `--confirm`. Documents already rewritten stay as they are. Needs admin on the namespace. Exit 0 on an answer, 1 when the server refuses, 2 on a usage error.",
-  "positional arguments: {list,remove} list the namespace's entries, newest first remove let later syncs write this person's turns again",
+  "`loom erasure suppressions list` and `remove`: the words speaker erasures keep out of a namespace's later syncs, and letting one person's words, or one document, back in.",
+  "loom erasure suppressions list --namespace eng [--email ana@acme.com] [--limit N] [--cursor C] loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --confirm sx_41a2c9e0b7d1 loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --address <link or address>",
+  "`list` prints two lines per entry: its full id (what `remove` and `--confirm` take), the day it was written and what it kept out, with the documents it keeps out whole, then the identifiers it holds as counts, the reference, the erasure and who asked for it; an entry that keeps the person out only of the documents added from this namespace says so on a third. `--email` lists only that person's entry (Loom matches the email's hash). When more entries follow, the last line is the command that lists the next page, with its `--cursor`. `remove` asks for the id at a terminal; elsewhere it needs `--confirm`. Documents already rewritten stay as they are. With `--address`, `remove` lets only that document back in at its next sync: at a terminal it prints what that does and the other entries that hold the document, then asks for the address; `--confirm` takes the address, never the entry id. A server a release behind cannot remove one document and removes nothing: resending with the entry id would remove the whole entry. Needs admin on the namespace. Exit 0 on an answer, 1 when the server refuses, 2 on a usage error.",
+  "positional arguments: {list,remove} list the namespace's entries, newest first remove let this person's turns back into later syncs, or with --address one document",
   "options: -h, --help show this help message and exit"
  ],
  "loom erasure suppressions list": [
@@ -1534,9 +1534,9 @@
   "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace --email EMAIL only the entry of the person with this email --limit LIMIT entries, 1 to 200 (default 50) --cursor C the next page, as the last one printed it --json print the server's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom erasure suppressions remove": [
-  "usage: loom erasure suppressions remove [-h] --namespace NAMESPACE [--confirm ID] [--org ORG] [--server SERVER] [--profile PROFILE] ID",
+  "usage: loom erasure suppressions remove [-h] --namespace NAMESPACE [--address LINK] [--confirm VALUE] [--org ORG] [--server SERVER] [--profile PROFILE] ID",
   "positional arguments: ID the entry id, as list prints it",
-  "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace --confirm ID the entry id again, to remove without the prompt --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
+  "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace --address LINK let only this document back in, by its link or stored address; a server a release behind removes nothing, and resending with the entry id would remove the whole entry --confirm VALUE the entry id again, or with --address the document's address, to remove without the prompt --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom sources": [
   "usage: loom sources [-h] {retention,show,links,optout-reaction,rules,held,catalog} ...",

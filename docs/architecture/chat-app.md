@@ -30,8 +30,8 @@ in [chat app operations](../operations/chat-app.md).
   holds the limits replicas share (`Store.per_person`, `Store.requeue_kept`,
   `Store.expire_queued`).
 - `chat_app/loom_chat_app/threads.py` (`history`, `dm_capped`, `session_title`,
-  `late_line`, `delivery_header`, `ref_text`, `link_text`, `attachment_text`): the one
-  plain rendering of a message, the labelled history a follow-up sends, and the lines a
+  `late_line`, `delivery_header`, `ref_text`, `attachment_text`): the one plain
+  rendering of a message, the labelled history a follow-up sends, and the lines a
   question's thread adds to its answer.
 - `chat_app/loom_chat_app/ttl_cache.py` (`TtlCache`): the checks' per-process cache.
 - `chat_app/loom_chat_app/store/base.py` (`turn_id`, `NewTurn`, `Turn`, `Store`): the
@@ -46,14 +46,23 @@ in [chat app operations](../operations/chat-app.md).
   `Progress.poll_stops`): what a turn shows its asker while it is answered, the clear of
   it on every exit, and Stop.
 - `chat_app/loom_chat_app/lifecycle.py` (`Runner.run_turn`, `Runner._checks`,
-  `Runner.post`, `Runner.finish`, `Runner.expire`, `Runner.maintain`): one pass of one
-  turn.
-- `chat_app/loom_chat_app/inventory.py` (`load`, `ids`, `document`, `render`,
-  `preview`) and `chat_app/loom_chat_app/messages.yaml`: the message inventory.
-- `chat_app/loom_chat_app/sources.py` (`number`): the answer's citation markers as
-  numbers, and its list of sources.
-- `chat_app/loom_chat_app/renderer/ir.py` (`Document`, `Payload`, `Rendered`): the
-  neutral form of a message and the sealed payload every post takes.
+  `Runner.post`, `Runner.post_parts`, `Runner.finish`, `Runner.expire`,
+  `Runner.maintain`): one pass of one turn.
+- `chat_app/loom_chat_app/inventory.py` (`load`, `ids`, `document`, `text`, `render`,
+  `render_parts`, `preview`) and `chat_app/loom_chat_app/messages.yaml`: the message
+  inventory.
+- `chat_app/loom_chat_app/sources.py` (`number`, `statements`, `source_lines`,
+  `support_blocks`, `owner_line`, `attachments_note`, `cost_footer`): the answer's
+  citation markers as numbers, its statements, a line per source and the lines under it.
+  `chat_app/loom_chat_app/coverage_words.py`, written by
+  `scripts/codegen/coverage_words.py` from the server's coverage vocabulary: the words
+  of the not-searched lines.
+- `chat_app/loom_chat_app/renderer/ir.py` (`Document`, the blocks, `Payload`,
+  `Rendered`): the neutral form of a message and the sealed payload every post takes.
+  `renderer/compose.py` (`answer_document`) builds an answer's blocks,
+  `renderer/markdown.py` (`parse`) reads its Markdown with every link vetted, and
+  `renderer/split.py` (`Limits`, `parts`) splits the blocks into messages the platform
+  takes.
 - `chat_app/loom_chat_app/loom_client.py` (`LoomClient.answer`, `classify`): the
   question to the assistant's chat route, with the turn id as its turn key and the
   turn's request id. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry`,
@@ -295,10 +304,11 @@ as `unavailable`, goes the same way. The pointer, and the withheld note beside a
 answer, follow a post that landed: one the platform refuses, as when the asker left the
 conversation meanwhile, is logged (`pointer_failed`, `withheld_note_failed`), and the
 turn settles from what landed. The answer starts with `dm_header`: the question on one
-line, cut to 300 characters, and a link to it (`Adapter.permalink`). A reply under that
-answer in the direct conversation is a follow-up: `Store.turn_by_dm` finds the turn it
-answered, and the follow-up's history starts with that turn's question, read again where
-it was asked, and the answer (see [Questions and history](#questions-and-history)).
+line, cut to 300 characters, and a link to it labelled `dm_header_link`
+(`Adapter.permalink`). A reply under that answer in the direct conversation is a
+follow-up: `Store.turn_by_dm` finds the turn it answered, and the follow-up's history
+starts with that turn's question, read again where it was asked, and the answer (see
+[Questions and history](#questions-and-history)).
 
 **What Loom echoes.** The question carries `loom.namespaces` when `loom.namespaces` is
 set. The answer's last event echoes the audience it was read for and the namespaces it
@@ -397,7 +407,7 @@ mention removed. A reference with no label is named for a public conversation on
 platform shows any other to people outside it without its name, so it reads as
 `#(id C1)`. A name is display text the model reads, never identity, and a lookup that
 fails keeps the label the message carries or a neutral word. The app's own answer reads
-as its text and then its sources as `Sources: <title>; <title>`.
+as its text, without its header, and then its sources as `Sources: <title>; <title>`.
 
 A follow-up sends the newest `threads.history_messages` messages of its thread before
 the question (at most 50, the most Loom takes), each cut to 20,000 characters and
@@ -430,7 +440,8 @@ messages posted after it.
   whose lease lapsed to `stored`, or to `dead` at `store.max_attempts`.
 - Before every post, `fence` keeps the lease, or takes back a lapsed lease no other
   replica took. When another replica holds a live lease, the post is not made and the
-  turn counts `lease_lost`. `Runner.post` is the one place a turn posts, so no post skips
+  turn counts `lease_lost`. A turn posts only through `Runner.post` and, for an answer's
+  messages, `Runner.post_parts`, and each fences before every message, so no post skips
   the fence: a slow replica still delivers its answer, and a replica whose turn was
   taken over posts nothing.
 
@@ -440,22 +451,33 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 `part` `answer` for the answer, `progress` for the progress message, `stopped` for
 `Stopped.` and `note` for any other sentence, and is recorded in the turn's
 `marks.posted`, except the progress message, which `marks.open` records (see
-[Progress and Stop](#progress-and-stop)).
+[Progress and Stop](#progress-and-stop)). Each message of an answer also carries `seq`,
+`k/n` for the k-th of its n messages, and is recorded as it lands, so a kill between two
+of them leaves a record of the ones posted.
 
 A turn picked with more than one attempt, handed back by a drain, or sent back by
 `chat-app replay` (reason `replayed`, its attempts reset) first looks for an answer an
-earlier attempt posted before it could settle. An answer in the turn's `marks.posted`
-settles it; else it asks the platform for the answer posts of the turn at the answer
-target (`Runner.answer_target`, `Adapter.find_post`, posts whose `part` is `answer`
-only), which finds an answer posted just before a kill: the question's thread, or under
-`asker` delivery the direct conversation the answer went to, read at its top. When one
-exists, the turn settles `posted` with the reason `found_post`, records the posts, and
-asks Loom nothing. This runs before the other checks, in either pass. The conversation's
-kind comes through the admission cache, and no thread of another kind is read. When the
-lookup fails, as it can right after a deploy, while the cache is empty and the platform
-limits calls, only a direct message's thread is read, since it comes only from a
-conversation of the asker and the app; a channel's turn settles from its record alone.
-The asker's direct conversation is always read. A note is never taken for the answer.
+earlier attempt posted before it could settle. An answer whose every message is in the
+turn's `marks.posted` settles it; else it asks the platform for the answer posts of the
+turn at the answer target (`Runner.answer_target`, `Adapter.find_post`, posts whose
+`part` is `answer` only), which finds an answer posted just before a kill: the
+question's thread, or under `asker` delivery the direct conversation the answer went to,
+read at its top. When every message of the answer exists, the turn settles `posted` with
+the reason `found_post`, records the posts, and asks Loom nothing; an answer post with
+no `seq`, from a build that posts an answer as one message, is a whole answer. When only
+some exist, a lost lease stopped the posting part-way and Loom has completed the answer,
+so asking again would be refused: the turn posts `lost_answer` as a note in place of the
+answer, with the pointer under `asker` delivery, and settles `failed` with the outcome
+`error` and the reason `lost_answer`, asking Loom nothing. During a rolling upgrade, a
+build that posts an answer as one message takes any answer post as the whole answer: a
+turn it resumes after a newer build posted only some messages settles `posted` with
+`found_post`, and the asker keeps those messages with no `lost_answer` note. This runs
+before the other checks, in either pass. The conversation's kind comes through the
+admission cache, and no thread of another kind is read. When the lookup fails, as it can
+right after a deploy, while the cache is empty and the platform limits calls, only a
+direct message's thread is read, since it comes only from a conversation of the asker
+and the app; a channel's turn settles from its record alone. The asker's direct
+conversation is always read. A note is never taken for the answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -625,20 +647,124 @@ posted from a text event: the only input of an answer post is `Final`, which hol
 corrected text, the citations Loom verified and the completion. A stream that fails
 after its text posts Loom's next step and none of the text.
 
+An answer with nothing to show, such as no text or only markers Loom did not verify,
+posts the `empty_answer` entry and settles `failed` with the outcome `error` and the
+reason `empty_answer`.
+
+## Rendering
+
+An answer is built once into neutral blocks (`renderer/compose.py`), split into the
+messages the platform takes whole (`renderer/split.py`), and each message is sealed as a
+part of the `answer` entry (`inventory.render_parts`).
+
+1. Its markers are numbered and its statements written out on the raw text (see
+   [Sources and support lines](#sources-and-support-lines)), and the adapter writes the
+   platform's mentions in it as plain names (`Adapter.plain_mentions`).
+2. `markdown.parse` reads the text as CommonMark with tables and strikethrough:
+   paragraphs, headings, lists, quotes, code blocks, tables and rules, with bold,
+   italic, strikethrough and code text. Raw HTML stays literal text, and an image shows
+   as a link.
+3. A link stays a link only when it is `http` or `https`, names no user, and goes to the
+   host and port of a verified citation's link, `ui.docs_base_url` or
+   `ui.dashboard_url`; its query and fragment stay only when a cited URL of the same
+   page carries the same ones. Any other link, a bare URL in the text included, shows as
+   its label followed by its URL as code, which the platform never makes a link.
+4. The body is the header, when there is one (under `asker` delivery the question,
+   quoted, and a link to it; the late-reply line), then the answer's blocks. The tail is
+   the support lines, the `Sources` heading with one line per numbered source, the
+   attachments note, the cost footer and the buttons.
+5. `split.parts` cuts a block that does not fit one platform block: text at a sentence
+   end, else at a space, else at the limit; a list between its items; code only between
+   lines, each part a whole code block in the same language, and a line longer than a
+   block in parts of its own; a table past the platform's table limits, or on a platform
+   that shows none, becomes code. It then packs the blocks into messages, never one
+   block across two and never more tables in one than the platform shows in a message.
+   Sizes are measured conservatively: the plain text, plus what the adapter's markup can
+   add, such as style marks and the URL written twice for a link whose plain text is its
+   URL alone, with every escapable character counted as its longest escape; a block
+   inside a quote or a list is fitted once, with what its containers add to each of its
+   lines.
+6. An answer keeps to four messages (`MESSAGES_PER_ANSWER`, not a setting). Past that,
+   the end of its body is left out, and the `omitted` line takes its place before the
+   tail, which is never left out: "This answer is longer than chat allows; the last
+   `<n>` characters were left out.", and with `ui.dashboard_url` the link "Its sources
+   and steps" to the answer's run in the dashboard. `loom.chat_app.renderer_omissions`
+   counts it with `kind` `answer_cut`.
+
+Each message posts under the fence, in order: a lease lost part-way posts nothing
+further, and the turn that takes it over finds some messages without the rest (see
+[Resume and the turn key](#resume-and-the-turn-key)). A refusal the platform would
+repeat, after a message landed, posts `lost_answer` in place of the rest, as any note in
+place of the answer and with the pointer under `asker` delivery, and settles `failed`
+with the reason `lost_answer`, logging `answer_part_refused`; when the platform refuses
+that note too, the turn settles with the refusal's code. The adapter still cuts a block
+over the platform's limit and counts it in `Payload.omitted` (`kind` `block_cut`), a
+guard that never fires for a split answer.
+
+## Sources and support lines
+
 `sources.number` turns the answer's citation markers into numbers by the first place
 each verified citation appears, `[1]`, `[2]`, and removes the marker of a citation Loom
-did not verify. The answer entry's small print lists each number with the source's
-title, or else its reference, and its month and year when the citation's date parses:
-`[1] Deploy handbook (Mar 2026)`. A fenced `sql` block the answer shows is a citation
-but no marker, and is not listed. Loom verifies a statement only when the answer ran it,
-so a verified block stays in the answer as written, and an unverified one is replaced by
-"(A statement that could not be checked is left out.)": the post never shows a statement
-that did not run as its evidence. An answer with no text posts the `unavailable` entry
-and settles `failed` with the reason `empty_answer`.
+did not verify, so the answer never points at a source Loom could not confirm. Markers
+of one source share its number: a document, a chat discussion included, by its namespace
+and reference, a documentation page by its page and anchor, any other by its marker. A
+citation the answer never marks gets no number.
 
-When the platform cannot take the whole answer, the adapter cuts it and counts what it
-left out (`Payload.omitted`); the post then ends with "The rest of this answer was left
-out."
+A fenced `sql` block the answer shows is a citation but no marker. Loom verifies a
+statement only when the answer ran it. A verified statement over document sets is
+replaced by the sentence of what it counted,
+`Counted documents mentioning "<text>" [n]`, and one over no set by
+`Counted from the indexed documents' metadata [n]`; under `ui.show_statements` it stays
+as written, after a comment line per set it read. An unverified one is replaced by "(A
+statement that could not be checked is left out.)": the post never shows a statement
+that did not run as its evidence.
+
+Under the `Sources` heading, each numbered source has one line in the form of its kind,
+dates in English month names in UTC:
+
+| Kind                               | Line                                                                                     | Link                                                                                              |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| document                           | `[1] Deploy handbook (Mar 2026)`                                                         | its own link, else its page in the dashboard's library under `ui.dashboard_url`, else `(no link)` |
+| chat discussion                    | `[1] #deploys, 14 Mar 2026 — "the start of its text"`                                    | the discussion                                                                                    |
+| documentation page                 | `[1] Loom docs: docs/guide.md`                                                           | its page under `ui.docs_base_url`                                                                 |
+| memory                             | `[1] Memory deploy-freeze, version 3`                                                    | none                                                                                              |
+| code                               | `[1] src/deploy.py:42`                                                                   | none                                                                                              |
+| live call                          | `[1] List tickets on tickets, fetched 09:30 UTC 14 Mar 2026`                             | none                                                                                              |
+| statement over document sets       | one line per set: `[1] Query over documents mentioning "freeze" (12 matched; run <run>)` | none                                                                                              |
+| statement over a set no text picks | `[1] Query over the documents of the set incidents (4 matched; run <run>)`               | none                                                                                              |
+| statement over no set              | `[1] Query over the indexed documents' metadata (run <run>)`                             | none                                                                                              |
+| any other kind                     | `[1] <its marker>`                                                                       | none                                                                                              |
+
+A chat discussion is a `doc` citation whose `discussion` is `chat`, named by its `topic`
+(the server's display fields, [assistant](assistant.md)).
+
+Above the sources, the support lines say how far the answer rests on them, from its
+`support`:
+
+- `unsupported`: "Some statements are not backed by the cited sources.", or with no
+  source "Some statements in this answer cite no source.";
+- `unchecked`: "Sources not checked.";
+- an answer that wrapped up: "I stopped early; not checked: `<labels>`.", each label
+  once, in call order;
+- `none`, an answer that found nothing: `Searched: <names>`, then one
+  `Not searched: <phrase>` line for each leg that served no read, was not narrowed away
+  by the request and withheld nothing. The rule and its cases are the dashboard's
+  (`frontend/src/lib/abstention.ts`, `tests/fixtures/abstention_lines.json`), and the
+  leg, state and reason words are the server's coverage vocabulary, generated into
+  `coverage_words.py`, so both clients show the same sentences for the same answer.
+  Then, under `ui.owner_line`, who maintains what it drew on, and under
+  `ui.help_pointer` where to get help.
+
+The owner line reads `stewardship.get` acting for the asker (as the app for an
+automation; an unmapped person's answer reads none): the responsible steward of the
+first cited document, else the steward of the home namespace, within 2 seconds for both
+reads. It reads "Maintained by `<steward>`." (a group as `group <id>`), or "No one was
+notified." when there is none or the read failed, which logs `owner_line` with the
+error.
+
+A question with attachments gets "I can't read attachments (`<names>`); paste the
+text.", at most ten names, each cut to 80 characters. Under `ui.cost_footer` the answer
+ends with how long it took and its cost when Loom knows it.
 
 ## Failures
 
@@ -833,31 +959,40 @@ The first chat platform's adapter, `slack`:
   to the count asked for and at most 2,000 messages. `permalink` builds a message's link
   from the workspace URL `auth.test` names.
 - **Posts** (`chat.postMessage`) carry the app's metadata as the message's metadata
-  (event type `loom_answer`) and turn off link and media previews. `find_post` reads the
-  thread with its metadata and keeps the app's own posts (its bot id, from `auth.test`)
-  whose payload names the turn and the part `answer`. A chat source in Loom leaves posts
-  so marked out of its copies.
-- **Rendering** (`blocks.render`): answer text is a `markdown` block, at most 11,000
-  characters in all, cut at a line break; text is a plain section, small print a
-  context block; buttons go in one actions block, each with the action id `loom_` and
-  its action. The markdown and the plain-text fallback are escaped (`&`, `<`, `>`),
-  and text and small print go out as `plain_text`, which the platform never parses, so
-  no answer can write a broadcast, group or user mention.
+  (event type `loom_answer`), turn off link and media previews, and set `parse: none`
+  and `link_names: false`, so the platform adds no link or mention of its own.
+  `find_post` reads the thread with its metadata and keeps the app's own posts (its bot
+  id, from `auth.test`) whose payload names the turn and the part `answer`. A chat
+  source in Loom leaves posts so marked out of its copies.
+- **Rendering** (`blocks.render`, within `blocks.LIMITS`: 50 blocks and 3,000 characters
+  a block, 12,000 characters of text, one table and 10,000 characters of table cells a
+  message, 20 rows and 20 columns a table): a paragraph, heading, list, quote or code
+  block is a `section` of `mrkdwn` text, with `verbatim` set; a table is a `table` block
+  of `raw_text` cells; a rule a `divider`; small print a `context` block; buttons one
+  `actions` block, each with the action id `loom_` and its action. Every text node is
+  escaped (`&`, `<`, `>`), so no answer, title or name can write a broadcast, group or
+  user mention or a link, though the platform still reads style marks such as `*` and
+  `_` in `mrkdwn` text; a link is only a vetted `ir.Link`, written `<url|label>` with
+  `|`, `<` and `>` in the URL percent-encoded. A block of a section takes the section's
+  id and its number from 0, such as `loom_sources_1`, so the history reading of an
+  answer leaves its header out and finds its sources. The plain-text fallback is the
+  escaped plain text of the whole message.
 
 ## Messages
 
 Every message the app posts is an entry of the message inventory,
 `chat_app/loom_chat_app/messages.yaml`, a list of entries:
 
-| Key          | What it holds                                                                                                                         |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                    |
-| `trigger`    | when the app posts it                                                                                                                 |
-| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner` |
-| `template`   | one node per item: `text` (plain, never parsed as markup), `markdown` (answer text) or `context` (small print)                        |
-| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`           |
-| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                   |
-| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                      |
+| Key          | What it holds                                                                                                                           |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                      |
+| `trigger`    | when the app posts it                                                                                                                   |
+| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner`   |
+| `template`   | one node per item: `text` (a paragraph) or `context` (small print), escaped so it writes no mention or link; none on a `composed` entry |
+| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts       |
+| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`             |
+| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                     |
+| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                        |
 
 The file is refused when an id repeats, a key, node kind, button style or visibility is
 unknown, a var is not a plain `{name}`, a word fills a var, or the example's keys differ
@@ -867,13 +1002,15 @@ A post is rendered once into a neutral form and once into the platform's payload
 (`inventory.render`):
 
 1. `inventory.document` fills the vars into the entry's template: a `Document` of
-   `Text`, `Markdown`, `Context` and `Button` nodes (`renderer/ir.py`). A missing var or
-   an unknown entry raises `InventoryError`. An answer's `header`, the nodes of other
-   entries such as `dm_header` and `late_reply`, goes before the entry's own.
+   paragraph and context blocks, then one actions block of its buttons
+   (`renderer/ir.py`). A node that fills in empty is left out. A missing var or an
+   unknown entry raises `InventoryError`. The answer's blocks come from
+   `compose.answer_document` instead, one `Document` per message
+   (`inventory.render_parts`).
 2. The adapter's `render` turns the document into a `Payload`: the platform body, a
    plain-text fallback and the count of characters left out under the platform's limit.
 3. The inventory seals the payload into a `Rendered`, which also keeps the entry, the
-   place, the vars and the header.
+   place and the vars; an answer message's vars add its `part`, `k/n`.
 
 Every adapter posting method takes a `Rendered`, and building one without the seal
 raises `TypeError`, as does `dataclasses.replace` on one unless the call passes the seal
@@ -883,51 +1020,61 @@ posted. A `Rendered` keeps its entry's visibility as its place, except where the
 call names one: `dm` for the answer and its notes under `asker` delivery, and `owner`
 for an owner alert.
 
-An adapter shows no node whose text is empty. `{help}` is
-`inventory.help_text(ui.help_pointer)` where an entry names it: " For help: `<pointer>`."
-or nothing.
+`{help}` is `inventory.help_text(ui.help_pointer)` where an entry names it: " For help:
+`<pointer>`." or nothing.
 
-| Entry                             | Visibility | Posted when                                                                                                                                        |
-| --------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources                                                                                |
-| `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                                                                                 |
-| `unavailable`                     | `thread`   | the replica is not ready; Loom failed with no next step, answered with no text, refused the app's setup or broke the echo; or the audience changed |
-| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists                                                                                |
-| `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains                                                                           |
-| `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                                                                                  |
-| `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                                                                               |
-| `check_failed`                    | `private`  | a lookup of the conversation or its members failed, or it has too many members to read or to look up alone                                         |
-| `guest_refused`                   | `private`  | the asker is a guest of the workspace                                                                                                              |
-| `revoked`                         | `private`  | the platform deactivated the asker, or Loom refuses to act for them                                                                                |
-| `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from                                                                |
-| `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                                                                                  |
-| `question_too_long`               | `private`  | the question is over 20,000 characters                                                                                                             |
-| `question_empty`                  | `private`  | the question has no text once the app's own mention is removed                                                                                     |
-| `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                                           |
-| `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                                                      |
-| `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                                                   |
-| `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                                                                                      |
-| `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                                                      |
-| `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                                                  |
-| `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted                                                                 |
-| `progress`                        | `thread`   | a turn passed its checks, and each newer step of its answer; deleted when it ends                                                                  |
-| `stopped`                         | `thread`   | the asker stopped the answer                                                                                                                       |
-| `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                                                                                 |
-| `queued_note`                     | `thread`   | a question waits for the asker's earlier one in the thread; private under `asker`                                                                  |
-| `dm_cap`                          | `thread`   | a thread of a direct conversation is past `threads.dm_message_cap` human messages                                                                  |
-| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question and a link to it                                                                       |
-| `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question                                                                       |
-| `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question                                                                              |
-| `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question                                                                  |
+| Entry                             | Visibility | Posted when                                                                                                                 |
+| --------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `answer`                          | `thread`   | Loom's answer, once the stream completed, with its numbered sources, in one to four messages                                |
+| `empty_answer`                    | `thread`   | Loom completed the answer with nothing to show                                                                              |
+| `loom_failure`                    | `thread`   | Loom refused or failed the question with a next step for the asker                                                          |
+| `unavailable`                     | `thread`   | the replica is not ready; Loom failed with no next step, refused the app's setup or broke the echo; or the audience changed |
+| `lost_answer`                     | `thread`   | Loom answered 409 `completed` and no answer post of the turn exists, or only part of the answer posted                      |
+| `unmapped`                        | `private`  | the platform has no verified email for the asker in the config's domains                                                    |
+| `group_dm`                        | `private`  | the question was asked in a direct conversation of several people                                                           |
+| `shared_conversation`             | `private`  | the conversation is shared with, or pending to, another organisation                                                        |
+| `check_failed`                    | `private`  | a lookup of the conversation or its members failed, or it has too many members to read or to look up alone                  |
+| `guest_refused`                   | `private`  | the asker is a guest of the workspace                                                                                       |
+| `revoked`                         | `private`  | the platform deactivated the asker, or Loom refuses to act for them                                                         |
+| `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from                                         |
+| `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                                                           |
+| `question_too_long`               | `private`  | the question is over 20,000 characters                                                                                      |
+| `question_empty`                  | `private`  | the question has no text once the app's own mention is removed                                                              |
+| `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                    |
+| `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                               |
+| `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                            |
+| `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                                                               |
+| `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                               |
+| `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                           |
+| `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted                                          |
+| `progress`                        | `thread`   | a turn passed its checks, and each newer step of its answer; deleted when it ends                                           |
+| `stopped`                         | `thread`   | the asker stopped the answer                                                                                                |
+| `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                                                          |
+| `queued_note`                     | `thread`   | a question waits for the asker's earlier one in the thread; private under `asker`                                           |
+| `dm_cap`                          | `thread`   | a thread of a direct conversation is past `threads.dm_message_cap` human messages                                           |
+| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question, quoted                                                         |
+| `dm_header_link`                  | `dm`       | the label of the link to the question, after `dm_header`                                                                    |
+| `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question                                                |
+| `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question                                                       |
+| `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question                                           |
+
+The parts of an answer are entries of their own, each posted only inside an `answer`
+message: `omitted`, `omitted_link`, `sources_heading`, the `source_*` lines, the
+`statement_*` sentences and comment lines, `support_uncited`, `support_unsupported`,
+`support_unchecked`, `wrapped_up`, `wrapped_up_bare`, `searched`, `not_searched`,
+`owner`, `owner_none`, `help_pointer`, `attachments`, `attachments_more`, `cost_footer`
+and `cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)).
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
-(`inventory.preview`). A post to `private` in a direct conversation is a reply in the
-question's thread, which only the asker and the app see. In any other conversation it
-is a message only the asker sees (`Adapter.post_private`), which carries no metadata
-and is not recorded in `marks.posted`. Under `asker` delivery the answer, its notes, the
-progress message and `Stopped.` take the place `dm`, the asker's direct conversation
-with the app; an `owner` entry goes to `identity.owner_contact`'s.
+(`inventory.preview`); for the answer, the payload of each of its messages, composed and
+split from the example answer as a live one is, under the default `ui` settings. A post
+to `private` in a direct conversation is a reply in the question's thread, which only
+the asker and the app see. In any other conversation it is a message only the asker sees
+(`Adapter.post_private`), which carries no metadata and is not recorded in
+`marks.posted`. Under `asker` delivery the answer, its notes, the progress message and
+`Stopped.` take the place `dm`, the asker's direct conversation with the app; an `owner`
+entry goes to `identity.owner_contact`'s.
 
 ## Drain
 
@@ -1105,6 +1252,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.history_messages_cut`                  | counter   | history messages cut to 20,000 characters                                                         |
 | `loom.chat_app.dm_cap`                                | counter   | questions past `threads.dm_message_cap` that got `dm_cap` in place of an answer                   |
 | `loom.chat_app.queued_notes`                          | counter   | `queued_note` posts for questions behind the asker's earlier one                                  |
+| `loom.chat_app.renderer_omissions{kind}`              | counter   | answers cut to four messages (`answer_cut`), and blocks an adapter cut (`block_cut`)              |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
@@ -1119,8 +1267,10 @@ sent and cut, and whether the thread read stopped before the question (`truncate
 - No question is asked of Loom before the conversation and the person pass every check,
   and a check that cannot be read refuses or waits; it never admits.
 - A post is made only under the poster's lease (`fence`).
-- Every post is an inventory entry, sealed by `inventory.render`.
-- An answer is posted only from `Final`, after the stream ended.
+- Every post is an inventory entry, sealed by `inventory.render`, or for an answer's
+  messages by `inventory.render_parts`.
+- An answer is posted only from `Final`, after the stream ended, and links only to the
+  hosts of its verified citations and the configured docs and dashboard.
 - Loom is asked acting for a person with a verified email in the config's domains, as
   the app for a listed automation or, under `identity.unmapped: service`, naming an
   unmapped person; never both acting for and naming one.
