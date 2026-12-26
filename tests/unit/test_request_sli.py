@@ -124,9 +124,10 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
         assert reason in AUTH_REFUSAL_REASONS
 
 
-def test_every_wait_carries_a_reason_the_refusal_metric_lists() -> None:
-    """`auth_refusal_reason` reads a wait's `reason` as any other refusal's: one the
-    metric does not list would count as `invalid`, a token the server judged."""
+def test_every_wait_class_carries_a_reason_the_refusal_metric_lists() -> None:
+    """`auth_refusal_reason` reads a wait's `reason` as any other refusal's, and a wait
+    is raised with its class's: one the metric does not list would count as `invalid`,
+    a token the server judged."""
 
     def _with_subclasses(cls: type) -> list[type]:
         return [cls, *(c for sub in cls.__subclasses__() for c in _with_subclasses(sub))]

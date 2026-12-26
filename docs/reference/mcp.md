@@ -242,9 +242,9 @@ frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`
 `expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
 claim condition of its end-user issuer. A token that cannot be checked yet, for example
 because the revocation list or the signing keyring has not loaded, is HTTP `503` with
-`Retry-After` instead, in `open` mode too, so the client keeps the token and retries; so
-is a bot's token whose flags this server does not enforce, with `reason:
-bot_flags_pending` and `Retry-After: 30`.
+`Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so the client
+keeps the token and retries; so is a bot's token whose flags this server does not enforce,
+with `reason: bot_flags_pending` and `Retry-After: 30`.
 **Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a
 JSON-RPC error body would surface as a parse or tool error instead. The token
