@@ -1150,7 +1150,7 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     await refusals._matches_clickhouse(ch, key, [inspect(long)])
     await refusals._matches_clickhouse(ch, key, [inspect(long)], erasure_only=True)
     # the whole texts of a page of deleted rows, looked up in one statement
-    await refusals.refused_whole_texts(ch, [(key, "a removed passage")])
+    await refusals.refused_whole_texts(ch, ORG, NS, [("alice", "a removed passage")])
     await refusals._delete_old_vector(
         ch,
         {
