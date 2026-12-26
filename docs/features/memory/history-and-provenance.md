@@ -1288,6 +1288,14 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
+memory hashes as the text it serves. The restore keeps the hash and the attestation stored
+with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse
+renders it. Where the text has another hash (it holds a whole float or a null member, say),
+`memory.get` answers `verification: "stale"`, and `memory.set` counts the same text as a
+changed one, until a person verifies the memory again or writes its value again.
+`namespace.rollback` does the same for a version it reinstates.
+
 A restore keeps every memory's id, since links, supersession and duplicate pointers in
 the payload name memories by it. A restore into another namespace of the same
 organization therefore leaves each id held by two namespaces, and it writes the source's
