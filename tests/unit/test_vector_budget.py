@@ -4,7 +4,9 @@ a build is admitted against, the builds in flight, and the part counts.
 A defect these fail on: a model that drifts from the allocator's blocks (an item that
 spans two blocks, a block that does not double, a node rounded up), a constant factor
 in place of the blocks, a build admitted past the budget or its org's share, its own
-graph counted twice, a budget that reads 0 from an unread cache size, a part's graph
+graph counted twice, a move to a scan or to clusters that holds a build slot or leaves
+the graph it keeps serving uncounted, a budget that reads 0 from an unread cache size, a
+part's graph
 counted at another width than its table declares, a part count that passes its bound,
 and an `IndexSpec` whose graphs the budget does not count.
 """
@@ -146,6 +148,25 @@ def test_the_flights_name_the_orgs_bound_then_the_deployments(
     assert flights.wait("c") == "vector_index_builds_in_flight"
     assert flights.wait("a") == "vector_index_builds_in_flight_per_org"
     assert flights == budget.Flights(2, Counter({"a": 1, "b": 1}))
+
+
+def _state(method: str, build: str, detail: dict[str, Any]) -> vi.IndexState:
+    return vi.IndexState("o", "a", method, 0, 0, False, build, 0, detail, {})
+
+
+def test_a_move_holds_no_slot_and_a_graph_it_keeps_serving_takes_its_room() -> None:
+    """A move to a scan or to clusters is checked in one pass and holds no build slot,
+    `ivf` included, and the graph it keeps serving until then is loaded in the cache
+    whatever the `method` row says; once its check passed the graph is not counted."""
+    graph = {vi.GRAPH: {vi.GRAPH_BYTES: 40}}
+    keeping = _state("exact", vi.QUEUED, {"method": "exact", vi.SERVING: vi.HNSW, **graph})
+    checking = _state(vi.IVF, vi.VERIFYING, {"method": vi.IVF, vi.SERVING: "exact"})
+    passed = _state(vi.IVF, vi.READY, {"method": vi.IVF, vi.SERVING: vi.IVF, **graph})
+    clustering = _state(vi.IVF, vi.VERIFYING, {"method": vi.IVF, "generation": 2})
+    assert not budget.in_flight(keeping) and not budget.in_flight(checking)
+    assert budget.in_flight(clustering)
+    assert budget.loads_graph(keeping) and not budget.loads_graph(passed)
+    assert keeping.room_bytes() == 40
 
 
 class _Client:
