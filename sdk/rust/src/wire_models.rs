@@ -16663,6 +16663,12 @@ pub struct AssistantFeedbackListInput {
         deserialize_with = "present_value"
     )]
     pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for AssistantFeedbackListInput {
     fn default() -> Self {
@@ -16683,6 +16689,7 @@ impl AssistantFeedbackListInput {
             include_notes: None,
             limit: None,
             cursor: None,
+            include_per_item: None,
         }
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
@@ -16743,6 +16750,14 @@ impl AssistantFeedbackListInput {
     }
     pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
         self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
         self
     }
     pub async fn send(

@@ -10691,6 +10691,7 @@ class AssistantFeedbackListInput(TypedDict, total=False):
     include_notes: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantFeedbackListBody(TypedDict, total=False):
@@ -10705,6 +10706,7 @@ class AssistantFeedbackListBody(TypedDict, total=False):
     include_notes: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class AssistantFeedbackListOutput(TypedDict, total=False):
