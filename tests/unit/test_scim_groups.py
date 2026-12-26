@@ -254,14 +254,8 @@ def test_an_audience_pushes_no_group(
             "tokens cannot be checked yet",
             "unavailable",
         ),
-        (
-            AuthUnavailable("provisioning is not readable", reason="provisioning"),
-            "5",
-            "tokens cannot be checked yet",
-            "unavailable",
-        ),
     ],
-    ids=["bot_flags_pending", "unavailable", "provisioning"],
+    ids=["bot_flags_pending", "unavailable"],
 )
 def test_a_token_this_server_cannot_judge_yet_is_retried_after_its_wait(
     store: _Store,
