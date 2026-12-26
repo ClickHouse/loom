@@ -634,6 +634,25 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
 
+People's labels on a namespace's assistant answers export to a file of labels with
+`--labels-from loom`, which reads `assistant.feedback.list` as an admin of the namespace
+and makes no model call:
+
+```bash
+LOOM_BASE_URL=http://localhost:7777 LOOM_API_KEY=<admin token> LOOM_ORG=<org> \
+  .venv/bin/python bench/judge_calibration.py --labels-from loom --namespace <ns> \
+  --since <ISO date> --labels-out bench/out/answer_labels.jsonl
+```
+
+Each line is one person's latest label of one answer: `answer_id` (the run id),
+`label`, `labeler` and `labeler_kind`. Withdrawn labels and labels from automation or the
+online judge are left out. `labeler` is a pseudonym, the first 16 hex characters of an
+HMAC-SHA256 of the stored labeler key under a random key drawn for the export and kept
+nowhere. The file keeps labelers apart without holding a key an erasure could not reach,
+and nobody can recompute a person's pseudonym from their email; the same person gets a
+different pseudonym in each export. Without `--since` the export reads the list's default
+30 days.
+
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
 has an item with no result or more broken runs than `--gate-failure-limit` allows.

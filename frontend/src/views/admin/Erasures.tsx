@@ -60,7 +60,7 @@ import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
 import { SourcePurges } from "./SourcePurges";
 import { useOpReason } from "../../lib/useOpReason";
-import { speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
+import { count, speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 import { actorText } from "./auditGroups";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
@@ -960,11 +960,15 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
   const namespaces = speakerScopeNamespaces(status.scope_value ?? "");
   const elsewhere = !orgAdmin && !(namespaces.length === 1 && namespaces[0] === identity.namespace);
   const n = (v: number | null | undefined) => v ?? 0;
+  const removed = n(status.decisions_person_removed);
   const counts = [
     `${n(status.documents_rewritten).toLocaleString()} documents rewritten`,
     `${n(status.turns_removed).toLocaleString()} turns removed`,
     `${n(status.titles_rewritten).toLocaleString()} titles rewritten`,
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
+    ...(removed > 0
+      ? [count(removed, "decision kept with this person removed", "decisions kept with this person removed")]
+      : []),
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
   // The copies it recorded for a later preview: null from a receipt that records none, and

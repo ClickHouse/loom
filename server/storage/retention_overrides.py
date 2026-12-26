@@ -33,8 +33,10 @@ The memory window reaches `loom.memory_versions`: a key's versions leave
 time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier. The search documents' window reaches their vector copies
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
-warm tier either. The chunks' window reaches the coded copy of their vectors in
-`loom.chunk_ivf` the same way, with no warm tier.
+warm tier either. It reaches the index build's staging table the same way: the parts a
+build moves into `loom.memory_vectors` keep the TTL they were written under. The
+chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
+way, with no warm tier.
 """
 
 from __future__ import annotations
@@ -129,6 +131,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_memory_embeddings_days,
         lambda s: 0,
     ),
+    # Its staging table, where a build writes the parts it then moves into the index
+    # table: a moved part keeps the TTL it was written under, and one written under none
+    # would keep its expired rows until a merge.
+    RetentionTarget(
+        "loom.memory_vectors_staging",
+        "created_at",
+        lambda s: s.retention_memory_embeddings_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.conversations",
         "ts",
@@ -189,7 +200,12 @@ _GLOBAL_ONLY = frozenset(t.table for t in TARGETS if not t.per_namespace)
 # Tables a namespace's warm_days never moves: no history, no index graph and no coded
 # copy (their `warm_days` setting is 0). The ALTER would fail where the warm volume is
 # absent.
-_NO_WARM_TIER = ("loom.memory_versions", "loom.memory_vectors", "loom.chunk_ivf")
+_NO_WARM_TIER = (
+    "loom.memory_versions",
+    "loom.memory_vectors",
+    "loom.memory_vectors_staging",
+    "loom.chunk_ivf",
+)
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
 # ClickHouse's copy of rows Postgres still serves, or the vectors of live memories.
@@ -198,6 +214,7 @@ _PG_HELD = (
     "loom.memory_versions",
     "loom.memory_embeddings",
     "loom.memory_vectors",
+    "loom.memory_vectors_staging",
     "loom.documents",
 )
 # The tables of document chunks: a namespace's retention reaches them only under the

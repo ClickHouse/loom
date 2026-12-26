@@ -14,9 +14,10 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final, TypedDict, Unpack, get_args
 
-from server.assistant.api.models import AssistantCompletion
+from server.assistant.api.models import AssistantChart, AssistantCompletion, ChartDropped
 from server.assistant.domain import live_cites
 from server.assistant.domain.answer_set import AnswerSet
+from server.assistant.domain.receipts import bare
 from server.auth.reach import AudienceKind
 from server.core.read_envelope import Coverage
 from server.core.request_work import RequestWork
@@ -46,6 +47,9 @@ class AnswerFacts(TypedDict, total=False):
     # Its set, and the kind of audience it read for (`self` for the asker alone).
     answer_set: AnswerSet
     audience: AudienceKind
+    # The charts it sent, and those it left out.
+    charts: Sequence[AssistantChart]
+    charts_dropped: Sequence[ChartDropped]
 
 
 def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
@@ -78,6 +82,10 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
       `namespaces_skipped`, how many it was asked to read and left out, never a name.
     - With an audience kind: `audience`, the kind alone (`self`, `user`, `group`,
       `everyone`, `public`), never who; the ledger's own audience column names it.
+    - With charts: `charts`, each as `<12 hex of its receipt digest>:<mark>:<points>`,
+      comma-joined, never a title, a column or a value.
+    - With charts left out: `charts_dropped`, each reason and how often (`reason:n`,
+      comma-joined in the order the reasons came).
     """
     out: dict[str, str] = {}
     if state is not None:
@@ -115,6 +123,11 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         out["namespaces_skipped"] = str(answer_set.unread_count)
     if audience := answer.get("audience"):
         out["audience"] = audience
+    if charts := answer.get("charts"):
+        out["charts"] = ",".join(f"{bare(c.receipt)[:12]}:{c.mark}:{c.points}" for c in charts)
+    if dropped := answer.get("charts_dropped"):
+        reasons = Counter(d.reason for d in dropped)
+        out["charts_dropped"] = ",".join(f"{reason}:{n}" for reason, n in reasons.items())
     return out
 
 

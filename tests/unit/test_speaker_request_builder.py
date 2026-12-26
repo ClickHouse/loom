@@ -17,7 +17,7 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import (
-    SCOPE_VERSIONS_MIGRATION,
+    PERSON_DECISION_MIGRATION,
     IdentifiedHashes,
     parse_speaker_scope,
 )
@@ -168,8 +168,9 @@ async def test_the_server_accepts_the_fixture_request(
         return {"support": "acl-0123456789abcdef0123abcd"}
 
     async def fleet(ch: Any, migration: int) -> None:
-        # Every request waits for the gate that implies the mirror's and the person sources'.
-        assert migration == SCOPE_VERSIONS_MIGRATION
+        # Every request waits for the gate that implies the scope's, the mirror's and the
+        # person sources'.
+        assert migration == PERSON_DECISION_MIGRATION
 
     record = _record(fixture)
 
@@ -186,12 +187,17 @@ async def test_the_server_accepts_the_fixture_request(
     async def no_person(org: str, preview_id: str, **kw: Any) -> None:
         return None  # a record with no row added from the identifier search
 
+    async def no_keys(org: str, preview_id: str, kind: str, *a: Any, **kw: Any) -> list[Any]:
+        assert kind == speaker_items.PREVIEW_PERSON_KEYS
+        return [(kind, "", "", speaker_items.dumps({"keys": []}))]  # no upstream id matched
+
     monkeypatch.setattr(speaker_items, "read_preview", read_preview)
     monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
     monkeypatch.setattr(machines, "require_fleet", fleet)
     monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
     monkeypatch.setattr(speaker_items, "read_identified", none_identified)
     monkeypatch.setattr(speaker_items, "preview_person", no_person)
+    monkeypatch.setattr(speaker_items, "preview_page", no_keys)
     body = ErasureRequestInput(org="acme", **fixture["request"])
     stored = await speaker_saga.prepare(body, decisions_reach="scope")
     assert stored.preview_sha256 == ""

@@ -430,14 +430,14 @@ in this order:
    mirror's copies, each in address order. Such a match stands while its newest row,
    deleted or not, still stores the link.
 
-Locate reads the namespace's own rows, never its derived shadow, and serves the caller
-only what a read of those rows serves it. The stored-link read takes the request's label
-condition over them, and a document whose newest row the condition hides answers as an
-address that holds nothing (`documents.label_hidden`), as `knowledge.get` answers it
+Of the namespace, locate reads its own rows, never its derived shadow, and serves the
+caller only what a read of those rows serves it. The stored-link read takes the request's
+label condition over them, and a document whose newest row the condition hides answers as
+an address that holds nothing (`documents.label_hidden`), as `knowledge.get` answers it
 ([reading labelled rows](labels.md#reading-labelled-rows)). A live document the withhold
 bound leaves out is not found by its stored link: it answers `withheld` only at an address
 its entry gives, by a link form, a link pattern or the address itself. A retired document
-answers `retired` either way.
+answers `retired` whatever the bound.
 
 The stored-link read has no `FINAL`, so a retired document's link is found, and its label
 condition judges each stored version rather than the head. `loom.documents` is partitioned
@@ -508,9 +508,11 @@ read as empty would answer `excluded` as `not_seen`. So does a set of addresses 
 more than `erasure_keep_out_max_entries` active entries. Any other failure is a fault of
 the build and answers 500.
 
-The stored-link lookup reads `loom.documents` by `source_link`, which the
-`source_link_bloom` skip index (migration 440) narrows; a part written before the
-migration is read whole until a merge rewrites it, and each read stops after 10 seconds.
+The stored-link lookup reads `loom.documents` by `source_link`, within the namespace's
+granules of the sort key's `(org, namespace)` prefix, which the `source_link_bloom` skip
+index (migration 440) narrows; the index does not prune a part written before the
+migration, whose granules of the namespace are all read until a merge rewrites it, and
+each read stops after 10 seconds.
 When many of a link's mirror copies are hidden from a caller below platform admin, the
 stream checks each of them before the caller's own copies fill the pool, so it can reach
 its 10 second bound; the call then answers 503 rather than a partial answer.
@@ -3249,8 +3251,9 @@ attendees once read, and its groups are the one part that can go stale: every tu
 opens the meeting store on the source's credential first brings each stored copy's groups
 to the source's, a batch at a time as the folder turn rewrites a list, then records the
 listing row with its start, a turn cut short after that included. A list left unwritten
-or a publication owed holds the row back, and the note that says why leads the turn's
-state, ahead of its error. The source's own state keeps a digest of the groups the last
+or a publication owed holds the row back, and the note that says why comes ahead of the
+turn's error and its other notes (after the marks and held-back counts a turn with no
+error shows first). The source's own state keeps a digest of the groups the last
 rewrite of every list left, and a turn whose groups match it records the row without
 reading a list: every copy, those it wrote included, names them already. A turn whose
 groups do not match clears the digest before it writes a copy. A turn whose credential
@@ -5603,13 +5606,14 @@ deployment's operator creates and installs:
   sample's first page listed) and `mode`, the mode the source reads at as its kind's
   proven words and its terms allow, `index` for a read-only installation. Each line is
   `passed`, `refused` or `attention` with a short detail that names no key, token,
-  title or issue text. A refusal carries the lines it reached in its `detail.checks`,
-  ending at the refused one: `permissions` for `permission_refused` and
-  `permission_missing`, `repositories` for `repository_unreadable`,
+  title or issue text. A refusal carries the lines it reached in its `detail.checks`.
+  One a step refuses ends at the refused line: `permissions` for `permission_refused`
+  and `permission_missing`, `repositories` for `repository_unreadable`,
   `private_repositories` for `private_not_attested` (an add or update without the
   attestation, where a dry run answers `attention`), and `credential` for a credential
-  in another form or one GitHub refuses. A check answers the reached lines with
-  `reachable: false`.
+  in another form or one GitHub refuses. A rate limit, or a GitHub failure that is no
+  refusal, carries only the lines that passed before it, none when it met the token's
+  mint. A check answers the reached lines with `reachable: false`.
 - **Documents.** Each issue is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
@@ -5796,8 +5800,9 @@ deployment's operator creates and installs:
   of a repository that is no longer an item. A turn goes through the repositories in
   turn order, starting after the last one the turn before began (`github_next`), so a
   repository whose listing takes several turns does not hold back the ones after it; it
-  resumes from its own stamp when the rotation reaches it again. An unchanged issue
-  costs no request beyond its page.
+  resumes from its own stamp when the rotation reaches it again. After a turn that read
+  every repository, the next starts after the first one a page stuck in (below). An
+  unchanged issue costs no request beyond its page.
 - **Full listings.** A listing by `since` names only issues changed after the stamp, so
   an issue that did not change, such as one whose write a required suite held and has
   since passed, or one given up before a full sync request, is reached by a full listing
@@ -5836,7 +5841,9 @@ deployment's operator creates and installs:
   listing keeps the size that answered for its later pages on that turn. Once a page of
   issues or comments is stuck, the turn asks each later page once
   (`TurnResult.page_stuck`), so an outage costs a turn one step-down and not one for each
-  repository and issue.
+  repository and issue. A turn that read every repository starts the next one after the
+  first repository a page stuck in, so one whose page stays stuck is read after the others
+  and does not take their step-down on every turn.
   - _A page of issues_ still failing after the last retry leaves the listing stuck there.
     The repository is `no_access` with the page's last answer as its reason
     (`http_<status>` or `unreachable`), its state's `stuck` records the listing (the
@@ -5917,11 +5924,12 @@ deployment's operator creates and installs:
     turn retires it once a listing of the repository reaches its end without naming it
     again: a label removed since changed the issue, so that listing would name it. An entry
     whose copy no longer has that revision was written again since, by a build that does
-    not read `ruled`, and is dropped. A change of the item's lists empties `ruled` and
-    lists the repository whole at once (`phase: list`), which retires the issues the lists
-    now leave out and writes again those they no longer do. An ignored commenter's
-    comments are left out of the issue (`ignore_comment_authors`); the issue stays. A
-    stored pull request of an item that no longer sets `pulls` is retired by the rule too.
+    not read `ruled`, and is dropped. A change of the item's lists empties `ruled`, also
+    when a turn of such a build took the change up, and lists the repository whole at once
+    (`phase: list`), which retires the issues the lists now leave out and writes again
+    those they no longer do. An ignored commenter's comments are left out of the issue
+    (`ignore_comment_authors`); the issue stays. A stored pull request of an item that no
+    longer sets `pulls` is retired by the rule too.
   - _Out of scope_ (`scope_change`). Every copy of a repository no longer an item is
     retired. So is every copy of one that two complete whole lists of the installation, a
     full interval apart, lacked: one the installation listed, or one outside it that
@@ -5936,8 +5944,9 @@ deployment's operator creates and installs:
     a turn that such a stop ended earlier drops its lookups and still retires them, since
     they need no answer from GitHub. Such a turn retires by rule only an issue its own
     listings named ignored, or one of `ruled` once a listing of its repository reached its
-    end. A turn the pass bound cuts retires nothing: the next one finds the same
-    candidates, from the sweep's cursor, `ruled` and the repositories' states.
+    end. A turn the pass bound cuts before its retirements retires nothing, and one it
+    cuts during them keeps the retirements judged before the cut: the next one finds the
+    candidates left, from the sweep's cursor, `ruled` and the repositories' states.
 - **Access.** A turn reads the installation's whole list once a full interval
   (`github_installation_listed_at`), which counts the withdrawn repositories; the turns
   between read it only as far as it names the source's: they stop once it named each of
@@ -6500,18 +6509,19 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   the traversal's state, `child_pages` included, and so does the record of a workspace
   turn that ran meanwhile: the page turn would read every page the traversal knew as a
   child of its own pages.
-- **The edits since the stamp come first.** Each turn first reads the search's pages
-  edited after its stamp, newest first; a data-source row is a page, so the search lists
-  an edited row and no data source is queried for it. A listed page whose stored copy has
-  the listed edit, read past the settle margin, and a turn map costs no read, and a row
-  the search shows in an excluded data source costs none at all. The reading is a round
-  that keeps its search cursor in `changes`, so a turn the pass's budget cuts leaves the
-  rest to the next; once the round ends, the newest edit its first page listed is the
-  stamp, unless a search page of the round answered incomplete: the stamp then stays, the
-  turn is marked (`listing: incomplete search`), and the next round lists the same edits
-  again. That stamp is the reading's own: the source's stamp moves only on a turn that
-  ended whole, so a page that failed elsewhere in a turn would hold it, and each round
-  would list a longer window.
+- **The edits since the stamp come before the generation.** Each turn, once it handled
+  again the pages a failure put off (above), reads the search's pages edited after its
+  stamp, newest first; a data-source row is a page, so the search lists an edited row and
+  no data source is queried for it. A listed page whose stored copy has the listed edit,
+  read past the settle margin, and a turn map costs no read, and a row the search shows in
+  an excluded data source costs none at all. The reading is a round that keeps its search
+  cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the next; once
+  the round ends, the newest edit its first page listed is the stamp, unless a search page
+  of the round answered incomplete: the stamp then stays, the turn is marked
+  (`listing: incomplete search`), and the next round lists the same edits again. That
+  stamp is the reading's own: the source's stamp moves only on a turn that ended whole, so
+  a page that failed elsewhere in a turn would hold it, and each round would list a longer
+  window.
 - **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
   excluded data source, an excluded person or integration created it, or a page or data
   source above it is kept out. An excluded id that names a database, stored past the 20

@@ -126,6 +126,7 @@ knowledge_search = Operation(
         kind="items",
         paths=("results", "live.results"),
         narrow=("top_k", "fields", "snippet_chars"),
+        narrow_items=(("snippet_chars", "results"),),
         # The fold count counts the copies of every hit the answer held: a page of the cut
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),

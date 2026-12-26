@@ -235,10 +235,12 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
     Cached per (org, namespaces) for a short TTL — the summary plane changes
     only when the offline worker runs, so brief staleness is fine and the hot
     path pays at most one small DISTINCT scan per minute. A summary carries the
-    removals of the rows it was built from, so a request whose label scope is not the
-    plain namespace filter (it leaves rows of a namespace out, or reads a shadow's
-    label sets) reads past the cache, which holds what every reader of the namespaces
-    reads. Fail-open to the empty set (the leg simply falls back to its
+    removals of the rows it was built from, so the cache is kept and served only under
+    the plain namespace filter (`LabelScope.plain`), the test for keeping one reader's
+    read for another: a request whose label scope leaves rows of a namespace out, or
+    reads a shadow's label sets, reads past it. No writer stores a summary under a
+    shadow, so the shadow term changes no answer; the cache follows `plain` whole all the
+    same. Fail-open to the empty set (the leg simply falls back to its
     @handle/enrichment seeds)."""
     import time
 

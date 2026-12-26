@@ -975,3 +975,12 @@ def test_the_build_started_when_its_first_live_process_did(
     stale = time.monotonic() - instances.live_window_s() - 1
     monkeypatch.setattr(instances, "_live", (stale, rows))
     assert instances.build_started_s() is None
+
+
+def test_two_migrations_named_out_of_order_are_refused_before_any_read() -> None:
+    """The read of the processes below two migrations keeps only those below the later
+    one: a caller that names the later one first is refused, with nothing read."""
+    ch = _Ch()
+    with pytest.raises(ValueError, match="comes before"):
+        asyncio.run(instances.read_below_both(ch, 444, 155))
+    assert ch.read == []

@@ -103,6 +103,13 @@ async def _memory(agent: Any, key: str, value: str, **fields: Any) -> str:
     return await eventually(stored, description=f"{key} is readable")
 
 
+async def _namesake(agent: Any, uri: str) -> str:
+    """Store a memory under a document's address and return its id. It is labelled
+    `medium`, which keeps it out of a stack's recent section unless the query asks for a
+    contact detail: no answer here shows it, so a served day it holds is a passage's."""
+    return await _memory(agent, uri, UNRELATED, sensitivity="medium")
+
+
 def _served_days(ch: Any, namespace: str, memory_id: str) -> int:
     """The rows of the served-memory log for one memory."""
     return int(
@@ -125,6 +132,7 @@ async def _served_day_lands(ch: Any, agent: Any, namespace: str) -> None:
     async def served() -> int:
         out = await _read(agent, "memory.stack")
         assert key in [e["memory_key"] for e in out["entries"]]
+        assert UNRELATED not in str(out)  # nor does this read serve the case's namesake
         return _served_days(ch, namespace, sentinel)
 
     await eventually(served, description="the sentinel's served day lands")
@@ -232,7 +240,7 @@ async def test_a_pack_passage_writes_no_served_day(control_plane_url: str, ch_cl
     ns, uri, rid = _ns("pday"), _uri("leave"), _request_id("pday")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         hit = await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         out = await _read(
             a,
             "context.pack",
@@ -255,11 +263,12 @@ async def test_a_stack_knowledge_entry_writes_no_served_day(
     ns, uri, rid = _ns("sday"), _uri("leave"), _request_id("sday")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         hit = await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         out = await _read(
             a, "memory.stack", request_id=rid, include_knowledge=True, seed_query=QUESTION
         )
         assert ("knowledge", uri) in [(e["section"], e["memory_key"]) for e in out["entries"]]
+        assert UNRELATED not in str(out)
         assert _passages(await _answer_rows(ch_client, ns, rid)) == [_passage(hit)]
         await _served_day_lands(ch_client, a, ns)
     assert _served_days(ch_client, ns, namesake) == 0
@@ -580,7 +589,7 @@ async def test_two_hundred_concurrent_packs_write_one_receipt_for_each_passage_s
     }
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await _document(a, LEAVE, uri)
-        namesake = await _memory(a, uri, UNRELATED)
+        namesake = await _namesake(a, uri)
         answers = await _post_all(control_plane_url, "context.pack", prefix, [body] * packs)
         # a pack whose document leg was dropped prints no passage and is owed no row
         expected = {
@@ -589,6 +598,7 @@ async def test_two_hundred_concurrent_packs_write_one_receipt_for_each_passage_s
             if LEAVE in answer["rendered"]
         }
         assert len(expected) > packs // 2
+        assert not any(UNRELATED in answer["rendered"] for answer in answers)
 
         async def every_pack() -> dict[str, list[tuple[str, str]]]:
             held = _by_request(ch_client, [ns], prefix)

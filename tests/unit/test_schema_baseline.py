@@ -548,6 +548,10 @@ def test_the_journal_files() -> None:
         "441_chunk_vectors_in_copy.sql",
         "442_answer_feedback.sql",
         "443_namespace_answer_defaults.sql",
+        "444_vector_staging_tables.sql",
+        "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
     ]
 
 
@@ -733,9 +737,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly two migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
-    two alone: every other vector search is an exact cosineDistance scan."""
+    """Exactly four migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors and loom.memory_vectors and of their staging tables, one index each,
+    and the schema holds those four alone: every other vector search is an exact
+    cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -749,7 +754,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 4
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

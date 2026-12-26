@@ -1405,8 +1405,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         raise _Stop(1, _REFS_UNREAD)
     body = _set_body(args, kind, term)
     if args.dry_run:
-        preview_notes = await _set_dry_run(args, agent, kind, term, body)
-        cli_output.print_note_lines([*cli_output.notes(listing), *preview_notes])
+        await _set_dry_run(args, agent, kind, term, body, listing)
         return 0
     answer = await _registered(agent, args, body)
     if args.json:
@@ -1437,32 +1436,34 @@ async def _set_dry_run(
     kind: str,
     term: Mapping[str, Any] | None,
     body: Mapping[str, Any],
-) -> list[str]:
-    """Print the proposed change and return the preview's notes for the caller to
-    print once with the listing's notes."""
+    listing: Mapping[str, Any],
+) -> None:
+    """`set` without --apply: what the register would change and the line agents would
+    read, or with --json the body and the try answer, naming the fields it leaves out;
+    then the notes of `listing` and of the try answer, each once."""
     tried, untried = await _tried(agent, body)
     if args.json:
         out: dict[str, object] = {"register_ontology": body, "preview": tried, "new": term is None}
         if untried:
             out["preview_without"] = list(untried)
         print(_dump(out))
-        return cli_output.notes(tried)
-    lines = await _new_term_lines(args, agent, kind) if term is None else []
-    lines += _changes(term, body) or ["no change"]
-    description = body.get("description") or ""
-    stored = (term or {}).get("description") or ""
-    if len(description) > _DESCRIPTION_SHOWN and description != stored:
-        lines.append(
-            f"agents read its first {_DESCRIPTION_SHOWN} characters; "
-            "put operational detail in --usage-notes"
-        )
-    lines += _layer_lines(term, tried, agent.namespace)
-    if tried is not None:
-        lines += _preview_lines(str(body["name"]), kind, tried)
-    if untried:
-        lines.append(_TRY_OLDER)
-    print("\n".join([*lines, APPLY_HINT]))
-    return cli_output.notes(tried)
+    else:
+        lines = await _new_term_lines(args, agent, kind) if term is None else []
+        lines += _changes(term, body) or ["no change"]
+        description = body.get("description") or ""
+        stored = (term or {}).get("description") or ""
+        if len(description) > _DESCRIPTION_SHOWN and description != stored:
+            lines.append(
+                f"agents read its first {_DESCRIPTION_SHOWN} characters; "
+                "put operational detail in --usage-notes"
+            )
+        lines += _layer_lines(term, tried, agent.namespace)
+        if tried is not None:
+            lines += _preview_lines(str(body["name"]), kind, tried)
+        if untried:
+            lines.append(_TRY_OLDER)
+        print("\n".join([*lines, APPLY_HINT]))
+    cli_output.print_notes(listing, tried)
 
 
 def _layer_lines(

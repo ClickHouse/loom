@@ -644,7 +644,7 @@ async def _type_conflict(
     """Each entity type of the two clusters a decision joins and the names of it, when
     both have a type and they differ; None otherwise. Raises when the read fails, so the
     count is named incomplete rather than read as types that agree."""
-    types = await read_cluster_types(ch, input, names, identity)
+    types = await read_cluster_types(ch, input.org, input.namespace, names, identity)
     if len(types) < len(names) or len(set(types.values())) < 2:
         return None
     out: dict[str, list[str]] = {}

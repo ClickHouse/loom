@@ -1886,7 +1886,29 @@ compiler pins the caller, so a rule never reads another principal's events. `arg
 a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
 argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
 counts as false (`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the
-leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call.
+leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row
+of a call that touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store
+answered whether it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a
+resend while the first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
+[the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and a leaf whose
+`args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
+about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,
+and is judged by them. Its verdict is unknown only when those calls could change it: a `formerly` leaf that matched a
+call holds, a `count_within` leaf keeps its verdict when every count from its matching calls to that plus the withheld
+ones gives the same answer, and a `not_since` leaf is unknown whenever one sits in its window. An enforcing rule then
+refuses the judged call with `errors: ["protected history unavailable"]`. So `require formerly memory.get` with the same
+key lets a bot that read a labelled key delete a plain key it read, and is unknown for a key it did not read. A withheld
+row names no key, so it counts against every key of its op: one refused keyed call in the window leaves a `formerly`
+leaf with `args_equal`, no `success` condition and no match unknown for every key until the row leaves the window, and a
+`count_within` leaf within one call of its bound likewise. `forbid count_within memory.set` with the same key `gte 2`
+over a plain call and a retry refused while that call ran is unknown, and refuses, where the retry would be the second
+call. In an org that holds or held a label set, or holds a removal entry, such rows come from every resend answered
+`IDEMPOTENT_IN_PROGRESS` (`loom memory import` sends them in a loop while its first send runs), from every keyed call
+while the idempotency store does not answer, and from keyed calls a rate tier, the bot's cost, the admission or a policy
+refuses; the Python SDK sends a key with every call that is not read-only, and a policy's refusal over such a row is
+another one. A refused call has `success = 0`, so a leaf that judges writes and asks for `success: true` counts none of
+them. In an org that holds neither, a keyed call's refusal keeps its arguments, but for one refused before authorization
+under a token that names no org or acts in another org than its own: authorization reads the org the call acts in.
 
 The session of a call that names none, or sends an empty one, is the conversation its client declared
 (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts
@@ -1930,7 +1952,9 @@ repository the call names. A repository the caller cannot read answers as an unk
 namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
 the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read. A `knowledge.get` of several documents (`items`) is judged by the rules of
+handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its handler by the rules of the
+answer's home namespace, once the handler has admitted the caller to label the run and found they read that namespace
+as a viewer, before the label is stored. A `knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
 as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
@@ -1983,7 +2007,10 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 `code.repo_group.set`, `code.repo_group.list` and `code.repo_group.delete`, `collection.create` (its handler checks the
 `parent` it adds to, whose rules do not judge the call), `grants.accept_invite`, and `namespace.join`, `namespace.leave`,
 `namespace.cancel_request` and `namespace.mark_seen`. Nor do they judge `extraction_policy.get` by the org's admin, whom
-the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
+the handler admits on the org, the first `namespace.register` of a name, which needs no role on it, or an
+`assistant.feedback.submit` label by the run's asker or a member of its audience who does not read the answer's home
+namespace. Such a caller whose check on the home namespace cannot be verified is refused with a retry (503), rather
+than label with no rule asked.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
 namespace that holds the decision.
@@ -1992,8 +2019,8 @@ namespace that holds the decision.
 gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
 `judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
 it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
-(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
-parsed first, so one that does not parse is refused whatever the operation.
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`, `assistant.feedback.submit`)
+included. Candidate `rules` are parsed first, so one that does not parse is refused whatever the operation.
 
 The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
 their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives

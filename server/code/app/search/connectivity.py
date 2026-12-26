@@ -14,12 +14,17 @@ from starlette.exceptions import HTTPException
 from server.code.api.models_common import _safe_path
 from server.code.app import fan_in, shipments
 from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
-from server.code.app.search.priors import asks_for_tests, is_generated_file, query_names_file
+from server.code.app.search.priors import (
+    _QUERY_STOPWORDS,
+    asks_for_tests,
+    is_generated_file,
+    query_names_file,
+)
 from server.code.app.search.state import _SearchState
 from server.code.app.spans import code_span
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.connectivity import Neighborhood, blend, connections, personalized, support
-from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.extract.tokenize import _subtokens, code_tokens
 from server.code.domain.index.graph_stamp import STAMP_KEYS
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.state import REPAIR_KEYS, IndexState
@@ -89,6 +94,34 @@ def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], boo
     return allowed
 
 
+def _named_skeletons(
+    query: str,
+    whole: set[str],
+    ranked: list[CodeUnit],
+    ids: dict[str, str],
+    allowed: Callable[[str], bool],
+) -> set[str]:
+    # A skeleton can represent a type, a constant or a macro. Prefer the literal
+    # spelling to a phrase, then use the fused order to break ties.
+    hits: dict[str, tuple[bool, str]] = {}
+    for unit in ranked[:_MAX_SEEDS]:
+        if unit.kind != "class_skeleton" or unit.unit_id not in ids or not allowed(unit.path):
+            continue
+        name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        if len(name.replace("_", "")) > len(query):
+            continue
+        parts = _subtokens(name)
+        if len(parts) < 2 or "".join(parts) != name.replace("_", ""):
+            continue
+        phrase = r"\s*".join(map(re.escape, parts))
+        literal = name.lower() in whole
+        if literal or re.search(rf"\b{phrase}\b", query, re.IGNORECASE):
+            key = "".join(parts).lower()
+            if key not in hits or literal and not hits[key][0]:
+                hits[key] = literal, unit.unit_id
+    return {uid for _, uid in hits.values()}
+
+
 def _roots(
     query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
 ) -> tuple[dict[str, CodeUnit], set[str]]:
@@ -100,9 +133,10 @@ def _roots(
     concepts: dict[str, list[str]] = {}
     for word in sorted(set(terms), key=lambda w: (len(w), w)):
         for token in code_tokens(word):
-            concepts.setdefault(token, []).append(word.lower())
+            if token not in _QUERY_STOPWORDS:
+                concepts.setdefault(token, []).append(word.lower())
     whole = {word.lower() for word in terms}
-    exact: set[str] = set()
+    exact = _named_skeletons(query, whole, ranked, ids, allowed)
     used: set[str] = set()
     names: set[str] = set()
     seeds: dict[str, CodeUnit] = {}
@@ -112,8 +146,6 @@ def _roots(
     for unit in ranked:
         name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
         named = name.lower() in whole
-        if named:
-            exact.add(unit.unit_id)
         sid = ids.get(unit.unit_id)
         if sid and unit.kind == "function":
             (literal if named else partial).append((name, sid, unit))
@@ -137,6 +169,15 @@ def _roots(
         )
         if concept and concept not in used:
             seeds[sid] = unit
+            # A prose word can also name unrelated classes, methods and test fixtures.
+            # Only the selected whole-name match earns a slot for this concept.
+            if name.lower() in whole:
+                exact.add(unit.unit_id)
+            else:
+                # A shared part cannot establish a second match, even when two
+                # different identifiers in the question both contain it.
+                for token in code_tokens(name):
+                    concepts.pop(token, None)
             used.add(concept)
             names.add(name.lower())
     return seeds, exact
@@ -197,9 +238,14 @@ async def _definitions(
     # A compiler row can be a point. Require the parser's owning extent for either tier.
     rows = await repo.symbol_spans_by_ids(org, ns, ids, source_only=True)
     counts = Counter(r["symbol_id"] for r in rows)
-    unique = {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
-    files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in unique.values()}))
-    for row in unique.values():
+    return {r["symbol_id"]: r for r in rows if counts[r["symbol_id"]] == 1 and allowed(r["path"])}
+
+
+async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row]) -> None:
+    # Both hops can land in the same file. Check every extent against one live
+    # row for that path, including definitions that sampling removed from the graph.
+    files = await repo.file_rows_for_paths(org, ns, sorted({r["path"] for r in nodes.values()}))
+    for row in nodes.values():
         file = files.get(row["path"])
         if (
             not file
@@ -209,7 +255,6 @@ async def _definitions(
             or not 1 <= row["start_line"] <= row["end_line"] <= file["loc"]
         ):
             raise _Gap("stale definition")
-    return unique
 
 
 def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str], str]) -> None:
@@ -241,25 +286,37 @@ async def _walk(
     frontier = list(seeds)
     nodes: dict[str, _Row] = {}
     calls: dict[tuple[str, str], str] = {}
-    seen = set(seeds)
+    seen: set[str] = set()
     remaining = _MAX_SITES
     sampled: set[str] = set()
     for hop in range(2):
         rows = await _edges(repo, org, ns, frontier, remaining, sampled=sampled if hop else None)
         remaining -= len(rows)
-        seen.update(e[key] for e in rows for key in ("from_symbol_id", "to_symbol_id") if e[key])
+        # An absent, ambiguous or out-of-scope symbol counts toward the node
+        # limit but cannot become a candidate on a second read of this walk.
+        new = set(frontier) | {
+            e[k] for e in rows for k in ("from_symbol_id", "to_symbol_id") if e[k]
+        }
+        new -= seen
+        seen.update(new)
         if len(seen) > _MAX_NODES:
             raise _Gap("node limit")
-        new = sorted(seen - nodes.keys())
         if new:
-            nodes.update(await _definitions(repo, org, ns, new, allowed))
-        _record(rows, nodes, calls)
+            nodes.update(await _definitions(repo, org, ns, sorted(new), allowed))
+        try:
+            _record(rows, nodes, calls)
+        except _Gap:
+            # A revision mismatch can mean the owner itself is stale.
+            # Check it against the file before attributing the gap to a call.
+            await _verify_files(repo, org, ns, nodes)
+            raise
         graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
         # Several sites may describe one neighbor. A cut still needs disclosure.
         graph.partial |= bool(sampled)
-        frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())
+        frontier = sorted(new.intersection(graph.adjacent) - seeds.keys())
         if not frontier:
             break
+    await _verify_files(repo, org, ns, nodes)
     compiler = sorted(
         {nodes[sid]["path"] for pair, tier in calls.items() if tier == "scip" for sid in pair}
     )

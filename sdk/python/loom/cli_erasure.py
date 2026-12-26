@@ -497,18 +497,41 @@ def _summary(block: Mapping[str, Any], fate: str) -> list[str]:
     turns = sum(int(d.get("turns") or 0) for d in docs)
     found = _plural(len(docs), "document", "documents")
     parts = [f"{ns}: {found} ({how}), {_plural(turns, 'turn', 'turns')}"]
-    quoting = block.get("decisions_quoting") or []
+    listed = block.get("decisions_quoting") or []
+    quoting = [q for q in listed if not q.get("scrub_only") and not q.get("kept")]
+    stays = sum(1 for q in listed if q.get("scrub_only"))
     if quoting:
         kept = sum(1 for q in quoting if q.get("frozen"))
         tail = f" ({kept} kept by a person)" if kept else ""
         parts.append(
             f"{_plural(len(quoting), 'decision quotes', 'decisions quote')} the person{tail}"
         )
+    if stays:
+        parts.append(
+            f"{_plural(stays, 'decision stays', 'decisions stay')} (the person's words are "
+            "removed from earlier versions and pending proposals)"
+        )
+    # Another writer's decision whose current version quotes the person stays as written.
+    if as_written := len(listed) - len(quoting) - stays:
+        stay = _plural(
+            as_written, "decision recorded directly stays", "decisions recorded directly stay"
+        )
+        parts.append(
+            f"{stay} as written (the current version still quotes the person, whose words "
+            "are removed only from earlier versions and pending proposals)"
+        )
     naming = block.get("decisions_naming") or []
     if naming:
+        linked = sum(1 for d in naming if d.get("by_field"))
+        always = sum(1 for d in naming if d.get("kept"))
+        notes = (
+            f", {linked:,} unlinked from the person as owner or decision maker" if linked else ""
+        )
+        notes += f", {always:,} recorded directly and kept whatever is asked" if always else ""
         parts.append(
             f"{_plural(len(naming), 'decision names', 'decisions name')} the person without "
-            "quoting them (an erasure keeps them unless asked to delete them too)"
+            "quoting them (kept unless asked to delete them too, the person's words removed "
+            f"from earlier versions and pending proposals{notes})"
         )
     if mentions := int(block.get("mentions") or 0):
         parts.append(
@@ -624,12 +647,12 @@ _UNCHECKED_WHY = (
     "more than 100 Slack member ids beside the emails, when more than 100 of its accounts "
     "hold one of the emails (a shared address), when more than 1,000 of its documents wait "
     "for delivery to ClickHouse, or when the Slack member ids or other accounts found for the "
-    "emails there, with those of the namespaces checked before it, would pass the 20 of each "
-    "one erasure takes. Documents waiting for delivery land in a moment: preview again then. "
-    "One still unchecked when previewed alone holds more ids for the emails than one erasure "
-    "takes, or shares an email among more than 100 accounts: preview it by --slack-user-id, "
-    "--upstream-id or --speaker-name without --email, which leaves out what matches only by "
-    "the email."
+    "emails there, with those of the namespaces checked before it, would number more than 20 "
+    "of a kind, the most one erasure takes. Documents waiting for delivery land in a moment: "
+    "preview again then. One still unchecked when previewed alone holds more ids for the "
+    "emails than one erasure takes, or shares an email among more than 100 accounts: preview "
+    "it by --slack-user-id, --upstream-id or --speaker-name without --email, which leaves out "
+    "what matches only by the email."
 )
 
 

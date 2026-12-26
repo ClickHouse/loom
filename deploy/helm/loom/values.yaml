@@ -324,9 +324,9 @@ alerts:
     # graph held.
     documentIndexCacheMissesPerRead: 0.5
     # ClickHouse CPU seconds one search may spend in a leg at p95 over 10 minutes, with at
-    # least 20 searches, for 15 (LoomSearchLegCpuHigh): the document legs (knowledge_*)
-    # and the scoped memory legs (memory_*). Starting targets: set them from the legs'
-    # p95 at your corpus sizes.
+    # least 20 searches, for 15 minutes (LoomSearchLegCpuHigh): the document legs
+    # (knowledge_*) and the scoped memory legs (memory_*). Starting targets: set them from
+    # the legs' p95 at your corpus sizes.
     searchLegCpuDocumentsSeconds: 1.0
     searchLegCpuScopedSeconds: 0.5
     # Orgs self-service sign-ups may create in an hour (LoomSignupFlood): above what real
