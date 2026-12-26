@@ -113,7 +113,7 @@ async def _cells(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[apply.R
         run = apply.Run(
             cells=cells,
             directory=None,  # type: ignore[arg-type]
-            move=MOVE,
+            ident=MOVE,
             limits=limits,
             pg_tables=[probe],
             pg_window=[],
@@ -122,6 +122,7 @@ async def _cells(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[apply.R
             fmt="binary" if await copy.pg_major(c1) == await copy.pg_major(c2) else "text",
             c1=apply.fence.Side(None),
             fenced=[],
+            parts=copy.Parts(apply.fence.Side(None), apply.fence.Side(None), cells.databases()),
             pause=apply.Pause(limits.max_window),
         )
         writer = await asyncpg.connect(c1_dsn, server_settings=_LOOM)
@@ -258,7 +259,7 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
             "claimed_at": None,
         }
         # A run whose owner C2's row does not name writes nothing.
-        other = apply.Run(**{**run.__dict__, "move": copy.Move(MOVE.move_id, "c" * 32, "x")})
+        other = apply.Run(**{**run.__dict__, "ident": copy.Move(MOVE.move_id, "c" * 32, "x")})
         with pytest.raises(cell_move.Blocked):
             await apply.write_registry(other, org_row)
         assert await c2.fetchval("SELECT count(*) FROM loom.orgs WHERE org = 'x'") == 0

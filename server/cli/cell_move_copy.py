@@ -15,7 +15,9 @@ engine that merges rows; C1's is read before and after the rows, which must agre
 marks the unit unrecorded, deletes its copy, writes the rows with an insert token of the
 move, its owner, the unit and the attempt, and records the unit once the rows written and
 C2's fingerprint match C1's. A view's source or target (`staged`) is written to a staging
-table and moved into place by partition, so C2's views do not fire on the copy.
+table and moved into place by partition, so C2's views do not fire on the copy. `apply`
+records each unit with its partition's part set at both cells (`Parts`), so a later pass
+reads only the partitions whose parts changed.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.cli.cell_move_fence import Side
 from server.core import authority_copy, ch_names, pg_mirrors
 
 # A unit's attempts before the move stops (exit 5).
@@ -50,12 +53,19 @@ _PARTITION_ID = re.compile(r"^[0-9A-Za-z_-]{1,128}$")
 _ROWS, _HASH, _PARTITION = "_cell_move_rows", "_cell_move_hash", "_cell_move_partition"
 # The stored columns' kinds a copy carries; the rest are computed by the table.
 _COMPUTED = ("MATERIALIZED", "ALIAS", "EPHEMERAL")
+# A ClickHouse unit's `parts` is `<C1's part set>/<C2's>` (`Parts`), '' when not read.
 _RECORD = (
     "INSERT INTO loom.cell_move_units "
     "(org, move_id, source_table, namespace, partition_id, unit, fingerprint, parts) "
-    "VALUES ($1, $2, $3, $4, $5, '', $6, '') "
+    "VALUES ($1, $2, $3, $4, $5, '', $6, $7) "
     "ON CONFLICT (org, move_id, source_table, namespace, partition_id, unit) "
-    "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, parts = '', verified_at = now()"
+    "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, parts = EXCLUDED.parts, "
+    "verified_at = now()"
+)
+_RECORD_PARTS = (
+    "UPDATE loom.cell_move_units SET parts = $6 WHERE org = $1 AND move_id = $2 "
+    "AND source_table = $3 AND namespace = '' AND partition_id = $4 AND unit = '' "
+    "AND fingerprint = $5"
 )
 
 
@@ -92,10 +102,30 @@ async def as_move(conn: Any, move: Move) -> None:
 
 
 async def record(
-    conn: Any, move: Move, table: str, namespace: str, partition: str, fingerprint: str
+    conn: Any,
+    move: Move,
+    table: str,
+    namespace: str,
+    partition: str,
+    fingerprint: str,
+    parts: str = "",
 ) -> None:
     """Record a verified unit (or `authority_copy.FORGOTTEN`, unrecorded) at C2."""
-    await conn.execute(_RECORD, move.org, move.move_id, table, namespace, partition, fingerprint)
+    await conn.execute(
+        _RECORD, move.org, move.move_id, table, namespace, partition, fingerprint, parts
+    )
+
+
+async def record_parts(
+    conn: Any, move: Move, table: str, partition: str, fingerprint: str, parts: str
+) -> None:
+    """Record the part sets at which a ClickHouse unit was read again and still matched
+    its recorded `fingerprint`."""
+    async with conn.transaction():
+        await as_move(conn, move)
+        await conn.execute(
+            _RECORD_PARTS, move.org, move.move_id, table, partition, fingerprint, parts
+        )
 
 
 # --- Postgres ---------------------------------------------------------------------------
@@ -368,6 +398,44 @@ async def fingerprint(client: Any, table: ChTable, physical: str, org: str, p: s
     return f"{int(row[_ROWS])}:{row[_HASH]}"
 
 
+async def part_sets(side: Side, database: str, table: str, partition: str = "") -> dict[str, str]:
+    """Each partition of the table (only `partition` when one is named) by a hash of its
+    active parts on every server of the cell, each part named with its server. A part name
+    carries its mutation version, so an insert, a merge, a mutation or a lightweight delete
+    on any server changes its partition's hash. A lightweight update's patch parts count in
+    their data partition, as in `copy_units.part_sets`."""
+    having, params = "", {"db": database, "t": table}
+    if partition:
+        having, params = " HAVING p = {p:String}", {**params, "p": partition}
+    rows = await side.client.query_all(
+        "SELECT replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS p, "
+        "toString(cityHash64(arraySort(groupArray(concat(hostName(), '/', name))))) AS h "
+        f"FROM {side.system('parts')} WHERE database = {{db:String}} AND table = {{t:String}} "
+        f"AND active GROUP BY p{having}",
+        params,
+        settings=side.read_settings,
+    )
+    return {str(r["p"]): str(r["h"]) for r in rows}
+
+
+@dataclass(frozen=True)
+class Parts:
+    """Where `apply` reads a ClickHouse table's part sets: each cell's servers and its
+    databases by alias."""
+
+    source: Side
+    target: Side
+    databases: tuple[dict[str, str], dict[str, str]]
+
+    async def at_source(self, table: ChTable, partition: str = "") -> dict[str, str]:
+        alias, name = table.name.split(".", 1)
+        return await part_sets(self.source, self.databases[0][alias], name, partition)
+
+    async def at_target(self, table: ChTable, partition: str = "") -> dict[str, str]:
+        alias, name = table.name.split(".", 1)
+        return await part_sets(self.target, self.databases[1][alias], name, partition)
+
+
 def mirror_writes(name: str) -> contextlib.AbstractContextManager[None]:
     """The mover's writes to a ClickHouse table (`loom.x`) at C2. A security mirror's are
     written as its sender writes them, inside `publishing()`: its rows are C1's mirror
@@ -378,14 +446,23 @@ def mirror_writes(name: str) -> contextlib.AbstractContextManager[None]:
 
 
 async def copy_ch_unit(
-    source: Any, target: Any, target_pg: Any, move: Move, table: ChTable, p: str
+    source: Any,
+    target: Any,
+    target_pg: Any,
+    move: Move,
+    table: ChTable,
+    p: str,
+    parts: Parts | None = None,
 ) -> str:
-    """Copy the org's rows of partition `p`, verified, and record the unit at C2; returns
-    its fingerprint."""
+    """Copy the org's rows of partition `p`, verified, and record the unit at C2, with the
+    partition's part sets when `parts` reads them; returns its fingerprint."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
     with mirror_writes(table.name):
         for attempt in range(1, ATTEMPTS + 1):
+            # C1's part set is read before its rows, C2's once the copy is in place and
+            # before it is verified: a change after either read changes that set.
+            c1_parts = (await parts.at_source(table, p)).get(p, "") if parts else ""
             before = await fingerprint(source, table, table.source, move.org, p)
             block = await source.raw_bytes(table.read_sql(), {"org": move.org, "p": p})
             after = await fingerprint(source, table, table.source, move.org, p)
@@ -400,11 +477,13 @@ async def copy_ch_unit(
             empty = before.startswith("0:")
             if not empty and not await _insert_unit(target, move, table, p, block, before, attempt):
                 continue
+            c2_parts = (await parts.at_target(table, p)).get(p, "") if parts else ""
             if await fingerprint(target, table, table.target, move.org, p) != before:
                 continue
+            recorded_parts = f"{c1_parts}/{c2_parts}" if parts else ""
             async with target_pg.transaction():
                 await as_move(target_pg, move)
-                await record(target_pg, move, table.name, "", p, f"f1:{before}")
+                await record(target_pg, move, table.name, "", p, f"f1:{before}", recorded_parts)
             return f"f1:{before}"
     raise CopyFailed(
         f"{table.name}: partition {p} did not verify at the target in {ATTEMPTS} attempts"
@@ -427,7 +506,8 @@ async def _insert_unit(
         block,
         settings={"insert_deduplication_token": move.token(f"{table.name}/{p}", attempt)},
     )
-    # The count is judged first: a token that dropped the block writes no row.
+    # A short write fails here. A block dropped as a duplicate of its token still reports
+    # its rows, so only the fingerprint of C2's copy, read after this, catches that one.
     if written != int(before.split(":", 1)[0]):
         return False
     if table.staged:

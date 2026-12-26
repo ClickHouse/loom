@@ -49,6 +49,7 @@ SITES = {
     "server/cli/cell_move_copy.py::copy_pg_unit": "a Postgres statement",
     "server/cli/cell_move_copy.py::drop_staging": "a cell move's staging table, no mirror",
     "server/cli/cell_move_copy.py::fingerprint_sql": "a cell move's read, under the move's org",
+    "server/cli/cell_move_copy.py::part_sets": "system.parts, no mirror",
     "server/cli/cell_move_copy.py::pg_units": "a Postgres statement",
     "server/cli/cell_move_copy.py::read_sql": "a cell move's read, under the move's org",
     "server/cli/cell_move_copy.py::select": "a Postgres statement",

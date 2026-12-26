@@ -1179,7 +1179,7 @@ python scripts/codegen/docs_reference.py
 | `loom cell which` | Print the lookup's cell and host for an org (the first cell if not placed). | `--org`, `--router` |
 | `loom cell remove` | Remove the directory row of a cell attaching with no placement. | `--cell`, `--router` |
 | `loom cell place` | Place an org in this cell and record its tenancy. | `--cell`, `--org`, `--router` |
-| `loom cell move` | Move an org's rows from another cell into this one. |  |
+| `loom cell move` | Move an org from another cell to this one. |  |
 | `loom cell move plan` | Check what moving the org needs; change nothing. | `--org`, `--to`, `--source-env`, `--router` |
 | `loom cell move precopy` | Open or take over the move and copy the org's rows. | `--org`, `--to`, `--source-env`, `--router` |
 | `loom cell move apply` | Fence the org at its cell, copy what changed and flip it here. | `--org`, `--to`, `--source-env`, `--router`, `--max-window`, `--drain-timeout`, `--wait` |

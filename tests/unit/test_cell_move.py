@@ -64,7 +64,7 @@ class _PG:
 
     async def execute(self, sql: str, *args: Any) -> str:
         if "cell_move_units" in sql:
-            self.log.append(("record", args[-1]))
+            self.log.append(("record", args[5]))
         return "INSERT 0 1"
 
 

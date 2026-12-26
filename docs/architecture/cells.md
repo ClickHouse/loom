@@ -1976,7 +1976,10 @@ transaction of C1's database that holds an xid or a snapshot from before the ste
    `--drain-timeout`, 30 minutes by default), each pass takes the keys C1's fence marked
    into the move's claimed set (`loom.cell_move_claimed`) in one transaction, copies their
    units and every ClickHouse unit whose fingerprint is not its record, and deletes the
-   pass's claimed rows.
+   pass's claimed rows. Each ClickHouse unit is recorded with its partition's part set at
+   both cells (a hash of every server's active part names, which carry their mutation
+   versions), and a pass reads a unit's fingerprint at a cell only where that set changed,
+   so a pass reads the partitions written since, not all of the org's rows.
 2. **The Postgres fence.** `draining -> moving`, then the wait. The write pause starts.
 3. **Deliveries.** Every delivery and outbox row of the org at C1 has gone out.
 4. **The ClickHouse fence.** A constraint `loom_out_<move>_<owner>`, `CHECK org != '<org>'`,
@@ -2016,15 +2019,21 @@ transaction of C1's database that holds an xid or a snapshot from before the ste
   the `moving` commit), a C1 process that has not acknowledged the seal and would hold it
   past `--max-window`, or any failure gives C1 the org back: the constraints dropped, C1's
   row `held`, the move's dirty and claimed rows deleted; C2's verified units and the move
-  stay (exit 3). Before the drain, `apply` refuses (exit 2) an org whose directory row is
-  not `active`, C1 readers behind the move's last change, and a window whose prediction (the
-  drain's last pass plus the seal's margin) is past `--max-window`. Parked deliveries, an
-  abandoned or failed erasure, or a drain past its timeout stop the run named (exit 5),
-  lifted. A suspension that commits before 9a refuses the flip, so the run lifts.
+  stay (exit 3). Before the drain, `apply` refuses (exit 2), changing nothing, an org whose
+  directory row is not `active`, C1 readers behind the move's last change, and a C2 reader
+  row of a build before the readers' migration younger than a day, which C2's switch would
+  wait on. After the drain, a window whose prediction (the drain's last pass plus the seal's
+  margin) is past `--max-window` lifts the run. Parked deliveries, an abandoned or failed
+  erasure, the org's rows in a table that stops a move, or a drain past its timeout stop the
+  run named (exit 5), lifted. A suspension that commits before 9a refuses the flip, so the
+  run lifts. A 9a call that fails otherwise (a timeout, a lost connection, a 5xx) lifts only
+  once the router answers that the move is still `open`; else the run stops with C1 `sealed`
+  (exit 4).
 - **The re-run.** A run that stopped before 9a is lifted by the next one, which starts again
   from the drain. From 9a on a run never lifts: the next one finishes the flip, each step
   finding its own write done (9a's row already written or C2 `held`, 9c committed, the
-  `org.move_in` row present, the placement moved).
+  `org.move_in` row present, the placement moved). It writes nothing at C2 unless C1's row
+  is `sealed` or `moved` under the move, and stops (exit 5) on any other C1 row.
 - **What the org's users see.** Writes answer 503 `ORG_MOVING` from the `moving` commit, and
   every call from the seal, until C2's switch. Tokens are valid in the cell that minted
   them, so a C1 token then answers 409 `WRONG_CELL` naming C2 and its host: people sign in
@@ -2038,8 +2047,8 @@ transaction of C1's database that holds an xid or a snapshot from before the ste
   `LEDGER_CLOCK_MARGIN_S`, plus the wait for C1's readers (one `LOOM_TENANCY_MODE_CACHE_S`
   refresh while they keep up), the last pass and C2's switch. On one host, with both cells'
   databases on one Postgres server and one ClickHouse server, an org of 1M rows (100,000 in
-  Postgres, 900,000 in ClickHouse) paused writes for 64 s and every call for 4 s; `apply`
-  took 83 s.
+  Postgres, 900,000 in ClickHouse) paused writes for 62 s and every call for 2 s; `apply`
+  took 80 s.
 - **Not in this build.** C1's copy stays until a removal deletes it, and nothing yet writes
   C1's `org.move_out` anchor; a restore of either cell while a move names it, the reverse
   move and the operations runbook come with removal.

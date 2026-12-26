@@ -5,7 +5,9 @@ source holds it, read with FINAL on an engine that merges rows, with aggregate s
 computed columns; a table with a projection is deleted by mutation; a view's source and
 target are staged, so the target's view does not fire on the copy; every unit is recorded
 with its fingerprint; and a second pass under the same owner, whose first attempt's token
-the target already holds, still lands each unit once.
+the target already holds, still lands each unit once. `apply`'s change detection reads a
+unit again only where its partition's part set changed, and finds each of the org's writes
+at either cell.
 
 Needs LOOM_CH_HOST and LOOM_PG_DSN."""
 
@@ -14,11 +16,14 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.cli import cell_move_apply as apply
 from server.cli import cell_move_copy as copy
+from server.cli import cell_move_fence as fence
 from server.core.ch import ExternalCHClient
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_target
@@ -184,5 +189,79 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
                 {"db": dst["loom"]},
             )
             assert leftover["n"] == 0
+        finally:
+            await pg_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_change_detection_reads_a_unit_only_where_its_part_set_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncpg
+
+    reads: list[tuple[str, str]] = []
+    real = copy.fingerprint
+
+    async def _fingerprint(client: Any, table: Any, physical: str, org: str, p: str) -> str:
+        reads.append((physical, p))
+        return await real(client, table, physical, org, p)
+
+    monkeypatch.setattr(copy, "fingerprint", _fingerprint)
+    async with own_database() as dsn, _cells() as (source, target, src, dst):
+        pg_conn = await asyncpg.connect(dsn)
+        try:
+            dbs = (src, dst)
+            table = await copy.ch_table(source, target, "loom.probe", dbs, staged=False)
+            limits = apply.Limits(max_window=60.0, drain_timeout=30.0, wait=10.0)
+            cells = SimpleNamespace(source_ch=source, target_ch=target, target_pg=pg_conn)
+            run = apply.Run(
+                cells=cells,  # type: ignore[arg-type]
+                directory=None,  # type: ignore[arg-type]
+                ident=MOVE,
+                limits=limits,
+                pg_tables=[],
+                pg_window=[],
+                ch_tables=[table],
+                ch_window=[],
+                fmt="binary",
+                c1=fence.Side(source),
+                fenced=[],
+                parts=copy.Parts(fence.Side(source), fence.Side(target), dbs),
+                pause=apply.Pause(limits.max_window),
+            )
+
+            async def _differs(target_too: bool = True) -> list[str]:
+                reads.clear()
+                return [p for _, p in await apply.ch_differs(run, [table], target_too=target_too)]
+
+            first = await _differs()
+            assert len(first) == 6  # six months, none recorded yet
+            await apply.copy_ch(run, [(table, p) for p in first])
+            for db in (src["loom"], dst["loom"]):
+                await source.execute(f"SYSTEM STOP MERGES {db}.probe")
+            await _differs()  # takes any part set a merge changed before the stop
+            assert await _differs() == [] and reads == []
+
+            # Another org's write changes the partition's set at C1: read once, then not.
+            await source.execute(
+                f"INSERT INTO {src['loom']}.probe (org, id, at, body, tags, m) "
+                "VALUES ('y', 100, '2030-01-15', 'y', [], map())"
+            )
+            assert await _differs() == [] and reads == [(table.source, "203001")]
+            assert await _differs() == [] and reads == []
+
+            for db in (src["loom"], dst["loom"]):
+                await source.execute(f"SYSTEM START MERGES {db}.probe")
+            # The org's own write at C1, and a stray row of it at C2, each differ.
+            await source.execute(
+                f"INSERT INTO {src['loom']}.probe (org, id, at, body, tags, m) "
+                "VALUES ('x', 101, '2030-01-20', 'x', [], map())"
+            )
+            await target.execute(
+                f"INSERT INTO {dst['loom']}.probe (org, id, at, body, tags, m) "
+                "VALUES ('x', 102, '2030-02-20', 'stray', [], map())"
+            )
+            assert await _differs(target_too=False) == ["203001"]
+            assert await _differs() == ["203001", "203002"]
         finally:
             await pg_conn.close()

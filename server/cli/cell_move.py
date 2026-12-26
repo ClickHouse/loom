@@ -25,6 +25,7 @@ import argparse
 import asyncio
 import io
 import json
+import math
 import secrets
 import sys
 from collections.abc import Awaitable, Callable
@@ -707,7 +708,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def add_move_parser(csub: Any) -> None:
-    p = csub.add_parser("move", help="Move an org's rows from another cell into this one.")
+    p = csub.add_parser("move", help="Move an org from another cell to this one.")
     msub = p.add_subparsers(dest="move_cmd", required=True)
     commands = (
         ("plan", cmd_plan, "Check what moving the org needs; change nothing."),
@@ -743,8 +744,8 @@ def _seconds(value: str) -> float:
         raise argparse.ArgumentTypeError(
             f"{value!r} is not a duration (90, 90s, 10m, 1h)"
         ) from None
-    if seconds <= 0:
-        raise argparse.ArgumentTypeError(f"{value!r} is not a positive duration")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a positive, finite duration")
     return seconds
 
 
