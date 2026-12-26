@@ -593,8 +593,14 @@ async def test_a_person_erased_between_the_call_and_its_page_is_withheld_and_the
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada")
     ana = Participant("Ana Ruiz", _ANA_EMAIL, "zoom-ana")
     ben = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
+    # A person writes the documents: `search.query` serves a bot's text after every other
+    # hit, which would rank the transcript first.
+    author = mint_test_token(
+        org=org, namespaces=[ns], subject="dee@acme.test", is_service_account=False
+    )
+    async with _client(control_plane_url, author) as writing:
+        uris = await _documents(writing, org, ns, 19)
     async with _client(control_plane_url, me["token"]) as http:
-        uris = await _documents(http, org, ns, 19)
         weekly = _speakers.source(org, ns, "Weekly planning", "recording")
         async with process_stores(control_plane_url):
             await sources_store.insert_source(weekly)
