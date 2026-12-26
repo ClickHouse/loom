@@ -256,8 +256,8 @@ async def judge_after_answer(
 
 
 async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged: str) -> str:
-    """Land the check's `result` on the row while it holds the hash `judged`; returns the
-    write's outcome (`count_write`)."""
+    """Land the check's `result` on the row while it holds the content `judged` hashes;
+    returns the write's outcome (`count_write`)."""
     input = w.input
     if result.verdict == "conflict":
         peers = [p.memory_id for p in result.peers]
