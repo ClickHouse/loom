@@ -39,10 +39,13 @@ import json
 import sys
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import connect_declared, disconnect, writes
 from server.cli._proc import run_interruptible
+
+if TYPE_CHECKING:
+    from server.core.authority_copy import Marker
 
 # Rows read from ClickHouse and written to Postgres at a time.
 PAGE = 1000
@@ -304,7 +307,7 @@ async def abort(ch: Any) -> int:
 
 async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) -> int:
     from server.cli import authority_mover as mover
-    from server.core import authority_copy, pg_profile
+    from server.core import pg_profile
 
     mover.check_settings()
     recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
@@ -322,19 +325,7 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
         raise Refused("ClickHouse records the Postgres authority, and this Postgres does not")
     if recorded["authority"] == "migrating" and held and held["authority"] == "postgres":
         # Cut off after step 5: ClickHouse's record alone is left.
-        if held["deployment_id"] != deployment:
-            raise Refused(f"this Postgres records deployment {held['deployment_id']}")
-        if not apply:
-            print(
-                f"✓ Postgres holds the authority (epoch {held['epoch']}) and ClickHouse still "
-                "records `migrating`; run again with --apply to finish the switch"
-            )
-            return 0
-        await pg_profile.write_ch_record(
-            ch, "postgres", int(held["epoch"]), deployment, quorum=True
-        )
-        print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
-        return 0
+        return await _finish_cut_off(ch, held, deployment, apply=apply)
     if recorded["authority"] not in ("clickhouse", "migrating"):
         raise Refused(f"this ClickHouse records the authority {recorded['authority']}")
     await check_stopped(ch)
@@ -363,48 +354,85 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
                 "ClickHouse's authority record changed since this switch read it: run the "
                 "switch again"
             )
-        marked = await mover.one_marker(ch)
-        if marked is None:
-            await mover.check_quorum(ch, authority_copy.MARKER)
-        copy = await mover.bind_postgres({"deployment_id": deployment, "epoch": epoch}, marked)
-        # The epoch Postgres records for this run: an `--abort` moves it, and step 5 refuses.
-        bound = await _pg_record()
-        if bound is None:
-            raise Refused("this Postgres records no authority after the bind")
-        if marked is None:
-            await mover.mark(ch, copy)
-            # Read again: another first pass, on another Postgres, may have marked too.
-            again = await mover.one_marker(ch)
-            if again != copy:
-                raise Refused(
-                    f"ClickHouse marks {again.copy_id if again else 'no pre-copy'}, not the "
-                    f"copy {copy.copy_id} this switch bound"
-                )
+        copy, bound = await _bind_copy(ch, deployment, epoch)
         if recorded["authority"] == "clickhouse":
             await pg_profile.write_ch_record(ch, "migrating", epoch + 1, deployment, quorum=True)
             print(f"→ frozen: ClickHouse records `migrating` (epoch {epoch + 1})", flush=True)
-        for n in range(1, _PASSES + 1):
-            report = await mover.precopy(ch, copy, threads)
-            print(
-                f"→ pass {n}: {report.scopes} scopes and {report.orgs} orgs' refusals, "
-                f"{report.rows} rows copied and verified in {report.seconds:.1f} s",
-                flush=True,
-            )
-            if not report.deferred:
-                print(f"  {report.not_copied()}", flush=True)
-                break
-        else:
-            raise Refused(
-                f"{report.deferred} scopes or orgs' refusals were left for another pass "
-                f"{_PASSES} times: their server may hold rows an erasure removed; run the "
-                "switch again"
-            )
+        await _precopy_passes(ch, copy, threads)
     counts = await _switch_postgres(ch, deployment, epoch + 2, int(bound["epoch"]))
     await pg_profile.write_ch_record(ch, "postgres", epoch + 2, deployment, quorum=True)
     for table, n in counts.items():
         print(f"  ✓ loom.{table}: {n} rows")
     print(f"✓ the memory authority is Postgres (epoch {epoch + 2})")
     return 0
+
+
+async def _finish_cut_off(ch: Any, held: Mapping[str, Any], deployment: str, *, apply: bool) -> int:
+    """Finish a switch cut off after step 5, where Postgres holds the authority record
+    `held` and ClickHouse still records `migrating`: with `apply`, ClickHouse records
+    Postgres's authority at Postgres's epoch."""
+    from server.core import pg_profile
+
+    if held["deployment_id"] != deployment:
+        raise Refused(f"this Postgres records deployment {held['deployment_id']}")
+    if not apply:
+        print(
+            f"✓ Postgres holds the authority (epoch {held['epoch']}) and ClickHouse still "
+            "records `migrating`; run again with --apply to finish the switch"
+        )
+        return 0
+    await pg_profile.write_ch_record(ch, "postgres", int(held["epoch"]), deployment, quorum=True)
+    print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
+    return 0
+
+
+async def _bind_copy(ch: Any, deployment: str, epoch: int) -> tuple[Marker, dict[str, Any]]:
+    """Bind this Postgres to the copy ClickHouse marks, or to a new one that this marks,
+    under the pass lock: the copy, and the authority record Postgres holds after the bind."""
+    from server.cli import authority_mover as mover
+    from server.core import authority_copy
+
+    marked = await mover.one_marker(ch)
+    if marked is None:
+        await mover.check_quorum(ch, authority_copy.MARKER)
+    copy = await mover.bind_postgres({"deployment_id": deployment, "epoch": epoch}, marked)
+    # The epoch Postgres records for this run: an `--abort` moves it, and step 5 refuses.
+    bound = await _pg_record()
+    if bound is None:
+        raise Refused("this Postgres records no authority after the bind")
+    if marked is None:
+        await mover.mark(ch, copy)
+        # Read again: another first pass, on another Postgres, may have marked too.
+        again = await mover.one_marker(ch)
+        if again != copy:
+            raise Refused(
+                f"ClickHouse marks {again.copy_id if again else 'no pre-copy'}, not the "
+                f"copy {copy.copy_id} this switch bound"
+            )
+    return copy, bound
+
+
+async def _precopy_passes(ch: Any, copy: Marker, threads: int) -> None:
+    """Pre-copy into `copy` until a pass leaves nothing for the next, at most `_PASSES`
+    passes, under the pass lock; refused when the last still leaves some."""
+    from server.cli import authority_mover as mover
+
+    for n in range(1, _PASSES + 1):
+        report = await mover.precopy(ch, copy, threads)
+        print(
+            f"→ pass {n}: {report.scopes} scopes and {report.orgs} orgs' refusals, "
+            f"{report.rows} rows copied and verified in {report.seconds:.1f} s",
+            flush=True,
+        )
+        if not report.deferred:
+            print(f"  {report.not_copied()}", flush=True)
+            break
+    else:
+        raise Refused(
+            f"{report.deferred} scopes or orgs' refusals were left for another pass "
+            f"{_PASSES} times: their server may hold rows an erasure removed; run the "
+            "switch again"
+        )
 
 
 def _record_key(record: Mapping[str, Any] | None) -> tuple[str, int, str] | None:
