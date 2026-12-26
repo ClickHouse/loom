@@ -239,6 +239,13 @@ class RepoConfig:
         (`remote.remote_repo`); the entry's name for any other PR source."""
         return remote_repo(self.repo, self.git_remote) if self.pr_source == "github" else self.repo
 
+    def pr_state_key(self, key: str) -> str:
+        """The `code_index_state` key of a cursor over the pull requests or issues of
+        `remote_repo`: `key`, and with that repository's name where the entry is named
+        otherwise, since `key` alone is the cursor of the repository the entry's name
+        gives."""
+        return key if self.remote_repo == self.repo else f"{key}:{self.remote_repo}"
+
     @property
     def profile(self) -> str:
         from server.code.domain.index.profiles import profile_for_repo

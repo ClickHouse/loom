@@ -351,7 +351,7 @@ async def walk_window(
     org, ns, token = cfg.org, cfg.namespace, cfg.github_token
     keep = KeepOut(cfg, actor)
     oldest = naive_utc_now().date() - timedelta(days=30 * months)
-    cursor = await repo.get_state(org, ns, "pr_backfill_date")
+    cursor = await repo.get_state(org, ns, cfg.pr_state_key("pr_backfill_date"))
     day = date.fromisoformat(cursor) if cursor else naive_utc_now().date()
     out, taken = WindowStep(), 0  # taken: PRs this step read
 
@@ -400,7 +400,7 @@ async def walk_window(
             break
         progress(f"  {day}: {len(read)} merged PRs (total {out.prs})")
         day -= timedelta(days=1)
-        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
+        await repo.set_state(org, ns, cfg.pr_state_key("pr_backfill_date"), day.isoformat())
     out.resume_day = day.isoformat()
     return out
 
@@ -784,7 +784,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
 
     org, ns = cfg.org, cfg.namespace
 
-    cursor_raw = await repo.get_state(org, ns, "pr_cursor")
+    cursor_raw = await repo.get_state(org, ns, cfg.pr_state_key("pr_cursor"))
     since: datetime | None
     if cursor_raw:
         since = datetime.fromisoformat(cursor_raw)
@@ -830,7 +830,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
             cfg, repo, org, ns, [pr.number for pr in prs], keep
         )
     new_cursor = max(pr.updated_at for pr in prs).isoformat()
-    await repo.set_state(org, ns, "pr_cursor", new_cursor)
+    await repo.set_state(org, ns, cfg.pr_state_key("pr_cursor"), new_cursor)
     result.cursor = new_cursor
     return True
 
@@ -881,7 +881,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     from server.code.store.index import build_row
 
     org, ns = cfg.org, cfg.namespace
-    cursor_raw = await repo.get_state(org, ns, "gh_items_cursor")
+    cursor_raw = await repo.get_state(org, ns, cfg.pr_state_key("gh_items_cursor"))
     since = (
         datetime.fromisoformat(cursor_raw)
         if cursor_raw
@@ -928,7 +928,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     await keep.audit()
     nxt = items_cursor(items)
     if nxt is not None:
-        await repo.set_state(org, ns, "gh_items_cursor", nxt.isoformat())
+        await repo.set_state(org, ns, cfg.pr_state_key("gh_items_cursor"), nxt.isoformat())
 
 
 # ---- an open PR's head, base and files -----------------------------------------

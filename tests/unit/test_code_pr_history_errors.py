@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from dataclasses import replace
 from datetime import UTC
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -640,8 +641,6 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
 
 @pytest.mark.asyncio
 async def test_sync_repo_reads_the_titles_of_the_issues_of_the_entrys_repository() -> None:
-    from dataclasses import replace
-
     repo, trailers, queue = _synced([])
     body = (
         "Fixes https://github.com/org/repo/issues/5\n"
@@ -789,6 +788,92 @@ async def test_github_is_asked_for_the_repository_the_remote_names(
     ]
     assert {repo for _, repo in seen} == {asked}
     assert result.errors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "resumed"),
+    [("org/loom", False), ("ClickHouse/loom", True), ("clickhouse/Loom", True)],
+)
+async def test_each_read_resumes_where_the_same_repository_was_left(
+    monkeypatch: pytest.MonkeyPatch, name: str, resumed: bool
+) -> None:
+    """An entry whose cursors were left by the repository its name gives, read twice from
+    the one its remote names: the first pass reads the configured windows, the second goes
+    on from the first."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    from server.core.datetimes import naive_utc_now
+
+    cfg = repo_config(
+        org="o", namespace="code-x", repo=name, git_remote=_REMOTE, github_token="tok"
+    )
+    left = naive_utc_now().replace(microsecond=0) - timedelta(days=1)
+    kept = {
+        "pr_cursor": left.isoformat(),
+        "gh_items_cursor": left.isoformat(),
+        "pr_backfill_date": (left - timedelta(days=9000)).date().isoformat(),
+    }
+    repo = AsyncMock()
+
+    async def get(_org: str, _ns: str, key: str) -> str:
+        return kept.get(key, "")
+
+    async def put(_org: str, _ns: str, key: str, value: str) -> None:
+        kept[key] = value
+
+    repo.get_state.side_effect, repo.set_state.side_effect = get, put
+    repo.pr_heads_by_number.return_value = {}
+    asked: list[datetime] = []
+    days: list[str] = []
+    now = left + timedelta(hours=1)
+    item = SimpleNamespace(
+        number=9, is_pr=False, state="open", state_reason="", author="ana", title="t", labels=[],
+        opened_at=now, closed_at=None, merged_at=None, updated_at=now,
+    )  # fmt: skip
+
+    async def merged(_repo: str, _token: str, since: datetime, **_k: Any) -> list[Any]:
+        asked.append(since)
+        return [replace(pr, updated_at=now) for pr in _two_merged()[:1]]
+
+    async def items(_repo: str, _token: str, since: datetime, **_k: Any) -> list[Any]:
+        asked.append(since)
+        return [item]
+
+    async def window(_repo: str, _token: str, day: str, **_k: Any) -> Any:
+        days.append(day)
+        for pr in ():
+            yield pr
+
+    monkeypatch.setattr("server.clients.github.merged_prs_since", merged)
+    monkeypatch.setattr("server.clients.github.github_items_since", items)
+    monkeypatch.setattr("server.clients.github.items_cursor", lambda _items: now)
+    monkeypatch.setattr("server.clients.github.merged_prs_window", window)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    monkeypatch.setattr(w, "_SEARCH_GAP_S", 0.0)
+    monkeypatch.setattr(w, "pr_rows", AsyncMock(return_value=([], {})))
+    monkeypatch.setattr(
+        w.run_links, "record_trailers", AsyncMock(return_value=w.run_links.TrailerMarks())
+    )
+    monkeypatch.setattr(
+        w.pr_decision_queue, "enqueue_reads", AsyncMock(return_value=w.pr_decision_queue.Queued())
+    )
+    monkeypatch.setattr(w.closing, "record", AsyncMock())
+    monkeypatch.setattr(w, "_sync_reviews", AsyncMock(return_value=0))
+
+    async def one_pass() -> tuple[list[bool], int]:
+        asked.clear()
+        days.clear()
+        result, keep = w.CodePrHistoryResult(), w.KeepOut(cfg, w.WORKER_ACTOR)
+        assert await w._sync_repo(cfg, repo, result, keep) is True
+        await w._sync_items(cfg, repo, result, keep)
+        await w.walk_window(cfg, repo, months=0, max_prs=1)
+        assert result.errors == []
+        return [since >= left for since in asked], len(days)
+
+    assert await one_pass() == ([resumed, resumed], 0 if resumed else 1)
+    assert await one_pass() == ([True, True], 0)
 
 
 @pytest.mark.asyncio

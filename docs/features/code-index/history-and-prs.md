@@ -82,7 +82,9 @@ cursor on each run until the window is done
 
 A GitHub entry's PRs, issues and review comments are read from the repository its
 `git_remote` names, whatever its `repo` says, and its links and citations name that one.
-Where `git_remote` is a path on the server, `repo` names the repository.
+Where `git_remote` is a path on the server, `repo` names the repository. Each sync and walk
+keeps its cursor for the repository it reads, so an entry whose remote names another one
+starts that one's window from the beginning, once.
 
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one

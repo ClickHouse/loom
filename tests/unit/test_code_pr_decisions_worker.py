@@ -23,6 +23,7 @@ from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
 from server.code.domain.index import repos
 from server.code.domain.pr_decisions import RETRY_BASE_S, RETRY_MAX_S, PrDecisionsState
+from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads as store
 from server.code.store.index.pr_decision_reads import Head, ReadRow
 from server.code.workers import pr_decisions as worker
@@ -784,3 +785,42 @@ async def test_a_pass_stops_starting_prs_at_three_quarters_of_its_deadline(
     budget = worker._pass_budget()
     # The budget adds to the real monotonic clock, so the difference can lose its last bit.
     assert budget.stop_after - budget.started == pytest.approx(0.75 * spec.deadline_seconds())
+
+
+@pytest.mark.parametrize(
+    ("theirs", "read"),
+    [(None, []), ("Another change", []), ("Retry with backoff", [7])],
+)
+async def test_a_text_is_read_only_as_the_remotes_own_pull_request(
+    world: World, monkeypatch: pytest.MonkeyPatch, theirs: str | None, read: list[int]
+) -> None:
+    """An entry named after the original whose remote is the fork: PR 7 of the original,
+    queued before, is no PR 7 of the fork."""
+    asked: list[str] = []
+
+    async def merged_pr(repo: str, _token: str, number: int) -> Any:
+        asked.append(f"{repo}#{number}")
+        return None if theirs is None else SimpleNamespace(title=theirs, body=WORDS * 6)
+
+    monkeypatch.setattr("server.clients.github.merged_pr", merged_pr)
+    fork = "https://github.com/fork/shop.git"
+    world.entries = [replace(world.entries[0], git_remote=fork)]
+    body = strip_for_read_back("Retry with backoff", WORDS * 6)
+    world.queue.add(7, body)
+    result = await worker.run_pass()
+    assert (asked, world.read, result.errors) == (["fork/shop#7"], read, [])
+    assert result.prs_skipped_replaced == (0 if read else 1)
+    row = world.queue.row(7)
+    assert (row.state, row.body) == ("read" if read else "skipped", "")
+
+
+async def test_a_repository_named_as_its_remote_is_not_asked_for_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def merged_pr(*_a: Any) -> Any:
+        raise AssertionError("GitHub was asked")
+
+    monkeypatch.setattr("server.clients.github.merged_pr", merged_pr)
+    world.queue.add(7)
+    result = await worker.run_pass()
+    assert (world.read, result.errors) == ([7], [])

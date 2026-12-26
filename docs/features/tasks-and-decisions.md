@@ -1529,7 +1529,9 @@ the PR or tried to: then it is read, so the decisions that text stated and this 
 minutes, then after a wait that doubles up to 6 hours, while the PRs after it are read; 7 days after it was queued it is
 skipped (`retries_over`). A refusal every later read would get too, such as a blacklisted decision or a locked decision
 the description no longer states, does not hold the PR: it is read, and the worker's log names the refusal. A PR whose
-description changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`). A
+description changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`).
+Where a repository's name is not the one its GitHub remote has, each text is compared with the remote's pull request
+first, and one that differs is skipped the same way. A
 row read or skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip
 and wait reason (`prs_skipped_too_short`, `prs_skipped_daily_cap`, `prs_skipped_cost_cap`, `prs_skipped_no_model`,
 `prs_skipped_switch_off`, `prs_skipped_replaced`, `prs_retries_over`), `decisions_written`,

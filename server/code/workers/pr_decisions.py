@@ -37,12 +37,15 @@ from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import configured_repos
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
+from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
+from server.code.workers.pr_history import merged_pr
 from server.core import leases, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
 from server.llm import customer
 from server.memory.app.decision_extract import PERMANENT_REFUSALS, ExtractReport, finish_writes
@@ -273,7 +276,8 @@ async def _over_cap(org: str, ns: str) -> bool:
 
 
 async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> None:
-    """Read one PR and mark it read. A read that failed or raised, its writes included,
+    """Read one PR and mark it read, or skip it `replaced` when its repository's PR states
+    another text (`_replaced`). A read that failed or raised, its writes included,
     stays queued with an attempt counted and waits its backoff, or past RETRY_DAYS is
     skipped `retries_over`; one the lease or the pass stopped stays queued with nothing
     counted. A held org's calls (`customer.HOLDS`) and a lost lease are raised to the
@@ -285,6 +289,8 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
     raised = ""
     try:
         try:
+            if await _replaced(cfg, row, result):
+                return
             with (
                 customer.for_org(cfg.org, namespace=cfg.namespace),
                 pipeline_actor(PR_DECISIONS_ACTOR),
@@ -397,6 +403,20 @@ def _standing_refusals(report: ExtractReport) -> list[str]:
     return [d.reason for d in report.dropped if d.refused and d.permanent] + [
         r for r in report.refused if _retire_stands(r)
     ]
+
+
+async def _replaced(cfg: Any, row: ReadRow, result: PassResult) -> bool:
+    """Skip a queued text that is not what the PR of that number states in the repository
+    the entry's remote names. Asked of GitHub only where the entry has another name: the
+    text may have been queued from the repository of that name."""
+    if cfg.remote_repo == cfg.repo:
+        return False
+    pr = await merged_pr(cfg, row.pr_number)
+    if pr and sha256_text(strip_for_read_back(pr.title, pr.body)) == row.body_sha256:
+        return False
+    await pr_decision_reads.mark(get_client(), row, state="skipped", reason="replaced", **BLANK)
+    result.prs_skipped_replaced += 1
+    return True
 
 
 def _pr_text(cfg: Any, row: ReadRow) -> PrText:
