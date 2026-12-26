@@ -4976,6 +4976,10 @@ pub enum ContextUseGuidanceOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -11636,6 +11640,10 @@ pub enum MemoryGetOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -13164,6 +13172,10 @@ pub enum MemorySearchHitOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -16444,6 +16456,10 @@ pub enum CitationDecisionOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -22361,6 +22377,10 @@ pub enum DecisionRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -22446,6 +22466,8 @@ pub struct DecisionRow {
     pub question_id: String,
     #[serde(default = "default_decision_row_record_id")]
     pub record_id: String,
+    #[serde(default = "default_decision_row_lineage_folded")]
+    pub lineage_folded: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26491,6 +26513,12 @@ pub struct CodeFilesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_links: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -26518,6 +26546,7 @@ impl CodeFilesInput {
             path_prefix: None,
             limit: None,
             include_declarations: None,
+            include_links: None,
             include_per_item: None,
         }
     }
@@ -26599,6 +26628,10 @@ impl CodeFilesInput {
     }
     pub fn include_declarations(mut self, include_declarations: bool) -> Self {
         self.include_declarations = Some(include_declarations);
+        self
+    }
+    pub fn include_links(mut self, include_links: bool) -> Self {
+        self.include_links = Some(include_links);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -40403,6 +40436,10 @@ pub enum ConflictRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -48754,6 +48791,10 @@ pub enum QueueRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -48933,6 +48974,10 @@ pub enum DecisionReviewQueueInputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86613,6 +86658,10 @@ pub struct KnowledgeSourceWorkerBatchResult {
     pub error_code: String,
     #[serde(default = "default_knowledge_source_worker_batch_result_retry_after_s")]
     pub retry_after_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_batch_result_category")]
+    pub category: String,
+    #[serde(default = "default_knowledge_source_worker_batch_result_retryable")]
+    pub retryable: bool,
     #[serde(default = "default_knowledge_source_worker_batch_result_links_invalid")]
     pub links_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_batch_result_facets_invalid")]
@@ -101218,6 +101267,10 @@ pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -106703,6 +106756,10 @@ pub enum MemoryEvidenceOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -107761,6 +107818,10 @@ pub enum MemoryForFileHitOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -108448,6 +108509,10 @@ pub enum MemoryGetByIdOutputOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -110564,6 +110629,10 @@ pub enum InspectRowOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -112162,6 +112231,10 @@ pub enum MemoryListEntryOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -118067,6 +118140,10 @@ pub enum MemoryRelatedHitOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -120944,6 +121021,10 @@ pub enum StackEntryOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -122099,6 +122180,10 @@ pub enum MemoryTimelineEntryOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -136036,6 +136121,10 @@ pub enum WorklistItemOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -142908,6 +142997,10 @@ pub enum QuestionPrecedentOrigin {
     Meeting,
     #[serde(rename = "chat")]
     Chat,
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "issue")]
+    Issue,
     #[serde(rename = "document")]
     Document,
     #[serde(rename = "recorded")]
@@ -166957,6 +167050,9 @@ fn default_decision_row_question_id() -> String {
 fn default_decision_row_record_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_decision_row_lineage_folded() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -178050,6 +178146,12 @@ fn default_knowledge_source_worker_batch_result_error_code() -> String {
 }
 fn default_knowledge_source_worker_batch_result_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_category() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_retryable() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_worker_batch_result_links_invalid() -> Integer {
     serde_json::from_str("0").expect("schema default")

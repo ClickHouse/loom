@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 350 tables + 8 views + 29 materialized views.
+-- Counts: 352 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (350)
+-- Tables (352)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5473,7 +5473,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX files_skip files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
-    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -5587,6 +5588,46 @@ ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, session_id, chunk_index, memory_key, evidence_id)
 SETTINGS index_granularity = 8192, allow_nullable_key = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_chunk_vectors
+CREATE TABLE IF NOT EXISTS loom.memory_chunk_vectors
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String,
+    `embedding_model` LowCardinality(String),
+    `chunk_index` UInt32,
+    `content_sha256` FixedString(64),
+    `created_at` DateTime,
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, session_id, chunk_index, content_sha256)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_chunk_vectors_staging
+CREATE TABLE IF NOT EXISTS loom.memory_chunk_vectors_staging
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String,
+    `embedding_model` LowCardinality(String),
+    `chunk_index` UInt32,
+    `content_sha256` FixedString(64),
+    `created_at` DateTime,
+    `embedding` Array(BFloat16) CODEC(NONE),
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model)
+ORDER BY (org, namespace, embedding_model, session_id, chunk_index, content_sha256)
+SETTINGS index_granularity = 16, exclude_materialize_skip_indexes_on_merge = 'embedding_hnsw', min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_chunks
 CREATE TABLE IF NOT EXISTS loom.memory_chunks
@@ -6628,6 +6669,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX actor_subject_bloom lowerUTF8(replaceRegexpOne(actor, '^(human:(user:)?|process:)', '')) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
     (
         SELECT

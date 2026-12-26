@@ -129,8 +129,9 @@ _PAIR = (
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
-    "a target `live_revisions` served no row for (`stewardship._unserved`), and the note of "
-    "an assign's or a review's target (`stewardship._label_rows`)"
+    "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
+    "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
+    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
@@ -432,6 +433,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.profile_search:profile_locate_sql",
             "server.memory.app.profile_search:profile_vectors_sql",
             "server.memory.app.retrieval.chunks:_chunk_candidates_sql",
+            "server.memory.app.retrieval.chunks:_chunk_graph_sql",
+            "server.memory.app.retrieval.chunks:_graph_stage_one",
             "server.memory.app.retrieval.chunks:_chunk_stage2_one_trip_sql",
             "server.memory.app.retrieval.chunks:_named_chunks",
             "server.memory.app.retrieval.chunks:_neighbour_parent_keys",
@@ -580,6 +583,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.projections:held_pairs_ctes",
             "server.memory.app.reembed:_database_memory_page_sql",
             "server.memory.domain.spelling_rollup_sql:fold_sql",
+            "server.memory.store.chunk_vector_index:batch_end",
             "server.memory.store.code_links:_drop_unlinkable",
             "server.memory.store.code_links:_heads",
             "server.memory.store.code_links:backfill_page",
@@ -1087,7 +1091,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.redaction:key_versions",
             "server.memory.store.redaction:kind_record_scrubs",
             "server.memory.store.redaction:kind_records",
-            "server.memory.store.redaction:run_scrubs",
             "server.memory.store.redaction:scrub_shared_copies",
             "server.memory.store.redaction:set_chunk_count",
         ),

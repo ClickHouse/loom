@@ -1190,6 +1190,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_unread:KnowledgeSourceUnread.counts": "count",
     "server.knowledge.api.models_source_unread:KnowledgeSourceUnread.uncounted": "enum",
     "server.knowledge.api.models_source_unread:UnreadItem.address": "address",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerBatchResult.category": "enum",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerBatchResult.links_refused": "count",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.group": "not_content:a random probe group name the server makes, no upstream text",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.member": "not_content:a random probe address at a reserved domain the server makes",

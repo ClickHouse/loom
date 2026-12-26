@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from keyword import iskeyword
 from pathlib import PurePosixPath
+from textwrap import dedent
 from typing import Any
 
-from loom.pointers import implementation_path
+from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
 
 @dataclass(frozen=True)
@@ -281,6 +284,23 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     return _preview_files(rows, namespace, commit)
 
 
+_WHERE = re.compile(
+    r"(?<!\.)(?<!::)\bwhere\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|"
+    r"may|might|has|have|to)\b",
+    re.IGNORECASE,
+)
+
+
+def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Hold back a short list when the query asks for more locations."""
+    # Count question phrases so a SQL keyword or Query.where cannot add a question.
+    questions = _WHERE.finditer(query)
+    for count, _ in enumerate(questions, start=1):
+        if count > len(paths):
+            return ()
+    return paths
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
@@ -288,7 +308,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    return chosen
+    return _locations(query, chosen)
 
 
 def _root(word: str) -> str:
@@ -323,11 +343,48 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
+def _python_stub(lines: list[str], *, complete: bool) -> bool:
+    """Check the function's own statements after an optional docstring."""
+    try:
+        nodes = ast.parse(dedent("\n".join(lines))).body
+    except (SyntaxError, ValueError, RecursionError):
+        # A three-line preview can end inside a signature or expression.
+        return False
+    if not nodes or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    function = nodes[0]
+    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    if not body:
+        return complete
+    if len(body) != 1:
+        return False
+    stmt = body[0]
+    if isinstance(stmt, ast.Raise):
+        exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
+        if isinstance(exc, ast.Name):
+            return exc.id == "NotImplementedError"
+        return (
+            isinstance(exc, ast.Attribute)
+            and exc.attr == "NotImplementedError"
+            and isinstance(exc.value, ast.Name)
+            and exc.value.id == "builtins"
+        )
+    return isinstance(stmt, ast.Pass) or (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and stmt.value.value is Ellipsis
+    )
+
+
 # Only a simple signature with a visible body. A Go prototype can also be a
 # function chunk, and the brace of an anonymous return type starts no body.
-_GO_FUNCTION = re.compile(
-    r"func[ \t]+([A-Za-z_]\w*)[ \t]*\([\w \t,.*\[\]]*\)[ \t]*"
-    r"(?:(?:\[\]|\*)?(?!(?:interface|struct)\b)[A-Za-z_]\w*(?:\.\w+)?[ \t]*)?\{",
+_GO_SIGNATURE = r"([A-Za-z_]\w*)[ \t]*\([\w \t,.*\[\]]*\)[ \t]*"
+_GO_TYPE = r"(?:\[\]|\*)?(?!(?:interface|struct)\b)[A-Za-z_]\w*(?:\.\w+)?"
+_GO_FUNCTION = re.compile(r"func[ \t]+" + _GO_SIGNATURE + rf"(?:{_GO_TYPE}[ \t]*)?\{{", re.ASCII)
+_GO_METHOD = re.compile(
+    r"func[ \t]+\((?:[A-Za-z_]\w*[ \t]+)?\*?([A-Za-z_]\w*)\)[ \t]+"
+    + _GO_SIGNATURE
+    + rf"(?:(?:{_GO_TYPE}|\([\w \t,.*\[\]]+\))[ \t]*)?\{{",
     re.ASCII,
 )
 _TS_FUNCTION = re.compile(
@@ -338,15 +395,37 @@ _TS_FUNCTION = re.compile(
 )
 
 
-def _top_level_function(row: Mapping[str, Any]) -> str | None:
-    """A package function in Go or a module function in TypeScript."""
-    if row.get("kind") != "function":
+def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Match the owner and function against the source opening."""
+    if row.get("kind") not in ("function", "method"):
         return None
     path = row["path"]
     scope, _, leaf = row["symbol"].partition("::")
     number, _, source = row["body"].partition("\n")[0].partition("\t")
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
+    if path.endswith(".py"):
+        # Only the test-backed suggestion needs a complete opening. A partial
+        # declaration still competes with other matches in prose questions.
+        if scope != path[:-3].replace("/", ".") or any(
+            not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
+        ):
+            return None
+        lines = [line.partition("\t")[2] for line in row["body"].removesuffix("\n").split("\n")]
+        complete = len(lines) == row["end_line"] - row["start_line"] + 1
+        while lines and lines[0].lstrip().startswith("@"):
+            if re.match(
+                r"@[ \t]*(?:\w+\.)*(?:overload|abstractmethod|abstractproperty)\b",
+                lines.pop(0).lstrip(),
+            ):
+                return None
+        if (
+            not lines
+            or not lines[0].rstrip().endswith(":")
+            or _python_stub(lines, complete=complete)
+        ):
+            return None
+        return _python_names(row)
     if path.endswith(".go"):
         directory, _, package = scope.rpartition(".")
         if (
@@ -354,6 +433,8 @@ def _top_level_function(row: Mapping[str, Any]) -> str | None:
             or not package.isidentifier()
         ):
             return None
+        if method := _GO_METHOD.match(source):
+            return (method[1], method[2]) if leaf == f"{method[1]}::{method[2]}" else None
         match = _GO_FUNCTION.match(source)
     elif path.endswith((".ts", ".tsx", ".mts", ".cts")):
         if scope != path.rsplit(".", 1)[0].replace("/", "."):
@@ -361,7 +442,7 @@ def _top_level_function(row: Mapping[str, Any]) -> str | None:
         match = _TS_FUNCTION.match(source)
     else:
         return None
-    return match[1] if match and match[1] == leaf else None
+    return ("", match[1]) if row["kind"] == "function" and match and match[1] == leaf else None
 
 
 def _spelling(name: str, *, all_words: bool = False) -> tuple[str, ...]:
@@ -406,11 +487,12 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
     if not any(path.endswith(".py") for path in files):
         # A file stem repeating one word of the function adds no evidence.
         names = {
-            row["path"]: ("", leaf)
+            row["path"]: pair
             for row in rows
             if row["path"] in files
-            and (leaf := _top_level_function(row))
-            and len(terms & _parts(leaf)) >= 2
+            and (pair := _function_names(row))
+            and not pair[0]
+            and len(terms & _parts(pair[1])) >= 2
         }
     capitals = {_root(w) for w in words if w.isupper()}
     explicit = []
@@ -459,6 +541,57 @@ def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
+_QUESTION_WORDS = frozenset("where when what which who whom whose why how from with into".split())
+
+
+def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
+    """A test can corroborate a topic when it crowds out other implementations."""
+    if len(files) != 1 or len(rows) != 3 or _anchors(query):
+        return ()
+    tokens = re.findall("[a-zA-Z]+", query)
+    if any(c in query for c in "`()") or any(word != "I" and word.istitle() for word in tokens[1:]):
+        return ()
+    words = {word.lower() for word in tokens}
+    singular = {word.removesuffix("es" if word.endswith("sses") else "s") for word in words}
+    if (
+        (words | singular) & (TEST_WORDS | DOC_WORDS)
+        or {"from", "to"} <= words
+        or "?" in query[:-1]
+    ):
+        return ()
+    if re.search(
+        r"\b(?:and|or|both|between|across|through|trace|follow|files|calls?|callers?"
+        r"|examples?|specs?|(?:re|unit|doc)?test\w*|document\w*|docstring\w*)\b",
+        query,
+        re.I,
+    ):
+        return ()
+    path = next(iter(files))
+    tests = [row for row in rows if row["path"] != path]
+    suffix = PurePosixPath(path).suffix
+    extensions = (
+        (suffix,)
+        if suffix in (".py", ".go")
+        else (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+    )
+    if any(len(r["symbol"]) > 2048 for r in rows) or any(
+        not r["path"].endswith(extensions) or not _TEST_PATH.search(r["path"]) for r in tests
+    ):
+        return ()
+    source = next(row for row in rows if row["path"] == path)
+    names = _function_names(source)
+    if not names:
+        return ()
+    terms = {_root(word) for word in words - _QUESTION_WORDS}
+    topics = {t for t in terms if len(t) >= 4} & _parts(" ".join(names)) & _parts(source["body"])
+    for test in tests:
+        caption = _parts(test["symbol"].split("::")[-1]) & _parts(test["body"])
+        filename = _parts(PurePosixPath(test["path"]).stem)
+        if test.get("via") == "both" and topics & (filename | caption):
+            return (path,)
+    return ()
+
+
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
@@ -481,10 +614,10 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
             return choices
         proposed = _specific_module(query, rows, files)
     else:
-        proposed = _prose_files(query, rows, files)
+        proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
-    return proposed or choices
+    return _locations(query, proposed or choices)
 
 
 def _first_file(
