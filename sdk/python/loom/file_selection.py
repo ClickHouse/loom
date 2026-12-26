@@ -140,6 +140,49 @@ def _named_files(anchors: set[str], candidates: dict[str, str]) -> tuple[str, ..
     return tuple(path for path in candidates if path in owners)
 
 
+_SEPARATE_REQUEST = re.compile(
+    r"\b(?:tests|test\s+(?:for|of|cases?|suites?)|fixtures?|examples?|"
+    r"docs?|documentation|documented|tutorials?|readme|"
+    r"without|unless|except|excluding|rather\s+than|instead\s+of|"
+    r"(?:and|or)\s+(?:how|why|what|which|where|who))\b",
+    re.I,
+)
+_CONDITION = re.compile(
+    r"\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|but)\b", re.I
+)
+
+
+def _needs_context(query: str) -> bool:
+    """One matching name cannot settle a condition or identify a test or document."""
+    return not query.isidentifier() and bool(
+        _SEPARATE_REQUEST.search(query) or _CONDITION.search(query)
+    )
+
+
+def _supports_question(query: str, rows: list[Any], path: str) -> bool:
+    """A verified opening can corroborate both sides of one condition."""
+    if not _needs_context(query):
+        return True
+    parts = _CONDITION.split(query)
+    if _SEPARATE_REQUEST.search(query) or len(parts) != 2:
+        return False
+    opening = next(row["body"] for row in rows if row["path"] == path)
+    common = _QUESTION_WORDS | {
+        "does",
+        "that",
+        "this",
+        "will",
+        "would",
+        "could",
+        "should",
+        "have",
+        "then",
+    }
+    words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - common
+    left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
+    return bool(left and right and len(left | right) >= 2)
+
+
 def _file_match(query: str, candidates: dict[str, str]) -> tuple[str, ...]:
     """A file has to win on both rank and name. Check competing directories too."""
     words = _terms(query)
@@ -306,6 +349,8 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
+    if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
+        return ()
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     return _locations(query, chosen)
@@ -615,6 +660,8 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         proposed = _specific_module(query, rows, files)
     else:
         proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
+    if len(proposed) == 1 and not _supports_question(query, rows, proposed[0]):
+        return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
     return _locations(query, proposed or choices)

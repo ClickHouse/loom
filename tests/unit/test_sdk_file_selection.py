@@ -1018,3 +1018,96 @@ async def test_a_sql_keyword_does_not_request_a_second_file() -> None:
         "Where is the `WHERE` clause assembled in compile_filter?", namespace="code-lib"
     )
     assert result.shortlist == ("pkg/filters.py",)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which module preserves pending updates instead of the writer?",
+        "Which module preserves pending updates rather  than the writer?",
+        "How does the writer work when the queue is blocked?",
+        "How does the writer work if the queue is blocked?",
+        "Which writer submits an update while the queue is blocked?",
+        "Where is a writer invoked and how do pending updates stay ordered?",
+        "Where is the writer documented?",
+        "Where are the tests for the writer?",
+    ],
+)
+async def test_a_preview_cannot_settle_a_condition_from_the_file_name(question: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        ("lib/writer.py", "lib.writer::submit", "def submit(update):"),
+        ("lib/schedule.py", "lib.schedule::enqueue", "def enqueue(update):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(question, namespace="code-lib")
+    assert result.shortlist == ()
+    assert result.preview is page
+    assert tool_files(question, "code-lib", page) == (None, ())
+    assert tool_files("How does the writer work?", "code-lib", page)[1] == ("lib/writer.py",)
+
+
+async def test_a_matching_function_cannot_backfill_the_excluded_file() -> None:
+    page = _python_preview(
+        ("pkg/jobs.py", "pkg.jobs::preserve_updates", "def preserve_updates():"),
+        ("pkg/queue.py", "pkg.queue::schedule", "def schedule():"),
+    )
+    question = "Which module can schedule a job instead of using preserve updates?"
+    result = await CodeClient(_agent(page)).file_selection(question, namespace="code-lib")
+    assert result.shortlist == ()
+    assert result.preview is page
+
+
+@pytest.mark.parametrize(
+    "text, allowed",
+    [
+        ("def submit(item):\n    if queue.blocked: return", True),
+        ("def submit(item):\n    dispatch(item)", False),
+        ("def update(item):\n    if queue.blocked: return", False),
+    ],
+)
+async def test_a_conditional_topic_needs_support_on_both_sides(text, allowed):
+    path = "lib/writer.py"
+    query = "Where does the writer submit requests when the queue is blocked?"
+    page = _python_preview(
+        (path, "lib.writer::" + text.split("(")[0][4:], text),
+        ("lib/schedule.py", "lib.schedule::enqueue", "def enqueue(update):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ((path,) if allowed else ())
+
+
+async def test_testing_can_name_the_component_itself():
+    page = _preview(("pkg/testing.py", ""), ("pkg/app.py", "pkg.app::make"))
+    result = await CodeClient(_agent(page)).file_selection("testing client", namespace="code-lib")
+    assert result.shortlist == ("pkg/testing.py",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the writer run when the writer is busy?",
+        "Where does the writer submit requests when it should wait?",
+        "Where does the writer submit when the queue is blocked but another job is running?",
+        "Where are tests for the writer when the queue is blocked?",
+        "Which code handles a blocked queue instead of the writer?",
+    ],
+)
+async def test_shared_or_unrelated_words_cannot_corroborate_the_condition(query: str) -> None:
+    page = _python_preview(
+        (
+            "lib/writer.py",
+            "lib.writer::submit",
+            "def submit(writer, queue):\n    # This should stop",
+        ),
+        ("lib/schedule.py", "lib.schedule::enqueue", "def enqueue(update):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ()
+
+
+async def test_a_qualifier_does_not_hide_two_requested_owners() -> None:
+    page = _preview(("lib/a.py", "lib.a::write_now"), ("lib/b.py", "lib.b::drain_queue"))
+    query = "Where is write_now and where is drain_queue?"
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ("lib/a.py", "lib/b.py")
