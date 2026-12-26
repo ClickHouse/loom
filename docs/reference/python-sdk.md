@@ -473,7 +473,10 @@ usage, and the `citations` the server checked, each an `AssistantCitation` with
 `verified`, `reason` and `ref`, and for a verified one the display fields of the item it
 matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server); `.verified` holds the verified ones), and its `support`
+server); a citation of a decision also carries `decision`, the server's dict
+([decision citations](../architecture/assistant.md#decision-citations); None for any
+other citation and from an older server); `.verified` holds the verified ones), and its
+`support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,

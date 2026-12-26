@@ -92,6 +92,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "usage_meter": ("builder", "test_usage_meter.py"),
     "code_repo_groups": ("builder", "test_repo_groups_table.py"),
     "code_repo_audience": ("builder", "test_code_audience_domain.py"),
+    "answer_feedback": ("builder", "test_answer_feedback_schema.py"),
     "agent_runs": ("gap", "platform"),
     "agent_turn_usage": ("gap", "platform"),
     "blacklist": ("gap", "platform"),

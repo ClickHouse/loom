@@ -2652,6 +2652,7 @@ Find an exact definition by name or path:line.
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
 | `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
+| `include_relationships` | `bool` | `True` | Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |
 | `example_context_lines` | `int` | `0` | Retained source lines on each side of a usage example. |

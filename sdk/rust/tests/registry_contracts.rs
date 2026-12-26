@@ -13696,6 +13696,11 @@ fn namespace_get() {
         "namespace.get:archived_down_rank_factor"
     );
     assert_eq!(
+        encoded["decision_categories"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:decision_categories"
+    );
+    assert_eq!(
         encoded["assistant_default_namespaces"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:assistant_default_namespaces"
@@ -15276,6 +15281,11 @@ fn collection_settings_set() {
         encoded["archived_down_rank_factor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:archived_down_rank_factor"
+    );
+    assert_eq!(
+        encoded["decision_categories"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "collection.settings_set:decision_categories"
     );
     assert_eq!(
         encoded["attribution_preview"],

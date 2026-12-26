@@ -126,15 +126,15 @@ export interface AssistantCitation {
   reason?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
   title?: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date?: string;
-  /** Which date `date` is: created, modified, or '' for none. */
+  /** Which date `date` is: created, modified (for a decision, its said time), or '' for none. */
   date_kind?: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`. */
   modified_at?: string;
   /** When the item was created at its source, ISO UTC. */
   created_at?: string;
@@ -176,6 +176,8 @@ export interface AssistantCitation {
   fetched_at?: string | null;
   /** For live: how many rows the call's reply carried. */
   row_count?: number | null;
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other. */
+  decision?: CitationDecision | null;
 }
 
 export interface CitationDocSet {
@@ -216,6 +218,37 @@ export interface DocSetWindow {
   until?: string;
   /** The date compared: modified or created. */
   date?: "modified" | "created";
+}
+
+export interface CitationDecision {
+  /** Where the decision came from: meeting, chat, document or recorded. */
+  origin: "meeting" | "chat" | "document" | "recorded";
+  /** The title of the source the decision's quote is from, on one line. */
+  source_title?: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker?: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  said_at?: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offset_ms?: number | null;
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  recording_file?: number;
+  /** Who made the decision, as its row names them. */
+  decision_maker?: string;
+  /** How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker. */
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not. */
+  decision_maker_resolved?: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner?: string;
+  /** How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner. */
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that did not. */
+  owner_resolved?: boolean;
+  /** The memory version the citation names, as a decimal string. */
+  version?: string;
+  /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
+  line?: string;
 }
 
 export interface Coverage {
@@ -4304,6 +4337,8 @@ export interface CodeSymbolInput {
   /** Return raw bodies by default or prefix source lines with their numbers. */
   source_mode?: "inline" | "numbered";
   include_history?: boolean;
+  /** Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. */
+  include_relationships?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */
   test_examples_only?: boolean;
@@ -4770,6 +4805,7 @@ export interface CollectionEntry {
   archived_on?: string | null;
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
+  decision_categories?: string[] | null;
   assistant_default_namespaces?: string[];
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
@@ -4831,6 +4867,8 @@ export interface CollectionSettingsSetInput {
   preferred_namespaces?: string[] | null;
   /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
   archived_down_rank_factor?: number | null;
+  /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
+  decision_categories?: string[] | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -4909,6 +4947,8 @@ export interface CollectionSettingsSetOutput {
   preferred_namespaces?: string[];
   /** The stored down-rank factor; null uses the server's setting. */
   archived_down_rank_factor?: number | null;
+  /** The stored decision categories; [] mines into the defaults. */
+  decision_categories?: string[];
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
@@ -24511,6 +24551,7 @@ export interface NamespaceGetOutput {
   archived_on?: string | null;
   preferred_namespaces?: string[] | null;
   archived_down_rank_factor?: number | null;
+  decision_categories?: string[] | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
@@ -25091,6 +25132,8 @@ export interface NamespaceRegisterInput {
   preferred_namespaces?: string[] | null;
   /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
   archived_down_rank_factor?: number | null;
+  /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
+  decision_categories?: string[] | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -32131,7 +32174,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -32496,7 +32539,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },

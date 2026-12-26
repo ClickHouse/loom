@@ -171,7 +171,23 @@
             "operation_title": "x",
             "parameter_digest": "x",
             "fetched_at": "2001-02-03T04:05:06Z",
-            "row_count": 1
+            "row_count": 1,
+            "decision": {
+              "origin": "meeting",
+              "source_title": "x",
+              "speaker": "x",
+              "said_at": "x",
+              "offset_ms": 1,
+              "recording_file": 1,
+              "decision_maker": "x",
+              "decision_maker_basis": "stated",
+              "decision_maker_resolved": true,
+              "owner": "x",
+              "owner_basis": "stated",
+              "owner_resolved": true,
+              "version": "x",
+              "line": "x"
+            }
           }
         ],
         "support": "x",

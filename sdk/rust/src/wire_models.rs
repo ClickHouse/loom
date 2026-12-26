@@ -3179,6 +3179,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("assistant_default_namespaces", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
+            ("decision_categories", ""),
             ("declassify_review", ""),
             ("declassify_role", ""),
             ("default_label", ""),
@@ -3271,6 +3272,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("attribution_opt_out_remove", ""),
             ("classification", "classification"),
             ("clean_up_auto", ""),
+            ("decision_categories", ""),
             ("declassify_review", ""),
             ("declassify_role", ""),
             ("default_label", ""),
@@ -16414,6 +16416,81 @@ pub struct CitationDocSet {
     pub cut: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CitationDecision {
+    pub origin: CitationDecisionOrigin,
+    #[serde(default = "default_citation_decision_source_title")]
+    pub source_title: String,
+    #[serde(default = "default_citation_decision_speaker")]
+    pub speaker: String,
+    #[serde(default = "default_citation_decision_said_at")]
+    pub said_at: String,
+    #[serde(default = "default_citation_decision_offset_ms")]
+    pub offset_ms: Option<Integer>,
+    #[serde(default = "default_citation_decision_recording_file")]
+    pub recording_file: Integer,
+    #[serde(default = "default_citation_decision_decision_maker")]
+    pub decision_maker: String,
+    #[serde(default = "default_citation_decision_decision_maker_basis")]
+    pub decision_maker_basis: Option<CitationDecisionDecisionMakerBasis>,
+    #[serde(default = "default_citation_decision_decision_maker_resolved")]
+    pub decision_maker_resolved: bool,
+    #[serde(default = "default_citation_decision_owner")]
+    pub owner: String,
+    #[serde(default = "default_citation_decision_owner_basis")]
+    pub owner_basis: Option<CitationDecisionOwnerBasis>,
+    #[serde(default = "default_citation_decision_owner_resolved")]
+    pub owner_resolved: bool,
+    #[serde(default = "default_citation_decision_version")]
+    pub version: String,
+    #[serde(default = "default_citation_decision_line")]
+    pub line: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantCitation {
@@ -16477,6 +16554,8 @@ pub struct AssistantCitation {
     pub fetched_at: Option<String>,
     #[serde(default = "default_assistant_citation_row_count")]
     pub row_count: Option<Integer>,
+    #[serde(default = "default_assistant_citation_decision")]
+    pub decision: Option<CitationDecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36284,6 +36363,12 @@ pub struct CodeSymbolInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub include_relationships: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_examples: Option<bool>,
     #[serde(
         default,
@@ -36432,6 +36517,7 @@ impl CodeSymbolInput {
             include_body: None,
             source_mode: None,
             include_history: None,
+            include_relationships: None,
             include_examples: None,
             test_examples_only: None,
             example_context_lines: None,
@@ -36551,6 +36637,10 @@ impl CodeSymbolInput {
     }
     pub fn include_history(mut self, include_history: bool) -> Self {
         self.include_history = Some(include_history);
+        self
+    }
+    pub fn include_relationships(mut self, include_relationships: bool) -> Self {
+        self.include_relationships = Some(include_relationships);
         self
     }
     pub fn include_examples(mut self, include_examples: bool) -> Self {
@@ -39188,6 +39278,8 @@ pub struct CollectionEntry {
     pub preferred_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_collection_entry_decision_categories")]
+    pub decision_categories: Option<Vec<String>>,
     #[serde(default = "default_collection_entry_assistant_default_namespaces")]
     pub assistant_default_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
@@ -39475,6 +39567,8 @@ pub struct CollectionSettingsSetOutput {
     pub preferred_namespaces: Vec<String>,
     #[serde(default = "default_collection_settings_set_output_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_collection_settings_set_output_decision_categories")]
+    pub decision_categories: Vec<String>,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
@@ -39527,6 +39621,12 @@ pub struct CollectionSettingsSetInput {
         deserialize_with = "present_nullable"
     )]
     pub archived_down_rank_factor: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub decision_categories: Option<Option<Vec<String>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -39607,6 +39707,7 @@ impl CollectionSettingsSetInput {
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
+            decision_categories: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -39655,6 +39756,19 @@ impl CollectionSettingsSetInput {
     }
     pub fn archived_down_rank_factor_null(mut self) -> Self {
         self.archived_down_rank_factor = Some(None);
+        self
+    }
+    pub fn decision_categories(
+        mut self,
+        decision_categories: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.decision_categories = Some(Some(
+            decision_categories.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn decision_categories_null(mut self) -> Self {
+        self.decision_categories = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -125855,6 +125969,8 @@ pub struct NamespaceGetOutput {
     pub preferred_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_namespace_get_output_decision_categories")]
+    pub decision_categories: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_assistant_default_namespaces")]
     pub assistant_default_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_assistant_max_namespaces")]
@@ -129475,6 +129591,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub decision_categories: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -129589,6 +129711,7 @@ impl NamespaceRegisterInput {
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
+            decision_categories: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -129995,6 +130118,19 @@ impl NamespaceRegisterInput {
     }
     pub fn archived_down_rank_factor_null(mut self) -> Self {
         self.archived_down_rank_factor = Some(None);
+        self
+    }
+    pub fn decision_categories(
+        mut self,
+        decision_categories: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.decision_categories = Some(Some(
+            decision_categories.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn decision_categories_null(mut self) -> Self {
+        self.decision_categories = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -164311,6 +164447,48 @@ fn default_assistant_citation_fetched_at() -> Option<String> {
 fn default_assistant_citation_row_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_citation_decision_source_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_speaker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_said_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_offset_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_citation_decision_decision_maker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_decision_maker_basis() -> Option<CitationDecisionDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_decision_maker_resolved() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_citation_decision_owner() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_owner_basis() -> Option<CitationDecisionOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_owner_resolved() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_citation_decision_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_decision() -> Option<CitationDecision> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -168249,6 +168427,9 @@ fn default_collection_entry_preferred_namespaces() -> Vec<String> {
 fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_decision_categories() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -168293,6 +168474,9 @@ fn default_collection_settings_set_output_preferred_namespaces() -> Vec<String> 
 }
 fn default_collection_settings_set_output_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_decision_categories() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_attribution_preview_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -182055,6 +182239,9 @@ fn default_namespace_get_output_preferred_namespaces() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_decision_categories() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_assistant_default_namespaces() -> Option<Vec<String>> {

@@ -32,9 +32,10 @@ is removed. A selected record is made again in the store that was restored:
 - an erasure through `erasure_replay.replay` under its `erasure.receipt`'s requester and
   times, then its residue census on a deployment with no Postgres authority, where a
   speaker erasure finds its decisions again (`discover`) from its preview record; one with
-  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`);
-  a redaction through `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope`
-  bounded by the clear's time;
+  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`),
+  but for one the reconcile names for a new request, which is skipped; a redaction through
+  `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope` bounded by the
+  clear's time;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the republication rewrites from their Postgres heads (`REPUBLISHED`)
   is carried by it;
@@ -518,6 +519,7 @@ class JournalRun:
         apply: bool,
         ch: Any,
         from_ledger: Iterable[str] = (),
+        to_request_again: Iterable[str] = (),
         ledger_redactions: Iterable[tuple[str, int]] = (),
         ahead: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ) -> int:
@@ -525,9 +527,11 @@ class JournalRun:
         change the restored store lacks listed, from the rows `read_widening_heads` read:
         how many failed. `from_ledger` and `ledger_redactions` are the erasures and
         redactions the reconcile's own steps run, which run once, from their richer
-        entries. `ahead` holds, by table, the rows an apply writes before its replay (the
-        legal holds written back): the listing reads them over the rows read before, and a
-        dry run's replay reads them as restored too, so both list what the apply does."""
+        entries. `to_request_again` are the erasures the reconcile names for a new
+        request, which nothing runs or leaves to the recovery worker. `ahead` holds, by
+        table, the rows an apply writes before its replay (the legal holds written back):
+        the listing reads them over the rows read before, and a dry run's replay reads
+        them as restored too, so both list what the apply does."""
         from server.cli import journal_widening
 
         if not self.replays:
@@ -543,6 +547,7 @@ class JournalRun:
             apply=apply,
             ch=ch,
             from_ledger=frozenset(from_ledger),
+            to_request_again=frozenset(to_request_again),
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
@@ -1065,6 +1070,7 @@ class _Run:
     apply: bool
     ch: Any
     from_ledger: frozenset[str] = frozenset()
+    to_request_again: frozenset[str] = frozenset()
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()
     erased: list[dict[str, Any]] = field(default_factory=list)
     unplaced: list[Unplaced] = field(default_factory=list)
@@ -1208,11 +1214,12 @@ class _Run:
     async def erasure(self, record: Opened) -> RecordOutcome:
         """An erasure's record, with its receipt when the journal holds one: run again as
         completed under the receipt's requester and times; with none, the saga did not
-        complete, and its entry is left to the recovery worker. On a deployment with no
-        Postgres authority, a speaker erasure finds its decisions again: the restore took
-        back the items its saga recorded, which no other store holds. Its saga erases by
-        the preview record, so one whose record is gone or too old to copy, with no copy
-        of the saga's, is listed for re-issue rather than run or left to the recovery
+        complete, and its entry is left to the recovery worker, but for one the reconcile
+        names for a new request, which is skipped. On a deployment with no Postgres
+        authority, a speaker erasure finds its decisions again: the restore took back the
+        items its saga recorded, which no other store holds. Its saga erases by the
+        preview record, so one whose record is gone or too old to copy, with no copy of
+        the saga's, is listed for re-issue rather than run or left to the recovery
         worker."""
         from server.erasure.app import replay as erasure_replay
         from server.erasure.app import speaker_saga
@@ -1233,6 +1240,8 @@ class _Run:
         completed = entry["completed_at"]
         if why := held_back(self.unplaced, record.org, completed):
             return "re-issue", why
+        if erasure_id in self.to_request_again:
+            return "skipped", "named by the reconcile for a new request"
         scope_type = entry["scope_type"]
         discover = scope_type == "speaker" and not pg.enabled()
         if discover and await speaker_saga.preview_lost(

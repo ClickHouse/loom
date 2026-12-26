@@ -328,27 +328,28 @@ item lacks is `""`, empty or false, and an unverified or help citation carries n
 stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
 same fields.
 
-| Field                       | What it holds                                                 |
-| --------------------------- | ------------------------------------------------------------- |
-| `title`, `link`             | The item's title, and its https link (`""` for none).         |
-| `modified_at`, `created_at` | When it last changed and was created at its source, ISO UTC.  |
-| `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
-| `synced_at`                 | When its source last confirmed the copy current.              |
-| `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
-| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.  |
-| `status`                    | Its lifecycle status, as its read served it.                  |
-| `authority`                 | How far readers may rely on its source, as graded.            |
-| `complete`                  | Whether the read covered the item whole.                      |
-| `origin`                    | Where the passage sits in the item: the hit's locator.        |
-| `namespace`                 | The namespace the read found it in.                           |
-| `tags`                      | Its tags, at most 20.                                         |
-| `snippet`                   | The cited passage, else its start, at most 200 characters.    |
-| `sql_digest`                | For an `insights.query` statement: its digest.                |
-| `doc_sets`                  | For an `insights.query` statement: each document set it read. |
-| `operation`                 | For `live`: the operation the call ran, also its `ref`.       |
-| `operation_title`           | For `live`: its title, when the answer offered it; else `""`. |
-| `parameter_digest`          | For `live`: the digest of the operation and its parameters.   |
-| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.   |
+| Field                       | What it holds                                                                                |
+| --------------------------- | -------------------------------------------------------------------------------------------- |
+| `title`, `link`             | The item's title, and its https link (`""` for none).                                        |
+| `modified_at`, `created_at` | When it last changed (for a decision, its `said_at`) and was created at its source, ISO UTC. |
+| `date`, `date_kind`         | The modified date, else the created one, and which one it is.                                |
+| `synced_at`                 | When its source last confirmed the copy current.                                             |
+| `source`, `source_kind`     | The source that wrote the copy, and its kind.                                                |
+| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.                                 |
+| `status`                    | Its lifecycle status, as its read served it.                                                 |
+| `authority`                 | How far readers may rely on its source, as graded.                                           |
+| `complete`                  | Whether the read covered the item whole.                                                     |
+| `origin`                    | Where the passage sits in the item: the hit's locator.                                       |
+| `namespace`                 | The namespace the read found it in.                                                          |
+| `tags`                      | Its tags, at most 20.                                                                        |
+| `snippet`                   | The cited passage, else its start, at most 200 characters.                                   |
+| `sql_digest`                | For an `insights.query` statement: its digest.                                               |
+| `doc_sets`                  | For an `insights.query` statement: each document set it read.                                |
+| `operation`                 | For `live`: the operation the call ran, also its `ref`.                                      |
+| `operation_title`           | For `live`: its title, when the answer offered it; else `""`.                                |
+| `parameter_digest`          | For `live`: the digest of the operation and its parameters.                                  |
+| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.                                  |
+| `decision`                  | For a decision: its quote and line ([decision citations](#decision-citations)).              |
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -371,6 +372,69 @@ That read runs only at addresses a verified receipt named and only in the answer
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
 is stored: the snippet and tags leave only in the response, never on the ledger.
+
+#### Decision citations
+
+A memory citation that matched a decision carries `decision`; every other citation
+carries null. A decision is a read that names its `origin`: a `memory.get` row, a
+`memory.search` hit or a memory hit of `search.query`. A `memory.history` row names
+none, so a citation only such rows hold carries no `decision`. The fields are read off
+every read the answer made that holds the cited version
+(`server/assistant/domain/decision_citations.py`), each empty where none carried it:
+
+- `origin`: meeting, chat, document or recorded.
+- `source_title`: the title of the source the quote is from, from the first
+  `search.query` hit that names one.
+- `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
+  for a meeting recorded in several files. A `search.query` hit serves no file count, so
+  a quote only such a hit gives reads 0 for the first file. With no quote time,
+  `said_at` is the row's `valid_at`: when the decision was made.
+- `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
+  `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
+  maker) and whether it resolved to a person the reader can read
+  (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
+  `memory.get` row names them.
+- `version`: the memory version, as a decimal string.
+- `line`: the one line every client shows.
+
+The reads serve the quote unevenly. A `memory.get` row serves it whole, with how
+precisely its time is known (`time_precision`). A `search.query` hit serves where it was
+said (speaker, said time, offset, link and its source's title) without the quoted words
+or `time_precision`. A `memory.search` hit serves no quote. So the quote's fields come
+from the read whose quote is fullest, the first of equals: a `memory.get` row wins over
+the planned search that found the decision before it.
+
+The citation's `title` is then the decision's `source_title`, its `link` the quote's
+link, and its `modified_at`, and so its `date`, the decision's `said_at`. Only a link the
+read names a recording (`link_kind: "recording"`), for a turn whose start the read says
+is known (`time_precision: "turn"`) in a meeting recorded as one file, opens at the
+quote's offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link
+opens the recording at its start.
+
+The line reads:
+
+```text
+Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)
+```
+
+A part the reads did not give is left out with its words. The speaker shows as the
+source labels them, in double quotes, since no read says which person a speaker is. A
+decision maker or owner shows in double quotes unless it resolved to a person, and with
+`(unconfirmed)` when its basis is `field` or `asserted`: a lead no person confirmed.
+
+The `speaker`, `decision_maker`, `owner` and `source_title` fields hold their text on one
+line. The line folds each to NFKC and turns every double quote look-alike, every run of
+single quote marks, every semicolon and every combining mark on no letter into a space,
+so a name cannot close its quotes, and neither a name nor a title can open quotes or a
+part of its own, such as `; decided by`; the exact sets are in
+`server/assistant/domain/decision_citations.py`. A single quote alone stays, as in
+O'Brien, and the line cuts each to 80 characters.
+
+The instructions tell the model which read carries what of a decision's quote, to cite
+the version whose quote it states, to name a decision maker or owner only as a
+`memory.get` row gives them, marked unconfirmed when the basis is `field` or `asserted`,
+and never to infer either. The server builds the line once, so a client shows it and
+never composes one.
 
 ### Citing a document-set statement
 

@@ -1110,6 +1110,13 @@ Its readers stay right: the second write still moves the newest record version, 
 key's state fingerprint holds, and a document's decision mark is decided by the claims
 and outcome digests (`decision_marks.classify`), not by the revision.
 
+The extractor calls `handle_decision_record` with an internal `people` keyword, never a
+wire field: it stores the people its quotes passed as given, with no evidence check or
+basis rule, so a mined decision maker is the one a quote names or none, never the mining
+agent, and no people field is stored before `decision_gates.people_ready` holds
+([a conversation's decisions](../features/knowledge.md#a-conversations-decisions) gives
+the attribution rules).
+
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
 - `decision_versions_read.versions` answers, for each writer holding an active record of
