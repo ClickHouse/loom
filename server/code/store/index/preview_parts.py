@@ -26,11 +26,12 @@ _TABLES = (
     "code_unit_signal",
     "code_pr_history",
 )
-# not a setting: the parts one inventory read returns, which every fill and every reuse
-# reads and compares; a repository with more is not prepared, and its own reads answer
+# not a setting: the active parts of the embedded store's code tables, every repository's,
+# that one inventory read returns and every fill and reuse compares; past it no repository
+# is prepared, and the reads answer as without preparation
 _MAX_PARTS = 256
-# not a setting: the uncompressed bytes of the parts a prepared repository may hold, which
-# makes it a small one; a larger one is not prepared, and its own reads answer
+# not a setting: the uncompressed bytes of those parts, every repository's; past it no
+# repository is prepared, and the reads answer as without preparation
 _MAX_BYTES = 96 * 1024 * 1024
 _NIL = "00000000-0000-0000-0000-000000000000"
 

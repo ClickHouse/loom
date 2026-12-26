@@ -22,7 +22,7 @@ from server.core.repo_base import _CHClient
 _MAX_CHUNKS = 4096  # not a setting: chunk rows one entry holds
 _MAX_TERMS = 32768  # not a setting: terms whose document frequency one entry holds
 _MAX_POSTINGS = 240_000  # not a setting: postings one entry holds
-# not a setting: bytes of chunk text, descriptions and lexemes one fill reads
+# not a setting: bytes of chunk text, descriptions and lexemes one entry holds
 _MAX_SOURCE = 6 * 1024 * 1024
 # not a setting: symbol names one entry holds for the vote; past it the entry holds none,
 # and the vote takes the repository's own read
