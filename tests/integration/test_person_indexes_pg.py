@@ -171,7 +171,7 @@ def _reads(person: str) -> dict[str, Read]:
             lambda: account_admin._verified_elsewhere(ORG, "other", person),
             {contact},
         ),
-        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person), {owner, contact}),
+        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person, 129), {owner, contact}),
         "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
         "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
         "owned memberships": (

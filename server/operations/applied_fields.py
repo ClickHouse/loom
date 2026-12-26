@@ -38,6 +38,12 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
     f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
 }
 
+# How a write that stores content stores what it drew from per-item reads: a top-level
+# field of every such op, its bulk ops included, which a server a release behind names in
+# `ignored_args`. No answer field proves it: `applied` is sent only for an outcome served
+# otherwise, and `withheld` only for a row drawn from such reads.
+_PER_ITEM_FIELDS: dict[str, str] = {"per_item_outcome": ""}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
     # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
@@ -296,6 +302,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].expected_revision": "outcomes",
         "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
+        **_PER_ITEM_FIELDS,
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
@@ -448,6 +455,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "labels": "label_checked",
         "replaces": "",
+        **_PER_ITEM_FIELDS,
     },
     # A server a release behind sets the documents method of the whole namespace in place
     # of the class and scope asked for, and answers every class's status in the old flat
@@ -475,7 +483,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes each entry with no end, so reads keep serving it,
     # and answers no `valid_to_written`; it drops the entries' label fields without naming
     # them, stores the entries unlabelled and answers no `labels_applied`.
-    "memory.import": {**_ENTRY_LABEL_FIELDS, "entries[].valid_to": "valid_to_written"},
+    "memory.import": {
+        **_ENTRY_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
+        "entries[].valid_to": "valid_to_written",
+    },
     # A server a release behind answers every hit, whatever its date or the types of its
     # entities, any one of `tags` enough and no tag left out, and names the date window,
     # the entity type and the tag fields in `ignored_args`.
@@ -501,6 +513,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # takes memory.set's fields.
     "memory.pin": {
         **_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -511,6 +524,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.write": {"if_record_version": ""},
     "memory.set": {
         **_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -521,7 +535,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.
-    "memory.bulk_set": {**_ENTRY_LABEL_FIELDS, "entries[].entity_types": "types_resolved"},
+    "memory.bulk_set": {
+        **_ENTRY_LABEL_FIELDS,
+        **_PER_ITEM_FIELDS,
+        "entries[].entity_types": "types_resolved",
+    },
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
@@ -616,9 +634,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that labels working-memory blocks answers `label_checked`; one a release
     # behind names these fields in `ignored_args` and stores the block unlabelled.
-    "working_memory.append": _RUN_LABEL_FIELDS,
-    "working_memory.replace": _RUN_LABEL_FIELDS,
-    "working_memory.set": _RUN_LABEL_FIELDS,
+    "working_memory.append": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "working_memory.replace": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
+    "working_memory.set": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},
 }
 
 # The fields of an op with a contract that no SDK checks, each with why. A field is here for
