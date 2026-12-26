@@ -462,7 +462,8 @@ async def test_two_writers_holding_a_linked_set_point_its_items_at_each_other(
     items = {i: ds.Item(i, o, meeting, ns, (1,), False) for i, o in origins.items()}
     assert len(gold) == 2
     for decisions in gold.values():
-        assert ds.pairs_by_origin(items, decisions) == {"meeting": 2, "chat": 2, "issue": 2}
+        pairs = ds.pairs_by_origin(items, decisions, unchecked=())
+        assert pairs == {"meeting": 2, "chat": 2, "issue": 2}
 
     await _ok(client, w1, org, ns, action="release", item_id=chat)
     claims = [r for r in await _rows(org, ns) if r["row_kind"] == "claim"]
