@@ -55,6 +55,7 @@ from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.log_every import LogEvery
 from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
@@ -852,7 +853,9 @@ class LayersView:
         """The relation verbs among `rows` this build can read, parsed on first use: a row
         it cannot read is warned of once per write, and not by a preview that never reads
         them, which the dashboard sends at each change of a create dialog's form."""
-        return _relation_defs(self.rows)[0]
+        defs, unread = _relation_defs(self.rows)
+        _warn_unread(unread)
+        return defs
 
     def stored(self, kind: str, name: str) -> dict[str, Any] | None:
         """The namespace's row of the term, any status; None when it holds none."""
@@ -1712,7 +1715,7 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
     """The relation verbs among stored rows as definitions at the status links read them
     (a seed relation's row that applies is accepted, a hidden one retired:
     `ontology_layers.served_status`), and the names of those this build cannot parse,
-    with one warning for the read."""
+    which the caller warns of (`_warn_unread`)."""
     defs: list[RelationDef] = []
     unread: list[str] = []
     for r in rows:
@@ -1723,6 +1726,11 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
             unread.append(str(r["name"]))
         else:
             defs.append(d)
+    return defs, unread
+
+
+def _warn_unread(unread: Sequence[str]) -> None:
+    """One warning for relation entries this build cannot parse, when there are any."""
     if unread:
         log.warning(
             "%d relation entries cannot be read and are left out, links under them are "
@@ -1730,7 +1738,11 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
             len(unread),
             unread[0],
         )
-    return defs, unread
+
+
+# `load_relations_of` reads uncached on a request, so the entries a later release wrote
+# are warned of once a minute at most, as a cached snapshot warns once per build.
+_UNREAD_OF = LogEvery(60.0)
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
@@ -2261,9 +2273,13 @@ async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, Re
     for r in rows:
         held[str(r["namespace"])].append(r)
     out = dict.fromkeys(order, _BASE.shared.relations)
+    unread: list[str] = []
     for ns, verbs in held.items():
         defs, unreadable = _relation_defs(verbs)
         out[ns] = relations.index(defs, unreadable=unreadable)
+        unread += unreadable
+    if unread and _UNREAD_OF.count() is not None:
+        _warn_unread(unread)
     return out
 
 

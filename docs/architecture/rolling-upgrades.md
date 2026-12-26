@@ -202,6 +202,17 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
+   The dependents scan record (`dependents_scans` in `code_index_state`) holds in N a
+   checkpoint that names the step by its revision and files and lists the lookups the step
+   saved and how many it listed. N writes it at once, an exception to this rule that is safe
+   because neither build reads the other's: N-1 names a step by a hash of its listed
+   lookups, which never equals N's name, so each build starts a step the other checkpointed
+   at its first lookup, repeating lookups and skipping none. N-1's extractor re-chunk does
+   not wait while a step is owed, so until the rollout completes a lookup whose targets its
+   writes change is saved again. N cuts a step's ambiguous targets into other batches than
+   N-1 does, and a cursor either build saves is drained by the other as it is. N's
+   `code.index_status` says that its re-chunk is paused and counts the saved lookups only
+   from a checkpoint N wrote for the owed step; N-1's says neither.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
@@ -16954,13 +16965,18 @@ in ClickHouse as before.
      `CURSOR_INVALID`, as N refuses one N-1 issued for a request that sent a filter, and
      the caller starts the search again. A page N parks holds the filters among the
      call's arguments: N reads its refs again under them, compiled for the documents
-     those refs name, and N-1 drops them as unknown arguments and serves the refs, which
-     the first answer filtered, with no link term. N-1 parks no filter, so N serves the
+     those refs name, and a page of a `search.query` listing by date compiles them over
+     the scope under their bounds for what it lists past its cursor; N-1 drops them as
+     unknown arguments and serves the refs, which the first answer filtered, with no
+     link term. N-1 parks no filter, so N serves the
      pages N-1 parked unfiltered, as N-1 served their first answer. Until every live
      replica runs the link tables' migration (`LINK_STORE_MIGRATION`), `linked_to` keeps
      no document and `not_linked` leaves none out. Nothing is stored, so a rollback
      leaves nothing behind. `tests/unit/test_search_link_terms.py` checks the cursor
-     digest and N's pages; the mixed-version gate does not check this rule.
+     digest, N's pages and that a build without the two fields names them in
+     `ignored_args`. The mixed-version gate does not check this rule: N-1 serves the two
+     fields as it serves any field it does not know (`arg_check.ignored_block`), which
+     that test drives with N's input models less the two fields.
 
 724. **A tracker source's client follows the source's row in every process** (no
      migration; no stored form; no wire change). N builds a source's client again at the

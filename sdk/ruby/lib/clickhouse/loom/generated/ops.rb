@@ -313,6 +313,7 @@ module ClickHouse
         "knowledge.source.worker_resources" => OpSpec.new("knowledge.source.worker_resources", "knowledge", "source_worker_resources", true, false, "writer", "experimental", %w[audience org namespace worker_id profile_digest connection_id query cursor include_per_item].freeze, %w[org namespace worker_id profile_digest connection_id].freeze, false),
         "knowledge.source.worker_unlink" => OpSpec.new("knowledge.source.worker_unlink", "knowledge", "source_worker_unlink", true, false, "viewer", "experimental", %w[org namespace name reader].freeze, %w[org namespace name].freeze),
         "knowledge.suites.add_draft" => OpSpec.new("knowledge.suites.add_draft", "knowledge", "suites_add_draft", true, false, "writer", "experimental", %w[org namespace memory_key case].freeze, %w[org namespace memory_key case].freeze),
+        "knowledge.suites.decision_label" => OpSpec.new("knowledge.suites.decision_label", "knowledge", "suites_decision_label", true, false, "writer", "experimental", %w[org namespace task_id action item_kind count limit cursor item_id decisions revisions if_version].freeze, %w[org namespace action].freeze),
         "knowledge.suites.decision_sample" => OpSpec.new("knowledge.suites.decision_sample", "knowledge", "suites_decision_sample", false, false, "admin", "experimental", %w[org namespace action task_id rule include_items limit cursor].freeze, %w[org namespace action].freeze),
         "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[audience org namespace suite revision include_per_item].freeze, %w[org namespace suite].freeze),
@@ -3194,6 +3195,13 @@ module ClickHouse
         # Required: org, namespace, memory_key, case.
         def suites_add_draft(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.add_draft", body, fields, request_options)
+        end
+
+        # `knowledge.suites.decision_label` (writer, Idempotency-Key, experimental).
+        # Claim, read, label, adjudicate or give back the sampled items of a namespace's
+        # Required: org, namespace, action.
+        def suites_decision_label(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.decision_label", body, fields, request_options)
         end
 
         # `knowledge.suites.decision_sample` (admin, experimental).

@@ -4286,6 +4286,16 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
     )
+    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
+    # and named in `applied`.
+    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
+    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+    # naming this setting. A step of a derived rule from more items stops the rule's walk
+    # with warning `seeds`.
+    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
     # The most linked items one search hit carries under `expand.links`, 0 to 100; a larger
     # request `limit` is served at this value and named in `applied`, and 0 turns expansion
     # off.
@@ -4322,16 +4332,6 @@ class KnowledgeSettings(BaseModel):
     # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
     # left a namespace a full window or stopped at its deadline (1 to 300).
     knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)
-    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
-    # and named in `applied`.
-    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
-    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
-    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-    # naming this setting. A step of a derived rule from more items stops the rule's walk
-    # with warning `seeds`.
-    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
-        default=50, ge=1, le=FETCH_ITEMS_CEILING
-    )
     # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
     # refused at register with 422 `derived_path_too_long`, and a rule stored longer
     # before the limit was lowered is skipped at read with warning `rule_too_long`.
@@ -6547,7 +6547,9 @@ class ModelSettings(BaseModel):
     # of, a second call of the model reads the report and the text of the first three
     # picks and states the cause in one sentence. The provider's smallest model is the
     # one the pick was measured on. The coding-agent plugins ask for it on every
-    # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
+    # issue-shaped prompt they search, and on none under their
+    # `LOOM_PROMPT_PLAN=compact`, where a search names `rerank: "none"` and a prompt
+    # gets at most one pointer. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
@@ -10311,6 +10313,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (`documents.admitted_at`) and one access check of its per-item copies
     # (`known_documents`). Not measured.
     "knowledge.suites.decision_sample": 5000,
+    # A labelling action reads the task, the caller's sets (one statement, by their items'
+    # ids in the sort key), their items' heads per item namespace, a checked list read per
+    # eight per-item addresses and the sets' turn maps, and reads a document's text only
+    # where two labels mark a person at different spans or a label's spans need an item
+    # with no turn map; a write first reads the erasure ledger per namespace it names. A
+    # claim first scans the task's items and claims of the kind, then reads at most 256 of
+    # the sets it may take, in up to four rounds of 64: each round reads the rows of the
+    # sets two hold to label (and the names comparing their labels needs) or the reviews
+    # of its free precision items, then the heads and the caller's checked read of the
+    # sets with a seat. It then reads the chosen sets, writes its claims in one insert and
+    # reads them again. Not measured.
+    "knowledge.suites.decision_label": 5000,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections. A meeting or chat document's read is the

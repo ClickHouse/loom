@@ -95,6 +95,7 @@
   {"op": "knowledge.source.worker_approve", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.source.worker_assign", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.source.worker_profiles", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
+  {"op": "knowledge.suites.decision_label", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "NOT_YET_IN_DASHBOARD", "doc_page": "docs/features/memory/decision-strata.md", "kind": "new"},
   {"op": "knowledge.suites.decision_sample", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "NOT_YET_IN_DASHBOARD", "doc_page": "docs/features/memory/decision-strata.md", "kind": "new"},
   {"op": "knowledge.suites.publish", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.upsert", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
