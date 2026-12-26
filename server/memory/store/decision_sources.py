@@ -892,25 +892,24 @@ async def drop_edges(
     removed: bool = False,
     ch: _CHClient | None = None,
 ) -> list[LineageEdge]:
-    """Delete the given `live` edges (others are left), each at the version read and every
-    older one, by its full sort key and no state: an older `kept` version cannot surface
-    under FINAL, and a version written since the read (an erasure stamp) stays. A live
-    edge read with its erasure stamp is left too: the stamp is the mark the cascade
-    purges the key's versions by. With `removed` (the cascade acting on a removal of the
-    edges' documents, which that mark asks for) every edge given that is not `deleted`
-    goes, in any state and stamped or not. Callers pass own edges: an earlier edge is the
-    record of its incarnation. Without `wait` the delete applies after the call returns,
-    and a read until then still finds the edges; with it the call returns once it
-    applied, for a caller whose next reader decides on the edges that remain. Answers the
-    edges it asked to delete, whether or not a row was still there."""
+    """Delete edges of `edges`, each at the version read and every older one, by its full
+    sort key and no state: an older `kept` version cannot surface under FINAL, and a
+    version written since the read (an erasure stamp) stays. Only the `live` edges go,
+    and not one read with its erasure stamp: the stamp is the mark the cascade purges the
+    key's versions by. With `removed` (the cascade applying a removal's plan, which names
+    each edge to go) every edge given that is not `deleted` goes, in any state and
+    stamped or not. Callers pass own edges: an earlier edge is the record of its
+    incarnation. Without `wait` the delete applies after the call returns, and a read
+    until then still finds the edges; with it the call returns once it applied, for a
+    caller whose next reader decides on the edges that remain. Answers the edges it asked
+    to delete, whether or not a row was still there."""
     _read_copies(edges)
-    live = [
-        e
-        for e in edges
-        if (e.state != "deleted" if removed else e.state == "live" and e.cause != ERASURE_CAUSE)
-    ]
+    if removed:
+        dropped = [e for e in edges if e.state != "deleted"]
+    else:
+        dropped = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
     with governance_journal.not_journalled("store.derived"):
-        for part in ch_params.chunks_multi(live, widths=_drop_widths):
+        for part in ch_params.chunks_multi(dropped, widths=_drop_widths):
             await (ch or _default_client()).execute(
                 f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = {2 if wait else 0}",
                 {
@@ -919,7 +918,7 @@ async def drop_edges(
                     "vers": [e.version for e in part],
                 },
             )
-    return live
+    return dropped
 
 
 def _is_uuid(text: str) -> bool:

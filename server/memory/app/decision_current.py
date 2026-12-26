@@ -205,6 +205,30 @@ async def retire_versions(
     return chosen
 
 
+async def unmark_source_gone(
+    org: str, namespace: str, key: str, edges: Sequence[LineageEdge]
+) -> bool:
+    """Take the `source_gone` mark off each held version of `key` one of `edges` supports:
+    edges turned live again at a document that is back. An insert alone (no scrub), so the
+    record-time history keeps the mark, each over the version read. Whether every change
+    landed: a record moved since its read leaves the caller's key for its next pass."""
+    if not edges:
+        return True
+    held = await held_versions(org, namespace, key)
+    active = next((r.record_id for r in held if r.status == "active"), None)
+    changes = {
+        r.record_id: RecordChange(
+            {k: v for k, v in record.items() if k != "source_gone"}, read_version=r.version
+        )
+        for r in held
+        if (record := svc.parse_record_json(r.record_json)).get("source_gone")
+        and any(decision_versions.supports(e, r.record_id, active_id=active) for e in edges)
+    }
+    if not changes:
+        return True
+    return await restamp_records(org, namespace, SCHEMA_NAME, key, changes) == len(changes)
+
+
 async def stamp_said(
     org: str, namespace: str, key: str, record_id: str, said_at: datetime
 ) -> datetime | None:
@@ -328,4 +352,5 @@ __all__ = [
     "retire_versions",
     "settled_changes",
     "stamp_said",
+    "unmark_source_gone",
 ]

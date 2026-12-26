@@ -1,9 +1,12 @@
 """The decision cascade judging a served decision version by version
 (`server.memory.app.decision_cascade_acts.by_version`, `act_versions`), over fakes of the
-lease, the version reader, the purge and the edge store: which keys are judged so, a
-removal that leaves a version applies the plan under the decision's lease with its edges
-written last and the links sent with `erase`, one that leaves none hands the whole key to
-the delete, and a busy lease or a head moved since the read leaves the key."""
+lease, the version reader, the review records, the purge and the edge store: which keys
+are judged so, a removal that leaves a version applies the plan under the decision's lease
+with its edges written last and the links sent with `erase`, one that leaves none, or
+whose version left the row cannot state, hands the whole key to the delete, a version a
+standing review names stays, the writes wait while the mutation tables are behind and run
+past the protection rule, and a busy lease or a head moved since the read leaves the
+key."""
 
 from __future__ import annotations
 
@@ -16,12 +19,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core.errors import OverloadedError
+from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
+from server.memory.domain import protection
 from server.memory.domain.decision_people import People
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, LineageEdge, Verdict
+from server.memory.domain.redaction_lineage import Version
+from server.memory.domain.review_state import ReviewRecord
+from server.memory.store.decision_reviews import RecordsRead
 from server.memory.store.records import KindRecord
 
 pytestmark = pytest.mark.asyncio
@@ -91,9 +100,11 @@ def _batch(head: Any, edges: list[LineageEdge], *, gone: dict[str, str]) -> acts
     )
 
 
-def _version(rid: str, hours: int, status: str) -> VersionRead:
+def _version(
+    rid: str, hours: int, status: str, memory_versions: tuple[int, ...] = ()
+) -> VersionRead:
     at = T0 + timedelta(hours=hours)
-    return VersionRead(rid, at, at, status, status == "active", {}, People(), (), ())
+    return VersionRead(rid, at, at, status, status == "active", {}, People(), (), memory_versions)
 
 
 def _record(rid: str, hours: int, status: str) -> KindRecord:
@@ -103,9 +114,15 @@ def _record(rid: str, hours: int, status: str) -> KindRecord:
     )
 
 
-# v1 stated in a.md, the current v2 changed in m.md alone.
+# v1 stated in a.md, the current v2 changed in m.md alone; memory versions 1 and 2 held
+# their texts.
 EDGES = [_edge("a.md", "states", ("v1",)), _edge("m.md", "changes", ("v2",))]
-VERSIONS = [_version("v1", 1, "superseded"), _version("v2", 2, "active")]
+VERSIONS = [_version("v1", 1, "superseded", (1,)), _version("v2", 2, "active", (2,))]
+
+
+def _confirm(sha: str) -> ReviewRecord:
+    """A person's standing confirmation of the content `sha`."""
+    return ReviewRecord("r1", MID, "confirm", "dashboard", "human:ana", T0, False, sha, sha, ())
 
 
 class _World:
@@ -116,6 +133,9 @@ class _World:
         self.head = head
         self.busy = False
         self.stored = list(EDGES)
+        self.reviews: list[ReviewRecord] = []
+        # What the purge raises: a refusal of the row's move to the version left.
+        self.refusal: HTTPException | None = None
 
         @contextlib.asynccontextmanager
         async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator[None]:
@@ -136,9 +156,22 @@ class _World:
         async def held(org: str, ns: str, key: str) -> list[KindRecord]:
             return [_record(v.version_id, 1, v.status) for v in versions if not v.proposal]
 
+        async def records_of(org: str, pairs: Any, **kw: Any) -> RecordsRead:
+            return RecordsRead({MID: list(self.reviews)}, frozenset())
+
+        async def writer_versions(org: str, ns: str, writers: Any, **kw: Any) -> Any:
+            return {w: [Version(1, "sha-v1"), Version(2, "sha-v2")] for w in writers}
+
         async def purge_versions(org: str, key: Any, plan: Any) -> str:
             self.calls.append(("purge_versions", (plan.purged, plan.current)))
+            self.calls.append(("exempt", protection.exempt_now()))
+            if self.refusal is not None:
+                raise self.refusal
             return str(plan.current)
+
+        async def unmark(org: str, ns: str, key: str, edges: Any) -> bool:
+            self.calls.append(("unmark", [e.source_uri for e in edges]))
+            return True
 
         async def set_edge_state(edges: Any, **kw: Any) -> int:
             self.calls.append(("set_edge_state", [e.source_uri for e in edges]))
@@ -155,6 +188,9 @@ class _World:
         monkeypatch.setattr(acts.decision_current, "key_edges", key_edges)
         monkeypatch.setattr(acts.decision_current, "held_versions", held)
         monkeypatch.setattr(acts.decision_versions_read, "versions", read)
+        monkeypatch.setattr(acts.decision_reviews, "records_of", records_of)
+        monkeypatch.setattr(acts.records, "writer_versions", writer_versions)
+        monkeypatch.setattr(acts.decision_current, "unmark_source_gone", unmark)
         monkeypatch.setattr(acts.decision_purge, "purge_versions", purge_versions)
         monkeypatch.setattr(acts.store, "set_edge_state", set_edge_state)
         monkeypatch.setattr(acts.store, "drop_edges", drop_edges)
@@ -191,7 +227,13 @@ async def test_a_removal_that_leaves_a_version_purges_the_rest_and_writes_the_ed
     batch = _batch(head, EDGES, gone={"m.md": "retention"})
     verdict = await acts.act_versions(batch, KEY, Verdict("delete", "retention"), "", T0)
     assert verdict == Verdict("none")
-    assert [call for call, _ in world.calls] == ["lease", "purge_versions", "drop_edges", "links"]
+    assert [call for call, _ in world.calls] == [
+        "lease",
+        "purge_versions",
+        "exempt",
+        "drop_edges",
+        "links",
+    ]
     assert world.named("lease") == [0]
     assert world.named("purge_versions") == [(("v2",), "v1")]
     ((dropped, kw),) = world.named("drop_edges")
@@ -246,3 +288,126 @@ async def test_a_busy_lease_or_a_head_moved_since_the_read_leaves_the_key(
     world.stored = [EDGES[0], _edge("m.md", "changes", ("v2",), version=4)]
     assert await acts.act_versions(batch, KEY, Verdict("delete"), "", T0) is None
     assert world.named("purge_versions") == [] and batch.subjects == []
+
+
+async def test_a_terms_removal_purges_a_pinned_version_past_the_protection_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the plan a provider's terms decide runs where the protection rule judges
+    its writes: in a namespace with the rule on, the move of a pinned row to the version
+    left is refused once its records settled, and every later pass fails the same way."""
+    head = _head(
+        pinned=True,
+        pinned_by="",
+        verified_by="",
+        verified_sha256="",
+        content_sha256="sha-v2",
+        value="Decided.",
+        tags=["decision"],
+    )
+    world = _World(monkeypatch, head, VERSIONS)
+
+    async def ready() -> bool:
+        return True
+
+    async def not_behind() -> bool:
+        return False
+
+    async def derived_gone(batch: Any, keys: Any, **kw: Any) -> set[str]:
+        world.calls.append(("purge_derived", sorted(keys)))
+        return set(keys)
+
+    monkeypatch.setattr(dc.decision_gates, "versions_ready", ready)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", not_behind)
+    monkeypatch.setattr(acts, "purge_derived_of", derived_gone)
+    batch = _batch(head, EDGES, gone={"m.md": "rolling_expired"})
+    row = dc.Candidate(memory_key=KEY, memory_id=MID, edges=(), fresh=False)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: "worker:knowledge-source-sync"}, set(), res)
+    # The terms ignore the pin: the pinned v2 goes, and the derived rows before it.
+    assert world.named("purge_derived") == [[KEY]]
+    assert world.named("purge_versions") == [(("v2",), "v1")]
+    assert world.named("exempt") == [True]
+    assert res.left == 0 and batch.counts["versions_purged"] == 1
+    assert not protection.exempt_now()
+
+
+async def test_a_plan_waits_while_the_mutation_tables_are_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a removal's plan sends its deletes while the mutation tables are behind,
+    which the whole decision's purge defers."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    batch = _batch(head, EDGES, gone={"m.md": "retention"})
+    verdict = Verdict("delete", "retention")
+    assert await acts.act_versions(batch, KEY, verdict, "", T0, behind=True) is None
+    assert world.named("purge_versions") == [] and world.named("drop_edges") == []
+    assert batch.counts == Counter(purge_deferred=1)
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "cause", "left"),
+    [
+        ("BLACKLISTED", 422, "retention", Verdict("delete", "retention")),
+        ("BLACKLISTED", 422, "deleted", Verdict("retire", "deleted")),
+        ("LOCKED", 423, "retention", Verdict("delete", "retention")),
+        ("LOCKED", 423, "deleted", None),
+        ("PINNED_CONFLICT", 409, "retention", None),
+    ],
+)
+async def test_a_row_that_cannot_state_the_version_left_goes_whole(
+    monkeypatch: pytest.MonkeyPatch, code: str, status: int, cause: str, left: Verdict | None
+) -> None:
+    """Fails when the move of the row to the version left, refused because the blacklist
+    refuses its text or a lock its change, leaves the key for a next pass that meets the
+    same refusal: the decision goes whole, but a lock holds it against a removal with no
+    privacy cause; another refusal leaves the key."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    world.refusal = HTTPException(status_code=status, detail={"code": code})
+    batch = _batch(head, EDGES, gone={"m.md": cause})
+    assert await acts.act_versions(batch, KEY, Verdict("delete", cause), "", T0) == left
+    assert world.named("drop_edges") == [] and batch.subjects == []
+
+
+async def test_a_version_a_standing_review_names_stays_without_its_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a superseded version a person confirmed, whose record holds no outcome,
+    is purged once the document that alone stated it is removed: a person stood behind
+    it. A withdrawn confirmation stands behind nothing."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    world.reviews = [_confirm("sha-v1")]
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    assert await acts.act_versions(batch, KEY, Verdict("keep"), "", T0) == Verdict("none")
+    assert world.named("purge_versions") == [((), "v2")]
+    assert world.named("set_edge_state") == [["a.md"]]
+
+    world = _World(monkeypatch, head, VERSIONS)
+    withdraw = ReviewRecord(
+        "r2", MID, "withdraw", "dashboard", "human:ana", T0, False, "", "", (), withdraws="r1"
+    )
+    world.reviews = [_confirm("sha-v1"), withdraw]
+    batch = _batch(head, EDGES, gone={"a.md": "retention"})
+    assert await acts.act_versions(batch, KEY, Verdict("keep"), "", T0) == Verdict("none")
+    assert world.named("purge_versions") == [(("v1",), "v2")]
+
+
+async def test_an_edge_turned_live_unmarks_the_versions_it_supports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `kept` edge at a document that is back turns live while the versions
+    it supports still read `source_gone`: a read would show a gone source that is live."""
+    head = _head()
+    world = _World(monkeypatch, head, VERSIONS)
+    kept = _edge("a.md", "states", ("v1",), state="kept", kept_by="pinned", cause="deleted")
+    world.stored = [kept, EDGES[1]]
+    batch = _batch(head, [kept, EDGES[1]], gone={"m.md": "retention"})
+    assert await acts.act_versions(batch, KEY, Verdict("delete"), "", T0) == Verdict("none")
+    assert world.named("unmark") == [["a.md"]]
+    assert [call for call, _ in world.calls if call in ("unmark", "set_edge_state")] == [
+        "unmark",
+        "set_edge_state",
+    ]

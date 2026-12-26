@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
+from fastapi import HTTPException
+
 from server.core import governance_journal
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
@@ -40,6 +42,7 @@ from server.memory.app import (
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain.decision_removal import DocRef, VersionPlan, decide_versions
+from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
@@ -48,6 +51,7 @@ from server.memory.domain.delete_marks import (
 from server.memory.domain.lineage import (
     CASCADE_ACTOR,
     EXTRACTOR_AGENT,
+    EXTRACTOR_WRITER,
     MARKABLE_STATES,
     EdgeView,
     HeadView,
@@ -62,12 +66,15 @@ from server.memory.domain.lineage import (
 )
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.provenance import pipeline_actor
+from server.memory.domain.review_state import live_reviews
 from server.memory.domain.upstream import Edge, counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import (
     MemoryRow,
+    decision_reviews,
     memory_rows_by_identity_keys,
     operator_edges,
+    records,
     version_over,
 )
 from server.memory.store import decision_sources as store
@@ -152,9 +159,11 @@ class Batch:
 
 def verdict_of(
     batch: Batch, memory_key: str, authors: Mapping[str, str], others: set[str], now: datetime
-) -> Verdict | None:
-    """The key's verdict; None for a served head whose author was not read (the frozen
-    rule is never guessed)."""
+) -> tuple[Verdict | None, str]:
+    """The key's verdict, and why a person or a process stands behind its served head
+    (`frozen_by` over the row, its own kept edge and the author of its content; '' for
+    none). The verdict is None for a served head whose author was not read: the frozen
+    rule is never guessed."""
     head = batch.heads.get(memory_key)
     edges = batch.edges[memory_key]
     views = [
@@ -183,22 +192,12 @@ def verdict_of(
             other_writer=memory_key in others,
         )
         if view.served:
-            found = frozen_of(batch, memory_key, authors)
-            if found is None:
-                return None
-            frozen = found
-    return decide(head=view, frozen=frozen, edges=views, now=now)
-
-
-def frozen_of(batch: Batch, memory_key: str, authors: Mapping[str, str]) -> str | None:
-    """Why a person or a process stands behind the key's head (`frozen_by` over the row,
-    its own kept edge and the author of its content); None when the author was not read,
-    which the frozen rule never guesses."""
-    author = authors.get(memory_key)
-    if author is None:
-        return None
-    kept = next((e for e in batch.own(memory_key) if e.state == "kept"), None)
-    return decision_lineage.frozen_by(batch.heads[memory_key], kept, content_author=author)
+            author = authors.get(memory_key)
+            if author is None:
+                return None, ""
+            kept = next((e for e in batch.own(memory_key) if e.state == "kept"), None)
+            frozen = decision_lineage.frozen_by(head, kept, content_author=author)
+    return decide(head=view, frozen=frozen, edges=views, now=now), frozen
 
 
 async def act(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
@@ -299,7 +298,7 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
         )
         if written < len(edges):
             return False
-    if not await _turn_live(batch, back, version):
+    if not await _turn_live(batch, memory_key, back, version):
         return False
     turned = [
         e for es in kept.values() for e in es if (e.state, e.kept_by) != ("kept", verdict.kept_by)
@@ -357,7 +356,7 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     if not out.restored:
         return False
     retired = [e for e in batch.own(memory_key) if e.state == "retired"]
-    turned = await _turn_live(batch, retired, int(out.version or 0))
+    turned = await _turn_live(batch, memory_key, retired, int(out.version or 0))
     batch.counts["restored"] += 1
     batch.audit(
         memory_key, "restored", "source_restored", verdict.cause, batch.own(memory_key)[0].address
@@ -368,14 +367,17 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 async def _release(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     """R6, R11: the documents are live again, so kept and retired own edges are live."""
     edges = [e for e in batch.own(memory_key) if e.state in ("kept", "retired")]
-    return await _turn_live(batch, edges, int(batch.heads[memory_key].version))
+    return await _turn_live(batch, memory_key, edges, int(batch.heads[memory_key].version))
 
 
-async def _turn_live(batch: Batch, edges: list[LineageEdge], version: int) -> bool:
-    """Write the edges `live`, with no reason or cause, judged at `version`; False when
-    one was rewritten since the read."""
+async def _turn_live(batch: Batch, memory_key: str, edges: list[LineageEdge], version: int) -> bool:
+    """Write the edges `live`, with no reason or cause, judged at `version`, once the
+    versions they support no longer read `source_gone`; False when a record or an edge
+    was rewritten since the read."""
     if not edges:
         return True
+    if not await decision_current.unmark_source_gone(batch.org, batch.namespace, memory_key, edges):
+        return False
     written = await store.set_edge_state(
         edges, state="live", pass_id=batch.pass_id, judged_version=version
     )
@@ -409,7 +411,7 @@ _ACTS: Mapping[str, Callable[[Batch, str, Verdict], Awaitable[bool]]] = {
 }
 
 
-def removals(batch: Batch, memory_key: str) -> dict[DocRef, str]:
+def _removals(batch: Batch, memory_key: str) -> dict[DocRef, str]:
     """Each own edge's document a removal took, with its cause, in address order: the
     edge's own privacy mark, else the cause of its gone document."""
     return {
@@ -432,22 +434,30 @@ def by_version(batch: Batch, memory_key: str) -> bool:
         _marking(batch, memory_key, e) for e in batch.earlier(memory_key)
     ):
         return False
-    out = removals(batch, memory_key)
+    out = _removals(batch, memory_key)
     return any(c in PRIVACY_CAUSES for c in out.values()) or 0 < len(out) < len(own)
 
 
 async def act_versions(
-    batch: Batch, memory_key: str, verdict: Verdict, frozen: str, now: datetime
+    batch: Batch,
+    memory_key: str,
+    verdict: Verdict,
+    frozen: str,
+    now: datetime,
+    *,
+    behind: bool = False,
 ) -> Verdict | None:
     """Judge each version of a decision `by_version` selects, under its review lease,
     never waited for: once its head and own edges read again stand as the batch read them,
     the plan over its versions (`decision_removal.decide_versions`) is applied
     (`decision_purge.purge_versions`) and the edges written last, then the lineage links
-    sent. `frozen` is why a person or a process stands behind the row (`frozen_of`).
-    Answers the verdict left to run: `verdict` when no version is read, a delete (a
-    retire with no privacy cause) when no version stays, `none` once applied; None
-    leaves the key for the next pass (a busy lease, a head or edge moved since the read, a
-    write contended or failed)."""
+    sent. `frozen` is why a person or a process stands behind the row (`verdict_of`).
+    `behind`: the mutation tables are behind (`decision_purge.mutations_behind`), so a
+    plan that writes waits for a later pass, counted `purge_deferred`. Answers the verdict
+    left to run: `verdict` when no version is read, a delete (a retire with no privacy
+    cause) when no version stays or the row cannot state the one left
+    (`_after_refusal`), `none` once applied; None leaves the key for the next pass (a
+    busy lease, a head or edge moved since the read, a write contended or failed)."""
     head = batch.heads[memory_key]
     try:
         async with review_lease(batch.org, str(head.memory_id), wait_s=0):
@@ -457,10 +467,17 @@ async def act_versions(
             if plan is None:
                 return verdict
             if plan.current is None:
-                return Verdict("delete" if plan.cause in PRIVACY_CAUSES else "retire", plan.cause)
+                return _whole(plan)
             if plan.idle and not _to_keep(plan, int(head.version)):
                 return Verdict("none")
-            if not await _apply(batch, memory_key, plan, now):
+            if behind:
+                batch.counts["purge_deferred"] += 1
+                return None
+            try:
+                applied = await _apply(batch, memory_key, plan, now)
+            except HTTPException as e:
+                return _after_refusal(e, plan)
+            if not applied:
                 return None
     except (OverloadedError, AdmissionContendedError, PreconditionFailedError):
         return None  # judged again next pass
@@ -470,6 +487,30 @@ async def act_versions(
         return None
     await relink(batch, memory_key, plan.cause)
     return Verdict("none")
+
+
+def _whole(plan: VersionPlan) -> Verdict:
+    """The whole decision's verdict once none of its versions can stay: delete under a
+    privacy cause, else retire."""
+    return Verdict("delete" if plan.cause in PRIVACY_CAUSES else "retire", plan.cause)
+
+
+# The refusals of the row's move to the version left that every pass would meet again.
+_ROW_REFUSALS: Final = ("BLACKLISTED", "LOCKED")
+
+
+def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict | None:
+    """The verdict left once the move of the row to the version left was refused: the
+    blacklist refuses its text, so the decision goes whole as with no version left; a lock
+    refuses the change of value, which leaves a privacy removal to the whole delete (past
+    any lock, as an erasure step) and otherwise holds the decision as it is until the lock
+    lapses. Any other refusal is raised again."""
+    code = e.detail.get("code") if isinstance(e.detail, dict) else None
+    if code not in _ROW_REFUSALS:
+        raise e
+    if code == "LOCKED" and plan.cause not in PRIVACY_CAUSES:
+        return None
+    return _whole(plan)
 
 
 def _active_frozen(batch: Batch, memory_key: str, frozen: str) -> str:
@@ -508,8 +549,10 @@ async def _unmoved(batch: Batch, memory_key: str) -> bool:
 
 async def _plan(batch: Batch, memory_key: str, frozen: str) -> VersionPlan | None:
     """The plan over the decision's versions, its proposals included, as stored now: a
-    version stands behind by its row's reason when active, by its recorded outcome
-    otherwise. None when the decision holds no active record."""
+    person or a process stands behind the active version by its row's reason (`frozen`),
+    and behind any other version a standing review names (`_reviewed`) or whose record
+    holds a recorded outcome. None when the decision holds no active record, or more
+    review records than one read folds: the caller judges it whole."""
     key = batch.key(memory_key)
     with own_write_reads():
         read = await decision_versions_read.versions(
@@ -518,19 +561,45 @@ async def _plan(batch: Batch, memory_key: str, frozen: str) -> VersionPlan | Non
     versions = read.get(key)
     if not versions:
         return None
+    reviewed = await _reviewed(batch, memory_key, versions)
+    if reviewed is None:
+        return None
     held = await decision_current.held_versions(batch.org, batch.namespace, memory_key)
-    records = {r.record_id: parse_record_json(r.record_json) for r in held}
-    reasons = {rid: "outcome" for rid, record in records.items() if has_outcome(record)}
+    stored = {r.record_id: parse_record_json(r.record_json) for r in held}
+    reasons = {rid: "outcome" for rid, record in stored.items() if has_outcome(record)}
+    reasons |= dict.fromkeys(reviewed, "attested")
     active = next((v.version_id for v in versions if v.status == "active"), None)
     if active is not None and frozen:
         reasons[active] = frozen
     return decide_versions(
         versions,
         batch.own(memory_key),
-        removals(batch, memory_key),
+        _removals(batch, memory_key),
         frozen=reasons,
-        rederived={rid for rid, record in records.items() if record.get("rederived_from")},
+        rederived={rid for rid, record in stored.items() if record.get("rederived_from")},
     )
+
+
+async def _reviewed(
+    batch: Batch, memory_key: str, versions: Sequence[VersionRead]
+) -> set[str] | None:
+    """The versions a standing review names (a person's confirmation or correction, or a
+    process's check, not withdrawn or cleared): one of the memory versions that held the
+    version's text has the content the review stands at. None when the decision holds
+    more review records than one read folds."""
+    memory_id = str(batch.heads[memory_key].memory_id)
+    with decision_reads():
+        read = await decision_reviews.records_of(batch.org, [(batch.namespace, memory_id)])
+    if read.unread(memory_id):
+        return None
+    stands_at = {r.sha256_after for r in live_reviews(read.get(memory_id))}
+    if not stands_at:
+        return set()
+    writer = (*EXTRACTOR_WRITER, memory_key)
+    with decision_reads():
+        history = await records.writer_versions(batch.org, batch.namespace, [writer])
+    held = {v.version for v in history.get(writer, []) if v.content_sha256 in stands_at}
+    return {v.version_id for v in versions if held.intersection(v.memory_versions)}
 
 
 def _to_keep(plan: VersionPlan, version: int) -> list[LineageEdge]:
@@ -573,14 +642,14 @@ async def _apply(batch: Batch, memory_key: str, plan: VersionPlan, now: datetime
         )
         if written < len(edges):
             return False
-    if not await _turn_live(batch, list(plan.released), version):
+    if not await _turn_live(batch, memory_key, list(plan.released), version):
         return False
     if plan.dropped:
         await store.drop_edges(batch.org, plan.dropped, wait=True, removed=True)
     batch.counts["versions_purged"] += len(plan.purged)
     batch.counts["versions_retired"] += len(plan.retired)
     batch.counts["kept"] += bool(kept)
-    ref = next(at for at, c in removals(batch, memory_key).items() if c == plan.cause)
+    ref = next(at for at, c in _removals(batch, memory_key).items() if c == plan.cause)
     batch.audit(
         memory_key,
         "versions",
@@ -1016,10 +1085,8 @@ __all__ = [
     "act_versions",
     "by_version",
     "due_by",
-    "frozen_of",
     "purge_derived_of",
     "relink",
-    "removals",
     "retire_for_privacy",
     "verdict_of",
 ]

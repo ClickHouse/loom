@@ -2,7 +2,7 @@
 (docs/architecture/decision-lineage.md, "A removal, version by version"): which versions
 are purged, retired, kept with their source gone or kept as they are, which people fields
 leave with a removed author's source, which version is current after, and what becomes
-of each edge at a removed or gone document. Pure: no I/O."""
+of each edge. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -67,8 +67,10 @@ class VersionPlan:
     untagged: tuple[str, ...]  # person keys whose people tags leave the memory row
     proposals: tuple[str, ...]  # the proposals a removed source stated
     kept: tuple[KeptEdge, ...]  # edges at a removed or gone document a kept version keeps
-    dropped: tuple[LineageEdge, ...]  # the other edges at a removed or gone document
-    released: tuple[LineageEdge, ...]  # `kept` or `retired` edges at a live document
+    # The other edges at a removed or gone document, and those at a document left that
+    # support only versions that go.
+    dropped: tuple[LineageEdge, ...]
+    released: tuple[LineageEdge, ...]  # the other `kept` or `retired` edges at a live document
 
     def ids(self, *actions: VersionAction) -> tuple[str, ...]:
         return tuple(s.record_id for s in self.steps if s.action in actions)
@@ -137,7 +139,9 @@ def decide_versions(
         sources = [e for e in edges if supports(e, v.version_id, active_id=active)]
         live = any(e.state in _SUPPORTING and e.address not in out for e in sources)
         stripped = [e for e in sources if e.address in removed]
-        by_author = any(e.stance in AUTHOR_STANCES or v.version_id in rederived for e in stripped)
+        by_author = bool(stripped) and (
+            v.version_id in rederived or any(e.stance in AUTHOR_STANCES for e in stripped)
+        )
         terms = any(out[e.address] in TERMS_CAUSES for e in stripped)
         reason = "" if terms else frozen.get(v.version_id, "")
         cleared = sourced_fields(v.people) if by_author else ()
@@ -221,14 +225,18 @@ def _edge_fates(
 ) -> tuple[tuple[KeptEdge, ...], tuple[LineageEdge, ...], tuple[LineageEdge, ...]]:
     """Each edge at a removed or gone document is `kept` when it supports a version kept
     with no live source left, with that version's frozen reason (the latest such
-    version's) and the document's cause, and dropped otherwise; a `kept` or `retired` edge
-    at a document left is released."""
+    version's) and the document's cause, and dropped otherwise. An edge at a document left
+    that supports only versions that go is dropped, since it would name no record (the
+    document's next mining places it again); else a `kept` or `retired` one is released."""
     kept: list[KeptEdge] = []
     dropped: list[LineageEdge] = []
     released: list[LineageEdge] = []
     for e in edges:
         if e.address not in out:
-            if e.state in ("kept", "retired"):
+            named = [s.action for s in steps if supports(e, s.record_id, active_id=active)]
+            if named and all(a in _GOES for a in named):
+                dropped.append(e)
+            elif e.state in ("kept", "retired"):
                 released.append(e)
             continue
         keeper = [
@@ -247,6 +255,7 @@ def _edge_fates(
 
 
 __all__ = [
+    "DocRef",
     "KeptEdge",
     "VersionAction",
     "VersionPlan",

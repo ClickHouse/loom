@@ -152,6 +152,18 @@ def test_a_version_whose_author_went_while_another_source_restates_it_is_re_deri
     # Its words and the people its author gave it go; the reviewed due date is not one.
     assert step.cleared == ("decision_maker", "owner")
     assert plan.purged == ("v2",) and plan.current == "v1"
+    # The restating edge supported v2 alone, so it would name no record: it goes too,
+    # and the issue's next mining places it again.
+    assert [e.address for e in plan.dropped] == [MEETING, ISSUE] and plan.released == ()
+
+
+def test_an_edge_at_a_document_left_stays_while_it_supports_a_version_that_stays() -> None:
+    versions, edges = _two_versions()
+    edges.append(_edge(ISSUE, "restates", ("v1", "v2"), state="kept", cause="deleted"))
+    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={})
+    assert plan.purged == ("v2",) and plan.current == "v1"
+    assert [e.address for e in plan.dropped] == [MEETING]
+    assert [e.address for e in plan.released] == [ISSUE]
 
 
 def test_a_removed_restating_or_folded_source_leaves_the_version_as_it_is() -> None:

@@ -63,7 +63,6 @@ from server.memory.app.decision_cascade_acts import (
     act_deletes,
     act_versions,
     by_version,
-    frozen_of,
     retire_for_privacy,
     verdict_of,
 )
@@ -689,23 +688,31 @@ async def _decide_batch(
     """Decide each key and act; the deletes run their phase 1 together, then their purge
     unless the mutation tables are behind. Once every live server keeps one record per
     mined decision, a served decision some of whose documents a removal took is judged
-    version by version first (`act_versions`), and the whole decision's verdict runs only
-    when no version stays. The keys whose act changed what their lineage keeps send their
-    lineage link sets together once every act is done (`_relink`)."""
+    version by version first (`act_versions`), its writes waiting too while the mutation
+    tables are behind, and the whole decision's verdict runs only when no version stays.
+    The keys whose act changed what their lineage keeps send their lineage link sets
+    together once every act is done (`_relink`)."""
     now = utc_now()
     deletes = []
     relink: list[str] = []
     versions_ready: bool | None = None
+    behind = False
     for row in rows:
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
-        verdict = verdict_of(batch, row.memory_key, authors, others, now)
+        verdict, frozen = verdict_of(batch, row.memory_key, authors, others, now)
         if verdict is not None and by_version(batch, row.memory_key):
             if versions_ready is None:
                 versions_ready = await decision_gates.versions_ready()
+                behind = versions_ready and await decision_purge.mutations_behind()
             if versions_ready:
-                frozen = frozen_of(batch, row.memory_key, authors) or ""
-                verdict = await act_versions(batch, row.memory_key, verdict, frozen, now)
+                # The plan keeps what a person stands behind unless a provider's terms
+                # took its source, so no protection rule judges its writes, as none
+                # judges the delete's.
+                with protection.exempt("source_purge"):
+                    verdict = await act_versions(
+                        batch, row.memory_key, verdict, frozen, now, behind=behind
+                    )
         if verdict is None:
             res.leave([row])  # an author not read, or a version act left for the next pass
         elif verdict.action == "delete":

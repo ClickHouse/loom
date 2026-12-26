@@ -18,7 +18,13 @@ from server.core.errors import PreconditionFailedError
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision, decision_current
 from server.memory.app import records as records_app
-from server.memory.domain.decision_people import People, PersonRef, people_tags, read_people
+from server.memory.domain.decision_people import (
+    People,
+    PersonRef,
+    people_tags,
+    read_people,
+    to_record,
+)
 from server.memory.domain.decision_removal import VersionPlan, VersionStep
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import WriterRecord, records
@@ -474,3 +480,147 @@ async def test_a_version_purge_that_finds_the_row_s_head_left_purges_no_record(
     with pytest.raises(PreconditionFailedError):
         await decision_purge.purge_versions("o", ("ns", *ME, KEY), _purge_plan())
     assert steps == []
+
+
+def _with(r: KindRecord, people: People | None = None, **extra: Any) -> KindRecord:
+    """`r` holding `people` and the `extra` record keys in its record."""
+    record = {**json.loads(r.record_json), **to_record(people or People()), **extra}
+    return r._replace(record_json=json.dumps({k: v for k, v in record.items() if v is not None}))
+
+
+def _kept_restamps(monkeypatch: pytest.MonkeyPatch) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The kept versions' restamps `purge_versions` asks for: (changes, keywords)."""
+    from server.memory.app import decision_purge
+
+    calls: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    async def restamp(org: str, ns: str, schema: str, key: str, changes: Any, **kw: Any) -> int:
+        calls.append((dict(changes), kw))
+        return len(changes)
+
+    monkeypatch.setattr(decision_purge, "restamp_records", restamp)
+    return calls
+
+
+# The owner a removed tracker issue gave (its assignee field) and a due date it stated.
+_ISSUE_OWNER = People(owner=PersonRef("Dana", ("pk-dana",)), owner_basis="field")
+_ISSUE_DUE = People(due=T0.date(), due_basis="stated", due_text="by Friday")
+
+
+async def test_a_kept_version_loses_its_removed_author_s_people_in_the_erasure_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version a person stood behind keeps the owner its removed author's
+    issue gave it, when that strip is written as an insert (its lower rows would keep the
+    name), when it deletes conflict rows that never held the owner, or when a version
+    whose record only takes the `source_gone` mark loses its record-time history."""
+    from server.memory.app import decision_purge, speaker_decisions
+
+    held = [
+        _held("v0", 1, to=2),
+        _with(_held("v1", 2, to=3), _ISSUE_OWNER),
+        _held("v2", 3, "active"),
+    ]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    steps = _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    cleared: list[tuple[Any, bool]] = []
+
+    async def clear_people(org: str, key: Any, keys: Any, *, own_row: bool = False) -> int:
+        cleared.append((sorted(keys), own_row))
+        return 1
+
+    monkeypatch.setattr(speaker_decisions, "clear_people", clear_people)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v0", "keep_source_gone", False, source_gone=True, frozen="outcome"),
+            VersionStep("v1", "keep_source_gone", False, ("owner",), True, "pinned"),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        untagged=("pk-dana",),
+        proposals=(),
+    )
+    assert await decision_purge.purge_versions("o", ("ns", *ME, KEY), plan) == "v2"
+    (scrubbed, scrub_kw), (marked, mark_kw) = restamps
+    assert list(scrubbed) == ["v1"] and scrub_kw == {"scrub": True, "conflict_keys": ["pk-dana"]}
+    v1 = scrubbed["v1"]
+    assert v1.read_version == 102 and v1.record_json["source_gone"] is True
+    assert all(v1.record_json[k] is None for k in ("owner", "owner_ref", "owner_basis"))
+    assert list(marked) == ["v0"] and mark_kw == {"scrub": False, "conflict_keys": None}
+    assert marked["v0"].record_json == {**json.loads(held[0].record_json), "source_gone": True}
+    # The owner's tags leave the extractor's row alone, and no record is purged.
+    assert cleared == [(["pk-dana"], True)]
+    assert steps == [("redact", [], 1), ("proposals", [], 1)]
+
+
+async def test_an_emptied_due_date_takes_every_conflict_row_naming_its_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a kept version that loses the due date its removed author stated keeps
+    a conflict row holding it: no person key reaches a due date's conflict."""
+    from server.memory.app import decision_purge
+
+    held = [_with(_held("v1", 1, to=2), _ISSUE_DUE), _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=4)
+    _purge_steps(monkeypatch, reads)
+    restamps = _kept_restamps(monkeypatch)
+    plan = _purge_plan(
+        steps=(
+            VersionStep("v1", "keep_source_gone", True, ("due",), frozen="outcome"),
+            VersionStep("v2", "keep", True),
+        ),
+        current="v2",
+        move_row=False,
+        scrub=(),
+        proposals=(),
+    )
+    await decision_purge.purge_versions("o", ("ns", *ME, KEY), plan)
+    ((changes, kw),) = restamps
+    assert kw == {"scrub": True, "conflict_keys": None}
+    assert all(changes["v1"].record_json[k] is None for k in ("due", "due_basis", "due_text"))
+    assert "source_gone" not in changes["v1"].record_json
+
+
+async def test_a_version_whose_source_is_back_loses_its_source_gone_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an edge turned live at a document that is back leaves the version it
+    supports marked `source_gone`, or when the unmark scrubs its record-time history or
+    touches a version the edge does not support."""
+    from server.memory.domain.lineage import LineageEdge
+
+    held = [
+        _with(_held("v1", 1, to=2), source_gone=True),
+        _with(_held("v2", 2, "active"), source_gone=True),
+    ]
+    reads = _Reads(monkeypatch, held, ordinal=2)
+    back = LineageEdge(
+        org="o",
+        key=("ns", *ME, KEY),
+        doc_namespace="docs",
+        source_uri="a.md",
+        memory_id=MID,
+        section="",
+        doc_revision=1,
+        origin="doc",
+        item_type="",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="kept",
+        cause="deleted",
+        kept_by="pinned",
+        pass_id="",
+        record_ids=("v1",),
+        stance="states",
+    )
+    assert await decision_current.unmark_source_gone("o", "ns", KEY, [back])
+    (changes,) = reads.restamps
+    assert list(changes) == ["v1"] and changes["v1"].read_version == 101
+    assert "source_gone" not in changes["v1"].record_json
+    assert await decision_current.unmark_source_gone("o", "ns", KEY, [])
+    assert len(reads.restamps) == 1

@@ -69,10 +69,10 @@ from server.memory.app import (
 )
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.records import RecordChange, restamp_records
-from server.memory.domain.decision_people import without_fields
+from server.memory.domain.decision_people import People, field_keys, read_people, without_fields
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import CASCADE_ACTOR, ERASURE_CAUSE, MemoryKey
+from server.memory.domain.lineage import CASCADE_ACTOR, ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.redaction_lineage import SOURCE_REMOVAL_SCRUB_REASON
 from server.memory.domain.set_chunk_session import set_chunk_session_id
@@ -294,16 +294,18 @@ async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> str:
 
 async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: VersionPlan) -> None:
     """The kept versions' records without the people fields their removed author's source
-    gave them, in the erasure form, which deletes their lower rows, and marked
-    `source_gone` once no live source supports them, by an insert alone when only the mark
-    changes, so their record-time history stays; each over the version read, and one that
-    moved raises."""
+    gave them, in the erasure form, which deletes their lower rows and the conflict rows
+    holding the emptied people (all that name the record when a due date is emptied,
+    which no person key reaches), and marked `source_gone` once no live source supports
+    them, by an insert alone when only the mark changes, so their record-time history
+    stays; each over the version read, and one that moved raises."""
     if not plan.restamped:
         return
     stored = await decision_current.held_versions(org, namespace, memory_key)
     held = {r.record_id: r for r in stored}
     scrubbed: dict[str, RecordChange] = {}
     marked: dict[str, RecordChange] = {}
+    cleared: list[tuple[People, tuple[str, ...]]] = []
     for step in plan.restamped:
         r = held.get(step.record_id)
         if r is None:
@@ -313,14 +315,28 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
         kept = {**emptied, "source_gone": True} if step.source_gone else emptied
         if _set(kept) == _set(record):
             continue
-        into = scrubbed if _set(emptied) != _set(record) else marked
-        into[step.record_id] = RecordChange(kept, read_version=r.version)
+        if _set(emptied) == _set(record):
+            marked[step.record_id] = RecordChange(kept, read_version=r.version)
+        else:
+            scrubbed[step.record_id] = RecordChange(kept, read_version=r.version)
+            cleared.append((read_people(record, writer_agent=EXTRACTOR_AGENT), step.cleared))
+    person_keys = (
+        None
+        if any("due" in fields for _people, fields in cleared)
+        else [k for people, fields in cleared for k in field_keys(people, fields)]
+    )
     for changes, scrub in ((scrubbed, True), (marked, False)):
         if not changes:
             continue
         with governance_journal.not_journalled("decision.purge"):
             landed = await restamp_records(
-                org, namespace, SCHEMA_NAME, memory_key, changes, scrub=scrub
+                org,
+                namespace,
+                SCHEMA_NAME,
+                memory_key,
+                changes,
+                scrub=scrub,
+                conflict_keys=person_keys if scrub else None,
             )
         if landed < len(changes):
             raise PreconditionFailedError(
