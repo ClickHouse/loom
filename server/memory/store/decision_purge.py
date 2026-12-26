@@ -38,6 +38,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import IndexSpec
 from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import REF_FIELDS, SCRUBBED_FIELDS
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
@@ -109,6 +110,13 @@ DECISION_PURGE_TABLES: Final = {
         " drops the copies"
     ),
     "loom.memory_vectors_staging": (
+        "the same purge rebuild drops a build's staging copies before it fills them again"
+    ),
+    "loom.memory_chunk_vectors": (
+        "request_purge(MEMORY_CHUNK_INDEX), by `vectors`, after the chunks' delete: a purge"
+        " rebuild drops the copies"
+    ),
+    "loom.memory_chunk_vectors_staging": (
         "the same purge rebuild drops a build's staging copies before it fills them again"
     ),
     "loom.memory_records": "the extractor identity's records of the keys",
@@ -690,21 +698,35 @@ async def delete_embeddings(
     ch: _CHClient | None = None,
 ) -> None:
     """The keys' embedding rows, then the request that drops their copies in the memory
-    index: `window` joins the namespace's purge window (closed no later than `due_by`),
-    `now` asks for the rebuild at the next audit."""
+    index (`request_index_purge`)."""
     client = ch or _default_client()
     await client.execute(
         f"DELETE FROM loom.memory_embeddings WHERE {_MINE}{_SYNC}",
         _scope(org, namespace, keys, identity),
     )
+    await request_index_purge(
+        MEMORY_INDEX, org, namespace, vectors=vectors, due_by=due_by, ch=client
+    )
+
+
+async def request_index_purge(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    *,
+    vectors: Literal["now", "window"],
+    due_by: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """The request that drops the copies of rows deleted from the source of `spec`'s
+    index, sent after the delete: `window` joins the namespace's purge window (closed no
+    later than `due_by`), `now` asks for the rebuild at the next audit."""
     if vectors == "window":
         await index_state.request_purge_within(
-            MEMORY_INDEX, org, namespace, actor=CASCADE_ACTOR, due_by=due_by, ch=client
+            spec, org, namespace, actor=CASCADE_ACTOR, due_by=due_by, ch=ch
         )
     else:
-        await index_state.request_purge(
-            MEMORY_INDEX, org, namespace, actor=CASCADE_ACTOR, ch=client
-        )
+        await index_state.request_purge(spec, org, namespace, actor=CASCADE_ACTOR, ch=ch)
 
 
 async def delete_rows(

@@ -1347,6 +1347,83 @@ async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+# The chunk index's reads find one partition and one count, so each statement after them
+# renders; the delete's poll finds it done.
+_MEMORY_CHUNK_INDEX_ROWS = rows_by_substring(
+    {
+        "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
+        "uniqExact(session_id": [{"n": 1, "keys": 1, "dead": 0, "expired": 0}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+        "FROM system.parts": [
+            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0}
+        ],
+    }
+)
+
+
+async def _memory_chunk_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of the memory chunk index: its writes and purge request on its
+    own slots, the build's state on them, its walk, counts and checks, the reads of a
+    stored vector's candidates, the read that loads the graph, a search's candidates and
+    identity counts, the rows a dry run prices the graph by, and the delete of its own
+    build row."""
+    from server.core.vectors.index import state as S
+    from server.erasure.store import steps_ledgers
+    from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
+    from server.memory.store import chunk_vector_index as V
+
+    await V.insert_index_rows([], ch=ch)
+    await S.request_purge(MEMORY_CHUNK_INDEX, ORG, NS, actor="process:x", ch=ch)
+    await S.request_purge_within(MEMORY_CHUNK_INDEX, ORG, NS, actor="process:x", ch=ch)
+    S.forget(MEMORY_CHUNK_INDEX, ORG)
+    await S.org_build_states(MEMORY_CHUNK_INDEX, ORG, ch=ch)
+    await S.graph_bytes_held(MEMORY_CHUNK_INDEX, ORG, NS, ch=ch)
+    start = '["s", 1, "' + "a" * 64 + '"]'
+    span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
+    await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+    await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
+    await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
+    await V.parts(ORG, NS, model="m", ch=ch)
+    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
+    own = ("s", 1, "a" * 64, 1)
+    read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
+    read.update(candidate_list=256, seconds=60)
+    await V.warm(ORG, NS, **read, ch=ch)
+    await V.staging_load_probe(ORG, NS, **read, ch=ch)
+    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.candidates(
+        ORG, NS, model="m", vector=[0.0] * 8, count=160, candidate_list=256, seconds=1, ch=ch
+    )
+    await V.index_rows_count(ORG, NS, model="m", ch=ch)
+    await V.kept_count(
+        ORG,
+        NS,
+        model="m",
+        terms=["agent = {agent:String}", "session_id IN {session_ids:Array(String)}"],
+        params={"agent": "a", "session_ids": ["s"]},
+        ch=ch,
+    )
+    await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
+    await V.indexed(ch=ch)
+    await steps_ledgers.delete_index_build_row(
+        ORG,
+        NS,
+        table=MEMORY_CHUNK_INDEX.state_table,
+        slot=MEMORY_CHUNK_INDEX.slot("build"),
+        ch=ch,
+    )
+
+
 # A part of an index table is found, so its declared index is read.
 _BUDGET_ROWS = rows_by_substring({"SELECT rows FROM system.parts": [{"rows": 1}]})
 
@@ -5246,6 +5323,13 @@ def cases() -> list[Case]:
             _MEMORY_INDEX_ROWS,
         ),
         Case("class_graph_reads", "server.core.vectors.index.class_index", _class_graph_reads, {}),
+        Case(
+            "memory_chunk_vector_index",
+            "server.memory.store.chunk_vector_index",
+            _memory_chunk_vector_index,
+            {},
+            _MEMORY_CHUNK_INDEX_ROWS,
+        ),
         Case(
             "vector_index_budget",
             "server.core.vectors.index.budget",

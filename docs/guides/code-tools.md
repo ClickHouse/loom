@@ -187,9 +187,7 @@ Keep it in the host process, outside the model prompt. Building it can cost
 more than looking up one name.
 
 ```python
-catalog = await bot.code.file_catalog(
-    namespace="code-repo", path_prefix="src/", extension=".py"
-)
+catalog = await bot.code.file_catalog(namespace="code-repo", path_prefix="src/", extension=".py")
 for question in questions:
     paths = catalog.shortlist(question, expected_commit=checkout_sha) if catalog else ()
     if paths:
@@ -212,6 +210,9 @@ identify two files, and a topic can match a module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
+When a topic includes a condition such as “while writes stay ordered” or
+“without blocking”, the catalog leaves it to a source lookup. A matching
+name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
 The count alone cannot tell which path answers each question.
@@ -231,6 +232,43 @@ same-commit repair, erasure or change to access can make that snapshot
 outdated. Keep it with the reader and repository that requested it. Discard
 it when the reader, grants, index or checkout change. For current access and
 freshness checks on every question, use the live lookup.
+
+## Use local source with a file catalog
+
+If the host already has permission to read the checkout, it can index
+source text once for repeated questions. Verify the reader, repository
+and full checkout commit first. Supply unmodified UTF-8 text with the
+original line endings. Byte and line counts can detect a truncated file
+but cannot prove that its contents match the commit.
+
+```python
+def local_picker(catalog, checkout_sha, checkout_text):
+    if catalog is None or catalog.commit != checkout_sha:
+        return None
+    paths = catalog.source_paths
+    if not paths or not all(path in checkout_text for path in paths):
+        return catalog
+    sources = {path: checkout_text[path] for path in paths}
+    return catalog.with_sources(sources, expected_commit=checkout_sha) or catalog
+```
+
+Call `shortlist(question, expected_commit=checkout_sha)` on the result as
+above. The original catalog gets the first choice. If it abstains, the
+source index can suggest one file for a question of up to 256 ASCII
+characters. It compares whole files, 48-term passages and declarations.
+Keep the live lookup for an empty tuple. Verify the source before relying
+on a suggestion, especially for questions that span files.
+
+`source_paths` lists the required implementation files. It returns `()`
+for unsupported file types or missing size information. `with_sources`
+returns `None` on a commit mismatch, missing or extra paths, invalid text
+or a limit violation. The catalog covers up to 500 files. Source limits
+are 256 KiB and 65,536 indexed terms per file, 4 MiB and 524,288 terms
+in total, and 65,536 distinct term and identifier hashes.
+
+The helper reads no files and sends nothing. It keeps hashes and word
+positions in memory and discards the text and questions. Treat the index
+as sensitive and discard it with the catalog when access or contents change.
 
 ## List declarations across files
 

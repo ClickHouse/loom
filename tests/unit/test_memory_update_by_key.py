@@ -873,9 +873,7 @@ def test_the_precondition_judges_a_text_nested_past_the_parser() -> None:
     """Fails when a conditional update over such a row raises instead of comparing."""
     deep = "[" * 100_000 + "]" * 100_000
     held = _row(value=deep, value_text=deep)
-    update_mod.check_update_precondition(
-        _update(if_match_sha256=served_content_sha256(deep)), held
-    )
+    update_mod.check_update_precondition(_update(if_match_sha256=served_content_sha256(deep)), held)
     with pytest.raises(HTTPException) as refused:
         update_mod.check_update_precondition(_update(if_match_sha256="0" * 64), held)
     assert refused.value.status_code == 409
@@ -899,6 +897,19 @@ async def test_an_update_without_a_value_drops_the_hash_of_a_redacted_text(
     [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
     assert version["value"] == REDACTED_VALUE
     assert version["content_sha256"] == out.content_sha256 == served_content_sha256("[REDACTED]")
+
+
+@pytest.mark.asyncio
+async def test_an_update_without_a_value_keeps_the_hash_of_a_bare_text(wired) -> None:
+    """Fails when a row whose stored text is a string without its JSON quotes changes hash
+    on an update that keeps its text."""
+    ch = wired(
+        [_cand(_ID_A)], _row(value_text=_VALUE, content_sha256=served_content_sha256(_VALUE))
+    )
+    await _revise(False, valid_to=_NOW)
+    [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
+    assert version["value"] == _VALUE
+    assert version["content_sha256"] == served_content_sha256(_VALUE)
 
 
 @pytest.mark.parametrize("marked", [True, False], ids=["redacted", "copy_of_it"])

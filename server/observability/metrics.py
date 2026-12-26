@@ -1684,7 +1684,7 @@ def _init_outbound_screen_instruments(meter: Any) -> None:
     _outbound_screen_unavailable = meter.create_counter(
         name="loom.outbound_screen.unavailable",
         description="Outbound screens that could not run, so their text was withheld, by "
-        "reason (load, over_limit, timeout, classifier, too_long)",
+        "reason (load, over_limit, timeout, classifier, llm_disabled, too_long)",
         unit="1",
     )
 

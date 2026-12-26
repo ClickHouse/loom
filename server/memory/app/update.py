@@ -29,7 +29,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256, sha256_value_json
+from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import is_shadow, named, target_of
 from server.core.ttl_cache import MISS, TtlCache
@@ -101,6 +101,7 @@ from server.memory.store.rows import (
     Identity,
     identity_key,
     json_column,
+    read_memory_value,
     row_field,
     serves_unread_text,
     stored_value_text,
@@ -670,6 +671,12 @@ def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
         )
 
 
+def _text_sha256(text: str) -> str:
+    """The content hash of a stored text, by the value it reads as: one that is not JSON,
+    or nests past the parser's depth, is served as a string."""
+    return _content_sha256(read_memory_value(text))
+
+
 def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     """Optimistic concurrency: the live row's hash must match before accepting."""
     if not input.if_match_sha256:
@@ -677,7 +684,7 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     current_sha = served_content_sha256(existing.value)
     # A committed replay answers the hash of the stored text. Hashed from the text: a redaction
     # keeps the column's hash of the text it removed, and a copy of that row drops its mark.
-    if input.if_match_sha256 not in (current_sha, sha256_value_json(stored_value_text(existing))):
+    if input.if_match_sha256 not in (current_sha, _text_sha256(stored_value_text(existing))):
         raise stale_hash_refusal(existing, current_sha)
 
 
@@ -780,7 +787,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
         # as in `check_update_precondition`: a redacted row's column holds another text's.
         new_value = existing.value
         serialized_value = stored_value_text(existing)
-        new_sha = sha256_value_json(serialized_value)
+        new_sha = _text_sha256(serialized_value)
     else:
         new_value = input.value
         serialized_value = json.dumps(new_value)
