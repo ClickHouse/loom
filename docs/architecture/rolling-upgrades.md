@@ -21070,8 +21070,8 @@ in ClickHouse as before.
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
      (`430_person_erasure_per_item_rows.sql`, `433_person_erasure_mirrored_rows.sql`,
-     `436_person_erasure_copies_gate.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which
-     names 436).
+     `439_person_erasure_copies_gate.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which
+     names 439).
      Migration 430 adds `per_item`, default 0, and `mirror_line`, default '', to
      `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
      or whose label carries items with `per_item` and its mirror line, keeps the ones the
@@ -21095,7 +21095,7 @@ in ClickHouse as before.
      namespace. So N's preview searches the copies only once `machines.fleet_at` says
      every live process runs that migration, and finds no row through them before.
      Migration 433 also adds the `label_set_bloom` skip index to `loom.memory` and
-     `loom.memory_versions`, which no statement of an earlier build names. Migration 436,
+     `loom.memory_versions`, which no statement of an earlier build names. Migration 439,
      with no statement, moves the gate: N's preview records each copy of the person's it
      matched under its mirror (a `preview_doc` row in the state `mirror` and a
      `preview_runs` row with the keyed runs of their words there), judges a row's basis
@@ -21135,7 +21135,7 @@ in ClickHouse as before.
      rows N recorded through a copy to any admin of their namespace; and its identifier
      search covers an added row with any recorded derived row of its key, so a key N
      recorded `per_item` reads `covered_by_selection`, which tells the requester the
-     preview recorded a row hidden from them. A rollback from 436 to 433 keeps a row
+     preview recorded a row hidden from them. A rollback from 439 to 433 keeps a row
      built only from copies that N's saga had not judged yet, leaves the `mirror` rows
      and the saga's copied run rows unread until the record's TTL, and reads no
      `from_copies` mark: a key N recorded with it reads `covered_by_selection` to a
@@ -21143,7 +21143,7 @@ in ClickHouse as before.
      `tests/unit/test_speaker_derived_step.py` checks the confirmation's gate,
      `tests/unit/test_speaker_preview.py` the preview's,
      `tests/integration/test_speaker_erasure_per_item.py` a confirmation refused while a
-     replica runs a build before 436, and `tests/unit/test_erasure_census_speaker.py` ties
+     replica runs a build before 439, and `tests/unit/test_erasure_census_speaker.py` ties
      the constant to the file; the mixed-version gate does not check this rule.
 869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
      migration; wire change: `memory.set` gains the output `older`). N reads the rows of the

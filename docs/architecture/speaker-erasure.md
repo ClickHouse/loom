@@ -965,7 +965,7 @@ whom every item's list admits; any other reader learns nothing of it, not even a
 
 A row can be built from one of the person's copies behind a mirror line: a file the mirror
 keeps for one of the namespace's per-item sources. The preview searches the copies only
-once every live process runs migration 436 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
+once every live process runs migration 439 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
 read through `machines.fleet_at_cached`), since a build before it would keep such a row
 whatever the request's lines say, or export it to any admin of its namespace
 ([rolling upgrade](#rolling-upgrade)). For each line of a block, it takes the copies there
@@ -1032,7 +1032,7 @@ an email or an id now (`speaker_saga.Runs`), on those runs and the person's turn
 copy as stored now, as against a listed item the request erases, and never against a copy
 behind a line the request leaves or one that names the person by a name alone, as a copy
 among the sources of a row an earlier build recorded may: a row whose sources are only
-such copies is kept, and counted nowhere. A record a build before migration 436 wrote may
+such copies is kept, and counted nowhere. A record a build before migration 439 wrote may
 hold a row built only from copies in the state `mirrored`, recorded with no per-item
 check; a confirmation judges it as any row built from copies.
 
@@ -1883,7 +1883,7 @@ request succeeds on N once the rollout ends.
 A confirmation whose preview record holds a per-item derived row, in any state, or a copy
 of the person's behind a mirror line the request includes (a `preview_doc` row in the
 state `mirror` under that mirror, read only for the request's included mirrors), is
-accepted only once every live replica runs migration 436
+accepted only once every live replica runs migration 439
 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`, `handlers.require_per_item_rollout`): a
 replica below it keeps a row built from a copy behind a line the request includes, and
 one below migration 433 would also count a per-item row in the receipt's derived figures
@@ -1904,7 +1904,7 @@ after a restore writes the rows it left outside again with `per_item` = 0
 ([rolling upgrades](rolling-upgrades.md), rule 868).
 
 A preview searches the person's copies behind a mirror line only once every live replica
-runs migration 436, and until then records no copy, as N-1's preview, which searches them
+runs migration 439, and until then records no copy, as N-1's preview, which searches them
 once every replica runs migration 433, records none. N-1 records a row built only from
 copies `mirrored`, which N judges as any row built from copies and lets cover no added
 row, as it does a row it records `from_copies`; after a rollback N-1 reads no such mark,
@@ -1912,10 +1912,10 @@ and a key N recorded with it reads `covered_by_selection` to a later call of its
 identifier search. N-1's saga takes no copy for a source it erases, so it would
 keep a row built from a copy behind a line the request includes: every such row is
 per-item, and a record N wrote holds the copy's `mirror` row besides, so a confirmation of
-it waits for migration 436 either way. N-1 reads no `mirror` row: its
+it waits for migration 439 either way. N-1 reads no `mirror` row: its
 reads of a record go by the scope's namespaces, and it copies no mirror's rows into its
 saga. N-1's export takes no `include_per_item`: it serves the per-item rows its checks
-admit whatever the request sends. Migration 436 has no statement. After a rollback a saga
+admit whatever the request sends. Migration 439 has no statement. After a rollback a saga
 N-1 resumes keeps a row built only from copies that N had not judged yet.
 
 Migration 403 adds `loom.speaker_outside_rows`, which only build N reads and writes. A
