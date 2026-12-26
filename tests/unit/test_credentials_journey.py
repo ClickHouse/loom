@@ -9,32 +9,29 @@ reviews its own, the platform admin disables an unused bot and revokes a departe
 person's account, the next listing names neither, and the org admin's evidence pack holds
 the listing's rows and verifies offline. The `credentials.list` answers are fixtures
 under `tests/fixtures/journeys/`, each validated with the op's output model by
-`test_assistant_journey_fixtures.py`; the pack is written by the server's own section
-reader and stream body over the last of them.
+`test_assistant_journey_fixtures.py` and when it is queued (`tests/unit/journey_answers.py`);
+the pack is written by the server's own section reader and stream body over the last of
+them.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import zipfile
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
-from loom import cli as sdk_cli
 
 from server.core.sealed_columns import FEED_REFERENCE, USES_NOTE
 from server.identity.api.models_credentials import CredentialsListOutput
 from server.insights.app import compliance_sections as sections
-from server.insights.domain.compliance import MANIFEST_SENTENCES
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._compliance_world import World, section_pages
 from tests.unit._evidence_pack import capture, pack_bytes, plan_of
+from tests.unit.journey_answers import Journey, as_caller, evidence_pack, journey_answers, served
 
-SERVER = "https://loom.example"
 JOURNEYS = Path(__file__).resolve().parents[1] / "fixtures" / "journeys"
 ORG_ADMIN, R1_ADMIN, PLATFORM = "ana@example.com", "rae@example.com", "ops@example.com"
 # What would mark a credential's value in an answer or a pack.
@@ -47,77 +44,17 @@ def _answer(name: str) -> dict[str, Any]:
     return CredentialsListOutput.model_validate(held["answer"]).model_dump(mode="json")
 
 
-def _jwt(subject: str) -> str:
-    def part(value: dict[str, Any]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
-
-    return f"{part({'alg': 'HS256'})}.{part({'sub': subject, 'org': 'acme'})}.sig"
-
-
-def _subject(request: httpx.Request) -> str:
-    token = request.headers["authorization"].removeprefix("Bearer ")
-    payload = token.split(".")[1]
-    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["sub"]
-
-
-class _Deployment:
-    """The server the CLI talks to: each listing as the caller's token reads it, the
-    platform admin's two writes changing what the next listing answers, and the org
-    admin's evidence pack."""
-
-    def __init__(self, pack: bytes) -> None:
-        self.reviewed = False
-        self.pack = pack
-        self.seen: list[tuple[str, str, dict[str, Any]]] = []
-
-    def respond(self, request: httpx.Request) -> httpx.Response:
-        sent = json.loads(request.content) if request.content else {}
-        who, path = _subject(request), request.url.path
-        self.seen.append((who, path, sent))
-        if path == "/v1/credentials.list":
-            if who == R1_ADMIN:
-                return httpx.Response(200, json=_answer("credentials_list_namespace_admin.json"))
-            name = "after_review" if self.reviewed else "org_admin"
-            return httpx.Response(200, json=_answer(f"credentials_list_{name}.json"))
-        if path == "/v1/admin/bots.disable" and who == PLATFORM:
-            return httpx.Response(200, json={"disabled": sent["name"]})
-        if path == "/v1/admin/revoke_subject" and who == PLATFORM:
-            self.reviewed = True
-            return httpx.Response(
-                200,
-                json={
-                    "subjects": [sent["subject"]],
-                    "org": sent["org"],
-                    "revoked_at": "2026-03-02T09:05:00Z",
-                    "reason": sent.get("reason", ""),
-                    "issued_before": None,
-                    "outright": [sent["subject"]],
-                    "sessions": 0,
-                    "tokens": 0,
-                },
-            )
-        if path == "/v1/compliance.export":
-            return httpx.Response(200, json=_plan(sent))
-        if path == "/v1/compliance/pack":
-            return httpx.Response(
-                200, content=self.pack, headers={"content-type": "application/zip"}
-            )
-        return httpx.Response(404, json={"detail": {"code": "RESOURCE_NOT_FOUND"}})
-
-
-def _plan(sent: dict[str, Any]) -> dict[str, Any]:
+def _revoked(subject: str) -> dict[str, Any]:
+    """`admin/revoke_subject`'s answer for `subject`, revoked outright."""
     return {
-        "org": sent["org"],
-        "since": sent["since"],
-        "until": sent["until"],
-        "role": "org_admin",
-        "scope": "caller_reach",
-        "scope_statement": MANIFEST_SENTENCES["org_admin"],
-        "sections": [{"section": "credentials", "bytes": 2048}],
-        "estimated_bytes": 2048,
-        "max_bytes": 2 * 1024**3,
-        "key_id": "ak-1",
-        "stream": {"path": "/v1/compliance/pack", "body": sent},
+        "subjects": [subject],
+        "org": "acme",
+        "revoked_at": "2026-03-02T09:05:00Z",
+        "reason": "",
+        "issued_before": None,
+        "outright": [subject],
+        "sessions": 0,
+        "tokens": 0,
     }
 
 
@@ -135,12 +72,9 @@ def _org_admins_pack(monkeypatch: pytest.MonkeyPatch, listing: dict[str, Any]) -
     return asyncio.run(written())
 
 
-def _call(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], who: str, *argv: str
-) -> Any:
-    monkeypatch.setenv("LOOM_API_KEY", _jwt(who))
-    assert sdk_cli.main(["call", *argv]) == 0, capsys.readouterr().err
-    return json.loads(capsys.readouterr().out)
+def _call(journey: Journey, monkeypatch: pytest.MonkeyPatch, who: str, *argv: str) -> Any:
+    as_caller(monkeypatch, who)
+    return json.loads(journey.loom("call", *argv).out)
 
 
 def _no_value(answer: Any) -> bool:
@@ -154,25 +88,14 @@ def _no_value(answer: Any) -> bool:
 def test_an_admin_separates_rotates_and_reviews_stored_credentials(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("LOOM_BASE_URL", SERVER)
-    monkeypatch.delenv("LOOM_PROFILE", raising=False)
-    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
-    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
-    monkeypatch.chdir(tmp_path)
+    journey = journey_answers(monkeypatch, tmp_path, capsys)
     after_review = _answer("credentials_list_after_review.json")
-    server = _Deployment(_org_admins_pack(monkeypatch, after_review))
-    real = httpx.AsyncClient
-
-    def client(*args: Any, **kw: Any) -> httpx.AsyncClient:
-        kw["transport"] = httpx.MockTransport(server.respond)
-        return real(*args, **kw)
-
-    monkeypatch.setattr(httpx, "AsyncClient", client)
 
     # Steps 1 to 3 enter as the state they leave: each value Loom holds opens under the
     # sealing root, and the tracker source's row names its feed's last run.
     # Step 4: the org admin's review.
-    listed = _call(monkeypatch, capsys, ORG_ADMIN, "credentials.list")
+    journey.queue(served("credentials.list", _answer("credentials_list_org_admin.json")))
+    listed = _call(journey, monkeypatch, ORG_ADMIN, "credentials.list")
     rows = {r["credential_id"]: r for r in listed["credentials"]}
     assert all(r["root"] == "sealing" for r in rows.values() if r["held_by"] == "loom")
     assert rows["cr-wiki-token"]["overdue"] and rows["cr-wiki-token"]["age_days"] > 365
@@ -191,7 +114,8 @@ def test_an_admin_separates_rotates_and_reviews_stored_credentials(
     assert listed["uses_note"] == USES_NOTE and _no_value(listed)
 
     # Step 4b: a restricted namespace's admin reads its own namespace's rows, no bot key.
-    own = _call(monkeypatch, capsys, R1_ADMIN, "credentials.list")
+    journey.queue(served("credentials.list", _answer("credentials_list_namespace_admin.json")))
+    own = _call(journey, monkeypatch, R1_ADMIN, "credentials.list")
     assert {r["namespace"] for r in own["credentials"]} == {"r1"}
     assert all(r["uses"] and r["kind"] != "bot_key" for r in own["credentials"])
     assert own["uses_note"] == USES_NOTE and _no_value(own)
@@ -199,32 +123,38 @@ def test_an_admin_separates_rotates_and_reviews_stored_credentials(
 
     # Step 4c: the platform admin disables the unused bot and revokes the departed
     # person's account; the next listing names neither.
-    assert _call(monkeypatch, capsys, PLATFORM, "/v1/admin/bots.disable", "name=old-bot") == {
+    journey.queue(
+        served("admin/bots.disable", {"disabled": "old-bot"}),
+        served("admin/revoke_subject", _revoked("dee@example.com")),
+        served("credentials.list", after_review),
+    )
+    assert _call(journey, monkeypatch, PLATFORM, "/v1/admin/bots.disable", "name=old-bot") == {
         "disabled": "old-bot"
     }
     revoked = _call(
+        journey,
         monkeypatch,
-        capsys,
         PLATFORM,
         "/v1/admin/revoke_subject",
         "org=acme",
         "subject=dee@example.com",
     )
     assert revoked["outright"] == ["dee@example.com"]
-    reviewed = _call(monkeypatch, capsys, ORG_ADMIN, "credentials.list")
+    reviewed = _call(journey, monkeypatch, ORG_ADMIN, "credentials.list")
     assert reviewed == after_review
     left = {r["credential_id"] for r in reviewed["credentials"]}
     assert left == set(rows) - {"cr-bot-old", "cr-dee-account"}
 
     # Step 5, a credential file the chart mounts, adds no answer. Step 6: the org admin
     # exports the evidence pack and verifies it offline.
-    monkeypatch.setenv("LOOM_API_KEY", _jwt(ORG_ADMIN))
-    export = ["compliance", "export", "--from", "2026-03-01", "--to", "2026-03-01"]
-    assert sdk_cli.main([*export, "--sections", "credentials"]) == 0
-    capsys.readouterr()
+    as_caller(monkeypatch, ORG_ADMIN)
+    days = ("2026-03-01", "2026-03-01")
+    journey.queue(*evidence_pack("credentials", _org_admins_pack(monkeypatch, after_review), days))
+    journey.loom(
+        "compliance", "export", "--from", days[0], "--to", days[1], "--sections", "credentials"
+    )
     [path] = tmp_path.glob("evidence-acme-*.zip")
-    assert sdk_cli.main(["compliance", "verify", str(path)]) == 0
-    assert capsys.readouterr().out.startswith("verified: ")
+    assert journey.loom("compliance", "verify", str(path)).out.startswith("verified: ")
     with zipfile.ZipFile(path) as z:
         lines = z.read("credentials.jsonl").decode().splitlines()
         pack = b"".join(z.read(name) for name in z.namelist())
@@ -241,7 +171,8 @@ def test_an_admin_separates_rotates_and_reviews_stored_credentials(
         "team"
     }
     assert b"cr-bot-old" not in pack and b"dee@example.com" not in pack
-    assert [path for who, path, _ in server.seen if who == PLATFORM] == [
-        "/v1/admin/bots.disable",
-        "/v1/admin/revoke_subject",
+    assert [s.op for s in journey.sent if s.caller == PLATFORM] == [
+        "admin/bots.disable",
+        "admin/revoke_subject",
     ]
+    journey.done()

@@ -61,14 +61,20 @@ from tests.integration import _speakers
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
 from tests.integration._sources import NAME, seed_source
-from tests.integration.test_source_qualification import _ended, _report
-from tests.integration.test_source_revision import _ASSIGN, PASSED, PATTERN, REVISION, _assignment
+from tests.integration.test_source_qualification import _ended
+from tests.integration.test_source_revision import (
+    _ASSIGN,
+    PASSED,
+    PATTERN,
+    REVISION,
+    _assignment,
+    _qualified,
+)
 from tests.integration.test_source_worker_turn_ch import (
     DIGEST,
     HOME,
     HOST,
     _assigned,
-    _claimed,
     _upload,
     qualify_revision,
 )
@@ -168,20 +174,37 @@ def _bypassed(url: str, token: str, org: str) -> list[dict[str, Any]]:
     return [s for s in check["data"]["sites"] if s["table"] == speaker_suppressions.TABLE]
 
 
+def _later_meeting_keeps_the_turns_out(
+    url: str, mint_test_token: Callable[..., str], ch_client: Any, org: str, ns: str
+) -> None:
+    """The entries still keep the person's turns out of a meeting written after the
+    let-backs, and no let-back wrote the entries' table outside the governance journal."""
+    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
+
+    async def written() -> str:
+        await sources_store.insert_source(weekly)
+        lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
+        return await _speakers.meeting(weekly, "Weekly planning 2026-12-08", lines, [ANA, BEN])
+
+    params = {"org": org, "ns": ns, "uri": run(written)}
+    [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
+    assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    assert _bypassed(url, platform, org) == []
+
+
 def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_stay_out(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     url = control_plane_url
     org, ns = unique_org("let-back"), f"eng-{uuid.uuid4().hex[:8]}"
     seed_source(ch_client, org, ns)
-    weekly = _speakers.source(org, ns, "Weekly planning", "recording")
     typed, checked, shared, units, held = (_page() for _ in range(5))
     # The held page's other link, which a copy stored at its own address also stores.
     view = held.removesuffix("/edit") + "/view"
     copy = f"https://wiki.example.com/{uuid.uuid4().hex[:12]}/budget-review"
 
     async def seed() -> tuple[str, str]:
-        await sources_store.insert_source(weekly)
         mine = await _entry(org, ns, added=[typed, checked, shared, held], units=[units])
         return mine, await _entry(org, ns, added=[shared], limited=True)
 
@@ -272,22 +295,7 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     assert run(lambda: _sync(org, ns, held))
     assert stored(held) and stored(copy)
     assert held_out() == {mine: 0, other: 1}
-
-    # The entry still keeps the person's turns out of a meeting written after.
-    meeting = run(
-        lambda: _speakers.meeting(
-            weekly,
-            "Weekly planning 2026-12-08",
-            [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)],
-            [ANA, BEN],
-        )
-    )
-    params = {"org": org, "ns": ns, "uri": meeting}
-    [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
-    assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
-
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    assert _bypassed(url, platform, org) == []
+    _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, ns)
 
 
 def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
@@ -310,12 +318,9 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     turn_of = {**scope, "name": "notes"}
     # The assigned spec's first turn proves its words; the erasure purged row 8 and its
     # entry keeps the row's address out whole.
-    first = _claimed(url, worker, org, reader=TABLE_READER)
+    first = _qualified(url, worker, org, reader=TABLE_READER)
     row = assigned_uri(first["source"]["source_id"], "row-8")
     link = PATTERN.format(id="row-8")
-    assert _ended(url, worker, org, first["claim"], qualification=_report())["qualification"] == (
-        "stored"
-    )
     entry = run(lambda: _entry(org, HOME, added=[row]))
     qualify_revision(
         url,
@@ -357,21 +362,4 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     assert (after["state"], after["address"], after["holders"]) == ("indexed", row, [])
     [kept] = _post(url, admin, "erasure.suppressions_list", scope)["entries"]
     assert (kept["entry_id"], kept["documents_held_out"]) == (entry, 0)
-
-    # The entry still keeps the person's turns out of a meeting written after.
-    weekly = _speakers.source(org, HOME, "Weekly planning", "recording")
-    run(lambda: sources_store.insert_source(weekly))
-    meeting = run(
-        lambda: _speakers.meeting(
-            weekly,
-            "Weekly planning 2026-12-08",
-            [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)],
-            [ANA, BEN],
-        )
-    )
-    params = {"org": org, "ns": HOME, "uri": meeting}
-    [(text,)] = ch_client.query(_LIVE, parameters=params).result_rows
-    assert SHIP not in text and DEMO in text and PLACEHOLDER in text, text
-
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
-    assert _bypassed(url, platform, org) == []
+    _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, HOME)

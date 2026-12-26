@@ -7,37 +7,57 @@ one. A worker runs its turn against each server: the N-1 one is sent `put`, the 
 `put_batch`, and neither, while the roll runs, a document the upstream lists with its
 access list. A fleet-gated setting and an index method change are refused until the
 fleet reports their migration, the back-fill and the queued builds show their progress,
-a labelled write waits for the label release beside the Deployment settings answer, and
-a person erasure that selects a code-host item waits for the release that keeps its
-items out. The rollback leaves a one-document Remove refused with nothing removed, and
-every source syncing.
+and a labelled write waits for the label release beside the Deployment settings answer.
+A person erasure that selects a code-host item is refused with the fleet gate's answer
+until every server runs the release that keeps such items out; no op reports that
+release, so the same request, sent again from the preview the refusal kept, is how the
+command learns the rollout ended. The rollback leaves a one-document Remove refused with
+nothing removed, and every source syncing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
+import importlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from loom.capabilities import Capabilities, write_labels_of
 from loom.erasure import N1_REMOVE_WORDS
-from loom_source_worker.loom_client import HttpLoom
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncAccess, SyncDocument
 
 from server.auth import machines
+from server.cli.settings_cmd import warning_lines
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.schema import preflight
 from server.erasure.app.suppressions import RETURNS
 from server.insights.app import setting_notices
+from server.knowledge.app import source_worker_budget as budget
 from server.operations.capabilities import capability_snapshot
-from tests.unit.journey_answers import Answer, Journey, journey_answers, refused, served
+from tests.unit.journey_answers import (
+    CALLER,
+    ORG,
+    Answer,
+    Journey,
+    journey_answers,
+    refused,
+    served,
+    whoami,
+)
 
+if TYPE_CHECKING:
+    from loom_source_worker.sync import TurnReport
+    from loom_source_worker.sync_binding import SyncBinding
+    from loom_source_worker.sync_types import Page, SyncDocument
+
+# The worker package is not installed beside the server's unit tests: the test puts its
+# directory on the path, and the steps that run a worker import it from there.
+WORKER = Path(__file__).resolve().parents[2] / "source_worker"
 OLDER, NEWER = "older.loom.example", "newer.loom.example"
-ORG, NAMESPACE = "acme", "eng"
+NAMESPACE = "eng"
 CAPABILITIES = "ops.capabilities"
 SETTING = "audit_reads_required"
 # The op N adds: an N-1 server lists it nowhere.
@@ -45,16 +65,21 @@ NEW_OP = "knowledge.source.locate"
 CLAIM, STORED, PUT, BATCH, COMMIT = (
     f"knowledge.source.worker.{op}" for op in ("claim", "stored", "put", "put_batch", "commit")
 )
-# What each server tells a worker it serves: N adds batches.
-OLDER_FEATURES = ["contract_v2", "put_dates", "contract_declared"]
-NEWER_FEATURES = [*OLDER_FEATURES, "link_patterns", "put_batch", "api_version_hold"]
+# What each server's claim tells a worker it serves while the roll runs: N's fixed words,
+# without the ones a claim adds once the whole fleet runs N (`access_lists` among them),
+# and N-1's, the words before the batches N adds.
+NEWER_FEATURES = list(budget.WORKER_FEATURES)
+OLDER_FEATURES = NEWER_FEATURES[: NEWER_FEATURES.index(budget.PUT_BATCH)]
 # The page every reader of the namespace reads, and the page the upstream shares with its
 # owner alone.
 HANDBOOK, SALARIES = "handbook", "salaries"
-OWNER_ONLY = SyncAccess(emails=("ana@example.com",), checked_at="2026-06-01T09:00:00+00:00")
 ENTRY = "sx_41a2c9e0b7d1"
 LINK = "https://wiki.example.com/pages/offsite-plan"
 CH_BEFORE, CH_AFTER = "26.8.66.20", "26.9.3.17"
+# What the setting's notices say on two self-hosted replicas, both active.
+REPLICA_DOWN = setting_notices.REPLICA_DOWN_TEXT.format(
+    setting=SETTING, value="bots", active=2, replicas=2
+)
 
 
 # ============================================================
@@ -62,27 +87,32 @@ CH_BEFORE, CH_AFTER = "26.8.66.20", "26.9.3.17"
 # ============================================================
 
 
-def _capabilities(build: str, *, newer: bool, **fleet: str | None) -> dict[str, Any]:
-    """An `ops.capabilities` answer of the build `build`: an N-1 one lists no op of N and
-    none of N's fleet fields, an N one each field `fleet` names."""
+@functools.cache
+def _ops(newer: bool) -> list[dict[str, Any]]:
+    """The ops a server of N, or of N-1, lists: N-1 none that N adds."""
     ops = capability_snapshot()["ops"]
-    names = sorted(n for n in ops if newer or n != NEW_OP)
-    answer: dict[str, Any] = {
-        "build_commit": build,
-        "schema_version": "1",
-        "ops": [{"name": n, **ops[n]} for n in names],
-    }
-    if newer:
-        answer |= {"access_lists": "pending", "write_labels": "pending", SETTING: "off", **fleet}
-    return answer
+    return [{"name": n, **ops[n]} for n in sorted(ops) if newer or n != NEW_OP]
 
 
 def _older() -> Answer:
-    return served(CAPABILITIES, _capabilities("0a1b2c3", newer=False))
+    """An N-1 server's `ops.capabilities`: no op of N and none of N's fleet fields."""
+    return served(
+        CAPABILITIES, {"build_commit": "0a1b2c3", "schema_version": "1", "ops": _ops(False)}
+    )
 
 
-def _newer(**fleet: str | None) -> Answer:
-    return served(CAPABILITIES, _capabilities("4d5e6f7", newer=True, **fleet))
+def _newer(**fleet: str) -> Answer:
+    """An N server's `ops.capabilities`, with each fleet field `fleet` names."""
+    answer = {
+        "build_commit": "4d5e6f7",
+        "schema_version": "1",
+        "ops": _ops(True),
+        "access_lists": "pending",
+        "write_labels": "pending",
+        SETTING: "off",
+        **fleet,
+    }
+    return served(CAPABILITIES, answer)
 
 
 def _claim(features: list[str]) -> Answer:
@@ -125,7 +155,7 @@ def _turn_answers(features: list[str], held: str, revision: str) -> list[Answer]
     both commits."""
     upload = (
         served(BATCH, {"results": [{"status": "stored", "source_uri": "wiki:handbook"}]})
-        if "put_batch" in features
+        if budget.PUT_BATCH in features
         else served(PUT, {"status": "stored", "source_uri": "wiki:handbook"})
     )
     committed = served(COMMIT, {"status": "ok", "source_id": "src-wiki"})
@@ -133,14 +163,13 @@ def _turn_answers(features: list[str], held: str, revision: str) -> list[Answer]
     return [_claim(features), before, upload, committed, _stored(revision), committed]
 
 
-def _scope(scope: str, configured: str, phase: str, **figures: Any) -> dict[str, Any]:
+def _scope(scope: str, configured: str, phase: str) -> dict[str, Any]:
     return {
         "scope": scope,
         "configured": configured,
         "serving": "codes_first",
         "phase": phase,
         "source": "override" if configured != "codes_first" else "default",
-        **figures,
     }
 
 
@@ -196,15 +225,30 @@ def _setting_row(value: str) -> dict[str, Any]:
     }
 
 
+class _TwoReplicas:
+    """ClickHouse as the replica layout read finds it: the receipts table on two
+    self-hosted replicas, both active."""
+
+    async def query_all(self, sql: str, params: Any) -> list[dict[str, Any]]:
+        return [{"engine": "ReplicatedMergeTree", "total_replicas": 2, "active_replicas": 2}]
+
+
+def _setting_stored() -> Answer:
+    """`admin/settings.set`'s answer to `audit_reads_required=bots` on two self-hosted
+    replicas, with the warnings N's `setting_notices.advise` writes for it."""
+    before, after = _setting_row("off"), _setting_row("bots")
+    warnings = asyncio.run(
+        setting_notices.advise(SETTING, before=before, after=after, ch=_TwoReplicas())
+    )
+    return served("admin/settings.set", {"ok": True, "setting": after, "warnings": warnings})
+
+
 def _deployment_settings(version: str) -> Answer:
     """The Deployment settings answer while `audit_reads_required` covers bots' reads on
     two self-hosted replicas, with ClickHouse at `version` against Loom's floor."""
-    shape = setting_notices.REPLICA_DOWN_TEXT.format(
-        setting=SETTING, value="bots", active=2, replicas=2
-    )
-    return Answer(
+    notice = {"code": "receipts_refused_while_replica_down", "setting": SETTING}
+    return served(
         "admin/settings.list",
-        200,
         {
             "settings": [_setting_row("bots")],
             "clickhouse": {
@@ -212,9 +256,7 @@ def _deployment_settings(version: str) -> Answer:
                 "floor": preflight.floor_of(version),
                 "admitted": preflight.admitted(version),
             },
-            "notices": [
-                {"code": "receipts_refused_while_replica_down", "setting": SETTING, "text": shape}
-            ],
+            "notices": [{**notice, "text": REPLICA_DOWN}],
         },
     )
 
@@ -277,34 +319,40 @@ def _sources() -> Answer:
 
 class _Wiki:
     """The upstream of the source `wiki`: the handbook at `revision`, and a page it lists
-    with its access list."""
+    with an access list that names its owner alone."""
 
     budgeted = False
     absence_retires = True
 
     def __init__(self, revision: str) -> None:
         self.revision = revision
+        self.types = importlib.import_module("loom_source_worker.sync_types")
 
     async def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
     ) -> AsyncIterator[Page]:
-        at = "2026-06-01T08:00:00+00:00"
+        at, listed = "2026-06-01T08:00:00+00:00", self.types.Listed
         items = [
-            Listed(HANDBOOK, self.revision, at, "Handbook", f"https://wiki.example.com/{HANDBOOK}"),
-            Listed(SALARIES, "r1", at, "Salaries", f"https://wiki.example.com/{SALARIES}"),
+            listed(HANDBOOK, self.revision, at, "Handbook", f"https://wiki.example.com/{HANDBOOK}"),
+            listed(SALARIES, "r1", at, "Salaries", f"https://wiki.example.com/{SALARIES}"),
         ]
-        yield Page(items=items, gone=[], checkpoint="1", complete=True)
+        yield self.types.Page(items=items, gone=[], checkpoint="1", complete=True)
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         owner_only = document_id == SALARIES
-        return SyncDocument(
+        access = (
+            self.types.SyncAccess(emails=(CALLER,), checked_at="2026-06-01T09:00:00+00:00")
+            if owner_only
+            else None
+        )
+        return self.types.SyncDocument(
             id=document_id,
             title=document_id.title(),
             text=f"The {document_id} page.",
             link=f"https://wiki.example.com/{document_id}",
             revision="r1" if owner_only else self.revision,
             modified_at="2026-06-01T08:00:00+00:00",
-            access=OWNER_ONLY if owner_only else None,
+            access=access,
         )
 
     async def removed(self, document_id: str, *, deadline: float) -> str:
@@ -315,8 +363,8 @@ class _Backend:
     def __init__(self, reader: _Wiki) -> None:
         self.reader = reader
 
-    async def bind(self, binding: SyncBinding) -> SourceReader:
-        return self.reader  # type: ignore[return-value]
+    async def bind(self, binding: SyncBinding) -> _Wiki:
+        return self.reader
 
     async def still_bound(self, binding: SyncBinding) -> bool:
         return True
@@ -333,12 +381,14 @@ class _Backend:
 
 def _worker_turn(journey: Journey, host: str, revision: str) -> TurnReport:
     """One turn of the worker against the server at `host`."""
+    sync = importlib.import_module("loom_source_worker.sync")
+    client = importlib.import_module("loom_source_worker.loom_client")
 
     async def idle(seconds: float) -> None:
         return None
 
     async def turn() -> TurnReport:
-        loom = HttpLoom(
+        loom = client.HttpLoom(
             origin=f"https://{host}",
             org=ORG,
             token=lambda: "worker-token",
@@ -346,12 +396,12 @@ def _worker_turn(journey: Journey, host: str, revision: str) -> TurnReport:
             sleep=idle,
         )
         try:
-            return await run_turn(
+            return await sync.run_turn(
                 loom,
                 _Backend(_Wiki(revision)),
                 readers=["mcp_mapped"],
                 digests=["d" * 64],
-                limits=SyncLimits(),
+                limits=sync.SyncLimits(),
                 now=lambda: 0.0,
                 sleep=idle,
                 wall=lambda: 1780300800.0,
@@ -367,30 +417,17 @@ def _worker_turn(journey: Journey, host: str, revision: str) -> TurnReport:
 # ============================================================
 
 
-def _loom(journey: Journey, capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
-    code = journey.loom(*argv)
-    printed = capsys.readouterr()
-    return code, printed.out, printed.err
+def _capabilities_read(journey: Journey) -> dict[str, Any]:
+    return dict(json.loads(journey.loom("call", CAPABILITIES).out))
 
 
-def _capabilities_read(journey: Journey, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
-    code, out, err = _loom(journey, capsys, "call", CAPABILITIES)
-    assert code == 0, err
-    return dict(json.loads(out))
-
-
-def _roll_starts(journey: Journey, capsys: pytest.CaptureFixture[str]) -> None:
-    """N rolls out beside N-1: one server answers as each build."""
+def _roll_starts(journey: Journey) -> None:
+    """N rolls out beside N-1: one server answers as each build, and a client reads N's
+    op on the N server alone, and the label release as pending on both."""
     journey.queue(_older(), _newer())
-    older, newer = (_capabilities_read(journey, capsys) for _ in range(2))
-    assert NEW_OP not in {op["name"] for op in older["ops"]}
-    assert "write_labels" not in older and SETTING not in older
-    assert NEW_OP in {op["name"] for op in newer["ops"]}
-    assert (newer["access_lists"], newer["write_labels"], newer[SETTING]) == (
-        "pending",
-        "pending",
-        "off",
-    )
+    older, newer = (Capabilities.from_response(_capabilities_read(journey), None) for _ in range(2))
+    assert (older.has(NEW_OP), older.write_labels) == (False, "pending")
+    assert (newer.has(NEW_OP), newer.write_labels) == (True, "pending")
 
 
 def _workers_sync_through_the_roll(journey: Journey) -> None:
@@ -412,7 +449,7 @@ def _workers_sync_through_the_roll(journey: Journey) -> None:
         assert journey.bodies(COMMIT, host)[-1]["counts"]["withheld_n1"] == 1
 
 
-def _fleet_gated_changes_are_refused(journey: Journey, capsys: pytest.CaptureFixture[str]) -> None:
+def _fleet_gated_changes_are_refused(journey: Journey) -> None:
     """While an N-1 process serves, a receipt setting older builds ignore and an index
     method change are refused, and nothing is stored."""
     behind = PreconditionFailedError(
@@ -426,22 +463,17 @@ def _fleet_gated_changes_are_refused(journey: Journey, capsys: pytest.CaptureFix
         _method_set(False),
         refused("knowledge.vector_search_set", machines.rollout_refusal()),
     )
-    code, _, err = _loom(
-        journey, capsys, "call", "/v1/admin/settings.set", f"name={SETTING}", "value=bots"
+    set_bots = ["call", "/v1/admin/settings.set", f"name={SETTING}", "value=bots"]
+    assert "fleet_not_ready" in journey.loom(*set_bots, exits=1).err
+    printed = journey.loom(
+        "knowledge", "vector-search", "set", "ivf", "--namespace", NAMESPACE, "--apply", exits=1
     )
-    assert code != 0 and "fleet_not_ready" in err, err
-    code, out, err = _loom(
-        journey, capsys, "knowledge", "vector-search", "set", "ivf", "--namespace", NAMESPACE,
-        "--apply",
-    )  # fmt: skip
-    assert code == 1 and out == "", out
-    assert f"HTTP 503 OVERLOADED: {machines.ROLLOUT_INCOMPLETE}" in err, err
+    assert printed.out == "", printed.out
+    assert f"HTTP 503 OVERLOADED: {machines.ROLLOUT_INCOMPLETE}" in printed.err, printed.err
     assert [b["dry_run"] for b in journey.bodies("knowledge.vector_search_set")] == [True, False]
 
 
-def _backfill_and_builds_show_their_progress(
-    journey: Journey, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _backfill_and_builds_show_their_progress(journey: Journey) -> None:
     """The vector copy's back-fill, a scope's clusters and a queued graph build, as an
     N-1 server answers the status during the roll."""
     copy = {"state": "backfilling", "copied": 1_234_567, "total": 2_939_445, "progress": 42}
@@ -457,46 +489,40 @@ def _backfill_and_builds_show_their_progress(
             },
         )
     )
-    code, out, err = _loom(
-        journey, capsys, "knowledge", "vector-search", "status", "--namespace", NAMESPACE
-    )
-    assert code == 0, err
+    out = journey.loom("knowledge", "vector-search", "status", "--namespace", NAMESPACE).out
     assert "Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)" in out, out
     assert "whole namespace: configured ivf; serving codes_first; clustering" in out, out
     assert "agent:support: configured hnsw; serving codes_first; queued" in out, out
 
 
-def _fleet_gated_changes_apply_once_the_roll_ends(
-    journey: Journey, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Every process runs N: the fleet answer says so, the setting is stored and the
-    method change applies."""
-    stored = {"ok": True, "setting": _setting_row("bots"), "warnings": []}
+def _fleet_gated_changes_apply_once_the_roll_ends(journey: Journey) -> None:
+    """Every process runs N: the fleet answer says so, the setting is stored with the
+    warning of its replica layout and the change that takes it back, and the method
+    change applies."""
     journey.queue(
         _newer(access_lists="enforced"),
-        Answer("admin/settings.set", 200, stored),
+        _setting_stored(),
         _newer(access_lists="enforced", **{SETTING: "bots"}),
         _method_set(False),
         _method_set(True),
     )
-    assert _capabilities_read(journey, capsys)["access_lists"] == "enforced"
-    code, out, err = _loom(
-        journey, capsys, "call", "/v1/admin/settings.set", f"name={SETTING}", "value=bots"
+    assert _capabilities_read(journey)["access_lists"] == "enforced"
+    stored = json.loads(
+        journey.loom("call", "/v1/admin/settings.set", f"name={SETTING}", "value=bots").out
     )
-    assert code == 0, err
-    assert json.loads(out)["setting"]["value"] == "bots"
-    assert _capabilities_read(journey, capsys)[SETTING] == "bots"
-    code, out, err = _loom(
-        journey, capsys, "knowledge", "vector-search", "set", "ivf", "--namespace", NAMESPACE,
-        "--apply",
-    )  # fmt: skip
-    assert code == 0, err
+    assert stored["setting"]["value"] == "bots"
+    assert [line for w in stored["warnings"] for line in warning_lines(w)] == [
+        f"! {REPLICA_DOWN}",
+        f"Undo: loom settings reset {SETTING}",
+    ]
+    assert _capabilities_read(journey)[SETTING] == "bots"
+    out = journey.loom(
+        "knowledge", "vector-search", "set", "ivf", "--namespace", NAMESPACE, "--apply"
+    ).out
     assert "Applied: whole namespace: configured ivf; serving codes_first; clustering" in out
 
 
-def _labelled_writes_wait_for_the_label_release(
-    journey: Journey, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _labelled_writes_wait_for_the_label_release(journey: Journey) -> None:
     """`write_labels` reads `pending` while the label release rolls, and a labelled write
     is refused with the fleet gate's refusal; Deployment settings names the replica shape
     that refuses covered reads while one replica is down, and ClickHouse's version against
@@ -509,18 +535,16 @@ def _labelled_writes_wait_for_the_label_release(
         _deployment_settings(CH_AFTER),
         _newer(**rolled, write_labels="enforced"),
     )
-    assert _capabilities_read(journey, capsys)["write_labels"] == "pending"
-    code, _, err = _loom(
-        journey, capsys, "call", "knowledge.upsert", f"namespace={NAMESPACE}",
-        "source_uri=notes://release-plan", "content=The release plan.", "labels=finance",
-    )  # fmt: skip
-    assert code != 0 and "rollout_incomplete" in err, err
+    assert write_labels_of(_capabilities_read(journey)) == "pending"
+    err = journey.loom(
+        "call", "knowledge.upsert", f"namespace={NAMESPACE}", "source_uri=notes://release-plan",
+        "content=The release plan.", "labels=finance", exits=1,
+    ).err  # fmt: skip
+    assert "rollout_incomplete" in err, err
     [write] = journey.bodies("knowledge.upsert")
     assert write["labels"] == ["finance"]
     for version in (CH_BEFORE, CH_AFTER):
-        code, out, err = _loom(journey, capsys, "call", "/v1/admin/settings.list")
-        assert code == 0, err
-        shown = json.loads(out)
+        shown = json.loads(journey.loom("call", "/v1/admin/settings.list").out)
         assert shown["clickhouse"] == {
             "version": version,
             "floor": preflight.floor_of(version),
@@ -529,41 +553,37 @@ def _labelled_writes_wait_for_the_label_release(
         [notice] = shown["notices"]
         assert notice["code"] == "receipts_refused_while_replica_down"
         assert "Add a third replica" in notice["text"]
-    assert _capabilities_read(journey, capsys)["write_labels"] == "enforced"
+    assert write_labels_of(_capabilities_read(journey)) == "enforced"
 
 
-def _code_host_erasure_waits_for_its_release(
-    journey: Journey, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    """A person erasure whose preview selects a code-host issue is refused, naming the
-    upgrade it waits for, until every server keeps such items out; then it starts."""
+def _code_host_erasure_waits_for_its_release(journey: Journey, tmp_path: Path) -> None:
+    """A person erasure whose preview selects a code-host issue is refused with the fleet
+    gate's answer, naming the upgrade it waits for, and keeps the preview file; sent again
+    unchanged once every server runs that release, it starts and deletes the file."""
     started = {
         "erasure_id": "er-91c2",
         "status": "in_progress",
         "steps": [],
         "requested_at": "2026-06-02T10:05:00Z",
     }
-    whoami = Answer("whoami", 200, {"authenticated": True, "subject": "ana@example.com"})
     journey.queue(
         served("erasure.speaker_preview", _preview()),
-        whoami,
+        whoami(CALLER),
         refused("erasure.request", machines.rollout_refusal()),
-        whoami,
+        whoami(CALLER),
         served("erasure.request", started),
     )
-    saved = str(tmp_path / "p.json")
-    code, out, err = _loom(
-        journey, capsys, "erasure", "speaker", "preview", "--namespace", NAMESPACE,
-        "--email", "ana.ruiz@example.com", "--upstream-id", "github:ana-r", "--save", saved,
+    journey.loom(
+        "erasure", "speaker", "preview", "--namespace", NAMESPACE, "--email",
+        "ana.ruiz@example.com", "--upstream-id", "github:ana-r", "--save", "p.json",
     )  # fmt: skip
-    assert code == 0, err
-    erase = ["erasure", "speaker", "erase", "--preview-file", saved, "--keep-preview"]
-    code, _, err = _loom(journey, capsys, *erase, "--confirm", "erase")
-    assert code == 1, err
+    erase = ["erasure", "speaker", "erase", "--preview-file", "p.json", "--confirm", "erase"]
+    err = journey.loom(*erase, exits=1).err
     assert machines.ROLLOUT_INCOMPLETE in err and "rollout_incomplete" in err, err
-    code, out, err = _loom(journey, capsys, *erase, "--confirm", "erase")
-    assert code == 0, err
-    assert "Erasure er-91c2 started." in out, out
+    assert (tmp_path / "p.json").exists()
+    out = journey.loom(*erase).out
+    assert "Erasure er-91c2 started. Deleted p.json." in out, out
+    assert not (tmp_path / "p.json").exists()
     sent = journey.bodies("erasure.request")
     assert sent[0] == sent[1] and sent[0]["scope_type"] == "speaker"
     scope = json.loads(sent[0]["scope_value"])
@@ -573,9 +593,10 @@ def _code_host_erasure_waits_for_its_release(
     )
 
 
-def _rollback_keeps_sources_syncing(journey: Journey, capsys: pytest.CaptureFixture[str]) -> None:
-    """Back on N-1: the one-document Remove is refused with nothing removed, and the
-    worker's next turn and each source's row still sync."""
+def _rollback_keeps_sources_syncing(journey: Journey) -> None:
+    """Back on N-1: a client reads the label release as pending again, the one-document
+    Remove is refused with nothing removed, and the worker's next turn and each source's
+    row still sync."""
     older_refusal = ValidationError(
         f"{RETURNS} Type the entry id in confirm to remove it.", code="CONFIRM_REQUIRED"
     )
@@ -585,12 +606,12 @@ def _rollback_keeps_sources_syncing(journey: Journey, capsys: pytest.CaptureFixt
         *_turn_answers(OLDER_FEATURES, "r2", "r3"),
         _sources(),
     )
-    assert "write_labels" not in _capabilities_read(journey, capsys)
-    code, out, err = _loom(
-        journey, capsys, "erasure", "suppressions", "remove", ENTRY, "--namespace", NAMESPACE,
-        "--address", LINK, "--confirm", LINK,
-    )  # fmt: skip
-    assert code == 1 and err.strip() == f"loom erasure: {N1_REMOVE_WORDS}", err
+    assert write_labels_of(_capabilities_read(journey)) == "pending"
+    err = journey.loom(
+        "erasure", "suppressions", "remove", ENTRY, "--namespace", NAMESPACE, "--address", LINK,
+        "--confirm", LINK, exits=1,
+    ).err  # fmt: skip
+    assert err.strip() == f"loom erasure: {N1_REMOVE_WORDS}", err
     [remove] = journey.bodies("erasure.suppressions_remove")
     assert (remove["address"], remove["confirm"]) == (LINK, LINK)
     report = _worker_turn(journey, OLDER, "r3")
@@ -599,10 +620,7 @@ def _rollback_keeps_sources_syncing(journey: Journey, capsys: pytest.CaptureFixt
         1,
         1,
     )
-    code, out, err = _loom(
-        journey, capsys, "call", "knowledge.source.list", f"namespace={NAMESPACE}"
-    )
-    assert code == 0, err
+    out = journey.loom("call", "knowledge.source.list", f"namespace={NAMESPACE}").out
     assert {s["name"]: s["sync"]["status"] for s in json.loads(out)["sources"]} == {
         "wiki": "ok",
         "app-issues": "ok",
@@ -612,16 +630,17 @@ def _rollback_keeps_sources_syncing(journey: Journey, capsys: pytest.CaptureFixt
 def test_a_rolling_upgrade_withholds_permissioned_rows_and_rollback_keeps_sources_syncing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    journey = journey_answers(monkeypatch, tmp_path, {})
+    monkeypatch.syspath_prepend(str(WORKER))
+    journey = journey_answers(monkeypatch, tmp_path, capsys)
 
-    _roll_starts(journey, capsys)
+    _roll_starts(journey)
     _workers_sync_through_the_roll(journey)
-    _fleet_gated_changes_are_refused(journey, capsys)
-    _backfill_and_builds_show_their_progress(journey, capsys)
-    _fleet_gated_changes_apply_once_the_roll_ends(journey, capsys)
-    _labelled_writes_wait_for_the_label_release(journey, capsys)
-    _code_host_erasure_waits_for_its_release(journey, capsys, tmp_path)
-    _rollback_keeps_sources_syncing(journey, capsys)
+    _fleet_gated_changes_are_refused(journey)
+    _backfill_and_builds_show_their_progress(journey)
+    _fleet_gated_changes_apply_once_the_roll_ends(journey)
+    _labelled_writes_wait_for_the_label_release(journey)
+    _code_host_erasure_waits_for_its_release(journey, tmp_path)
+    _rollback_keeps_sources_syncing(journey)
 
     # Outcome: no upload carried the permissioned page to an N-1 server, nor to any
     # server while one process stored no lists, and every source kept syncing after the

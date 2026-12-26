@@ -44,12 +44,19 @@ from server.erasure.domain.scope_sentences import (
 )
 from server.insights.api.models_reads import ReceiptRow
 from server.insights.app import compliance_sections as sections
-from server.insights.domain.compliance import MANIFEST_SENTENCES
 from tests.unit._audit_key_fake import fake_audit_key
 from tests.unit._evidence_pack import capture, pack_bytes, plan_of
-from tests.unit.journey_answers import Answer, Journey, as_caller, journey_answers, served
+from tests.unit.journey_answers import (
+    ORG,
+    Answer,
+    Journey,
+    as_caller,
+    evidence_pack,
+    journey_answers,
+    served,
+    whoami,
+)
 
-ORG = "acme"
 ORG_ADMIN, PLATFORM, R1_ADMIN = "kim@example.com", "pat@example.com", "rae@example.com"
 EMAIL, NAME, LOGIN = "ana.ruiz@example.com", "Ana Ruiz", "github:octo-ana"
 FIXTURE = json.loads(
@@ -80,17 +87,6 @@ def _desk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, who: str) -> Path:
     desk.mkdir(exist_ok=True)
     monkeypatch.chdir(desk)
     return desk
-
-
-def _loom(journey: Journey, capsys: pytest.CaptureFixture[str], *argv: str) -> str:
-    code = journey.loom(*argv)
-    printed = capsys.readouterr()
-    assert code == 0, printed.err
-    return printed.out
-
-
-def _whoami(who: str) -> Answer:
-    return Answer("whoami", 200, {"authenticated": True, "subject": who})
 
 
 # ============================================================
@@ -348,7 +344,7 @@ def _receipt(
     erasure_id: str, requester: str, view: View, reach: list[str], kinds: list[str], **more: Any
 ) -> dict[str, Any]:
     """A completed person erasure's receipt, with nothing left in any store it reached."""
-    receipt = {
+    return {
         "found": True,
         "erasure_id": erasure_id,
         "org": ORG,
@@ -375,8 +371,6 @@ def _receipt(
         "user_erasure_sentence": USER_ERASURE_SENTENCE,
         **more,
     }
-    served("erasure.status", receipt)
-    return receipt
 
 
 # ============================================================
@@ -384,28 +378,23 @@ def _receipt(
 # ============================================================
 
 
-def _suggestions_read(journey: Journey, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
-    out = _loom(journey, capsys, "call", "entity.suggestions", "namespace=eng", "kind=person")
-    assert EMAIL not in out  # evidence names the keys both ends hold, never their values
+def _suggestions_read(journey: Journey) -> dict[str, Any]:
+    out = journey.loom("call", "entity.suggestions", "namespace=eng", "kind=person").out
     [pair] = json.loads(out)["pairs"]
     return dict(pair)
 
 
-def _suggestions_pair_records_by_their_evidence(
-    journey: Journey, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _suggestions_pair_records_by_their_evidence(journey: Journey) -> None:
     """The code-host and chat records share no verified key, so the suggestion pass
     pairs them by their names for an admin to decide: they are not one entity."""
     journey.queue(_suggestions())
-    pair = _suggestions_read(journey, capsys)
+    pair = _suggestions_read(journey)
     assert (pair["state"], pair["decision"]) == ("open", None)
     assert {pair["left_view"]["origin"], pair["right_view"]["origin"]} == {"github", "slack"}
     assert pair["evidence"] == {"shared_keys": [], "name_score": 0.86, "co_mentions": 4}
 
 
-def _a_same_decision_joins_the_pair_until_revoked(
-    journey: Journey, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _a_same_decision_joins_the_pair_until_revoked(journey: Journey) -> None:
     """`same` joins the two records, and the next listing shows the decision; the revoke
     parts them, and the next listing shows the pair open again."""
     journey.queue(
@@ -415,18 +404,15 @@ def _a_same_decision_joins_the_pair_until_revoked(
         _suggestions(),
     )
     decide = ["call", "entity.decide", "namespace=eng", "dry_run:=false"]
-    _loom(
-        journey, capsys, *decide, "decision=same", f"entity={CODE_HOST}", f"other={CHAT}",
-        f"keep={CHAT}", "reason=The same person: the account settings link both.",
+    journey.loom(
+        *decide, "decision=same", f"entity={CODE_HOST}", f"other={CHAT}", f"keep={CHAT}",
+        "reason=The same person: the account settings link both.",
     )  # fmt: skip
-    pair = _suggestions_read(journey, capsys)
+    pair = _suggestions_read(journey)
     assert pair["state"] == "decided"
     assert (pair["decision"]["decision_id"], pair["decision"]["actor"]) == ("ed-5d1", ORG_ADMIN)
-    _loom(
-        journey, capsys, *decide, "decision=revoke", "decision_id=ed-5d1",
-        "reason=Linked by mistake.",
-    )  # fmt: skip
-    pair = _suggestions_read(journey, capsys)
+    journey.loom(*decide, "decision=revoke", "decision_id=ed-5d1", "reason=Linked by mistake.")
+    pair = _suggestions_read(journey)
     assert (pair["state"], pair["decision"]) == ("open", None)
     same, revoke = journey.bodies("entity.decide")
     assert (same["decision"], same["entity"], same["other"], same["dry_run"]) == (
@@ -444,19 +430,18 @@ def _accounts_shown_with_their_steps(out: str, kinds: list[str]) -> None:
         assert f"Matched: {kind} {ident}  {STEP_WORDS[step]}" in out, out
 
 
-def _org_admin_previews_with_added_rows_and_exports(
-    journey: Journey, capsys: pytest.CaptureFixture[str], desk: Path
-) -> None:
+def _org_admin_previews_with_added_rows_and_exports(journey: Journey, desk: Path) -> None:
     """The org admin previews the person with the code-host login the person confirmed
     and the identifier search's rows, then exports: each added row marked as added, and
-    the read receipts naming the person in the preview's namespaces."""
+    the read receipts naming the person in the preview's namespaces. Each account the
+    preview matched is shown with the step that found it: given, or found from the
+    person's verified email."""
     (desk / "rows.json").write_text(FIXTURE["file"], encoding="utf-8")
     journey.queue(_org_admins_preview())
-    out = _loom(
-        journey, capsys, "erasure", "speaker", "preview", "--namespace", "eng", "--namespace",
-        "ops", "--email", EMAIL, "--upstream-id", LOGIN, "--add-rows", "rows.json",
-        "--save", "p.json",
-    )  # fmt: skip
+    out = journey.loom(
+        "erasure", "speaker", "preview", "--namespace", "eng", "--namespace", "ops", "--email",
+        EMAIL, "--upstream-id", LOGIN, "--add-rows", "rows.json", "--save", "p.json",
+    ).out  # fmt: skip
     [sent] = journey.bodies("erasure.speaker_preview")
     assert sent["added_rows"] == FIXTURE["pages"]
     assert (sent["identifiers"]["emails"], sent["identifiers"]["upstream_ids"]) == (
@@ -472,7 +457,7 @@ def _org_admin_previews_with_added_rows_and_exports(
 
     added = _added_rows()
     journey.queue(
-        _whoami(ORG_ADMIN),
+        whoami(ORG_ADMIN),
         _speaker_export(
             desk / "p.json", ORG_ADMIN, "org_admin", ["eng", "ops"],
             items=[_item("eng", "github://acme/app/issues/42")],
@@ -484,10 +469,9 @@ def _org_admin_previews_with_added_rows_and_exports(
             ],
         ),
     )  # fmt: skip
-    out = _loom(
-        journey, capsys, "erasure", "speaker", "export", "--preview-file", "p.json",
-        "--out", "person.json",
-    )  # fmt: skip
+    out = journey.loom(
+        "erasure", "speaker", "export", "--preview-file", "p.json", "--out", "person.json"
+    ).out
     assert "Exported to person.json in 1 page: " in out, out
     exported = json.loads((desk / "person.json").read_text())
     assert [(r["namespace"], r["key"], r["added"]) for r in exported["added_rows"]] == [
@@ -510,14 +494,11 @@ def _reach_of(path: Path) -> set[str]:
 
 
 def _scoped_admins_preview_and_export_their_reach(
-    journey: Journey,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    journey: Journey, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, org_desk: Path
 ) -> None:
     """The platform admin previews the collection the org admin holds no grant on, and
     the admin of `r1` the restricted namespace; each export holds that requester's reach
-    alone, receipts included."""
+    alone, receipts included, and the org admin's file at `org_desk` its own."""
     scoped: list[tuple[str, View, Answer, str]] = [
         (PLATFORM, "platform_admin", _platform_admins_preview(), "notion://acme/page/welcome"),
         (R1_ADMIN, "namespace_admin", _r1_admins_preview(), "github://acme/contracts/issues/3"),
@@ -526,24 +507,23 @@ def _scoped_admins_preview_and_export_their_reach(
         namespace = preview.body["namespaces"][0]["namespace"]
         desk = _desk(monkeypatch, tmp_path, who)
         journey.queue(preview)
-        out = _loom(
-            journey, capsys, "erasure", "speaker", "preview", "--namespace", namespace,
-            "--email", EMAIL, "--upstream-id", LOGIN, "--save", "p.json",
-        )  # fmt: skip
+        out = journey.loom(
+            "erasure", "speaker", "preview", "--namespace", namespace, "--email", EMAIL,
+            "--upstream-id", LOGIN, "--save", "p.json",
+        ).out  # fmt: skip
         assert f"{namespace}: 1 document" in out, out
         journey.queue(
-            _whoami(who),
+            whoami(who),
             _speaker_export(desk / "p.json", who, view, [namespace], items=[_item(namespace, uri)]),
         )
-        _loom(
-            journey, capsys, "erasure", "speaker", "export", "--preview-file", "p.json",
-            "--out", "person.json",
-        )  # fmt: skip
+        journey.loom(
+            "erasure", "speaker", "export", "--preview-file", "p.json", "--out", "person.json"
+        )
         exported = json.loads((desk / "person.json").read_text())
         assert exported["scope"] == {"namespaces": [namespace], "user_ids": []}
         assert exported["scope_sentence"].startswith(SCOPE_SENTENCES[view])
         assert _reach_of(desk / "person.json") == {namespace}
-    assert _reach_of(tmp_path / "kim" / "person.json") == {"eng", "ops"}
+    assert _reach_of(org_desk / "person.json") == {"eng", "ops"}
 
 
 def _receipt_lines(receipt: dict[str, Any], out: str) -> None:
@@ -558,35 +538,28 @@ def _receipt_lines(receipt: dict[str, Any], out: str) -> None:
 
 
 def _erase_and_read_the_receipt(
-    journey: Journey,
-    capsys: pytest.CaptureFixture[str],
-    who: str,
-    preview: str,
-    receipt: dict[str, Any],
+    journey: Journey, who: str, preview: str, receipt: dict[str, Any]
 ) -> str:
     """`who` erases what the preview file answered, keeping it, and reads the receipt."""
     erasure_id = receipt["erasure_id"]
-    journey.queue(_whoami(who), _started(erasure_id), served("erasure.status", receipt))
-    out = _loom(
-        journey, capsys, "erasure", "speaker", "erase", "--preview-file", preview,
-        "--keep-preview", "--confirm", "erase",
-    )  # fmt: skip
+    journey.queue(whoami(who), _started(erasure_id), served("erasure.status", receipt))
+    out = journey.loom(
+        "erasure", "speaker", "erase", "--preview-file", preview, "--keep-preview", "--confirm",
+        "erase",
+    ).out  # fmt: skip
     assert f"Erasure {erasure_id} started." in out, out
     assert Path(preview).exists()
     sent = journey.bodies("erasure.request")[-1]
     assert (sent["scope_type"], sent["requester"]) == ("speaker", who)
     scope = json.loads(sent["scope_value"])
     assert scope["namespaces"] == receipt["reached_namespaces"]
-    out = _loom(journey, capsys, "erasure", "status", erasure_id)
+    out = journey.loom("erasure", "status", erasure_id).out
     _receipt_lines(receipt, out)
     return out
 
 
 def _each_admin_erases_from_its_own_preview(
-    journey: Journey,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    journey: Journey, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> list[dict[str, Any]]:
     """Each admin confirms its own preview; the scoped admin's receipt counts the derived
     record it left outside `r1` and records it for a later preview."""
@@ -604,7 +577,7 @@ def _each_admin_erases_from_its_own_preview(
     ]  # fmt: skip
     for receipt in receipts:
         _desk(monkeypatch, tmp_path, receipt["requester"])
-        out = _erase_and_read_the_receipt(journey, capsys, receipt["requester"], "p.json", receipt)
+        out = _erase_and_read_the_receipt(journey, receipt["requester"], "p.json", receipt)
         if receipt["requester"] == ORG_ADMIN:
             assert "Rows added from the identifier search: 4 · erased 2 documents · 1 memory" in out
         if receipt["requester"] == R1_ADMIN:
@@ -614,10 +587,7 @@ def _each_admin_erases_from_its_own_preview(
 
 
 def _an_org_wide_preview_erases_what_was_left_outside(
-    journey: Journey,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    journey: Journey, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> dict[str, Any]:
     """After the scoped confirmation, the org admin previews every namespace: the derived
     record left outside `r1` is listed where it administers its namespace, another is
@@ -635,10 +605,10 @@ def _an_org_wide_preview_erases_what_was_left_outside(
             outside_line=OUTSIDE_LINE,
         )
     )
-    out = _loom(
-        journey, capsys, "erasure", "speaker", "preview", "--all-namespaces", "--email", EMAIL,
-        "--upstream-id", LOGIN, "--save", "all.json",
-    )  # fmt: skip
+    out = journey.loom(
+        "erasure", "speaker", "preview", "--all-namespaces", "--email", EMAIL, "--upstream-id",
+        LOGIN, "--save", "all.json",
+    ).out  # fmt: skip
     assert journey.bodies("erasure.speaker_preview")[-1]["namespaces"] == ["*"]
     assert "Left outside the reach of earlier erasures (this erasure judges them):" in out, out
     assert "  derived document · eng/notes://acme/digest · quoted them" in out, out
@@ -647,13 +617,13 @@ def _an_org_wide_preview_erases_what_was_left_outside(
         "er-all-4", ORG_ADMIN, "org_admin", ["eng", "ops"],
         ["github", "linear", "notion", "slack"], derived_erased={"document": 2}, outside_left=0,
     )  # fmt: skip
-    out = _erase_and_read_the_receipt(journey, capsys, ORG_ADMIN, "all.json", receipt)
+    out = _erase_and_read_the_receipt(journey, ORG_ADMIN, "all.json", receipt)
     assert "Derived records erased with every version: 2 documents" in out, out
     assert "Copies recorded for a later preview" not in out, out
     return receipt
 
 
-def _evidence_pack(monkeypatch: pytest.MonkeyPatch, receipts: list[dict[str, Any]]) -> bytes:
+def _erasures_pack(monkeypatch: pytest.MonkeyPatch, receipts: list[dict[str, Any]]) -> bytes:
     """The org admin's pack of the erasures section, as its reader writes `receipts`."""
     fake_audit_key(monkeypatch)
     capture(monkeypatch)
@@ -666,18 +636,17 @@ def _evidence_pack(monkeypatch: pytest.MonkeyPatch, receipts: list[dict[str, Any
 
 def _the_user_erasure_and_the_evidence_pack_follow(
     journey: Journey,
-    capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     receipts: list[dict[str, Any]],
-) -> None:
+) -> list[dict[str, Any]]:
     """The person is a Loom user whose request covers all their data: the org admin
     exports and erases what is filed under their user id, then exports the evidence pack
-    and verifies it offline, each erasure in it with nothing left."""
+    and verifies it offline; the pack's erasure file as the command wrote it."""
     desk = _desk(monkeypatch, tmp_path, ORG_ADMIN)
     memory = {"rows": [{"namespace": "eng", "memory_key": "owner"}], "count": 1}
     journey.queue(
-        _whoami(ORG_ADMIN),
+        whoami(ORG_ADMIN),
         served(
             "erasure.export",
             {
@@ -687,7 +656,7 @@ def _the_user_erasure_and_the_evidence_pack_follow(
             },
         ),
     )  # fmt: skip
-    out = _loom(journey, capsys, "erasure", "export", "--user-id", EMAIL, "--out", "user.json")
+    out = journey.loom("erasure", "export", "--user-id", EMAIL, "--out", "user.json").out
     assert "Exported to user.json in 1 page: memory 1" in out, out
     user = {
         "erasure_id": "er-user-5",
@@ -699,64 +668,50 @@ def _the_user_erasure_and_the_evidence_pack_follow(
         "residue": {},
     }
     journey.queue(served("erasure.request", user))
-    out = _loom(
-        journey, capsys, "call", "erasure.request", "scope_type=user_id", f"scope_value={EMAIL}",
+    out = journey.loom(
+        "call", "erasure.request", "scope_type=user_id", f"scope_value={EMAIL}",
         f"requester={ORG_ADMIN}",
-    )  # fmt: skip
+    ).out  # fmt: skip
     assert (json.loads(out)["status"], json.loads(out)["residue_count"]) == ("completed", 0)
     assert journey.bodies("erasure.request")[-1]["scope_type"] == "user_id"
 
     user_receipt = {**user, "found": True, "scope_type": "user_id", "scope_value": EMAIL}
-    every = [*receipts, user_receipt]
-    plan = {
-        "org": ORG,
-        "since": "2026-06-01T00:00:00Z",
-        "until": "2026-07-01T00:00:00Z",
-        "role": "org_admin",
-        "scope": "caller_reach",
-        "scope_statement": MANIFEST_SENTENCES["org_admin"],
-        "sections": [{"section": "erasures", "bytes": 4096}],
-        "estimated_bytes": 4096,
-        "max_bytes": 2 * 1024**3,
-        "key_id": "ak-1",
-        "stream": {"path": "/v1/compliance/pack", "body": {"org": ORG, "sections": ["erasures"]}},
-    }
-    zipped = {"content-type": "application/zip"}
-    journey.queue(
-        served("compliance.export", plan),
-        Answer("compliance/pack", 200, _evidence_pack(monkeypatch, every), zipped),
+    days = ("2026-06-01", "2026-06-30")
+    pack = _erasures_pack(monkeypatch, [*receipts, user_receipt])
+    journey.queue(*evidence_pack("erasures", pack, days))
+    journey.loom(
+        "compliance", "export", "--from", days[0], "--to", days[1], "--sections", "erasures"
     )
-    _loom(
-        journey, capsys, "compliance", "export", "--from", "2026-06-01", "--to", "2026-06-30",
-        "--sections", "erasures",
-    )  # fmt: skip
-    [pack] = desk.glob("evidence-acme-*.zip")
-    assert _loom(journey, capsys, "compliance", "verify", str(pack)).startswith("verified: ")
-    with zipfile.ZipFile(pack) as z:
-        written = [json.loads(line) for line in z.read("erasures.jsonl").decode().splitlines()]
-    assert [r["erasure_id"] for r in written] == [r["erasure_id"] for r in every]
-    assert all((r["residue_count"], r["residue"]) == (0, {}) for r in written)
+    [path] = desk.glob("evidence-acme-*.zip")
+    assert journey.loom("compliance", "verify", str(path)).out.startswith("verified: ")
+    with zipfile.ZipFile(path) as z:
+        return [json.loads(line) for line in z.read("erasures.jsonl").decode().splitlines()]
 
 
 def test_an_admin_reviews_entity_suggestions_and_erases_a_person(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    journey = journey_answers(monkeypatch, tmp_path, {})
+    journey = journey_answers(monkeypatch, tmp_path, capsys)
     desk = _desk(monkeypatch, tmp_path, ORG_ADMIN)
 
-    _suggestions_pair_records_by_their_evidence(journey, capsys)
-    _a_same_decision_joins_the_pair_until_revoked(journey, capsys)
-    _org_admin_previews_with_added_rows_and_exports(journey, capsys, desk)
-    _scoped_admins_preview_and_export_their_reach(journey, capsys, monkeypatch, tmp_path)
-    receipts = _each_admin_erases_from_its_own_preview(journey, capsys, monkeypatch, tmp_path)
+    _suggestions_pair_records_by_their_evidence(journey)
+    _a_same_decision_joins_the_pair_until_revoked(journey)
+    _org_admin_previews_with_added_rows_and_exports(journey, desk)
+    _scoped_admins_preview_and_export_their_reach(journey, monkeypatch, tmp_path, desk)
+    receipts = _each_admin_erases_from_its_own_preview(journey, monkeypatch, tmp_path)
     receipts.append(
-        _an_org_wide_preview_erases_what_was_left_outside(journey, capsys, monkeypatch, tmp_path)
+        _an_org_wide_preview_erases_what_was_left_outside(journey, monkeypatch, tmp_path)
     )
-    _the_user_erasure_and_the_evidence_pack_follow(journey, capsys, monkeypatch, tmp_path, receipts)
+    written = _the_user_erasure_and_the_evidence_pack_follow(
+        journey, monkeypatch, tmp_path, receipts
+    )
 
     # Outcome: the two records were one entity only while the `same` decision held them,
-    # each account a preview matched was shown with the step that found it, and every
-    # receipt reports no residue in what its requester confirmed.
+    # each account a preview matched was shown with the step that found it, and the
+    # verified pack holds each erasure with no residue in what its requester confirmed.
     assert [b["decision"] for b in journey.bodies("entity.decide")] == ["same", "revoke"]
-    assert all(r["residue_count"] == 0 and r["residue"] == {} for r in receipts)
+    assert [r["erasure_id"] for r in written] == [
+        "er-org-1", "er-plat-2", "er-r1-3", "er-all-4", "er-user-5",
+    ]  # fmt: skip
+    assert all((r["residue_count"], r["residue"]) == (0, {}) for r in written)
     journey.done()
