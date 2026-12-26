@@ -943,7 +943,10 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     is one too, as a project's `include` keeps one file of a name
     (`_with_same_names`). Their marks hold the batch's commit. Empty for a tier dated by
     indexed_at, a batch with no base or a full one, one built from the commit its rows stand
-    for, while the watermark is unset, and where no host here mirrors the entry. Where the
+    for, while the watermark is unset, and where no host here mirrors the entry. A kept
+    commit the watermark's build ran from, as after a push back, is read as none: that build
+    listed each file whose rows the window since it moved, so the others hold at the
+    watermark's commit, and only `_stray` reads it. Where the
     deployment mirrors it but the mirror here lacks an end of the window, the watermark's
     commit, the kept one or the base, or cannot tell which commit an abbreviated one names
     (`_commits_here`), the window is unknown, and may have moved the rows of any file
@@ -983,10 +986,13 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
     held = str(entry.get("value") or "")
     kept = moved_detail_of(entry.get("detail"))[2]
+    ran_from, kept_from = moved_bases_of(entry.get("detail"))
+    over: list[tuple[str, str]] = []
+    if same_commit(ran_from, kept):  # the watermark's build covered the window since the kept one
+        over, kept = [(kept, kept_from)], ""
     if not held or (same_commit(held, base) and not kept):
         return Unbuilt()
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
-    ran_from, kept_from = moved_bases_of(entry.get("detail"))
     try:
         git_dir, ids = await _commits_here(org, ns, held, kept, base, delta.commit)
         if git_dir is None:
@@ -1016,11 +1022,9 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
             if commit
             else (set(), set())
         )
-        moves = [(held, ran_from)]
-        if not same_commit(ran_from, kept):  # else the watermark's build vouches for its rows
-            moves.append((kept, kept_from))
+        moves = [(held, ran_from), (kept, kept_from)] if kept else [(held, ran_from)]
         window = (base, delta.commit, commit)
-        stray = await _stray(repo, org, ns, tier, git_dir, moves, window, listed)
+        stray = await _stray(repo, org, ns, tier, git_dir, moves, over, window, listed)
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
@@ -1074,17 +1078,18 @@ async def _stray(
     tier: str,
     git_dir: str,
     moves: list[tuple[str, str]],
+    over: list[tuple[str, str]],
     window: tuple[str, str, str],
     listed: set[str],
 ) -> set[str]:
     """The files of `tier`, but `listed`, whose last build is one the batch does not vouch
     for. A build can move the rows of a file whose bytes stay, as those of a file that
     imports a changed one, so no window's diff has to name it. `moves` is the watermark's
-    commit and the kept one, each with the base its build ran from (`moved_bases_of`), but
-    not a kept one the watermark's build ran from: that build listed what moved since, as
-    after a push back, and vouches for the rest. `window` is the batch's base, its commit as
-    uploaded and that by its full id. Two builds are such ones:
-    - The build of one of `moves` that ran from the batch's base, or from its commit. The
+    commit and the kept one, each with the base its build ran from (`moved_bases_of`), and
+    `over` a kept one the watermark's build ran from, in place of `moves`: that build listed
+    what moved since, and vouches for the rest at the watermark's commit. `window` is the
+    batch's base, its commit as uploaded and that by its full id. Two builds are such ones:
+    - The build of one of either that ran from the batch's base, or from its commit. The
       two windows share an end, so the batch's commit does not hold the change that moved a
       file that build wrote and the batch does not list: a commit since put it back, or a
       push dropped it. The recorded ids tell it, and two builds of one commit, as after a
@@ -1097,7 +1102,7 @@ async def _stray(
     base, named, commit = window
     ended = [
         at
-        for at, start in moves
+        for at, start in [*moves, *over]
         if not same_commit(at, named) and (same_commit(start, base) or same_commit(start, named))
     ]
     dropped = commit and await _outside(git_dir, {at for at, _ in moves}, (base, commit))

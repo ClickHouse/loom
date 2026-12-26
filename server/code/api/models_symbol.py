@@ -759,7 +759,7 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
     # in such a file; for callers, any file the namespace holds marked stale: a skipped
-    # document, a changed Go file the Go watermark moved past without applying it, a
+    # document, one a change its tier's watermark moved past unbuilt can have moved, a
     # file whose fast-tier row a build did not compile, or one an apply its move did not
     # follow wrote), repair_pending or repair_state_unread (dependent files may have stale
     # links), truncated (the walk stopped short of the graph), contract_match (`repo_group`
@@ -949,8 +949,8 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
-    # marked stale, a skipped document, a changed Go file the Go watermark moved past
-    # without applying it, a file whose fast-tier row a build did not compile, or one an
+    # marked stale, a skipped document, one a change its tier's watermark moved past
+    # unbuilt can have moved, a file whose fast-tier row a build did not compile, or one an
     # apply its move did not follow wrote, may hold a caller), repair_pending or
     # repair_state_unread (dependent files may have stale links), truncated (the walk or its
     # page stopped short of the graph), unmapped_changes (diff shape: a changed source

@@ -855,8 +855,9 @@ def _patch(
     own is copied to its backup, a link as the link it is, and the patched one is a new
     file at its name: written through a link, it would change the file the link leads to,
     which another config can read and no backup here holds. Each is written in a directory
-    of this call's own, removed when it ends, and then takes its name, so a kill leaves a
-    whole file at both and no other file of the project is written or removed."""
+    of this call's own and then takes its name, so no other file of the project is written
+    or removed. The call removes the directory when it ends. One a signal kills leaves it,
+    with a whole file at each name, and no later call removes it."""
     cfg_dir = tsconfig.parent
     try:
         cfg, options = _read(tsconfig)

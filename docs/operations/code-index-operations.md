@@ -3639,6 +3639,13 @@ build is one of these, at its commit where no change of a build input reaches th
   a dropped full run that is every file. The mirror tells it only where it has fetched the
   batch's commit.
 
+After a push back to a commit, its batch, built from the dropped commit, is late and keeps
+that one. It listed each file whose rows moved between the two, so the others hold at its
+commit: the batch from there on reads no window since the kept commit and does not count it
+as dropped, and marks none where it ran from the watermark's commit. The detail tells one
+such step: after a second push back, whose batch ran from the first one's commit, the kept
+commit counts as dropped again, and the next batch marks each file its build last wrote.
+
 The watermark records the commit a build ran from (`base` in its detail) for a batch that
 skipped no file and is not Go's. Two such files read as current all the same: one whose rows
 such a build retired, as none is left to mark, and one that only a build before the

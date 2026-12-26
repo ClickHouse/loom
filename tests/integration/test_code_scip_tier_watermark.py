@@ -6801,6 +6801,18 @@ _STRAYS = {
         [("x", "seed", [TS]), ("b", "", _FOUR), ("x", "b", [_OTHER]), ("w", "x", [_THIRD])],
         {_OTHER},
     ),
+    # so do they where the dropped commits also added a path, which can move any export
+    "pushed-back-past-a-new-path": (
+        [("x", "seed", TS), ("m", "x", "README.md"), ("b", "m", _OTHER), ("w", "x", _THIRD)],
+        [("x", "seed", [TS]), ("b", "", _FOUR), ("x", "b", [_OTHER]), ("w", "x", [_THIRD])],
+        {_OTHER},
+    ),
+    # but `b`'s build and `w`'s both ran from `seed`, and `w` puts back what `x` changed
+    "pushed-back-and-put-back": (
+        [("x", "seed", _OTHER), ("b", "x", _THIRD), ("=", "x", _OTHER), ("w", "=", TS)],
+        [("b", "seed", [_OTHER, _THIRD, _IMP]), ("x", "b", [_THIRD]), ("w", "seed", [TS])],
+        {_OTHER, _IMP, _THIRD},
+    ),
     # `x` wrote again what the dropped `b` wrote; a second push then drops `w`
     "built-since": (
         [("b", "seed", _OTHER), ("x", "seed", TS), ("w", "x", _THIRD), ("z", "x", TS)],
@@ -6840,11 +6852,12 @@ async def test_a_batch_marks_the_files_whose_last_build_it_does_not_vouch_for(
     the mirror holds the last batch's commit or has yet to fetch it."""
     root = tmp_path / "mirror"
     commits, steps, stale = _STRAYS[shape]
-    c = _commits(root, [("seed", {p: f"// {p}\n" for p in _FOUR})])
+    c = _commits(root, [("seed", {p: f"// {p}\n" for p in _FOUR} | {"package.json": "{}"})])
     for name, onto, path in commits:
         _git(root, "checkout", "-q", "-B", "main", c[onto])
         (root / path).write_text(f"// {path if name == '=' else name}\n")
-        _git(root, "commit", "-qam", name)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", name)
         c[name] = _git(root, "rev-parse", "HEAD")
         _git(root, "branch", f"at-{len(c)}")  # a clone then holds it, dropped or not
     git_dir = root / ".git"

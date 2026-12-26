@@ -368,7 +368,7 @@ def test_a_tsconfig_whose_compiler_options_are_null_is_patched(tmp_path: Path) -
 @pytest.mark.parametrize("survived", [0, 1], ids=["at-the-backup", "at-the-patched"])
 @pytest.mark.parametrize("kind", ["file", "link"])
 @pytest.mark.parametrize("again", [True, False], ids=["patched-again", "restored-at-once"])
-def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
+def test_a_patch_stopped_at_any_step_leaves_a_config_at_its_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, survived: int, again: bool
 ) -> None:
     """A pass stopped before the backup, or the patched config, takes its name leaves the
@@ -385,14 +385,14 @@ def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
     packages = paths.workspace_packages(tmp_path)
     replace, done = Path.replace, []
 
-    def killed(self: Path, target: Path) -> Path:
+    def stopped(self: Path, target: Path) -> Path:
         if len(done) == survived:
             raise KeyboardInterrupt
         done.append(target)
         return replace(self, target)
 
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
-        patch.setattr(Path, "replace", killed)
+        patch.setattr(Path, "replace", stopped)
         paths._patch(tsconfig, tmp_path, packages, dry=False)
     assert tsconfig.read_bytes() == original
     if again:

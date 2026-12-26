@@ -770,10 +770,10 @@ generated from the same schemas.
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
   override seed lacks its base, the index has finished repairing dependent files and
-  no file in the namespace is marked stale because the compiler tier skipped its document,
-  for a Go file moved its watermark past a change to the file without applying it, built
-  it from bytes other than those its fast-tier row holds, or could not tie that row to its
-  commit (it may hold a caller no edge shows).
+  no file in the namespace is marked stale (a stale file may hold a caller no edge shows).
+  The compiler tier marks a file whose document it skipped, one that a change it moved its
+  watermark past without building can have moved, one it built from bytes other than those
+  the file's fast-tier row holds, and one whose row it could not tie to its commit.
   An unchanged file can gain or lose a call when a definition moves. Until the index
   finishes checking those files, `code.callers`, `code.callees` and `code.impact` report
   `lower_bound` with `repair_pending`. If the queue read fails they report

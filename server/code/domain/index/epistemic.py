@@ -35,12 +35,12 @@ in fact exact. Both are knowable from what the handler already holds:
                                          its seeds, whose calls may be; for an
                                          incoming answer, any file the
                                          namespace holds marked stale (a skipped
-                                         document, a changed Go file the Go
-                                         watermark moved past without applying,
-                                         one whose row a build did not compile,
-                                         or one an apply its move did not follow
-                                         wrote), which may hold a caller no
-                                         edge shows
+                                         document, one a change its tier's
+                                         watermark moved past unbuilt can have
+                                         moved, one whose row a build did not
+                                         compile, or one an apply its move did
+                                         not follow wrote), which may hold a
+                                         caller no edge shows
                  repair_pending          dependent files may still have old links
                  repair_state_unread     the repair queues could not be checked
                  truncated               the walk stopped short of the graph (a node
