@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
-from server.auth import machines
+from server.core import instances
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION
 from server.memory.app import decision_gates
@@ -49,7 +49,7 @@ def test_each_mark_reads_its_migrations(
         asked.append(migration)
         return migration in ran
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(decision_gates, "lineage_ready", lineage_ready)
     monkeypatch.setattr(decision_gates, "people_ready", people_ready)
     assert asyncio.run(decision_gates.lineage_ready()) is lineage
@@ -77,7 +77,7 @@ def test_the_revision_mark_reads_its_own_migration(
         asked.append(migration)
         return migration in ran
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(decision_gates, "revision_ready", _decision_marks_unset[2])
     ready = asyncio.run(decision_gates.revision_ready())
     assert (ready, asked) == (DECISION_REVISION_MIGRATION in ran, [DECISION_REVISION_MIGRATION])

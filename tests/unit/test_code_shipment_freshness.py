@@ -602,7 +602,8 @@ async def test_stamps_a_local_pass_recorded_after_the_maps_decide() -> None:
     """An entry whose snapshot recorded maps without the guard stage, at other stamps, turns
     local, its pass heals onto this build's stamps, and it turns external again. Until a
     complete snapshot records the maps again, the stamps are the rows that pass wrote: no
-    stage or family differs, and the guard stage counts as converged."""
+    stage or family differs, the guard stage counts as converged, and no row-shaping
+    settings are recorded."""
     from server.code.app import index_status
     from server.code.app.index import ingest_pass
     from server.code.domain.extract.extractor_stamp import (
@@ -610,14 +611,20 @@ async def test_stamps_a_local_pass_recorded_after_the_maps_decide() -> None:
         language_stamps,
         stage_stamps,
     )
-    from server.code.domain.index.state import shipped_stage_converged, shipped_stamps
+    from server.code.domain.index.state import (
+        recorded_settings,
+        shipped_stage_converged,
+        shipped_stamps,
+    )
 
     maps = {"stages": {"symbol": "s"}, "languages": {"rust": "r"}}
     state: dict[str, dict[str, Any]] = {
         "extractor_stamp": SHIPPED_STAMP,
         "index_shipment_stamps": {"value": json.dumps(maps)},
+        "index_shipment_settings": {"value": json.dumps({"code_chunk_max_chars": "7"})},
     }
     assert shipped_stamps(state) == ({"symbol": "s"}, {"rust": "r"})
+    assert recorded_settings(state) == {"code_chunk_max_chars": "7"}
 
     class Repo:
         async def set_state(self, org: str, ns: str, key: str, value: str, detail: str) -> None:
@@ -630,6 +637,7 @@ async def test_stamps_a_local_pass_recorded_after_the_maps_decide() -> None:
     assert shipped_stamps(state) == (stages, families)
     assert index_status._moved_extractor(state) == []
     assert shipped_stage_converged(state, "guard")
+    assert recorded_settings(state) == {}
 
 
 @pytest.mark.asyncio

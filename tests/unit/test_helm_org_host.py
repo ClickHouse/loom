@@ -11,7 +11,7 @@ import pytest
 from scripts.gates.helm_metadata_egress import CHART, render, required, sets
 
 pytestmark = pytest.mark.skipif(
-    not shutil.which("helm"), reason="needs helm (the CI helm job runs it)"
+    not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)"
 )
 
 SUFFIX = ("orgHost.suffix=orgs.example.com", "ingress.enabled=true", "trustedProxies=10.0.0.0/8")

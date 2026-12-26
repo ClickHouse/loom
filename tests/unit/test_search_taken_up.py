@@ -323,7 +323,7 @@ def test_the_memory_leg_names_the_limit_of_the_scope_the_search_read(
     """A `taken_up` request read as `all_mine` names the fan-out's limit for the
     namespaces it left unread, not the scope ceiling; fails when the reason follows the
     scope the request sent. A parked page (no settled input) settles the request's."""
-    from server.knowledge.app import coverage_tally
+    from server.knowledge.app import coverage_tally, vector_index_read
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.search import handler
     from server.memory.app.search.request import _settle_scope
@@ -334,7 +334,7 @@ def test_the_memory_leg_names_the_limit_of_the_scope_the_search_read(
     out = MemorySearchOutput(results=[], embedding_model="m", namespaces_skipped=["ops"])
     if settled:
         out._settled_input = _settle_scope(asked)
-    (leg,) = handler._coverage(asked, out, coverage_tally.Tally()).legs
+    (leg,) = handler._coverage(asked, out, coverage_tally.Tally(), vector_index_read.Report()).legs
     assert (leg.state, leg.reason, leg.namespaces) == ("partial", reason, ["ops"])
 
 

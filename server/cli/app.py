@@ -325,11 +325,13 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
 
 def _add_sso_parsers(sub: Any) -> None:
     from server.cli.bots import register_bot_cli
+    from server.cli.contracts import register_contracts_cli
     from server.cli.identity import register_identity_cli
     from server.cli.sso import register_sso_cli
 
     register_sso_cli(sub)
     register_bot_cli(sub)
+    register_contracts_cli(sub)
     register_identity_cli(sub)
 
 

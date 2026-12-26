@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import aliases, machines
-from server.core import label_scope, lease_writes, request_work
+from server.auth import aliases
+from server.core import instances, label_scope, lease_writes, request_work
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.set_ids import set_id
@@ -145,7 +145,7 @@ def _env(
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(labels, "record_write", record_write)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
 
 async def _labelled_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:

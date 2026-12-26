@@ -65,7 +65,7 @@ async def require_rollout(*, cached: bool = False) -> None:
     """Refuse a write that sets a field class, 503 `rollout_incomplete`, until every live
     replica runs the migration that adds the grant column: an older build would serve
     the class's values in clear and drop the classes of the grants it writes. `cached`
-    takes this process's answer of the last `machines.FLEET_CACHE_S`, for a check that an
+    takes this process's answer of the last `instances.FLEET_CACHE_S`, for a check that an
     uncached one repeats before the write."""
     if cached:
         await machines.require_fleet_cached(FIELD_CLASSES_MIGRATION)

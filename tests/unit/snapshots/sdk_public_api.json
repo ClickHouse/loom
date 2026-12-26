@@ -1707,6 +1707,10 @@
               "body",
               "options"
             ],
+            "suites_decision_sample": [
+              "body",
+              "options"
+            ],
             "suites_dismiss_drafts": [
               "body",
               "options"

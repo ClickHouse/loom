@@ -17,7 +17,7 @@ from server.auth import authz, context, namespace_labels, org_view, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, AuthorizationClaims
 from server.core import ch as ch_module
-from server.core import grant_cache, label_scope
+from server.core import grant_cache, instances, label_scope
 from server.core.errors import BackendUnavailableError
 from server.core.label_scope import Primitives
 from server.core.naming import shadow_of
@@ -353,12 +353,11 @@ async def test_writes_are_labelled_once_every_build_stores_labels(
     migration. The builds before the write-labels gate run it too, yet store such a write
     unlabelled, and those before the working-memory gate a working-memory write, so the
     capability reads `enforced` only once every live build runs the working-memory gate."""
-    from server.auth import machines
 
     async def fleet_at(migration: int) -> bool:
         return migration <= fleet
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
     assert await namespace_labels.label_writes_ready() is stores
     assert await namespace_labels.capability() == said
 
