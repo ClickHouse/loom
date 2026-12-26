@@ -91,5 +91,5 @@ groups:
           job: __JOB__
         annotations:
           summary: 'ClickHouse replica {{ $labels.replica }} has not loaded {{ printf "%.0f" $value }} vector indexes for 15 minutes'
-          description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+          description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
           runbook_url: __RUNBOOK_URL__#loomvectorindexcold

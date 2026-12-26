@@ -13,11 +13,12 @@ under `warm` (`warmed`): when, by that replica's own clock, whether it was marke
 since, and, after a restart, how long the replica took from its start to the warm-up.
 
 - A replica that restarts has a start (`replicas`, from its uptime) newer than its entry,
-  so it reads cold within `REPLICA_CACHE_SECONDS` of its return, with no worker step.
+  so it reads cold within `REPLICA_STALE_SECONDS` of its return, with no worker step.
 - A replica that does not answer `replicas` makes every graph cold until a read after
   it answers: a missing replica is never called warm.
 - An ops read that missed the cache on a replica since the last pass (`evicted_replicas`,
-  from `system.query_log`) marks that replica cold for every ready graph of the table;
+  from `system.query_log`), one ClickHouse cancelled at its time limit among them, marks
+  that replica cold for every ready graph of the table;
   the same pass warms them again, and a replica that does not answer stays cold. The
   build's own reads carry the worker's query tag and are left out of that count, or a
   warm-up would mark its own graph cold again.
@@ -58,12 +59,17 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# How long a process keeps the replicas' starts: it bounds how late a restart is seen.
-# not a setting: the restart bound the read gate promises.
+# How long a process answers from the replicas' starts it read before it reads them
+# again, behind that answer, which serves until the new one lands.
+# not a setting: with the read's wait, the restart bound the read gate promises.
 REPLICA_CACHE_SECONDS: Final = 5.0
-# The time limit of the replica list read.
+# The time limit of the replica list read in ClickHouse, and how long this process waits
+# for it.
 # not a setting: a short read of a system table.
 _REPLICAS_SECONDS: Final = 1
+_REPLICAS_WAIT_SECONDS: Final = _REPLICAS_SECONDS + 1
+# The oldest replica list a search reads: the read behind it runs to its wait at most.
+REPLICA_STALE_SECONDS: Final = REPLICA_CACHE_SECONDS + _REPLICAS_WAIT_SECONDS
 # The time limit of the reads of the cache misses and of the searches each namespace
 # served.
 # not a setting: short reads of a system table and of the ledger.
@@ -82,22 +88,24 @@ UNREAD: Final = "unread"
 # that sent the read.
 REPLICAS_SQL: Final = "SELECT replica, started FROM {replicas} SETTINGS skip_unavailable_shards = 0"
 _STARTS: Final = "SELECT hostName() AS replica, toUnixTimestamp(now()) - uptime() AS started"
-# An ops read in `system.query_log`: a finished SELECT whose statement carries no
-# worker's query tag. The build's reads load graphs on purpose and stay out, or a warm-up
-# would mark its own graph cold again.
-OPS_READ: Final = (
-    "type = 'QueryFinish' AND query_kind = 'Select' AND NOT startsWith(log_comment, 'worker.')"
-)
+# A SELECT in `system.query_log` whose statement carries no worker's query tag: an ops
+# read. The build's reads load graphs on purpose and stay out, or a warm-up would mark its
+# own graph cold again.
+_OPS_SELECT: Final = "query_kind = 'Select' AND NOT startsWith(log_comment, 'worker.')"
+# An ops read that finished.
+OPS_READ: Final = f"type = 'QueryFinish' AND {_OPS_SELECT}"
 # A read's misses of the vector index cache, as `system.query_log` counts them.
 CACHE_MISSES: Final = "ProfileEvents['VectorSimilarityIndexCacheMisses']"
 # The replicas whose ops reads of a table missed the vector index cache in the last
-# `{s}` seconds.
+# `{s}` seconds: reads that finished, and reads that failed while they ran, among them a
+# graph read ClickHouse cancelled at its time limit while it loaded the graph.
 EVICTED_SQL: Final = "SELECT DISTINCT replica FROM {replicas} SETTINGS skip_unavailable_shards = 1"
 _MISSES: Final = (
     "SELECT hostName() AS replica FROM system.query_log "
     "WHERE event_date >= toDate(now() - INTERVAL {s:UInt32} SECOND) "
     "AND event_time > now() - INTERVAL {s:UInt32} SECOND "
-    f"AND {OPS_READ} AND has(tables, {{table:String}}) AND {CACHE_MISSES} > 0"
+    f"AND type IN ('QueryFinish', 'ExceptionWhileProcessing') AND {_OPS_SELECT} "
+    f"AND has(tables, {{table:String}}) AND {CACHE_MISSES} > 0"
 )
 # The build's warm-up read of an index: `{replicas}` runs a store's candidate read of a
 # stored vector on each replica (`warm_up`), which loads the namespace's graphs there,
@@ -133,10 +141,10 @@ class ReplicaStart:
     started_at: float
 
 
-# The replica list as last read, None when that read failed, and the read under way that
-# the callers missing it share.
-_starts: TtlCache[str, tuple[ReplicaStart, ...] | None] = TtlCache(
-    REPLICA_CACHE_SECONDS, name="vector.replicas", maxsize=1
+# The replica list as last read, None when that read failed, with the `time.monotonic()`
+# its read began; and the read under way that the callers missing it share.
+_starts: TtlCache[str, tuple[float, tuple[ReplicaStart, ...] | None]] = TtlCache(
+    REPLICA_STALE_SECONDS, name="vector.replicas", maxsize=1
 )
 _reads: SingleFlight[str, tuple[ReplicaStart, ...] | None] = SingleFlight()
 
@@ -213,17 +221,22 @@ async def warm_up(
 
 async def replicas(*, ch: _Reader | None = None) -> tuple[ReplicaStart, ...] | None:
     """Every replica of LOOM_CH_CLUSTER and when it started; None when the read failed
-    or a replica did not answer, which every caller reads as cold. Either answer is kept
-    `REPLICA_CACHE_SECONDS` from the start of its read, and the callers that miss it at
-    once share one read: a replica that is down costs a process one read and one warning
-    in that time, not one for each search."""
-    held = _starts.get("", MISS)
-    if held is not MISS:
-        return held
+    or a replica did not answer, which every caller reads as cold. Either answer serves
+    `REPLICA_CACHE_SECONDS` from the start of its read, then goes on serving while one
+    read runs behind it, until that read lands: `REPLICA_STALE_SECONDS` from its own read
+    at most. Only a caller with no answer that recent waits, and the callers that miss it
+    at once share one read: a replica that is down or slow to answer costs a process one
+    read and one warning every `REPLICA_CACHE_SECONDS`, and no search a wait."""
     # Every org's answer: read outside the first caller's scan slots and best-effort claim
     # (`shared_context`), so one org's refusal or cut is never kept for the others.
     read = functools.partial(_read_replicas, ch or _default_client())
-    return await _reads.run("", read, context=shared_context())
+    held = _starts.get("", MISS)
+    if held is MISS:
+        return await _reads.run("", read, context=shared_context())
+    began, found = held
+    if time.monotonic() - began >= REPLICA_CACHE_SECONDS:
+        _reads.start("", read, context=shared_context())
+    return found
 
 
 async def _read_replicas(ch: _Reader) -> tuple[ReplicaStart, ...] | None:
@@ -231,7 +244,7 @@ async def _read_replicas(ch: _Reader) -> tuple[ReplicaStart, ...] | None:
     started = time.monotonic()
     found: tuple[ReplicaStart, ...] | None = None
     try:
-        with query_tag(REPLICAS_TAG), statement_timeout(_REPLICAS_SECONDS + 1):
+        with query_tag(REPLICAS_TAG), statement_timeout(_REPLICAS_WAIT_SECONDS):
             rows = await on_every_replica(
                 ch,
                 REPLICAS_SQL,
@@ -243,7 +256,7 @@ async def _read_replicas(ch: _Reader) -> tuple[ReplicaStart, ...] | None:
         found = tuple(sorted(starts, key=lambda r: r.replica)) or None
     except Exception as e:  # noqa: BLE001 — an unread replica list reads every graph as cold
         log.warning("vector index replicas unread; graphs read as cold: %s", error_summary(e))
-    _starts.put("", found, started=started)
+    _starts.put("", (started, found), started=started)
     return found
 
 
@@ -289,11 +302,12 @@ def warmed(
     evicted: Collection[str] = (),
 ) -> dict[str, dict[str, Any]]:
     """The `warm` entries once a warm-up read answered on the replicas of `answered`,
-    each at its own clock's time. A replica in `evicted` (its ops reads missed the cache)
-    is cold unless it answered. One that answered keeps an entry still warm since its
-    start; else its entry is new: after a restart, with `ms`, the time from the start to
-    the warm-up; after a miss, with the `ms` its last restart took. A replica that did
-    not answer keeps its entry. With `reps` known, a replica no longer among them leaves."""
+    each at its own clock's time. A replica in `evicted` (its ops reads missed the cache,
+    or the warm-up read failed) is cold unless it answered. One that answered keeps an
+    entry still warm since its start; else its entry is new: after a restart, with `ms`,
+    the time from the start to the warm-up; after a miss, with the `ms` its last restart
+    took. A replica that did not answer keeps its entry. With `reps` known, a replica no
+    longer among them leaves."""
     starts = {r.replica: r.started_at for r in reps or ()}
     out: dict[str, dict[str, Any]] = {}
     for replica, raw in (detail.get(WARM) or {}).items():

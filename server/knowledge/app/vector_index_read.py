@@ -137,9 +137,8 @@ from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, leg_work, request_work
 from server.core.background import bounded_gather, gather_or_cancel
-from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
+from server.core.ch_errors import timed_out
 from server.core.error_summary import error_summary
-from server.core.errors import BackendTimeoutError
 from server.core.logging_config import log_value
 from server.core.read_envelope import Applied, VectorLeg
 from server.core.ttl_cache import TtlCache
@@ -971,11 +970,6 @@ class _Found:
         return self.hits
 
 
-def _timed_out(e: BaseException) -> bool:
-    """Whether a read ended at its time limit: ClickHouse's, or this process's."""
-    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
-
-
 async def _whole_page(
     q: search.HybridSearchQuery,
     legs: Sequence[LegPlan],
@@ -1004,7 +998,7 @@ async def _whole_page(
             ch=ch,
         )
     except Exception as e:
-        if not _timed_out(e):
+        if not timed_out(e):
             raise
         warm.note_read_timeout(DOCUMENT_INDEX.index_name)
         log.warning(

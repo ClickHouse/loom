@@ -102,7 +102,7 @@ chunks and does not serve below the floor.
 | `queued`              | the build waits for a free build slot (`budget_limit` names the bound); it starts on its own, oldest first                                                                                                                                                                                                                                                                                                                                                       |
 | `held`                | the build filled its staging table, and its graphs would pass the memory budget or the org's share of it, or fit and it waits for a build slot to build them or check their recall (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                          |
 | `disabled`            | every index is turned off for the deployment: `vector_index_memory_budget_bytes` is `0`                                                                                                                                                                                                                                                                                                                                                                          |
-| `warming`             | a ClickHouse replica has not loaded the graph since it started, dropped it from its cache, or read it too slowly; the phase is `warming` ([warm-up](#warm-up-after-a-restart))                                                                                                                                                                                                                                                                                   |
+| `warming`             | a ClickHouse replica has not loaded the graph since it started, dropped it from its cache, or read it too slowly; a ready index's phase is `warming` ([warm-up](#warm-up-after-a-restart))                                                                                                                                                                                                                                                                       |
 
 The caller's reads can be the only cause of `filtered`: a namespace whose rows the
 caller's label scope leaves out ([reading labelled rows](../architecture/labels.md#reading-labelled-rows))
@@ -193,9 +193,10 @@ A ClickHouse replica keeps an index's graphs in its vector index cache and loads
 on the first read that needs it, which for a large graph takes longer than a search may
 wait. Loom cannot choose the replica a search runs on, so a search reads the graphs only
 once every replica of `LOOM_CH_CLUSTER` has loaded them since it started; until then it
-is ranked by the scan, and the status answers phase and reason `warming`. With no
-cluster set, the one
-server is the only replica. A replica that does not answer, or a replica list that
+is ranked by the scan of the namespace's coded copy
+([searches read the copy](#searches-read-the-copy)), and the status answers reason
+`warming`, and phase `warming` unless a rebuild is under way. With no cluster set, the
+one server is the only replica. A replica that does not answer, or a replica list that
 cannot be read, leaves every index cold.
 
 The index build loads the graphs. Each pass sends one read of every ready index to every
@@ -203,11 +204,13 @@ replica, records which replicas answered and when the read returned, by each rep
 own clock, and reads the cold indexes first, the most searched in the last hour first.
 Once the pass's 100-second budget is spent it sends no more of these reads: the indexes
 left keep the replicas as their rows recorded them, with the pass's cache misses marked
-cold, until a later pass reads them. A replica reads as cold within 5 seconds of a
-restart, from its uptime, and is warm again once a pass reads it. When a search on a
-replica missed the cache on an index's graphs, a graph the cache dropped, the next pass
-marks that replica cold for every index of the table and warms them again in the same
-write, so only a replica that warm-up does not reach stays cold.
+cold, until a later pass reads them. A read that fails other than by its time limit
+marks the index cold on every replica, so its searches take the scan rather than a graph
+read that fails. A replica reads as cold within 7 seconds of a restart, from its uptime,
+and is warm again once a pass reads it. When a search on a replica missed the cache on
+an index's graphs, a graph the cache dropped, whether the search finished or passed its
+time limit, the next pass marks that replica cold for every index of the table and warms
+them again in the same write, so only a replica that warm-up does not reach stays cold.
 
 A ClickHouse of more than one replica needs `LOOM_CH_CLUSTER` set to its cluster. A
 server that does not know the cluster answers each of these reads for itself, so behind
@@ -416,13 +419,13 @@ is then read as one cluster; an erasure of a namespace deletes its centroids
 ## Warm and cold reads
 
 The documents leg of a `knowledge.search` or `search.query` answer names how its vector
-reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it took
-`LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, or a namespace read its scan
-because its graph was cold ([warm-up](#warm-up-after-a-restart)), `warm` when neither held. The
-field is absent when the search ran no vector read, as in `search_mode: "lexical"`. A read
-whose vectors are not in the page cache or the vector index cache reads them from disk,
-and a warm read of a large scan can take as long; set the setting above the warm reads'
-slowest time on your largest namespaces.
+reads ran in `coverage.legs[].tier`: `cold` when one of the statements that ranked it
+took `LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, or a namespace read
+its scan because its graph was cold ([warm-up](#warm-up-after-a-restart)), `warm` when
+neither held. The field is absent when the search ran no vector read, as in
+`search_mode: "lexical"`. A read whose vectors are not in the page cache or the vector
+index cache reads them from disk, and a warm read of a large scan can take as long; set
+the setting above the warm reads' slowest time on your largest namespaces.
 
 ```json
 { "leg": "knowledge", "state": "searched", "hits": 10, "tier": "warm" }

@@ -21614,13 +21614,14 @@ in ClickHouse as before.
      `warm` key of a `build` row's `detail`; the live setting
      `vector_index_read_timeout_ms`, which replaces the fixed one-second graph read
      limit; `SEARCH_HOLD_SECONDS` from 31 s to 35.25 s): N's build pass warms each ready
-     index's graphs on every replica and records each replica that answered under `warm`,
-     and N's search reads a graph only while every replica has an entry newer than its
-     start ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)).
-     N-1 ignores `warm`, keeps it when it writes the row again from the detail it read,
-     and reads a graph whenever the row is `ready`, as before. A `ready` row with no
-     `warm` entries, as every row is before the first pass on N, is read by N's searches
-     as cold: they scan every `hnsw` namespace until that pass warms its graphs, which
+     index's graphs on every replica and records each replica that answered under
+     `warm`, and N's search reads a graph only while every replica has an entry newer
+     than its start
+     ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). N-1
+     ignores `warm`, keeps it when it writes the row again from the detail it read, and
+     reads a graph whenever the row is `ready`, as before. A `ready` row with no `warm`
+     entries, as every row is before the first pass on N, is read by N's searches as
+     cold: they scan every `hnsw` namespace until that pass warms its graphs, which
      waits as long as an N-1 process holds the build lease, up to the whole worker
      rollout. N-1 does not drop `warm` when it turns searches to the scan for a swap, so
      a swap N began and N-1 completes keeps the entries of the graph it replaced, and

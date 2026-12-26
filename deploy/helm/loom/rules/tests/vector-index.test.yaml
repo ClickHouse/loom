@@ -226,7 +226,7 @@ tests:
               replica: ch-0
             exp_annotations:
               summary: "ClickHouse replica ch-0 has not loaded 2 vector indexes for 15 minutes"
-              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold
           - exp_labels:
               severity: warning
@@ -234,5 +234,5 @@ tests:
               replica: unread
             exp_annotations:
               summary: "ClickHouse replica unread has not loaded 4 vector indexes for 15 minutes"
-              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold

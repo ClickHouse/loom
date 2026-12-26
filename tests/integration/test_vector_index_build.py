@@ -16,9 +16,8 @@ exact scan that names a key twice, a partition left after the method is turned o
 a rebuild under the recall floor that stops the graph it was to replace serving or
 leaves no audit row, a build that changes another namespace's index parts, a ready
 index whose graphs no replica is recorded to hold, and a statement ClickHouse refuses.
-A build fills a staging table, waits there for the
-mutation that builds its graphs and moves the parts in once their recall holds, so the
-turns poll while ClickHouse runs it.
+A build fills a staging table, waits there for the mutation that builds its graphs and
+moves the parts in once their recall holds, so the turns poll while ClickHouse runs it.
 
 The method row is written through the state module, to the store that holds the
 state (Postgres's under the Postgres authority), and the chunks into `loom.chunks` with
@@ -99,6 +98,11 @@ _AUDITED = (
     "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND event_type = {event:String}"
 )
 _STAGED_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors_staging WHERE {_SCOPE} ORDER BY {_KEY}"
+# The vector the index stores for the first chunk of a document's first version.
+_STORED_VECTOR = (
+    "SELECT CAST(embedding AS Array(Float32)) AS v FROM loom.chunk_vectors WHERE "
+    f"{_SCOPE} AND source_uri = {{uri:String}} AND chunk_idx = 0 AND doc_version = 1 LIMIT 1"
+)
 # Index rows whose vector is not the vector of the chunk with the same key.
 _OTHER_VECTORS = (
     "SELECT count() AS n FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
@@ -448,11 +452,15 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     assert counts["dead"] == 400 and counts["dead"] < docs.DEAD_ROWS_SHARE * counts["n"]
     # The candidates of a retired copy are retired copies, all of them: a recall check
     # of this index would find none of its nearest keys.
-    count, width = vi.CANDIDATE_COUNT, settings.vector_hnsw_ef_search
-    crowd = await get_client().query_all(
-        repo.CANDIDATES_OF_STORED,
-        repo._stored_params(ns.org, ns.ns, MODEL, (HOT, 0, 1), count),
-        settings=repo._search_settings(count, width, vi.VERIFY_READ_SECONDS),
+    (stored,) = await get_client().query_all(_STORED_VECTOR, {**ns.params, "uri": HOT})
+    crowd = await repo.candidates(
+        ns.org,
+        [ns.ns],
+        model=MODEL,
+        vector=stored["v"],
+        count=vi.CANDIDATE_COUNT,
+        candidate_list=settings.vector_hnsw_ef_search,
+        seconds=vi.VERIFY_READ_SECONDS,
     )
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
 

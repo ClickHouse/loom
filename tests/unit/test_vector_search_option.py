@@ -1475,6 +1475,28 @@ async def test_a_replica_that_has_not_loaded_the_graphs_holds_the_scope_warming(
     assert [(r.replica, r.warm) for r in scope.replicas] == expected
 
 
+async def test_a_rebuild_whose_old_graph_a_replica_has_not_loaded_keeps_its_phase(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph a worn rebuild keeps serving, cold on a replica, is read by no search:
+    the scope names `warming` and keeps the rebuild's phase and progress."""
+    restarted = (warm.ReplicaStart("ch-a", 1.0), warm.ReplicaStart("ch-b", 1_700_000_050.0))
+    _two_replicas(monkeypatch, restarted)
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, staging=True, **_SERVING_GRAPH, **_WARM_ON_TWO)
+    world.staged = 123_456
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason, scope.progress) == (
+        "codes_first",
+        "building",
+        rules.REASON_WARMING,
+        41,
+    )
+    assert [(r.replica, r.warm) for r in scope.replicas] == [("1", True), ("2", False)]
+
+
 async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> None:
     world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, **_WARM_ON_TWO)
 

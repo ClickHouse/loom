@@ -6,13 +6,15 @@ report.
 A defect these fail on: a graph called warm on a replica that restarted since, missed
 it in its cache since, or never answered; a missing replica or an unread replica list
 read as warm; a replica list read on every search, by each of the searches that miss it
-at once, or kept past five seconds from the start of its read, and a failed read sent
-again by every search meanwhile, or one org's refusal of the read kept as every org's
+at once, or served past five seconds from the start of its read and the wait of the read
+behind it, a failed read sent again by every search meanwhile, a search that waits for
+the read behind a list it holds, or one org's refusal of the read kept as every org's
 answer; a cluster the server does not know failing the read instead of reading the one
 server, or not logged once; a warm-up that drops another replica's entry, loses a
-restart's load time or stamps its time before the read loaded the graphs; a read of the
-logs with no time limit of its own; and a read time limit the search hold does not
-cover.
+restart's load time or stamps its time before the read loaded the graphs; a cache-miss
+read that leaves out an ops read ClickHouse cancelled at its time limit, or counts the
+worker's own reads; a read of the logs with no time limit of its own; and a read time
+limit the search hold does not cover.
 """
 
 from __future__ import annotations
@@ -76,6 +78,12 @@ def _detail(**entries: dict[str, Any]) -> dict[str, Any]:
     return {vi.WARM: entries}
 
 
+async def _landed() -> None:
+    """Wait for the replica read running behind the list held, if one is."""
+    if (read := warm._reads.running("")) is not None:
+        await read
+
+
 def test_a_read_of_every_replica_runs_on_the_cluster_or_on_the_one_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -113,8 +121,9 @@ async def test_a_cluster_the_server_does_not_know_reads_the_one_server(
 
 
 async def test_the_replicas_are_read_at_most_every_five_seconds(clock: ManualClock) -> None:
-    """Every replica answers with its start; the list is kept five seconds, sorted, so
-    a restart is seen within them."""
+    """Every replica answers with its start; the list is sorted and serves five seconds,
+    then one read runs behind it and the new list serves once it lands, so a restart is
+    seen within the five seconds and the read's wait."""
     ch = _CH([{"replica": "ch-2", "started": 300}, {"replica": "ch-1", "started": 100.0}])
 
     assert await warm.replicas(ch=ch) == TWO  # type: ignore[arg-type]
@@ -124,14 +133,41 @@ async def test_the_replicas_are_read_at_most_every_five_seconds(clock: ManualClo
     assert len(ch.calls) == 1
     clock.advance(0.1)
     ch.rows = [{"replica": "ch-1", "started": 900}]
+    assert await warm.replicas(ch=ch) == TWO  # type: ignore[arg-type]
+    await _landed()
     assert await warm.replicas(ch=ch) == (warm.ReplicaStart("ch-1", 900.0),)  # type: ignore[arg-type]
+    assert len(ch.calls) == 2
+    assert warm.REPLICA_STALE_SECONDS == warm.REPLICA_CACHE_SECONDS + 2
+
+
+async def test_a_slow_replica_read_runs_behind_the_list_held(clock: ManualClock) -> None:
+    """A replica that hangs on connect holds the read to its wait: the list held serves
+    meanwhile, so no search waits for that read. A list older than five seconds and the
+    read's wait no longer serves, and its caller waits for the read under way."""
+    ch = _CH([{"replica": "ch-1", "started": 100.0}])
+    assert await warm.replicas(ch=ch) == ONE  # type: ignore[arg-type]
+    ch.opened = asyncio.Event()
+    clock.advance(warm.REPLICA_CACHE_SECONDS)
+
+    assert [await warm.replicas(ch=ch) for _ in range(5)] == [ONE] * 5  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    assert len(ch.calls) == 2
+
+    clock.advance(warm.REPLICA_STALE_SECONDS - warm.REPLICA_CACHE_SECONDS)
+    waiting = asyncio.ensure_future(warm.replicas(ch=ch))  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    ch.rows = [{"replica": "ch-1", "started": 900.0}]
+    ch.opened.set()
+    assert await waiting == (warm.ReplicaStart("ch-1", 900.0),)
+    assert len(ch.calls) == 2
 
 
 async def test_a_failed_replica_read_is_held_five_seconds_and_logged_once(
     clock: ManualClock, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A replica that does not answer fails the read (`skip_unavailable_shards = 0`):
-    every graph is cold, and the failure is kept as long as a list is, so a replica that
+    every graph is cold, and the failure serves as long as a list does, so a replica that
     is down costs one read and one warning every five seconds, not one each search. An
     empty answer is no list either."""
     assert "skip_unavailable_shards = 0" in warm.REPLICAS_SQL
@@ -145,6 +181,8 @@ async def test_a_failed_replica_read_is_held_five_seconds_and_logged_once(
     assert len(ch.calls) == 1 and caplog.text.count("vector index replicas unread") == 1
 
     clock.advance(0.1)
+    assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+    await _landed()
     assert await warm.replicas(ch=ch) == (warm.ReplicaStart("ch-1", 900.0),)  # type: ignore[arg-type]
     warm.reset()
     ch.rows = []
@@ -278,6 +316,46 @@ def test_a_replica_answers_with_its_time_once_the_read_returned() -> None:
     (row,) = clickhouse_local.run([], f"SELECT at - {began} AS lag FROM ({each})")
 
     assert row["lag"] >= 0.9
+
+
+# `system.query_log`'s columns the cache-miss read reads, in a table of the test's own.
+_QUERY_LOG = (
+    "CREATE TABLE loom.query_log (event_date Date, event_time DateTime, "
+    "type Enum8('QueryStart' = 1, 'QueryFinish' = 2, 'ExceptionBeforeStart' = 3, "
+    "'ExceptionWhileProcessing' = 4), query_kind String, log_comment String, "
+    "tables Array(String), ProfileEvents Map(String, UInt64)) ENGINE = Memory"
+)
+_LOGGED = (
+    "INSERT INTO loom.query_log SELECT today(), now(), {kind:String}, 'Select', {tag:String}, "
+    "['loom.chunk_vectors'], map('VectorSimilarityIndexCacheMisses', {misses:UInt64})"
+)
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("kind", "tag", "misses", "cold"),
+    [
+        ("QueryFinish", "knowledge.search", 2, True),
+        # cancelled at `vector_index_read_timeout_ms` while it loaded an evicted graph
+        ("ExceptionWhileProcessing", "knowledge.search", 2, True),
+        ("QueryFinish", "knowledge.search", 0, False),
+        # the build's own warm-up, which loads the graph on purpose
+        ("QueryFinish", "worker.knowledge_vector_index", 2, False),
+        ("ExceptionBeforeStart", "knowledge.search", 2, False),
+    ],
+)
+def test_an_ops_read_that_missed_the_cache_marks_its_replica_cold(
+    kind: str, tag: str, misses: int, cold: bool
+) -> None:
+    """An ops read that missed the vector index cache names its replica, whether it
+    finished or ClickHouse cancelled it at its time limit; the worker's reads and a read
+    that never ran do not."""
+    sql = warm._MISSES.replace("system.query_log", "loom.query_log")
+    params = {"s": 160, "table": "loom.chunk_vectors", "kind": kind, "tag": tag, "misses": misses}
+
+    rows = clickhouse_local.run([_QUERY_LOG, _LOGGED], sql, params)
+
+    assert bool(rows) is cold
 
 
 async def test_the_misses_are_read_for_the_physical_table_and_a_failure_marks_none() -> None:

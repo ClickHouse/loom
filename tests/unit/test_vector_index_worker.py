@@ -34,7 +34,8 @@ late writer left that stay in the table. Of the staged build: a killed graph mut
 sent again, a finished one ClickHouse no longer lists read as killed, a mutation that
 ended between the build's reads sent again, an old graph served past an audit period
 from the build's start or by figures its parts left behind, and a ready index left
-without its stamp behind the fleet gate. The statements run on a real ClickHouse in
+without its stamp behind the fleet gate. Of the warm-ups: a graph whose warm-up read
+fails other than by its time limit still called warm on any replica. The statements run on a real ClickHouse in
 tests/integration/test_vector_index_build.py.
 """
 
@@ -4101,12 +4102,12 @@ async def test_a_pass_past_its_budget_stamps_the_indexes_left_with_no_warm_up(
     assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
 
 
-async def test_a_failed_warm_up_or_an_unread_replica_list_still_vouches(
+async def test_a_warm_up_past_its_time_limit_or_an_unread_replica_list_still_vouches(
     ch: _CH, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A warm-up read that fails changes no entry, and an unread replica list counts the
-    index cold under `unread`, as every search reads it then: neither costs the index its
-    stamp."""
+    """A warm-up read that passes its time limit changes no entry, and an unread replica
+    list counts the index cold under `unread`, as every search reads it then: neither
+    costs the index its stamp."""
     ch.add(1)
     ch.method(vi.HNSW)
     ch.ready()
@@ -4131,6 +4132,36 @@ async def test_a_failed_warm_up_or_an_unread_replica_list_still_vouches(
     await build.run_once()
     assert ch.written() == [vi.READY] and _warm(ch) == held
     assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 1}}
+
+
+async def test_a_warm_up_that_fails_but_by_its_time_limit_marks_every_replica_cold(
+    ch: _CH,
+) -> None:
+    """A graph whose warm-up read fails other than by its time limit, as on index files
+    that cannot be read, would fail every search's read too: each replica's entry goes
+    cold, so searches take the scan and the alert on cold indexes fires, and the index
+    keeps its stamp. A later warm-up that answers warms it again."""
+    _two_replicas(ch)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    held = _warm(ch)
+
+    ch.warm_reaches = RuntimeError("Code: 33. DB::Exception: Cannot read all data")
+    ch.elapse(60)
+    ch.builds.clear()
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and _vouched(ch.state())
+    assert _warm(ch) == {replica: {**e, "cold": True} for replica, e in held.items()}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1, "ch-2": 1}}
+
+    ch.warm_reaches = None
+    ch.elapse(60)
+    await build.run_once()
+    assert set(_warm(ch)) == {"ch-1", "ch-2"}
+    assert not any(e["cold"] for e in _warm(ch).values())
 
 
 async def test_a_warm_up_on_a_replica_the_list_lacks_leaves_the_list_unread(ch: _CH) -> None:

@@ -332,8 +332,9 @@ async def _graph(
         # failed.
         reason = rules.rebuild_reason(index)
     phase: methods.MethodPhase = "queued" if follows_default else state.phase
-    if reason == rules.REASON_WARMING:
+    if reason == rules.REASON_WARMING and index.build == vi.READY:
         # A ready graph some replica has not loaded: searches read it once every one has.
+        # The graph a rebuild keeps serving keeps the rebuild's phase and progress.
         phase = "warming"
     built = {} if follows_default else index.detail
     ready = not (disabled or follows_default) and rules.graph_ready(

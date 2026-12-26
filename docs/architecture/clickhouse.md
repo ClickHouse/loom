@@ -1388,12 +1388,12 @@ at info when the row first names it:
    ready index, reading its parts into those figures, which writers' parts move on,
    until the build reaches its swap or is an audit period old, whichever comes first.
    Every other build serves the scan.
-2. Once 35.25 s have passed since that write and 120 s since the last fill start the row
-   holds, drop the namespace's partitions of the staging table, and of the index table
-   all but those of a graph that keeps serving. The 35.25 s are the state cache period and
-   a search's longest candidate read: a search that read the `ready` row the write replaced
-   may read the index that long, and a partition dropped sooner would answer it empty or
-   half filled.
+2. Once 35.25 s have passed since that write and 120 s since the last fill start the
+   row holds, drop the namespace's partitions of the staging table, and of the index
+   table all but those of a graph that keeps serving. The 35.25 s are the state cache
+   period and a search's longest candidate read: a search that read the `ready` row the
+   write replaced may read the index that long, and a partition dropped sooner would
+   answer it empty or half filled.
 3. Fill: copy the namespace's live chunks of the serving model at the index's width
    into the staging table, in batches of about 40,000 chunk rows along `source_uri`,
    with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunk_ivf` each,
@@ -1464,11 +1464,11 @@ at info when the row first names it:
    new sample.
 7. Replace: a rebuild that kept a graph serving first writes the row with the scan
    serving and waits 35.25 s, the state cache period and a search's longest candidate
-   read: a search that read the row before may read that graph that long, and the staging table
-   lacks the rows writers copied into the index table after the fill. Then, with the
-   state still asking for the build, write the row with a fill start, so an erasure's
-   drop waits the swap out; move each partition of the staging table into the index
-   table with
+   read: a search that read the row before may read that graph that long, and the
+   staging table lacks the rows writers copied into the index table after the fill.
+   Then, with the state still asking for the build, write the row with a fill start, so
+   an erasure's drop waits the swap out; move each partition of the staging table into
+   the index table with
    `ALTER TABLE loom.chunk_vectors REPLACE PARTITION ID … FROM loom.chunk_vectors_staging`,
    which swaps a partition's parts at once, graphs and all, drop the index table's
    partitions of the namespace that the staging table has none for, and drop the
@@ -1498,8 +1498,8 @@ at info when the row first names it:
 A build that failed is left as it is until a newer `reset`: the index itself fell short.
 The graph a rebuild kept serving, under way, held or failed, serves for an audit period
 from the build's start: no pass audits it meanwhile, so its searches then turn to the
-scan, and its build swaps only 35.25 s after that. A held build takes its checks again on
-every pass that has budget left at its turn, because the room the other namespaces'
+scan, and its build swaps only 35.25 s after that. A held build takes its checks again
+on every pass that has budget left at its turn, because the room the other namespaces'
 graphs take and the budget change with no reset of this namespace. A pass whose budget
 an earlier turn used, or that could not read the budget, leaves the row as it is. While
 the graphs do not fit, the row says `held`, the staging rows stay and no search reads
@@ -1547,52 +1547,55 @@ statement at the first row it compares, because a stored vector and an empty one
 in size, and the namespace's turn with it. The next pass counts the keys the check kept
 that the index holds, and draws a new sample when one is gone.
 
-**The stamp.** A `ready` row is written again on every pass that verified the index,
-and a row written in the last ten minutes is what says the index is whole. It says so
-of the reset, the model and the width it names, for a namespace whose method is `hnsw`.
-A reset takes a version above every row of its slot, so one written while a pass counts
-or checks, before that pass's `ready` row or after it, is newer than the reset the row
+**The stamp.** A `ready` row is written again on every pass that verified the index, and
+a row written in the last ten minutes is what says the index is whole. It says so of the
+reset, the model and the width it names, for a namespace whose method is `hnsw`. A reset
+takes a version above every row of its slot, so one written while a pass counts or
+checks, before that pass's `ready` row or after it, is newer than the reset the row
 names: the row then vouches for nothing, and the next pass builds from an empty
-partition, or waits while the reset is an erasure's with its drop to come. A `ready`
-row written after the method was turned off stands beside a method that is not `hnsw`
-until the pass drops the partitions and writes `off`. A pass verifies a fresh `ready`
-row without reading the age of the `method` row, so the build relies on one rule of the
+partition, or waits while the reset is an erasure's with its drop to come. A `ready` row
+written after the method was turned off stands beside a method that is not `hnsw` until
+the pass drops the partitions and writes `off`. A pass verifies a fresh `ready` row
+without reading the age of the `method` row, so the build relies on one rule of the
 method's writer, `knowledge.vector_search_set`: a `method` row that newly says `hnsw` is
 written after a `reset` and a `queued` `build` row of the namespace, never before them
-and never without them. The reset is then newer than the one any `ready` row names,
-that of a pass which read the index before the set and stamps it after included, and
-the queued row replaces any `ready` row written before it, so no pass after the two rows
+and never without them. The reset is then newer than the one any `ready` row names, that
+of a pass which read the index before the set and stamps it after included, and the
+queued row replaces any `ready` row written before it, so no pass after the two rows
 finds the method `hnsw` beside a row it would stamp, and the pass that reads them begins
 the build from an empty partition. The rule covers two cases. A method set to `hnsw`
 again before the drop finds an index that lacks the chunks written while the method was
-off.
-A namespace erasure that deletes the state rows while a pass is at its checks leaves
-that pass's `ready` row behind until the hourly sweep deletes it. With no `reset` row
-left the namespace's newest reset reads as none, which is what the row of a build begun
-before any reset names, so a `method` row written alone inside the ten minutes would
-stand beside a row that vouches for a dropped partition. A pass
-verifies a ready index in this order. A process below the state table's migration
-writes chunks with no index row and erases without the partition drop, so while one is
-live (`loom.instances`, which keeps a stopped process for an hour) the pass writes no
-stamp, and an index it beat after is built again once it is gone. A row older than ten
-minutes goes back to the catch-up walk before it says `ready` again. The
-pass then reads the parts and the rescoring estimate and runs one candidate read with a
-stored vector on every replica of `LOOM_CH_CLUSTER` (`clusterAllReplicas`) under a 60 s
-limit, which loads the graphs on each, and writes the row with each replica that
-answered under `warm` in its `detail`: when the read returned, by that replica's clock
-(`nowInBlock64`, since `now64` is the statement's start), and whether a search's cache
-miss marked it cold since. Once the pass's budget is spent the read is not sent, since
-it waits for the slowest replica and the indexes after it still need their stamps: the
-row keeps its entries, with the cache misses marked. A search reads the graph only while
-every replica has such an entry newer than its own start (`replicas`, read every 5 s
-from each replica's uptime), so a replica that restarts reads cold until a pass warms it
-again, and one that does not answer leaves every graph cold. Each pass first reads which
-replicas a search's read of the index table missed the vector index cache on in the last
-160 s, the pass interval and its budget (`system.query_log`, leaving out the worker's
-own reads), and marks them cold, and it warms the cold indexes first, the most searched
-in the last hour first. A pass that cannot read the fleet, the state or the parts
-writes no stamp, and neither does one that was stopped or whose process no longer
-holds a fresh worker lease: it writes no `build` row and drops no partition.
+off. A namespace erasure that deletes the state rows while a pass is at its checks
+leaves that pass's `ready` row behind until the hourly sweep deletes it. With no `reset`
+row left the namespace's newest reset reads as none, which is what the row of a build
+begun before any reset names, so a `method` row written alone inside the ten minutes
+would stand beside a row that vouches for a dropped partition. A pass verifies a ready
+index in this order. A process below the state table's migration writes chunks with no
+index row and erases without the partition drop, so while one is live (`loom.instances`,
+which keeps a stopped process for an hour) the pass writes no stamp, and an index it
+beat after is built again once it is gone. A row older than ten minutes goes back to the
+catch-up walk before it says `ready` again. The pass then reads the parts and the
+rescoring estimate and runs one candidate read with a stored vector on every replica of
+`LOOM_CH_CLUSTER` (`clusterAllReplicas`) under a 60 s limit, which loads the graphs on
+each, and writes the row with each replica that answered under `warm` in its `detail`:
+when the read returned, by that replica's clock (`nowInBlock64`, since `now64` is the
+statement's start), and whether a search's cache miss marked it cold since. Once the
+pass's budget is spent the read is not sent, since it waits for the slowest replica and
+the indexes after it still need their stamps: the row keeps its entries, with the cache
+misses marked. A read that fails other than by its time limit marks every replica's
+entry cold, so searches take the scan rather than a graph read that fails, and the index
+keeps its stamp. A search reads the graph only while every replica has such an entry
+newer than its own start (`replicas`, from each replica's uptime, read again every 5 s
+behind the list a process holds, which serves until the new one lands, 7 s from its own
+read at most), so a replica that restarts reads cold until a pass warms it again, and
+one that does not answer leaves every graph cold. Each pass first reads which replicas a
+search's read of the index table missed the vector index cache on in the last 160 s, the
+pass interval and its budget (`system.query_log`, a read that finished or failed while
+it ran, leaving out the worker's own reads), and marks them cold, and it warms the cold
+indexes first, the most searched in the last hour first. A pass that cannot read the
+fleet, the state or the parts writes no stamp, and neither does one that was stopped or
+whose process no longer holds a fresh worker lease: it writes no `build` row and drops
+no partition.
 
 A ready index is stamped by one pass and read at the start of the next, so the pass
 deadline (420 s) and the interval together are shorter than a stamp stays fresh, by the
@@ -1618,8 +1621,8 @@ that finds nothing missing issues no insert.
 **Turning off, and partitions with no owner.** For a namespace whose method is
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
-cache period and a write's time limit, and never less than the 35.25 s a search that read
-the method as `hnsw` may still read the index. Once an hour it drops the
+cache period and a write's time limit, and never less than the 35.25 s a search that
+read the method as `hnsw` may still read the index. Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
 erasure deleted the namespace's state.
@@ -1786,8 +1789,9 @@ and each org's rows once beside it, and keeps them 30 s
 (`state.verified_states`): the rows are dropped with the beat, so no
 search decides on a state older than that. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
-in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres authority
-the rows and their ages are Postgres's, and a read sees every write committed before it.
+in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres
+authority the rows and their ages are Postgres's, and a read sees every write committed
+before it.
 The read is only for an org that has a namespace whose method is `hnsw`: any other
 search costs the state read a write already shares. The rule is one function,
 `IndexState.refusal` (`server/core/vectors/index/domain.py`): the method is `hnsw`; the
@@ -1928,9 +1932,9 @@ read.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
-namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with the
-path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from a
-record the leg keeps for the request (`vector_index_read.reporting`). The record is by
+namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with
+the path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from
+a record the leg keeps for the request (`vector_index_read.reporting`). The record is by
 namespace, and a later leg over a namespace replaces the earlier one: a search that
 fetches a deeper page of the same namespaces serves that page alone. The note is
 `knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
@@ -1938,10 +1942,11 @@ provider: one namespace's index does not mark the deployment. Another caller of 
 gets the same read and keeps no record. A search reads a graph only once every replica
 has loaded it since it started (`server/core/vectors/index/warm.py`): the build's own
 read of each ready graph on every replica, under its 60 s limit, loads it. A search that
-missed the cache on a replica has the next pass mark that replica cold and warm it again
-in the same row write, so only a replica that warm-up does not reach stays cold. A graph
-read that still passes `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named
-`cold` in `vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
+missed the cache on a replica, one that passed its time limit included, has the next
+pass mark that replica cold and warm it again in the same row write, so only a replica
+that warm-up does not reach stays cold. A graph read that still passes
+`LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named `cold` in
+`vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
 `out_vector_fallback` on the request's `loom.agent_events` row. A process one release
 behind ranks a graph namespace of a filtered or past-time request, or one the caller's
 label removals narrow, by its scan, named `filtered`: it names neither `permission` nor

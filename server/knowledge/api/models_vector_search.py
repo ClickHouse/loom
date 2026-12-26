@@ -174,8 +174,7 @@ class ReplicaWarmth(BaseModel):
     # The replica's host name for a platform admin; for anyone else its place, from 1,
     # among the replicas in host-name order.
     replica: str
-    # Whether the replica has loaded the graph since it started, with no cache miss
-    # since. Searches read the graph only while every replica has.
+    # Whether the replica has loaded the graph since it started, with no cache miss since.
     warm: bool
     # When the index worker found the graph loaded on the replica; null before that.
     warmed_at: datetime | None = None
@@ -242,8 +241,8 @@ class ScopeStatus(BaseModel):
     built_at: datetime | None = None
     verified_at: datetime | None = None
     # Each ClickHouse replica and whether it holds the graph loaded, for a graph a search
-    # may read: the documents class's whole-namespace scope configured hnsw; empty
-    # otherwise.
+    # may read, which searches read only while every replica holds it: the documents
+    # class's whole-namespace scope configured hnsw; empty otherwise.
     replicas: list[ReplicaWarmth] = Field(default_factory=list)
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None

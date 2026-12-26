@@ -132,6 +132,7 @@ from typing import Any, Final, Protocol
 
 from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
+from server.core.ch_errors import timed_out
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.vectors.index import budget, methods, staging, warm
@@ -1460,10 +1461,12 @@ async def _warm(turn: _Turn) -> None:
     """Load the index's graphs on every replica with one candidate read of a stored
     vector, sent to each replica, and record in the detail which replicas hold them
     (`warm.warmed`): a search reads the graphs only while every replica does. A replica
-    the pass found missing the cache is cold unless it answered. A read that fails, or
-    a replica that does not answer, changes no other entry: a restarted replica is cold
-    by its start, and a slow graph read by the search's own time limit. Once the pass's
-    budget is spent the turn sends no read and records the replicas as if none
+    the pass found missing the cache is cold unless it answered. A read that passes its
+    time limit, or a replica that does not answer, changes no other entry: a restarted
+    replica is cold by its start, and a slow graph read by the search's own time limit.
+    A read that fails otherwise marks every replica cold: searches then take the scan
+    rather than a graph read that fails, and the alert on cold indexes fires. Once the
+    pass's budget is spent the turn sends no read and records the replicas as if none
     answered: a read waits for its slowest replica, and the turns after it still need
     their stamps. The cold indexes took their turns first (`_turn_order`). A replica
     that answered and that the pass's replica list lacks leaves the list unread for the
@@ -1471,23 +1474,26 @@ async def _warm(turn: _Turn) -> None:
     env, store = turn.env, turn.plane.store
     org, namespace = turn.scope
     answered: dict[str, float] = {}
+    cold: Collection[str] = env.evicted
     if not env.spent():
         try:
             answered = await keep_loaded(store, org, namespace, model=env.model)
-        except Exception as e:  # noqa: BLE001 — a failed warm-up leaves graphs cold, never the index unvouched
+        except Exception as e:  # noqa: BLE001 — a failed warm-up costs the graphs at most their warmth, never the index its stamp
             log.warning(
                 "vector index warm-up %s/%s failed: %s",
                 log_value(org),
                 log_value(namespace),
                 error_summary(e),
             )
+            if not timed_out(e):
+                cold = {*cold, *(turn.detail.get(vi.WARM) or {})}
     reps = env.replicas
     if reps is not None and not answered.keys() <= {r.replica for r in reps}:
         # Statements reach servers the list does not name: a cluster the connected server
         # does not know, behind a balancer over several replicas, or a replica that joined
         # since the list was read. The list vouches for none of them.
         env.replicas = reps = None
-    turn.detail[vi.WARM] = warm.warmed(turn.detail, answered, reps, env.evicted)
+    turn.detail[vi.WARM] = warm.warmed(turn.detail, answered, reps, cold)
     env.warmed += 1
     if reps is not None:
         env.cold.update(warm.cold_replicas(turn.detail, reps))
