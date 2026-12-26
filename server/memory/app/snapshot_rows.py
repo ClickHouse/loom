@@ -26,7 +26,7 @@ import json
 from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -181,15 +181,15 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     rows carrying an item of a collection whose limit refuses the caller
     (`per_item_scope.refusing`, named in `applied`). Every per-item row read and not
     served is counted as left out. A call with no scope bound (a worker, a test) reads no
-    per-item row and checks no item."""
+    per-item row, a kept one included, checks no item and counts nothing."""
     scope = per_item_scope.current()
     if scope.rows is Rows.NONE and not scope.counts:
         with label_scope.per_item_ceiling(Rows.NONE):
-            rows, _ = await _namespace_rows(ch, org=org, namespace=namespace)
-        return NamespaceRows(rows)
+            read = await _namespace_rows(ch, org=org, namespace=namespace)
+        return NamespaceRows([r for r in read.rows if not _kept(r)])
     checked = replace(scope, items=Items.ADMITTED, clamp=frozenset(), counts=False)
     with per_item_scope.bound(checked):
-        found, label = await _namespace_rows(ch, org=org, namespace=namespace)
+        found, label, kept = await _namespace_rows(ch, org=org, namespace=namespace, kept=True)
     shadow = naming.shadow_of(namespace)
     per_item = label.per_item.get(shadow, frozenset())
     rows = [r for r in found if not _per_item_row(r, per_item)]
@@ -212,7 +212,7 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
     per_item_scope.note_left_out(left)
-    kept = await _kept_rows(ch, org, shadow) - sum(1 for r, _ in served if _kept(r))
+    kept -= sum(1 for r, _ in served if _kept(r))
     return NamespaceRows(rows, served, max(kept, 0))
 
 
@@ -241,31 +241,37 @@ async def _refused_mirrors(
     return {m: limit for m, limit in refused.items() if limit is not None}
 
 
-async def _kept_rows(ch: Any, org: str, shadow: str) -> int:
-    """How many live rows of `shadow` hold a person's kept entry, whoever may read them:
-    under Postgres the authority's heads, as a snapshot reads them."""
-    if not pg.enabled():
-        return await store.kept_row_count(org, shadow, ch=ch)
-    n, after = 0, None
-    while page := await pg_memory.live_heads_in(org, shadow, after=after):
-        n += sum(1 for h in page if _kept(h))
-        after = identity_key(page[-1])
-    return n
+class _Read(NamedTuple):
+    """What `_namespace_rows` read: the rows the request's label scope admits, oldest
+    first, that scope, and with `kept` asked, how many live rows of the derived shadow
+    hold a person's kept entry, whoever may read them (else 0)."""
+
+    rows: list[dict[str, Any]]
+    label: label_scope.LabelScope
+    kept: int
 
 
-async def _namespace_rows(
-    ch: Any, *, org: str, namespace: str
-) -> tuple[list[dict[str, Any]], label_scope.LabelScope]:
+async def _namespace_rows(ch: Any, *, org: str, namespace: str, kept: bool = False) -> _Read:
     label = await label_scope.scope(org, [namespace])
+    shadow = naming.shadow_of(namespace)
+    counted = 0
     if pg.enabled():
         heads: list[dict[str, Any]] = []
-        for name in label_scope.read_names(label):
+        names = label_scope.read_names(label)
+        # The shadow's kept heads are counted in the pass that reads its rows, and in one of
+        # their own where the request reads none of them.
+        for name in dict.fromkeys([*names, *([shadow] if kept else [])]):
             after = None
             while page := await pg_memory.live_heads_in(org, name, after=after):
-                heads += [h for h in page if label_scope.admits(h, label)]
+                if name in names:
+                    heads += [h for h in page if label_scope.admits(h, label)]
+                if kept and name == shadow:
+                    counted += sum(1 for h in page if _kept(h))
                 after = identity_key(page[-1])
         rows = sorted(heads, key=lambda r: r["created_at"])
     else:
+        if kept:
+            counted = await store.kept_row_count(org, shadow, ch=ch)
         # `ns` names the namespace of the usage totals joined to the rows.
         params: dict[str, Any] = {"org": org, "ns": namespace}
         where = label_scope.namespaces_sql(label, params, alias="memory")
@@ -292,7 +298,7 @@ async def _namespace_rows(
             "exported. Take the snapshot once the upgrade is complete.",
             reason="labels_not_in_release",
         )
-    return rows, label
+    return _Read(rows, label, counted)
 
 
 def seal_text(org: str, source_namespace: str, row: BaseModel) -> str:
@@ -370,6 +376,8 @@ class RestoredRow:
     user_id: str | None = None
     tags: tuple[str, ...] | None = None
     new_items: bool = False
+    # Written as its caller's content: no stored version or seal verified it.
+    content: bool = False
 
     @classmethod
     def as_sent(cls, memory: Any) -> RestoredRow:
@@ -394,6 +402,16 @@ class RestoreCounts:
     kept: int = 0
     labelled: int = 0
     skipped_foreign_person: int = 0
+
+    def count(self, row: RestoredRow) -> None:
+        """Count `row`, which the restore wrote."""
+        if not row.content:
+            return
+        self.written_as_content += 1
+        if _kept_label(row.label):
+            self.kept += 1
+        elif row.label.items:
+            self.labelled += 1
 
     def nonzero(self) -> dict[str, int]:
         return {k: v for k, v in asdict(self).items() if v}
@@ -424,9 +442,10 @@ async def restore_plan(
     settled by the caller's per-item reads as a write of content is
     (`labels.restored_label`), keeping a kept entry of the caller's own, filed under the
     person it is kept for, and tagged (`restored_tag`) when kept or labelled. Such a row
-    holding another person's kept entry is not written. Raises 503 when a grant, a seal or
-    the caller's reads cannot be read, and 422 `per_item_label_over_limit` as a write
-    does."""
+    holding another person's kept entry is not written, and the counts it answers hold
+    those alone: the caller counts each row once it is written (`RestoreCounts.count`).
+    Raises 503 when a grant, a seal or the caller's reads cannot be read, and 422
+    `per_item_label_over_limit` as a write does."""
     by_version = await _by_version(org, memories, ch=ch)
     out: list[RestoredRow | None] = []
     content: list[tuple[int, Any]] = []
@@ -472,21 +491,16 @@ async def _as_content(
     sent = row_label(m)
     base = replace(sent, entries=tuple(e for e in sent.entries if e not in kept))
     label = await labels.restored_label(ctx, base, found)
-    if kept and not any(label_scope.is_kept_entry(e) for e in label.entries):
+    if kept and not _kept_label(label):
         # The payload keeps the row for its caller alone, and so does the restore.
         label = replace(label, entries=tuple(sorted({*label.entries, *kept})))
-    counts.written_as_content += 1
     user = await labels.person_user(ctx, label, "-")
     if user:
         label = labels.stored_under(label, user)
-    if any(label_scope.is_kept_entry(e) for e in label.entries):
-        counts.kept += 1
-    elif label.items:
-        counts.labelled += 1
-    else:
-        return RestoredRow(m, label, user_id=user or None)
-    tags = (*m.tags, restored_tag(snapshot_id))
-    return RestoredRow(m, label, user_id=user or None, tags=tuple(dict.fromkeys(tags)))
+    if not _kept_label(label) and not label.items:
+        return RestoredRow(m, label, user_id=user or None, content=True)
+    tags = tuple(dict.fromkeys((*m.tags, restored_tag(snapshot_id))))
+    return RestoredRow(m, label, user_id=user or None, tags=tags, content=True)
 
 
 def _payload_items(m: Any) -> tuple[ItemRef, ...]:
@@ -509,7 +523,7 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
     from server.operations.base import Role  # handlers import lazily: operations import us
 
     wanted = [(str(m.memory_id), _payload_version(m)) for m in memories]
-    stored = await store.find_history_targets(org, [w for w in wanted if w[1]], ch=ch)
+    stored = await store.find_history_targets(org, wanted, ch=ch)
     matched = {
         i: t
         for i, (m, w) in enumerate(zip(memories, wanted, strict=True))
@@ -547,7 +561,7 @@ def _same_text(m: Any, stored: str) -> bool:
 
 
 def restore_rows(
-    restored: Sequence[RestoredRow | Any],
+    restored: Sequence[RestoredRow],
     *,
     org: str,
     target_namespace: str,
@@ -563,11 +577,12 @@ def restore_rows(
     writes: a payload does not say that a copy rule's run wrote a row. A set-aside
     decision's trace takes memory.set_aside's prefix (`set_aside_marked`), which tells the
     upstream rule to read its state. A row is stored with the label `restore_plan` gave it,
-    and a payload row given as it is with the label it names (`RestoredRow.as_sent`): one
-    with entries or items in the target's derived shadow, under the set id of both."""
+    or a payload row given as it is with the label it names (`RestoredRow.as_sent`): one
+    with entries or items in the target's derived shadow, under the set id of both. One row
+    for each of `restored`, in order, each at a version of its own above `version_base`,
+    which `row_key` tells apart."""
     rows: list[dict[str, Any]] = []
-    for i, given in enumerate(restored):
-        r = given if isinstance(given, RestoredRow) else RestoredRow.as_sent(given)
+    for i, r in enumerate(restored):
         m = r.memory
         agent = rebind_agent or m.agent
         namespace = labels.store_namespace(target_namespace, r.label)
@@ -602,6 +617,11 @@ def restore_rows(
             )
         )
     return rows
+
+
+def row_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """A version row's place in the store: its identity key and version."""
+    return (*identity_key(row), int(row["version"]))
 
 
 def row_label(m: Any) -> LabelSet:
@@ -759,16 +779,17 @@ async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: Any,
+    left_out: list[Mapping[str, Any]] | None = None,
 ) -> tuple[bool, int]:
     """Commit restored version rows; whether some are not yet published, and how many were
-    left because their memory turned protected since the restore judged them. Under Postgres
-    they commit in batches of LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is
-    pending, the rest are only committed, and the delivery worker publishes them.
-    ClickHouse batches keep Keeper admission within a holder's work budget. A restore
-    writes no vector: each batch that reached ClickHouse is queued for the embedding
-    worker, and the delivery worker queues a batch it publishes
-    (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
-    set the status of the hypotheses they change (`hear_new_rows`)."""
+    left because their memory turned protected since the restore judged them, each of them
+    added to `left_out` when given. Under Postgres they commit in batches of
+    LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is pending, the rest are only
+    committed, and the delivery worker publishes them. ClickHouse batches keep Keeper
+    admission within a holder's work budget. A restore writes no vector: each batch that
+    reached ClickHouse is queued for the embedding worker, and the delivery worker queues a
+    batch it publishes (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment
+    and hypothesis rows set the status of the hypotheses they change (`hear_new_rows`)."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
@@ -795,6 +816,9 @@ async def insert_version_rows(
         batch = rows[start : start + step]
         kept = await protection_gate.rejudged(functools.partial(commit, batch))
         left += len(batch) - len(kept)
+        if left_out is not None and len(kept) < len(batch):
+            written = {row_key(r) for r in kept}
+            left_out += [r for r in batch if row_key(r) not in written]
         if publish_now:
             await queue_written(kept, ch=ch)
         await hear_new_rows(kept)

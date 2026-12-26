@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from server.core import pg, pg_registry
+from server.core import label_scope, pg, pg_registry
 from server.core.errors import ValidationError
 from server.core.naming import shadow_of
 from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
@@ -104,6 +104,8 @@ def _fresh_target(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, AsyncMock]:
     )
     monkeypatch.setattr(pg_registry, "row", AsyncMock(return_value=None))  # no such namespace
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
+    # No stored version matches a payload row: each is written as the caller's content.
+    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value={}))
     return ch, grant
 
 
@@ -408,6 +410,55 @@ async def test_a_rollback_names_the_rows_a_previous_deletion_refuses(
     batches.assert_not_awaited()
 
 
+async def test_a_rollback_counts_a_refused_shadow_row_its_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, guarded: Any
+) -> None:
+    """Fails when a refused rollback names a row of the namespace's derived shadow that the
+    caller's label scope leaves out (another person's kept row), whose key no read serves
+    the caller, or leaves it out of the count. A refused shadow row the caller reads is
+    named, and the namespace and its shadow are refused by one check."""
+    shadow = shadow_of("n")
+    mine, theirs = 7, 8  # the label sets of the caller's kept row and another person's
+
+    def in_shadow(key: str, label_set_id: int, person: str) -> store.MemoryRow:
+        return keyed(key, BLOCKED).model_copy(
+            update={
+                "namespace": shadow,
+                "label_set_id": label_set_id,
+                "input_namespaces": (f"user:{person}#kept",),
+            }
+        )
+
+    rows = {
+        "n": {"k0": keyed("k0", BLOCKED)},
+        shadow: {
+            "mine": in_shadow("mine", mine, "owner"),
+            "theirs": in_shadow("theirs", theirs, "p"),
+        },
+    }
+
+    async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
+        found = [rows[namespace][a.memory_key] for a in actions]
+        return [(r, r.model_copy(update={"value": "head"})) for r in found]
+
+    readable = label_scope.LabelScope(targets=("n",), shadows={shadow: (mine,)})
+    monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=readable))
+    plans = [("n", _plan("k0")), (shadow, _plan("theirs", "mine"))]
+    with pytest.raises(HTTPException) as error:
+        await namespace_rollback.refuse_before_writes("o", plans, applied_at=NOW, ch=object())
+    detail = error.value.detail
+    assert detail["refused_rows"] == named("k0", "mine")
+    assert detail["refused_rows_total"] == 3
+    assert "theirs" not in json.dumps(detail)
+
+
+def _planned(rows: list[dict[str, Any]]) -> Any:
+    """`_restore_payload`'s answer for `rows`, each written as its payload names it."""
+    planned = [snapshot_rows.RestoredRow.as_built(r) for r in rows]
+    return namespaces._Restored(rows, planned, 0, 0, snapshot_rows.RestoreCounts())
+
+
 def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamespace:
     """A restore into a target with no namespace row, read through `ledger`, two rows a
     batch. Returns its writes: `payload`, whose answer is the rows it restores, the
@@ -493,7 +544,7 @@ async def test_a_restore_names_the_rows_a_previous_deletion_refuses(
         ("k1", "fine"), ("k2", HOLDS_DELETED), ("k3", "fine"), ("k4", "fine"), ("k5", DELETED)
     )
     writes = _restoring(monkeypatch, deleted)
-    writes.payload.return_value = (rows, 0, 0)
+    writes.payload.return_value = _planned(rows)
     with pytest.raises(ValidationError) as error:
         await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
     detail = error.value.to_detail()
@@ -515,7 +566,7 @@ async def test_a_restore_refused_for_a_deleted_text_keeps_its_target_and_records
     when that restore and its replay read a kept key's head other than once."""
     rows = version_rows(("k1", "fine"), ("k2", HOLDS_DELETED), ("k3", "fine"))
     writes = _restoring(monkeypatch, deleted)
-    writes.payload.return_value = (rows, 0, 0)
+    writes.payload.return_value = _planned(rows)
     with pytest.raises(ValidationError):
         await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
     # The deleted texts are read after the namespace row and the grant are written.
@@ -529,7 +580,7 @@ async def test_a_restore_refused_for_a_deleted_text_keeps_its_target_and_records
     assert writes.heads_read == []
 
     kept = [r for r in rows if r["memory_key"] != "k2"]
-    writes.payload.return_value = (kept, 0, 0)
+    writes.payload.return_value = _planned(kept)
     out = await namespaces.handle_namespace_restore(_snapshot(("k1", "fine")))
     assert (out.restored, out.snapshot_id) == (True, SNAPSHOT_ID)
     writes.memory.assert_awaited_once()

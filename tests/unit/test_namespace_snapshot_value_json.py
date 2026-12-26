@@ -280,7 +280,7 @@ def test_an_older_payload_with_a_parsed_value_json_restores() -> None:
     payload["value_json"] = obj  # the parsed form an older writer produced
     row = _SnapshotMemoryRow(**payload)
     (restored,) = snapshot_rows.restore_rows(
-        [row],
+        [snapshot_rows.RestoredRow.as_sent(row)],
         org="o",
         target_namespace="n",
         rebind_agent=None,
@@ -306,7 +306,12 @@ def _restored(**over: Any) -> dict[str, Any]:
         pinned=False,
     )
     (built,) = snapshot_rows.restore_rows(
-        [row], org="o", target_namespace="n", rebind_agent=None, version_base=1, actor="t"
+        [snapshot_rows.RestoredRow.as_sent(row)],
+        org="o",
+        target_namespace="n",
+        rebind_agent=None,
+        version_base=1,
+        actor="t",
     )
     return {**built, **over}
 
@@ -682,7 +687,12 @@ def test_a_restored_memory_without_its_times_lands_created_at_or_the_restore_tim
         created_at=created,
     )
     (built,) = snapshot_rows.restore_rows(
-        [row], org="o", target_namespace="n", rebind_agent=None, version_base=1, actor="t"
+        [snapshot_rows.RestoredRow.as_sent(row)],
+        org="o",
+        target_namespace="n",
+        rebind_agent=None,
+        version_base=1,
+        actor="t",
     )
     assert built["created_at"] == built["updated_at"] == built["last_reinforced_at"] == created
 

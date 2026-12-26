@@ -511,6 +511,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.history:earliest_version_in_namespace",
             "server.memory.store.past_time:before_retained_history",
             "server.memory.store.profile_sources:sources_digest",
+            "server.memory.store.reads:kept_row_count",
             "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
@@ -866,6 +867,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the rows a declared list's writes stored, read by the ids their audit rows name: "
         "the caller gives a title only for a row its own scope admits"
     ),
+    "server.memory.store.history:_target_sql": (
+        "the read of a version by (memory_id, version): a redaction's of the version it "
+        "scrubs, and a restore's match of a payload row, whose stored label the restore "
+        "takes only where its caller administers the version's namespace; neither serves "
+        "the row"
+    ),
     "server.memory.store.declassify:target_counts": _STATISTICS,
     "server.memory.store.declassify:waiting_runs": _STATISTICS,
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:
@@ -1103,7 +1110,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.memory.store.history:_delivered_target",
             "server.memory.store.history:_delivered_traces",
             "server.memory.store.pg_memory:text_left",
             "server.memory.store.redaction:_live_texts",

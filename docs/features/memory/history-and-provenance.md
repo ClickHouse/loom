@@ -1249,7 +1249,12 @@ version it was written over, and the rollback's audit row names who rolled back
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
-  who read that version read it again. Nothing the caller read is added to its label.
+  who read that version read it again. Nothing the caller read is added to its label. The
+  answer names a key of the shadow only where the caller reads its rows (its live row, and
+  the version it goes back to): `sample` leaves the others out, `held` lists none of them
+  and `held_total` counts them, and a refusal counts them without naming them. A memory
+  kept for another person, or one whose documents' access lists refuse the caller, is
+  such a key.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

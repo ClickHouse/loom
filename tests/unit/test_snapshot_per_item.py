@@ -159,11 +159,106 @@ async def test_a_snapshot_serves_the_per_item_rows_its_scope_says_and_counts_the
 
 
 async def test_a_read_with_no_scope_bound_reads_no_per_item_row(team: _CH) -> None:
-    """A worker's or a test's read: the `none` ceiling, with nothing counted or apart."""
+    """A worker's or a test's read: the `none` ceiling, with nothing counted or apart. A
+    kept row, whose label carries no item, is left out too."""
     with per_item_scope.bound(per_item_scope.UNBOUND):
         read = await snapshot_rows.read_namespace(team, org="o", namespace="team")
     assert read.labelled == [] and read.kept_left_out == 0
+    assert "kept" not in [r["memory_key"] for r in read.rows]
     assert [s.rows for s in team.scopes] == [Rows.NONE]
+
+
+@pytest.mark.parametrize("reads_shadow", [True, False])
+async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_them(
+    team: _CH, monkeypatch: pytest.MonkeyPatch, reads_shadow: bool
+) -> None:
+    """Fails when a snapshot under the Postgres authority pages the shadow's heads twice
+    to count its kept rows, or counts only those the caller reads. A scope that reads no
+    set of the shadow pages it once, to count, and serves none of its rows."""
+    heads = {
+        "team": [dict(FOUND[0])],
+        SHADOW: [
+            dict(FOUND[4]),
+            _found("theirs-kept", actor=OTHER, set_id=KEPT_SET + 1, entries=(THEIRS_KEPT,)),
+        ],
+    }
+    asked: list[tuple[str, Any]] = []
+
+    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict]:
+        asked.append((namespace, after))
+        return [] if after is not None else [dict(h) for h in heads.get(namespace, [])]
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        shadows = {SHADOW: (KEPT_SET,)} if reads_shadow else {}
+        return LabelScope(targets=("team",), shadows=shadows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(snapshot_rows.pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["memory_key"])
+    with per_item_scope.bound(_scope(Items.NONE, Rows.OWN)):
+        read = await snapshot_rows.read_namespace(team, org="o", namespace="team")
+    assert [name for name, _ in asked] == ["team", "team", SHADOW, SHADOW]
+    assert [r["memory_key"] for r in read.rows] == ["plain"]
+    # The caller's own kept row is served, and the other person's is counted.
+    assert [r["memory_key"] for r, _ in read.labelled] == (["kept"] if reads_shadow else [])
+    assert read.kept_left_out == (1 if reads_shadow else 2)
+
+
+async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the restore's match reads ClickHouse for a version the Postgres journal
+    holds, misses one only ClickHouse holds, binds the journal's pairs in another shape
+    than the two arrays the statement unnests, or sends a pair no store can hold (an id
+    that is no UUID, a version past a bigint or not above 0)."""
+    from server.memory.store import history
+
+    journal_id = "11111111-1111-4111-8111-111111111111"
+    delivered_id = "22222222-2222-4222-8222-222222222222"
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    def target(memory_id: str, version: int) -> dict[str, Any]:
+        return {
+            "org": "o",
+            "memory_id": memory_id,
+            "namespace": SHADOW,
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k",
+            "version": version,
+            "content_sha256": "",
+            "input_namespaces": ["ops#5"],
+            "label_set_id": ITEM_SET,
+            "reach_removed": [],
+        }
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [target(journal_id, 7)]
+
+    class _Delivered:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert params["pairs"] == [(delivered_id, 9)], params
+            return [target(delivered_id, 9)]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    pairs = [
+        (journal_id, 7),
+        (delivered_id, 9),
+        ("not-a-uuid", 7),
+        (journal_id, history.VERSION_MAX + 1),
+        (journal_id, 0),
+    ]
+    found = await history.find_history_targets("o", pairs, ch=_Delivered())
+    assert sorted(found) == sorted([(journal_id, 7), (delivered_id, 9)])
+    assert found[(journal_id, 7)].label_set_id == ITEM_SET
+    ((sql, args),) = sent
+    assert "unnest($2::uuid[], $3::bigint[])" in sql
+    # The pairs the store can hold, in the two arrays the statement unnests.
+    assert args == ("o", [uuid.UUID(journal_id), uuid.UUID(delivered_id)], [7, 9])
 
 
 # ------------------------------------------------------------------------ the seal
@@ -294,7 +389,8 @@ class _World:
         )
 
     async def plan(self, *rows: _SnapshotMemoryRow) -> tuple[list, snapshot_rows.RestoreCounts]:
-        return await snapshot_rows.restore_plan(
+        """The plan, and its counts once each planned row is written."""
+        planned, counts = await snapshot_rows.restore_plan(
             rows,
             org="o",
             target="dest",
@@ -303,6 +399,9 @@ class _World:
             snapshot_id="s1",
             ch=None,
         )
+        for r in planned:
+            counts.count(r)
+        return planned, counts
 
 
 @pytest.fixture

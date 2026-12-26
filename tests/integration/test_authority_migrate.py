@@ -672,7 +672,7 @@ async def test_an_export_right_after_a_move_keeps_the_usage_counts(
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")
         exported = [r async for r in instance_export.memory_heads(stores, org, ns)]
-        snapshot = await snapshot_rows.read_namespace(stores, org=org, namespace=ns)
+        snapshot = (await snapshot_rows.read_namespace(stores, org=org, namespace=ns)).rows
     expected = {"recalled": (3, 50, recalled), "quiet": (1, 0, None)}
     for rows in (exported, snapshot):
         assert {

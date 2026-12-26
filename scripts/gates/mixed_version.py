@@ -327,6 +327,11 @@ Then it writes from each build and reads from the other, and checks:
   derived shadow and tombstones its row under the target at the same version, and the
   base build, started again, reads one head for the key at most, never its own earlier
   text (skipped where N-1 carries the gate);
+- a `namespace.snapshot` either build takes restores on the other into a namespace of its
+  own, and the restored row reads back with the source's text: N restores an N-1 file,
+  whose rows carry no seal and no `version_text`, by the version each row holds in the
+  source, writing none as the restorer's content, and N-1 restores an N file, ignoring
+  `labelled_memories`, its counts and each row's `seal` and `version_text`;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -1338,6 +1343,7 @@ class Scenario:
         self.labelled_rows_across()
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
+        self.snapshot_restore_across()
         self.default_label_across()
         self.answer_sets_across()
         self.workstream_briefs_across()
@@ -1451,6 +1457,41 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def snapshot_restore_across(self) -> None:
+        """A snapshot one build takes restores on the other, into a namespace of its own.
+        N restores an N-1 file, whose rows carry no seal and no `version_text`, by the
+        version each holds in the source, so no row is the restorer's content; N-1 restores
+        an N file and ignores what it does not know (`labelled_memories` and its counts,
+        each row's `seal` and `version_text`). Each restored row reads back on the build
+        that restored it with the text the source holds."""
+        tag = uuid.uuid4().hex[:6]
+        for taker, restorer in (("N-1", "N"), ("N", "N-1")):
+            name = taker.lower().replace("-", "")
+            source, target = f"snap-{name}-{tag}", f"snap-{name}-to-{tag}"
+            token = mint(self.org, source, subject=f"sa:snap-{name}-{tag}", also=(target,))
+            text = f"the snapshot {taker} took"
+            at = {"org": self.org, "agent": "gate", "memory_key": "fact"}
+            what = f"{restorer} restores a snapshot {taker} took"
+            try:
+                self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                payload = self.call(
+                    taker, "namespace.snapshot", {"org": self.org, "namespace": source}, token
+                )
+                body = {"org": self.org, "target_namespace": target, "payload": payload}
+                out = self.call(restorer, "namespace.restore", body, token)
+                got = self.call(restorer, "memory.get", {**at, "namespace": target}, token)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, what)
+                continue
+            counts = out.get("counts") or {}
+            self.check(
+                out.get("restored") is True and "written_as_content" not in counts,
+                f"{what}, each row by its stored version",
+            )
+            served = dict(got.get("memory") or got)
+            self.check(served.get("value") == text, f"{restorer} serves the row it restored")
 
     def shared_history_across(self) -> None:
         """A promote by each build, and a demote by N-1, are in the history of shared

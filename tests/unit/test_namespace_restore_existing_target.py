@@ -603,7 +603,7 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, int]:
+    async def _insert(rows: Any, *, ch: Any, left_out: Any = None) -> tuple[bool, int]:
         order.append(f"memories:{len(rows)}")
         return True, 0  # a batch's publication left to the delivery worker
 
@@ -637,6 +637,69 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     # No stored version matches the row and it carries no seal: the caller's content.
     counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0, "written_as_content": 1}
     assert order == ["memories:1", f"audit:{counts}"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_protection_leaves_out_is_not_counted_as_written(wire, monkeypatch) -> None:
+    """Fails when the answer counts a row as written as the caller's content while memory
+    protection left it out, before the restore wrote (`without_protected`) or while it
+    wrote (`insert_version_rows`): each such row is counted in `skipped_protected` alone."""
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(active=True), "owner@x", Role.ADMIN)
+    set_current_auth(
+        AuthInfo(
+            subject="owner@x",
+            org=ORG,
+            namespaces=(NS,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+
+    async def _judged(rows: Any, *, ch: Any) -> tuple[list[Any], int]:
+        kept = [r for r in rows if r["memory_key"] != "before"]
+        return kept, len(rows) - len(kept)
+
+    async def _insert(rows: Any, *, ch: Any, left_out: Any = None) -> tuple[bool, int]:
+        late = [r for r in rows if r["memory_key"] == "during"]
+        left_out += late
+        return False, len(late)
+
+    monkeypatch.setattr(snapshot_rows, "without_protected", _judged)
+    monkeypatch.setattr(snapshot_rows, "insert_version_rows", _insert)
+    inp = _restore_input()
+    memories = [
+        _SnapshotMemoryRow(
+            memory_id=f"3333333{i}-3333-3333-3333-333333333333",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=f'"{key}"',
+            confidence=1.0,
+            source_trace="",
+            pinned=False,
+        )
+        for i, key in enumerate(("before", "during", "written"))
+    ]
+    payload = inp.payload.model_copy(update={"memories": memories, "memory_count": 3})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert out.counts == {
+        "memories": 3,
+        "types": 0,
+        "grants": 0,
+        "erased_skipped": 0,
+        "written_as_content": 1,
+        "skipped_protected": 2,
+    }
 
 
 # ------------------------------------------------- a required regression suite
@@ -674,7 +737,7 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, int]:
+    async def _insert(rows: Any, *, ch: Any, left_out: Any = None) -> tuple[bool, int]:
         written.append(len(rows))
         return False, 0
 

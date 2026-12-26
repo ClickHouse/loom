@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from server.core import label_scope, pg
@@ -474,16 +474,24 @@ async def _delivered_traces(
     return {str(r["source_trace"] or "") for r in rows}
 
 
+# The largest version a store holds: the Postgres journal keeps it in a bigint, and a
+# version is a nanosecond stamp, far below it.
+VERSION_MAX: Final = 2**63 - 1  # not a setting: the stores' integer width
+
+
 async def find_history_targets(
     org: str, pairs: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, int], HistoryTarget]:
     """`find_history_target` of many `(memory_id, version)` pairs at once, by pair; a pair
-    no row holds, or whose id is no UUID, is absent. Under the Postgres authority the
-    journal is read first and ClickHouse for the pairs it lacks; under ClickHouse alone
-    with a sequential read. A decision read: a restore takes a matched version's label,
-    and a pair missed would be written under its caller's labels instead."""
+    no row holds, whose id is no UUID or whose version no stored version can be (past
+    `VERSION_MAX`, or not above 0), is absent. Under the Postgres authority the journal is
+    read first and ClickHouse for the pairs it lacks; under ClickHouse alone with a
+    sequential read. A decision read: a restore takes a matched version's label, and a
+    pair missed would be written under its caller's labels instead."""
     ch = ch or _default_client()
-    wanted = sorted({(str(m), int(v)) for m, v in pairs if _is_uuid(str(m))})
+    wanted = sorted(
+        {(str(m), int(v)) for m, v in pairs if 0 < int(v) <= VERSION_MAX and _is_uuid(str(m))}
+    )
     if not wanted:
         return {}
     found: dict[tuple[str, int], HistoryTarget] = {}

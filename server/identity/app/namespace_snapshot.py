@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import field_access, identity_index, namespace_rows
 from server.auth.grant_claims import account_change
@@ -227,15 +227,23 @@ async def handle_namespace_snapshot(
     )
 
 
-async def _restore_payload(
-    input: NamespaceRestoreInput, version_base: int
-) -> tuple[list[dict[str, Any]], int, int, memory_snapshot.RestoreCounts]:
+class _Restored(NamedTuple):
+    """The rows a restore writes, the planned row of each (`restore_plan`), how many it
+    leaves out as erased and as protected, and the counts of the payload rows it could not
+    verify that it does not write."""
+
+    rows: list[dict[str, Any]]
+    planned: list[memory_snapshot.RestoredRow]
+    erased: int
+    protected: int
+    counts: memory_snapshot.RestoreCounts
+
+
+async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _Restored:
     """Check the restored rows before the namespace or its grants change: the label each
     is stored with (`memory_snapshot.restore_plan`), what the columns can hold, the
     blacklist, the org's memories limit and the required suites. The texts the target's
-    writers deleted are read after both are written (`memory_snapshot.refuse_forgotten`).
-    Returns the rows, how many the restore leaves out as erased and as protected, and what
-    it counts of the rows it could not verify."""
+    writers deleted are read after both are written (`memory_snapshot.refuse_forgotten`)."""
     payload = input.payload
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, [*payload.memories, *payload.labelled_memories]
@@ -249,7 +257,7 @@ async def _restore_payload(
         snapshot_id=payload.snapshot_id,
         ch=get_client(),
     )
-    rows = memory_snapshot.checked_rows(
+    built = memory_snapshot.checked_rows(
         memory_snapshot.restore_rows(
             planned,
             org=input.org,
@@ -259,7 +267,9 @@ async def _restore_payload(
             actor=writer_actor(),
         )
     )
-    rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
+    # One row a planned row, in order.
+    plan_of = {memory_snapshot.row_key(r): p for r, p in zip(built, planned, strict=True)}
+    rows, protected = await memory_snapshot.without_protected(built, ch=get_client())
     await blacklist_guard.enforce_named(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
@@ -274,15 +284,12 @@ async def _restore_payload(
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
     # The rows' item sets, label sets and removal entries, before any row: each refuses
-    # alone. A row's version names its place in the plan.
-    written = {int(r["version"]) for r in rows}
+    # alone.
+    written = [plan_of[memory_snapshot.row_key(r)] for r in rows]
     await memory_snapshot.record_labels(
-        input.org,
-        input.target_namespace,
-        [r for i, r in enumerate(planned) if version_base + i in written],
-        actor=writer_actor(),
+        input.org, input.target_namespace, written, actor=writer_actor()
     )
-    return rows, erased, protected, counted
+    return _Restored(rows, written, erased, protected, counted)
 
 
 async def _write_target_row(
@@ -426,7 +433,8 @@ async def handle_namespace_restore(
             await field_access.require_rollout()
 
         version_base = _time.time_ns()
-        rows, erased, protected, counted = await _restore_payload(input, version_base)
+        restored = await _restore_payload(input, version_base)
+        rows = restored.rows
         now = naive_utc_now_seconds()
 
         # Only CREATE the namespace row when absent — an RMT insert over an
@@ -442,7 +450,12 @@ async def handle_namespace_restore(
     await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
+    late: list[Mapping[str, Any]] = []
+    pending, _ = (
+        await memory_snapshot.insert_version_rows(rows, ch=ch, left_out=late)
+        if rows
+        else (False, 0)
+    )
     # A restored key's version under the other name (target or its derived shadow) goes once
     # the restored one is in: a crash between the two leaves two live versions, which reads
     # resolve by the served one.
@@ -473,14 +486,19 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
+    # What was written: a row protected since the restore judged it is not.
+    counted, left = restored.counts, {memory_snapshot.row_key(r) for r in late}
+    for r, planned in zip(rows, restored.planned, strict=True):
+        if memory_snapshot.row_key(r) not in left:
+            counted.count(planned)
     counts = {
         "memories": payload.memory_count + payload.labelled_memory_count,
         "types": payload.type_count,
         "grants": payload.grant_count,
-        "erased_skipped": erased,
+        "erased_skipped": restored.erased,
         **counted.nonzero(),
     }
-    if protected := protected + late:
+    if protected := restored.protected + len(late):
         counts["skipped_protected"] = protected
     if reserved := len(payload.grants) - len(named):
         counts["grants_public_reserved"] = reserved

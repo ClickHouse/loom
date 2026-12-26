@@ -6988,17 +6988,23 @@ async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(
         [],
     ]
     asked: list[Any] = []
+    shadow: list[Any] = []
 
     async def _page(org: str, ns: str, *, after: Any = None) -> list[dict[str, Any]]:
+        if ns != "n":
+            # The derived shadow, paged for its kept heads: it holds none.
+            shadow.append((ns, after))
+            return []
         asked.append(after)
         return pages[len(asked) - 1]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", _page)
     monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
-    rows = await snapshot_rows.read_namespace(None, org="o", namespace="n")
-    assert [r["k"] for r in rows] == [1, 2, 3]
+    read = await snapshot_rows.read_namespace(None, org="o", namespace="n")
+    assert [r["k"] for r in read.rows] == [1, 2, 3]
     assert asked == [None, 1, 3]
+    assert shadow == [("n~derived", None)]
 
 
 async def test_an_inventory_behind_its_projection_answers_it(

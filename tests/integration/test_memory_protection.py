@@ -818,7 +818,7 @@ async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) ->
 
 async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> int:
     rows = snapshot_rows.restore_rows(
-        taken.memories,
+        [snapshot_rows.RestoredRow.as_sent(m) for m in taken.memories],
         org=team.org,
         target_namespace=NS,
         rebind_agent=None,

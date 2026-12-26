@@ -11,7 +11,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
@@ -1603,7 +1603,8 @@ class ChecksRequiredError(LoomServerError):
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
     the key's newest version at or before the rollback's instant with `memory.history`
-    (`until`). Resending the write alone changes nothing.
+    (`until`). Resending the write alone changes nothing. A held row the caller's label
+    scope leaves out is counted in `held_total` and named nowhere (`withhold`).
 
     A document write answers it the same way for new text under an address a required
     suite covers: each `held` entry carries `source_uri` in place of `memory_key`, and
@@ -1634,7 +1635,19 @@ class ChecksRequiredError(LoomServerError):
         self.narrowed = narrowed
         self.value_carried = False
         self.hash_read = self.LIVE_ROW_READ
+        # Held rows the caller may not read: counted in `held_total`, named nowhere.
+        self.unnamed = 0
         self._render()
+
+    def withhold(self, shown: Callable[[Any], bool]) -> ChecksRequiredError:
+        """Name only the held entries `shown` keeps, and count the others in `held_total`
+        alone: rows the caller's label scope leaves out, whose key and hash the refusal
+        would otherwise tell. Returns the error, to raise."""
+        kept = [entry for entry in self.held if shown(entry)]
+        self.unnamed += len(self.held) - len(kept)
+        self.held = kept
+        self._render()
+        return self
 
     def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
         """Say whether the request carried the held values, which decides whether the
@@ -1658,8 +1671,8 @@ class ChecksRequiredError(LoomServerError):
             else entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
             for entry in self.held
         ]
-        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
-        self.message = _checks_required_message(wire, self.hash_read)
+        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire) + self.unnamed}
+        self.message = _checks_required_message(wire, self.hash_read, self.unnamed)
         self.args = (self.message,)
 
 
@@ -1688,10 +1701,19 @@ def suite_repin_remedy(suite: str, drifted: int) -> str:
     )
 
 
-def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str, unnamed: int) -> str:
     """The one sentence of the refusal, worded from its first entry: a memory key's, or
     a document's when the entry names a `source_uri`. An entry with drifted cases names
-    the re-pin first: the publish writes a revision, and results count only at it."""
+    the re-pin first: the publish writes a revision, and results count only at it. With
+    no entry, the count of the `unnamed` keys the caller may not read."""
+    if not wire:
+        keys = "key is" if unnamed == 1 else "keys are"
+        return (
+            f"{unnamed} {keys} held by a required regression suite in rows the caller may "
+            "not read: the same call by a caller who reads them names each key and the "
+            "content hash an administrator of the namespace records passing results for "
+            "with knowledge.suites.submit_results"
+        )
     first = wire[0]
     document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
@@ -1721,7 +1743,7 @@ def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
         )
     if drifted:
         act = f"{_cases_drifted(drifted)}; {act}"
-    more = len(wire) - 1
+    more = len(wire) - 1 + unnamed
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""
     name = first["source_uri"] if document else first["memory_key"]

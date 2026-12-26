@@ -329,7 +329,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         </div>
         {leftOut && (leftOut.admitted !== 0 || leftOut.kept > 0) && (
           <p role="status" className="mb-0 mt-3 text-sm">
-            {leftOutText(leftOut, identity.namespace)}
+            <LeftOutText left={leftOut} namespace={identity.namespace} />
           </p>
         )}
         {restored && (
@@ -373,14 +373,20 @@ function restoreWarning(payload: unknown, here: { org: string; namespace: string
 
 /** What a downloaded file leaves out, naming no memory, and the routes that carry it. The
  *  two counts overlap: a memory kept for the person is one they can read. */
-function leftOutText(left: SnapshotLeftOut, namespace: string): string {
+function LeftOutText({ left, namespace }: { left: SnapshotLeftOut; namespace: string }) {
   const admitted = left.admitted === null ? "an unknown number of memories" : memories(left.admitted);
   return (
-    "The file holds no memory that carries restricted items or is kept for a person: it leaves out " +
-    `${admitted} of them that you can read, and ${memories(left.kept)} kept for a person. They stay in ` +
-    `${namespace}: they are not in the file, and restoring it does not bring them back. ` +
-    "`loom call namespace.snapshot` with `include_per_item` carries the ones you can read with their " +
-    "entries, within the collection's bulk_per_item limit; the deployment's backup carries all of them."
+    <>
+      {"The file holds no memory that carries restricted items or is kept for a person: it leaves out "}
+      {`${admitted} of them that you can read, and ${memories(left.kept)} kept for a person. They stay in `}
+      {`${namespace}: they are not in the file, and restoring it does not bring them back. `}
+      <code className="code-inline text-xs">loom call namespace.snapshot</code>
+      {" with "}
+      <code className="code-inline text-xs">include_per_item</code>
+      {" carries the ones you can read with their entries, within the collection's "}
+      <code className="code-inline text-xs">bulk_per_item</code>
+      {" limit; the deployment's backup carries all of them."}
+    </>
   );
 }
 

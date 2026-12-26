@@ -640,7 +640,7 @@ async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None
     # Checked as a restore row: the columns a merge writes are among its columns.
     snap.checked_rows(
         snap.restore_rows(
-            [row],
+            [snap.RestoredRow.as_sent(row)],
             org=d.target_org,
             target_namespace=d.target,
             rebind_agent=None,
@@ -1622,7 +1622,7 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         kept = fresh
         rows = snap.checked_rows(
             snap.restore_rows(
-                kept,
+                [snap.RestoredRow.as_sent(m) for m in kept],
                 org=d.target_org,
                 target_namespace=d.target,
                 rebind_agent=None,

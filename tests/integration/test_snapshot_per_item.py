@@ -9,9 +9,10 @@ administers `eng`, and r reads `eng` and `r1` but not `P`.
 Defects these fail on: a snapshot that hands an admin rows its items refuse, counts no kept
 row it leaves out, or names an item in its audit tail; a payload whose per-item rows lose
 their items or kept entry; a restore that serves a stripped row to a reader its version's
-items refuse, attributes a verified row to the restorer's reads, writes a row kept for
-another person, or leaves an unverified one unlabelled; and a rollback that brings back a
-labelled or kept version without its entries.
+items refuse, loses a sealed row's entries once its version is gone, attributes a verified
+row to the restorer's reads, writes a row kept for another person, or leaves an unverified
+one unlabelled; and a rollback that brings back a labelled or kept version without its
+entries.
 """
 
 from __future__ import annotations
@@ -192,6 +193,39 @@ async def test_a_restore_reinstates_each_row_with_its_versions_entries_however_t
     out = await w.ok("xa", "namespace.restore", {"target_namespace": target, "payload": snap})
     assert out["restored"] is True
     # Every row verified: none is the restorer's content, kept or labelled by x's read.
+    assert not {"written_as_content", "kept", "labelled"} & set(out["counts"]), out
+    await _readers(team, target, mint_test_token)
+    for key in ("pricing", "roadmap"):
+        assert await _found(team, f"l-{target}", target, key), key
+        assert not await _found(team, f"r-{target}", target, key), key
+    assert await _found(team, "xa", target, "kept-note", user_id="x")
+    assert not await _found(team, f"l-{target}", target, "kept-note", user_id="x")
+    assert await _found(team, f"r-{target}", target, "plain-note")
+
+
+async def test_a_sealed_row_whose_version_is_gone_keeps_its_entries_by_its_seal(
+    team: Writes,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store no longer holds a version the file names, as after `eng` is erased or a
+    retention merge removed its history: each row is reinstated by its seal, with its
+    entries and items, read by exactly the readers it was, and none is the restorer's
+    content."""
+    if not secrets_at_rest.configured():
+        # A root no stored value is sealed under: the snapshot below is the first.
+        monkeypatch.setattr(settings, "sealing_secret", "it-sealing-root-" + "0" * 32)
+    w = team.w
+    snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
+    for table in ("loom.memory_versions", "loom.memory"):
+        await w.store.execute(
+            f"ALTER TABLE {table} DELETE WHERE org = {{org:String}}"
+            " AND namespace IN ({ns:String}, {shadow:String}) SETTINGS mutations_sync = 2",
+            {"org": w.org, "ns": ENG, "shadow": SHADOW},
+        )
+    target = f"u-{uuid.uuid4().hex[:8]}"
+    out = await w.ok("xa", "namespace.restore", {"target_namespace": target, "payload": snap})
+    assert out["restored"] is True
     assert not {"written_as_content", "kept", "labelled"} & set(out["counts"]), out
     await _readers(team, target, mint_test_token)
     for key in ("pricing", "roadmap"):
