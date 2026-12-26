@@ -74,6 +74,22 @@ def resolutions(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.fixture
+def tie_fills(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """For each page whose tie group the reference filled from the leg's page
+    (`lexical_reference._filled`), whether it holds another row than the key order's."""
+    seen: list[bool] = []
+    fill = lexical_reference._filled
+
+    def counted(top: list[Any], ranked: list[Any], served: list[Any]) -> list[Any]:
+        page = fill(top, ranked, served)
+        seen.append(page != top)
+        return page
+
+    monkeypatch.setattr(lexical_reference, "_filled", counted)
+    return seen
+
+
 def _vector_sql(row: str, *, clusters: int = 0) -> str:
     """A distinct vector for each `row` (SQL), around one of `clusters` centres when
     asked: ClickHouse computes it, so no vector crosses the wire."""
@@ -226,7 +242,7 @@ def _real_rows(
 
 
 async def test_pages_equal_the_reference_on_real_text(
-    ch: Any, exact_group_order: None, resolutions: list[str]
+    ch: Any, exact_group_order: None, resolutions: list[str], tie_fills: list[bool]
 ) -> None:
     """Pages of this repository's `docs/`, chunked and embedded as a write does, asked
     for their own headings and for one and two words of them. Fails when a page differs
@@ -234,7 +250,8 @@ async def test_pages_equal_the_reference_on_real_text(
     of one text and context, the padding of a wide table, which tie in score and in
     distance: of those the group statement ordered at a cut, the page holds any
     (`lexical_reference.page`). Prints the share of pages whose cut split a tie group, by
-    the number of words asked."""
+    the number of words asked, and how many pages hold such a chunk that the key order
+    does not name."""
     from server.core.ch import set_query_tag
     from server.embedding.fake import FakeNGramEmbedder
     from server.knowledge.app import bm25 as knowledge_bm25
@@ -277,6 +294,10 @@ async def test_pages_equal_the_reference_on_real_text(
             f"{seen['rows'] / total:.2f}, ordered by the group statement "
             f"{seen['shortlist'] / total:.2f}"
         )
+    print(
+        f"\nthe group statement ordered the tie group of {len(tie_fills)} pages, and "
+        f"{sum(tie_fills)} of them hold a tied chunk the key order does not name"
+    )
 
 
 async def test_a_tie_group_of_500_chunks_is_ordered_by_distance(
