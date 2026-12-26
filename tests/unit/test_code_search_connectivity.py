@@ -396,6 +396,47 @@ async def test_homonyms_cannot_crowd_out_a_connector_or_a_named_class(method: st
     assert not st.reranked.intersection(u.unit_id for u in units[4:])
 
 
+@pytest.mark.parametrize("phrase", ["for", "from", "with", "the", "how", "files"])
+def test_a_stopword_alone_cannot_connect_an_unrelated_partial_match(phrase):
+    names = ["read_headers", f"build_{phrase}", "parse_encoding"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: name for unit, name in zip(units, names, strict=True)}
+    seeds, _ = graph._roots(f"headers {phrase} encoding", units, ids, lambda _: True)
+    assert list(seeds) == ["read_headers", "parse_encoding"]
+    seeds, exact = graph._roots(f"headers {names[1]}", units, ids, lambda _: True)
+    assert list(seeds) == [names[1], "read_headers"]
+    assert exact == {units[1].unit_id}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "query", "expected"),
+    [
+        ("PACKET_READER", "PacketReader", "PacketReader", "PacketReader"),
+        ("PACKET_READER", "PacketReader", "packet reader", "PACKET_READER"),
+        ("RowLimit", "row_limit", "row_limit", "row_limit"),
+        ("RowLimit", "row_limit", "ROW_LIMIT", "row_limit"),
+    ],
+)
+def test_skeletons_share_a_slot_and_the_literal_spelling_wins(first, second, query, expected):
+    units = [unit_from_chunk(_row(name) | {"kind": "class_skeleton"}) for name in (first, second)]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    _, exact = graph._roots(query, units, ids, lambda _: True)
+    assert exact == {f"chunk-{expected}"}
+
+
+@pytest.mark.parametrize("phrase", ["encoding and headers", "headers for encoding"])
+def test_another_partial_match_needs_a_word_the_first_function_did_not_cover(phrase):
+    names = ["get_encoding_from_headers", "default_headers", "adapter_for", "cookies_for_session"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    seeds, _ = graph._roots(phrase, units, ids, lambda _: True)
+    assert list(seeds) == names[:1]
+    seeds, _ = graph._roots(f"{phrase} in session", units, ids, lambda _: True)
+    assert list(seeds) == [names[0], names[-1]]
+    seeds, _ = graph._roots(f"{phrase} and default_headers", units, ids, lambda _: True)
+    assert list(seeds) == [names[1], names[0]]
+
+
 def test_partial_seeds_fill_only_missing_allowed_concepts():
     names = ["handlerFactory", "writerFactory", "handler", "writer"]
     units = [unit_from_chunk(_row(name)) for name in names]

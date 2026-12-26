@@ -14,7 +14,12 @@ from starlette.exceptions import HTTPException
 from server.code.api.models_common import _safe_path
 from server.code.app import fan_in, shipments
 from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
-from server.code.app.search.priors import asks_for_tests, is_generated_file, query_names_file
+from server.code.app.search.priors import (
+    _QUERY_STOPWORDS,
+    asks_for_tests,
+    is_generated_file,
+    query_names_file,
+)
 from server.code.app.search.state import _SearchState
 from server.code.app.spans import code_span
 from server.code.app.symbol.resolve import _indexed_commit
@@ -89,12 +94,16 @@ def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], boo
     return allowed
 
 
-def _named_types(
-    query: str, ranked: list[CodeUnit], ids: dict[str, str], allowed: Callable[[str], bool]
+def _named_skeletons(
+    query: str,
+    whole: set[str],
+    ranked: list[CodeUnit],
+    ids: dict[str, str],
+    allowed: Callable[[str], bool],
 ) -> set[str]:
-    # Calls can support functions but miss their types. Preserve a strong type hit
-    # when the query spells its whole name, with spaces only at identifier boundaries.
-    hits: dict[str, str] = {}
+    # A skeleton can represent a type, a constant or a macro. Prefer the literal
+    # spelling to a phrase, then use the fused order to break ties.
+    hits: dict[str, tuple[bool, str]] = {}
     for unit in ranked[:_MAX_SEEDS]:
         if unit.kind != "class_skeleton" or unit.unit_id not in ids or not allowed(unit.path):
             continue
@@ -105,9 +114,12 @@ def _named_types(
         if len(parts) < 2 or "".join(parts) != name.replace("_", ""):
             continue
         phrase = r"\s*".join(map(re.escape, parts))
-        if re.search(rf"\b{phrase}\b", query, re.IGNORECASE):
-            hits.setdefault("".join(parts).lower(), unit.unit_id)
-    return set(hits.values())
+        literal = name.lower() in whole
+        if literal or re.search(rf"\b{phrase}\b", query, re.IGNORECASE):
+            key = "".join(parts).lower()
+            if key not in hits or literal and not hits[key][0]:
+                hits[key] = literal, unit.unit_id
+    return {uid for _, uid in hits.values()}
 
 
 def _roots(
@@ -121,9 +133,10 @@ def _roots(
     concepts: dict[str, list[str]] = {}
     for word in sorted(set(terms), key=lambda w: (len(w), w)):
         for token in code_tokens(word):
-            concepts.setdefault(token, []).append(word.lower())
+            if token not in _QUERY_STOPWORDS:
+                concepts.setdefault(token, []).append(word.lower())
     whole = {word.lower() for word in terms}
-    exact = _named_types(query, ranked, ids, allowed)
+    exact = _named_skeletons(query, whole, ranked, ids, allowed)
     used: set[str] = set()
     names: set[str] = set()
     seeds: dict[str, CodeUnit] = {}
@@ -160,6 +173,10 @@ def _roots(
             # Only the selected whole-name match earns a slot for this concept.
             if name.lower() in whole:
                 exact.add(unit.unit_id)
+            else:
+                # A second partial match must add a term. A compound query
+                # identifier still owns just one concept, separate from its parts.
+                used.update(whole.intersection(code_tokens(name)))
             used.add(concept)
             names.add(name.lower())
     return seeds, exact
