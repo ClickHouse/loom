@@ -21950,6 +21950,23 @@ in ClickHouse as before.
      gate (`put_batch_across`) that N-1 answers a batch 404 and stores its document by
      put, and that N then stores the document's next revision in a batch.
 
+902. **A store check reads Zoom's recording answers by their documented codes and marks**
+     (no migration; no stored form changes). N's store check, follow sweeps and stored
+     instance lookup read "get meeting recordings" by Zoom's API reference
+     (`recording.recording_answer`): a 404 is no recording only with code 3301, a 200
+     whose files of the copy's types (every file, with none listed) carry a
+     `deleted_time` is a deletion whatever the series, and a 200 that names a code (code
+     200, no permission) and every other 4xx are unknown and logged. N-1 reads every 404
+     as no recording, a file's `deleted_time` as nothing and a 200 with a code as a
+     recording with no transcript. While both serve, a slice N-1 runs counts a 404 with
+     another code, or a 200 with a code, missing while the series is visible, as it always
+     did, and one N runs does not; N counts a recording whose files are marked deleted
+     missing, which N-1 counts present. Either writes the same `store_deleted`
+     candidates, which both governance passes remove alike, so nothing is stored that
+     either build reads differently, and a rollback needs no step.
+     `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

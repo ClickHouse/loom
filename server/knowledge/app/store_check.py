@@ -5,11 +5,15 @@ recording source whose store check runs or which follows the store
 Only positive evidence counts: a transcript is missing at the store when Zoom answers it
 has no transcript or no recording for the instance while it still shows the meeting
 series to the source's credential, or for a source that reads people's meetings, still
-knows the user it was listed for. A copy read from a meeting transcript is asked about as
-one, and is missing only when Zoom answers it deleted or in the trash. A transcriber's
-copy of a recording's audio or video is present while the recording holds that media or
-a transcript file, and is missing on the same answers as a transcript. A refusal, a rate
-limit, a server error or absence from a listing window is never a deletion.
+knows the user it was listed for, and whatever the series when Zoom answers that it
+deleted the recording's files or holds them in the trash (each file carries a
+`deleted_time`). A copy read from a meeting transcript is asked about as one, and is
+missing only when Zoom answers it deleted or in the trash. A transcriber's copy of a
+recording's audio or video is present while the recording holds that media or a
+transcript file, and is missing on the same answers as a transcript. A refusal, a rate
+limit, a server error, an answer Zoom's API reference does not define or absence from a
+listing window is never a deletion; the undefined answers are counted in the log by
+source, status and code, and what a slice still holds is written as it ends.
 
 A check writes a `candidate` removal record (cause `store_deleted`) for each missing
 transcript under its check id; an admin then turns follow-the-store on against them
@@ -684,6 +688,11 @@ class _Run:
     token: str = ""
     series: _Series | None = None
 
+    @property
+    def key(self) -> str:
+        """The source's key, which names it in the log."""
+        return domain.source_key(self.src.org, self.src.namespace, self.src.name)
+
     async def open(self) -> None:
         if self.lane.waits_until is not None:
             raise _Stop(WAIT)
@@ -719,7 +728,9 @@ class _Run:
             if t.meeting:
                 answer = await recording.meeting_transcript_state(self.token, t.uuid)
             else:  # a transcriber's copy stands while the media it was read from does
-                answer = await recording.recording_state(self.token, t.uuid, media=t.machine)
+                answer = await recording.recording_state(
+                    self.token, t.uuid, source=self.key, media=t.machine
+                )
         except recording.RateLimited:
             raise _Stop(RATE) from None
         except recording.CredentialRefused as e:
@@ -831,6 +842,8 @@ async def check_slice(
         run.state = replace(run.state, state="done", finished_at=utc_now(), cursor="", retry=())
     except _Stop as stop:
         run.stop_slice(stop.why)
+    finally:
+        recording.flush_no_evidence(run.key)
     return run.state, run.tally
 
 
@@ -885,4 +898,6 @@ async def follow_slice(
                     break
     except _Stop as stop:
         run.stop_slice(stop.why)
+    finally:
+        recording.flush_no_evidence(run.key)
     return run.state, run.tally

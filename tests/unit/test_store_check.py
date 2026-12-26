@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import heapq
 import json
+from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,7 @@ import pytest
 
 from server.clients import recording
 from server.core import leases, org_registry
+from server.core.log_every import LogEvery
 from server.knowledge.app import document_removals
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import store_check as app
@@ -322,7 +324,12 @@ class World:
                     return recording.UserListing(users, len(w.account), complete=False)
 
         async def recording_state(
-            token: str, uuid: str, what: str = "recording:", *, media: bool = False
+            token: str,
+            uuid: str,
+            what: str = "recording:",
+            *,
+            source: str = "",
+            media: bool = False,
         ) -> str:
             what = "media:" if media else what
             w.requests.append((w.clock.now, token.removeprefix("tok:"), what + uuid))
@@ -674,13 +681,15 @@ def test_a_machine_copy_stands_while_its_recording_holds_its_media(
 ) -> None:
     files: dict[str, list[dict[str, str]] | None] = {}
 
-    async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
+    async def get_recording(token: str, uuid: str) -> dict[str, Any]:
         world.requests.append((world.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
         found = files[uuid]
-        return None if found is None else {"recording_files": found}
+        if found is None:
+            raise recording.NotFound("recording: http_404", status=404, error_code=3301)
+        return {"recording_files": found}
 
     monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
-    monkeypatch.setattr(recording, "zoom_recording", zoom_recording)
+    monkeypatch.setattr(recording, "_recording", get_recording)
     src = world.source("board")
     for n, held, machine in [
         (1, [{"file_type": "M4A"}], True),  # the audio it was read from
@@ -719,6 +728,9 @@ def test_a_scoped_machine_copy_is_judged_by_the_user_it_was_listed_for(world: Wo
     assert not any(r[2].startswith("instances:") for r in world.requests)
 
 
+TRASHED = "2026-12-12T09:00:00Z"  # a file's `deleted_time`
+
+
 @pytest.mark.parametrize(
     ("files", "media", "answer"),
     [
@@ -726,20 +738,131 @@ def test_a_scoped_machine_copy_is_judged_by_the_user_it_was_listed_for(world: Wo
         ([{"file_type": "M4A", "status": "processing"}], True, "no_transcript"),
         ([{"file_type": "MP4"}], False, "no_transcript"),
         ([{"file_type": "TRANSCRIPT"}], False, "present"),
-        (None, True, "not_found"),
+        ([], False, "no_transcript"),
+        # A file is marked deleted by its `deleted_time`, an empty one marks nothing.
+        ([{"file_type": "TRANSCRIPT", "deleted_time": ""}], False, "present"),
+        ([{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}], False, "deleted"),
+        (
+            [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "MP4"}],
+            False,
+            "deleted",  # the transcript file is in the trash, the video is not
+        ),
+        (
+            [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "MP4"}],
+            True,
+            "present",  # a transcriber's copy stands while the video it was read from does
+        ),
+        (
+            [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "TRANSCRIPT"}],
+            False,
+            "present",
+        ),
+        (
+            [{"file_type": "MP4", "deleted_time": TRASHED}, {"file_type": "CHAT"}],
+            True,
+            "deleted",  # the copy's media is in the trash, the chat file is no copy of it
+        ),
+        # With no file of the copy's types, every file marked deleted marks the recording.
+        ([{"file_type": "MP4", "deleted_time": TRASHED}], False, "deleted"),
+        (
+            [{"file_type": "MP4", "deleted_time": TRASHED}, {"file_type": "CHAT"}],
+            False,
+            "no_transcript",
+        ),
     ],
 )
-def test_a_recording_answers_for_its_media_only_when_asked(
-    files: list[dict[str, str]] | None,
-    media: bool,
-    answer: str,
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_recording_answers_for_its_media_only_when_asked_and_marked_files_are_deleted(
+    files: list[dict[str, str]], media: bool, answer: str
 ) -> None:
-    async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
-        return None if files is None else {"recording_files": files}
+    found = {"recording_files": files}
+    assert recording.recording_answer(200, None, found, media=media) == answer
 
-    monkeypatch.setattr(recording, "zoom_recording", zoom_recording)
-    assert asyncio.run(recording.recording_state("tok", "u1", media=media)) == answer
+
+@pytest.mark.parametrize(
+    ("status", "code", "answer"),
+    [
+        (404, 3301, "not_found"),  # "There is no recording for this meeting"
+        (404, 1001, "unknown"),  # the user is not the account's: nothing of the recording
+        (400, 1010, "unknown"),
+        (404, None, "unknown"),  # a 404 the reference does not define
+        (404, 3322, "unknown"),
+        (409, None, "unknown"),
+    ],
+)
+def test_only_a_404_with_code_3301_says_the_recording_is_gone(
+    status: int, code: int | None, answer: str
+) -> None:
+    assert recording.recording_answer(status, code, None) == answer
+    assert recording.recording_answer(status, code, None, media=True) == answer
+
+
+# Fails when a success that names a code reads as a recording with no transcript, which the
+# check counts missing while the series is visible: the reference gives a 200 with code 200
+# to a credential without the permission.
+@pytest.mark.parametrize("media", [False, True])
+def test_a_success_that_names_a_code_is_unknown(media: bool) -> None:
+    body = {"code": 200, "message": "You do not have the right permissions."}
+    assert recording.recording_answer(200, 200, body, media=media) == "unknown"
+
+
+# Fails when files Zoom marks deleted read present: a recording in the trash would then
+# keep its copy whatever the series, until Zoom deletes it for good.
+def test_a_recording_whose_files_are_marked_deleted_is_missing_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files: dict[str, list[dict[str, str]]] = {}
+
+    async def get_recording(token: str, uuid: str) -> dict[str, Any]:
+        world.requests.append((world.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
+        return {"recording_files": files[uuid]}
+
+    monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
+    monkeypatch.setattr(recording, "_recording", get_recording)
+    src = world.source("board")
+    world.instances["91234567890"] = recording.NotFound("x", status=404)  # not shown
+    trashed = [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "MP4"}]
+    for n, held in [(1, [{"file_type": "TRANSCRIPT"}]), (2, trashed), (3, [])]:
+        uuid = world.transcript(src, f"zoom://board/{n}", meeting_id="91234567890").uuid
+        files[uuid] = held
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://board/2"]
+    assert world.verdicts == [("check", "present"), ("check", "missing"), ("check", "unknown")]
+    assert (state.state, state.missing_at_store) == ("done", 1)
+
+
+# Fails when an answer that is no evidence is logged once per transcript, with no source,
+# held behind another source's line, or held past the slice: a check over a host Zoom no
+# longer knows gets one for each transcript, and the operator needs which source and all
+# of them.
+@pytest.mark.parametrize("mode", ["check", "follow"])
+def test_a_slice_counts_its_answers_that_are_no_evidence_into_lines_naming_the_source(
+    mode: str, world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def get_recording(token: str, uuid: str) -> dict[str, Any]:
+        raise recording.NotFound("recording: http_404", status=404, error_code=1001)
+
+    monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
+    monkeypatch.setattr(recording, "_recording", get_recording)
+    lines: defaultdict[str, LogEvery] = defaultdict(lambda: LogEvery(60.0))
+    monkeypatch.setattr(recording, "_NO_EVIDENCE", lines)
+    lines["acme/other/calls"].count("status 400 code 1010")  # another source's line, just now
+    src = world.source("board")
+    for n in range(3):
+        world.transcript(src, f"zoom://board/{n}")
+    if mode == "check":
+        world.running(src)
+    else:
+        world.follow(src)
+    with caplog.at_level("WARNING", logger=recording.__name__):
+        state, _ = world.check_slice(src) if mode == "check" else world.follow_slice(src)
+    assert world.verdicts == [(mode, "unknown")] * 3 and state.missing_at_store == 0
+    line = f"zoom recording: {ORG}/{NS}/board: answers that are no evidence since the last line"
+    assert [r.getMessage() for r in caplog.records] == [
+        f"{line}: status 404 code 1001 x1",  # the source's first, at once
+        f"{line}: status 404 code 1001 x2",  # what it still held as the slice ended
+    ]
+    assert list(lines) == ["acme/other/calls"]
 
 
 def _account_source(
