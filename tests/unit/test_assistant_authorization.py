@@ -1227,7 +1227,8 @@ def native_model(monkeypatch):
     class Model:
         async def stream(self, messages, descriptors, maximum, turn):
             calls.append("stream")
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(1000, 100)
             turn.stop, turn.text = "stop", "Nothing stored in Loom answers this."
             yield turn.text
@@ -1506,7 +1507,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
 
         class Model:
             async def stream(self, messages, descriptors, maximum, turn):
-                turn.sent = True
+                turn.mark_sent()
                 async with models.model_stream(Client()):
                     try:
                         turn.text = "partial"

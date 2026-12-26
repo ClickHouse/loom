@@ -523,6 +523,7 @@ async def _similar_vector_leg(
     binding on Loom's store, which no pass embeds, `not_computed` once the binding is
     admitted as before a read, with nothing embedded and no row or cursor of the index read
     or written."""
+    from server.embedding.embedder import get_embedder
     from server.tracker.app import embed_index as ei
 
     if await src.admitted_on_loom():
@@ -563,6 +564,7 @@ async def _similar_vector_leg(
             exclude=exclude,
             limit=50,
             repo=repo,
+            model=get_embedder().model_name,
         )
         timings["vector_scan"] = int((time.monotonic() - t1) * 1000)
         return vector, rows

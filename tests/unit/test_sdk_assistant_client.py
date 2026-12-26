@@ -1008,6 +1008,37 @@ def test_an_older_servers_completion_reads_no_effort_applied() -> None:
     assert completion is not None and completion.effort_applied is False
 
 
+DECISION = {
+    "origin": "meeting",
+    "source_title": "Weekly planning",
+    "speaker": "Ana Diaz",
+    "said_at": "2026-03-04T10:12:34+00:00",
+    "offset_ms": 754000,
+    "recording_file": 0,
+    "decision_maker": "Ana Diaz",
+    "decision_maker_basis": "stated",
+    "decision_maker_resolved": True,
+    "owner": "Bo Chen",
+    "owner_basis": "field",
+    "owner_resolved": False,
+    "version": "7",
+    "line": (
+        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+        'decided by Ana Diaz; owner "Bo Chen" (unconfirmed)'
+    ),
+}
+
+
+def test_a_decision_citation_carries_the_decision_the_server_sends_and_stays_hashable() -> None:
+    sent = {"kind": "memory", "text": "[memory:decision:0a1b@v7]", "verified": True}
+    decided, plain, odd = _cited(
+        {**sent, "decision": DECISION}, sent, {**sent, "decision": "a decision"}
+    )
+    assert decided.decision == DECISION
+    assert plain.decision is None and odd.decision is None
+    assert {decided, decided} == {decided}
+
+
 def _over_set(**echo: Any) -> bytes:
     """An answer whose last event echoes `echo`, what it read."""
     event = {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **echo}

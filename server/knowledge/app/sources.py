@@ -2026,15 +2026,12 @@ async def handle_knowledge_source_list(
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
-    counted: set[str] = set()  # the sources whose sync counts the caller is shown
     synced: set[str] = set()  # the sources whose sync block the caller is shown
     for s in found:
         owned, details = await _source_access(s, caller)
         shown_details.append(details)
         if _rate_shown(s, details):
             rated.append(s)
-        if details and domain.served(s):
-            counted.add(s.name)
         if _sync_block_shown(s, details):
             synced.add(s.name)
         detail = sync_details[s.name]
@@ -2118,12 +2115,14 @@ async def handle_knowledge_source_list(
         sync_block_shown=synced,
     )
     applied = await _fill_unresolved(input, found, entries)
-    await _fill_profiles(
+    # The sources whose sync counts the caller is shown.
+    counted = {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)}
+    await _fill_listed_profiles(
         input.org,
         input.namespace,
         found,
         entries,
-        states,
+        sync_details,
         counted,
         admin=lambda: viewer.admin(found[0]),
     )
@@ -2279,12 +2278,12 @@ async def _fill_mailboxes(
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
 
 
-async def _fill_profiles(
+async def _fill_listed_profiles(
     org: str,
     namespace: str,
     found: Sequence[KnowledgeSource],
     entries: Sequence[KnowledgeSourceEntry],
-    states: Mapping[str, Mapping[str, str]],
+    sync_details: Mapping[str, Mapping[str, Any]],
     counted: Set[str],
     *,
     admin: Callable[[], Awaitable[bool]],
@@ -2292,12 +2291,11 @@ async def _fill_profiles(
     """Each listed source's reference extractors and re-derivation, from its stored
     profile, read for every source this server syncs in one statement per batch of
     sources (`source_profile.read_profile_rows`). Its extractors: id, version and origin
-    wherever the source is listed, the counters its sync state holds since each
-    version first ran for the sources in `counted`, zero for the others, and each one's
-    audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
-    re-derivation from the same profiles (`_fill_derivations`).
-    A failed read, or a source's row that does not decode, leaves both empty and is
-    noted."""
+    wherever the source is listed, the counters its sync detail (`sync_details`) holds
+    since each version first ran for the sources in `counted`, zero for the others, and
+    each one's audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
+    re-derivation from the same profiles (`_fill_derivations`). A failed read, or a
+    source's row that does not decode, leaves both empty and is noted."""
     synced = [s for s in found if not domain.is_worker_source(s)]
     if not synced:
         return
@@ -2316,8 +2314,7 @@ async def _fill_profiles(
             degradations.partial("knowledge.source.list", "profile_unread", e)
             continue
         out[s.name] = stored
-        detail = _state_detail(states.get(s.name)) if s.name in counted else {}
-        counts = detail.get("extractor_counts")
+        counts = sync_details[s.name].get("extractor_counts") if s.name in counted else None
         counts = counts if isinstance(counts, Mapping) else {}
         by_name[s.name].extractors = [
             SourceExtractor(
@@ -2735,7 +2732,7 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
-        await _fill_profile(src, output, counts=details and domain.served(src))
+        await _fill_inspected_profile(src, output, counts=details and domain.served(src))
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
@@ -2850,8 +2847,8 @@ async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.Rea
     return await source_access.prepare(input.org, [input.namespace])
 
 
-async def _fill_profile(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, counts: bool = False
+async def _fill_inspected_profile(
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, counts: bool
 ) -> None:
     """The source's stored link profile and its version, as the profile file of
     `update --profile-file` holds it, and its re-derivation, with the lap's counts where

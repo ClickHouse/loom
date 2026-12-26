@@ -1435,7 +1435,7 @@ async def test_a_vector_only_candidate_is_scored_past_a_full_lexical_leg(monkeyp
     async def many_lexical(org, ns, *, kind, terms, idf, before, exclude, **kw):
         return fifty
 
-    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, repo=None):
+    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, **_):
         return [
             {
                 "kind": "issue",
@@ -1512,7 +1512,7 @@ async def test_a_filed_item_with_no_stored_vector_is_embedded_as_a_document(monk
         async def namespace_stats(self, org, ns):
             return {"live": 10, "dead": 0, "last_updated": None, "dims": []}
 
-    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, repo=None):
+    async def vector_local(org, ns, *, vector, dim, kinds, before, exclude, limit, **_):
         return []
 
     async def upstream_embeddings_populated(org, ns):

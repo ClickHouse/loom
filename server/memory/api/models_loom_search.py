@@ -99,6 +99,7 @@ from server.memory.api.models_facts import TypeName
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
     SEARCH_BODY_BUDGET_MIN,
+    TypeCheck,
     _MemorySearchHit,
 )
 from server.memory.domain.quote_turns import LinkKind
@@ -771,6 +772,10 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     # which holds each of its rows that names none: a cut parks such a row naming it when
     # it is not the request's (`parked.park`). "" on a page. Private, never on the wire.
     _memory_home: str = PrivateAttr(default="")
+    # Under `entity_type`, the check of the memory search's own pass
+    # (`MemorySearchOutput._pass_type_check`): a cut parks it with the memory rows it
+    # leaves out, which a page answers again (`parked.park`). Private, never on the wire.
+    _memory_type_check: TypeCheck | None = PrivateAttr(default=None)
     # Under `order: "recent"`, where the listing continues: a cut parks the hits it left
     # out with it (`parked.parker`). Private, never on the wire.
     _recent: RecentNote | None = PrivateAttr(default=None)

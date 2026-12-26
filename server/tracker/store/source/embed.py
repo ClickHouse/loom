@@ -223,6 +223,7 @@ class EmbedReads(SourceBase):
         exclude: tuple[str, int] | None,
         limit: int = 50,
         repo: Any = None,
+        model: str = "",
     ) -> list[EmbedHit]:
         """tracker.similar's vector leg over loom's own table:
         the same gate every tracker read passes (`_admit` — kill switch,
@@ -243,6 +244,7 @@ class EmbedReads(SourceBase):
             kinds=kinds,
             before=before,
             exclude=exclude,
+            model=model,
         )
 
     async def error_name_codes(self, org: str, ns: str) -> dict[str, int]:

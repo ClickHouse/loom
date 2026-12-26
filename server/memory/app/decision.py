@@ -618,11 +618,15 @@ async def handle_decision_record(
     *,
     provenance: DecisionProvenance | None = None,
     entities: Sequence[str] = (),
+    people: People | None = None,
 ) -> DecisionRecordOutput:
     """Record a decision. The transport passes `input` alone, and the server works out how
-    the answer came from the call (`record_provenance`); a handler that answers a
-    question in process passes the `provenance` it proved, and the decision extractor the
-    `entities` its model read in the decision's quotes (`_write_decision`)."""
+    the answer came from the call (`record_provenance`) and how each people field it
+    sends is known (`_people`); a handler that answers a question in process passes the
+    `provenance` it proved. The decision extractor passes the `entities` its model read in
+    the decision's quotes (`_write_decision`) and the `people` it checked against them,
+    stored as given once every live server keeps them (none before): its decision maker is
+    the one a quote names, never the extractor itself."""
     if input.supersedes and input.stage == "proposed":
         # An undecided row retires nothing (`key_supersession.same_key_victims`).
         raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
@@ -643,7 +647,10 @@ async def handle_decision_record(
         provenance, not_applied = await record_provenance(
             input.org, input.namespace, input.run_id, input.answered_via
         )
-    maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
+    # A mined decision's maker is the one its `people` name (`to_record`), never the caller.
+    maker = ""
+    if people is None:
+        maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
     made_at = (input.valid_at or _now()).isoformat()
     payload: dict[str, Any] = {
         "category": input.category.strip(),
@@ -660,10 +667,16 @@ async def handle_decision_record(
         "addressed_to": provenance.addressed_to or None,
         "question_id": provenance.question_id or None,
     }
-    # The writer decided: the server proved the maker (an answer to a question, or one in
-    # its person's session), or the maker is the calling agent or the writing principal.
-    maker_is_writer = bool(provenance.decision_maker) or maker in (input.agent, writer_actor())
-    people, hint = await _people(input, payload, maker_is_writer=maker_is_writer)
+    hint = ""
+    if people is None:
+        # The writer decided: the server proved the maker (an answer to a question, or one
+        # in its person's session), or the maker is the calling agent or the writing
+        # principal.
+        maker_is_writer = bool(provenance.decision_maker) or maker in (input.agent, writer_actor())
+        people, hint = await _people(input, payload, maker_is_writer=maker_is_writer)
+    elif not await decision_gates.people_ready():
+        # A live server would drop the people keys: none is stored, and no maker either.
+        people = None
     if people is not None:
         payload |= to_record(people)
     ch = get_client()

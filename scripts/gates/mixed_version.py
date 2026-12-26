@@ -250,6 +250,13 @@ Then it writes from each build and reads from the other, and checks:
   30-second retry, and stores no row; once N-1 stops, N stores them as `follows` and
   `unused`, and N-1, started again, serves both rows at those statuses, not accepted
   (skipped where N-1 carries the layer gate migration);
+- N-1 answers `namespace.plan_ontology` and `namespace.apply_ontology` 404, and this
+  checkout's `loom ontology apply` against it says the server does not support ontology
+  files and exits 1; N-1 names `files_source` in `ignored_args` on
+  `namespace.list_ontology`, and `loom ontology applied --source` exits 1; N applies a
+  file while N-1 serves (a 503 `rollout_incomplete` with a 30-second retry beside an N-1
+  without the ontology types migration) and records its version, and N-1's register of
+  the term the file wrote keeps the term's `source` (skipped where N-1 serves the plan);
 - a branch's `inherits_trunk_access` sent alone to `code.repo.set_access` on N-1 is
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
@@ -1326,6 +1333,7 @@ class Scenario:
         self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
+        self.ontology_files_across()
         self.branch_access_across()
         self.repo_audience_across()
         self.profile_extractors_across()
@@ -5274,6 +5282,96 @@ class Scenario:
         self.check(
             stored() == {"blocks": "follows", "fixes": "unused"},
             "N-1 serves the seed relations' rows N stored as follows and unused, not accepted",
+        )
+
+    def ontology_files_across(self) -> None:
+        """A `loom-ontology/1` file's plan and apply (rule 910). N-1 has neither op: it
+        answers both 404, and this checkout's `loom ontology apply` against it says the
+        server does not support ontology files and exits 1. N-1 names `files_source` in
+        the list's `ignored_args`, so `loom ontology applied --source` says the server did
+        not apply it and exits 1 rather than read its answer as no applied version. An
+        apply stores `source` and `parent_type` on each row, so beside an N-1 without the
+        ontology types migration N answers it 503 `rollout_incomplete` with a 30-second
+        retry; beside one with it, N applies the file and records its version, and N-1's
+        register of the term keeps the `source` the apply stored. Skipped where N-1 serves
+        the plan."""
+        tree = self.builds["N-1"].tree
+        ops = tree / "server" / "identity" / "api" / "ops_ontology.py"
+        if ops.is_file() and "namespace.plan_ontology" in ops.read_text():
+            print("  skip  ontology files on N-1: N-1 serves the plan")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source, commit = "gate/ontology.yaml", "3f2a1c9"
+        document = (
+            "format: loom-ontology/1\nterms:\n"
+            "  - kind: entity_type\n    name: ledger\n    description: A book of accounts.\n"
+        )
+        body = {**scope, "document": document, "source": source, "commit": commit}
+        for op in ("namespace.plan_ontology", "namespace.apply_ontology"):
+            self.check(
+                self.answer("N-1", op, body)[0] == 404,
+                f"N-1 answers {op}, which it does not have, as 404",
+            )
+        old = self.call("N-1", "namespace.list_ontology", {**scope, "files_source": source})
+        self.check(
+            "files_source" in (old.get("ignored_args") or []),
+            "N-1 names the list's files_source in ignored_args",
+        )
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "ontology.yaml"
+            path.write_text(document)
+            # an empty home: no saved sign-in or profile applies
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": home,
+                "PYTHONPATH": str(ROOT / "sdk" / "python"),
+                "LOOM_BASE_URL": self.builds["N-1"].url,
+                "LOOM_API_KEY": self.token,
+            }
+            for argv in (["apply", str(path)], ["applied", "--source", source]):
+                done = subprocess.run(
+                    [sys.executable, "-m", "loom", "ontology", *argv]
+                    + ["--org", self.org, "--namespace", self.ident["namespace"]],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=CALL_TIMEOUT_S,
+                )
+                # apply's own line, or the SDK's for a field the server did not apply
+                self.check(
+                    done.returncode == 1 and "try again after the upgrade" in done.stderr,
+                    f"loom ontology {argv[0]} against N-1 says the server is older and exits "
+                    f"1 ({done.returncode}: {done.stderr.strip()[-200:]})",
+                )
+        if not any((tree / "schemas" / "migrations").glob("*_ontology_types.sql")):
+            status, detail = self.answer("N", "namespace.apply_ontology", body)
+            self.check(
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                == (503, 30, "rollout_incomplete"),
+                "N refuses an apply with a 503 rollout_incomplete and a 30-second retry while "
+                "N-1 serves without the ontology types migration",
+            )
+            return
+        applied = self.call("N", "namespace.apply_ontology", body)
+        self.check(
+            applied.get("applied", {}).get("written") == 1,
+            "N applies a file while N-1 serves",
+        )
+        changed = "A book of entries."
+        term = {**scope, "kind": "entity_type", "name": "ledger"}
+        self.call("N-1", "namespace.register_ontology", {**term, "description": changed})
+        listed = self.call(
+            "N", "namespace.list_ontology", {**scope, "names": ["ledger"], "files_source": source}
+        )
+        entries = {e.get("name"): e for e in listed.get("entries") or []}
+        entry = entries.get("ledger", {})
+        self.check(
+            (entry.get("description"), entry.get("source")) == (changed, f"file:{source}@{commit}"),
+            f"N-1's register of a term a file wrote keeps its source ({entry.get('source')!r})",
+        )
+        self.check(
+            [f.get("commit") for f in listed.get("files") or []] == [commit],
+            "N records the version of the file it applied while N-1 serves",
         )
 
     def profile_extractors_across(self) -> None:
