@@ -250,7 +250,11 @@ def _floored(schema: str, files: list[Path]) -> bool:
     )
 
 
-async def _applied(conn: Any, schema: str, files: list[Path]) -> dict[str, str]:
+async def _applied(
+    conn: Any, schema: str, files: list[Path], *, announce: bool = False
+) -> dict[str, str]:
+    """The ledger, refused below the upgrade floor unless it is a new deployment's first run
+    stopped short of its aim, which the run's first read (`announce`) logs."""
     rows = await conn.fetch(f"SELECT filename, checksum FROM {schema}.pg_migrations")
     applied = {r["filename"]: r["checksum"] for r in rows}
     plan(applied, files)
@@ -260,7 +264,8 @@ async def _applied(conn: Any, schema: str, files: list[Path]) -> dict[str, str]:
         aim = await _aim(conn, schema, files[0].name)
         if not upgrade_floor.stopped_short(aim, applied):
             raise SystemExit(older)
-        log.info("the Postgres ledger is a new deployment's first run, short of migration %s", aim)
+        if announce:
+            log.info("the Postgres ledger is a new deployment's first run, short of %s", aim)
     return applied
 
 
@@ -275,26 +280,29 @@ async def _aim(conn: Any, schema: str, first: str) -> int | None:
     return None if aim is None else int(aim)
 
 
-async def _begin(conn: Any, files: list[Path], schema: str) -> str:
+async def _begin(conn: Any, files: list[Path], schema: str) -> dict[str, str]:
     """Apply a new deployment's first file, an ordinary one, with its ledger row, which
     carries the run's aim, its newest file: a later run that finds the ledger below the
-    upgrade floor and short of that aim resumes it (`upgrade_floor.stopped_short`)."""
-    first, aim = files[0], migration_number(files[-1].name)
-    async with conn.transaction():
-        await conn.execute(
-            f"ALTER TABLE {schema}.pg_migrations "
-            "ADD COLUMN IF NOT EXISTS new_deployment_aim integer"
-        )
-        await conn.execute(first.read_text())
-        await conn.execute(
-            f"INSERT INTO {schema}.pg_migrations (filename, checksum, new_deployment_aim) "
-            "VALUES ($1, $2, $3)",
-            first.name,
-            checksum(first),
-            aim,
-        )
+    upgrade floor and short of that aim resumes it (`upgrade_floor.stopped_short`). Returns
+    the ledger it leaves; a lock wait is retried, as `_apply` retries one."""
+    first, aim, digest = files[0], migration_number(files[-1].name), checksum(files[0])
+    column = (
+        f"ALTER TABLE {schema}.pg_migrations ADD COLUMN IF NOT EXISTS new_deployment_aim integer"
+    )
+    record = (
+        f"INSERT INTO {schema}.pg_migrations (filename, checksum, new_deployment_aim) "
+        "VALUES ($1, $2, $3)"
+    )
+
+    async def _attempt() -> None:
+        async with conn.transaction():
+            await conn.execute(column)
+            await conn.execute(first.read_text())
+            await conn.execute(record, first.name, digest, aim)
+
+    await pg.retry_lock_waits(f"Postgres migration {first.name}", _attempt)
     log.info("applied Postgres migration %s", first.name)
-    return first.name
+    return {first.name: digest}
 
 
 async def _record_online(conn: Any, path: Path, schema: str, *, pending: bool) -> None:
@@ -350,10 +358,10 @@ async def _migrate(
     await conn.execute("SET lock_timeout = '5s'")
     await conn.execute("SET synchronous_commit = 'on'")
     await conn.execute(_ledger(schema))
-    applied = await _applied(conn, schema, files)
+    applied = await _applied(conn, schema, files, announce=True)
     if not applied and _floored(schema, files):
-        done.append(await _begin(conn, files, schema))
-        applied = await _applied(conn, schema, files)
+        applied = await _begin(conn, files, schema)
+        done.extend(applied)
     for path in files:
         set_query_tag("migrate.postgres.apply")
         index = indexes[path.name]

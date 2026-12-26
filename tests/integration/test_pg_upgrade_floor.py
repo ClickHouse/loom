@@ -61,6 +61,30 @@ async def _ledger(target: str, sql: str) -> Any:
         await conn.close()
 
 
+async def test_a_first_file_that_fails_leaves_an_empty_ledger_without_the_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncpg
+
+    @contextlib.asynccontextmanager
+    async def failing_session() -> AsyncIterator[Any]:
+        async with pg.migration_session() as conn:
+            yield _FailsAt(conn, FILES[0].name)
+
+    async with _database(monkeypatch) as target:
+        with pytest.raises(asyncpg.DivisionByZeroError):
+            await pg_migrate.migrate(connect=failing_session)
+        assert await _ledger(target, "SELECT count(*) FROM loom.pg_migrations") == 0
+        assert not await _ledger(
+            target,
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'loom' "
+            "AND table_name = 'pg_migrations' AND column_name = 'new_deployment_aim'",
+        )
+        # the ledger table is there and empty: the next run adds the column and migrates
+        assert await pg_migrate.migrate() == [f.name for f in FILES]
+        assert await pg_migrate.pending() == []
+
+
 @pytest.mark.parametrize("floor", [upgrade_floor.POSTGRES, NEWEST], ids=["shipped", "newest"])
 async def test_a_new_deployment_whose_first_run_stopped_short_resumes(
     monkeypatch: pytest.MonkeyPatch, floor: int
@@ -101,9 +125,9 @@ async def test_a_store_at_its_aim_or_unmarked_below_the_floor_is_refused(
         monkeypatch.setattr(upgrade_floor, "POSTGRES", NEWEST + 1)
         with pytest.raises(SystemExit, match="older than Loom"):
             await pg_migrate.migrate()
-        # stopped short, as a build older than the mark leaves a ledger: no aim
+        # stopped short, as a build older than the mark leaves a ledger: no aim column
         monkeypatch.setattr(upgrade_floor, "POSTGRES", NEWEST)
         await _ledger(target, f"DELETE FROM loom.pg_migrations WHERE filename = '{FILES[-1].name}'")
-        await _ledger(target, "UPDATE loom.pg_migrations SET new_deployment_aim = NULL")
+        await _ledger(target, "ALTER TABLE loom.pg_migrations DROP COLUMN new_deployment_aim")
         with pytest.raises(SystemExit, match="older than Loom"):
             await pg_migrate.migrate()

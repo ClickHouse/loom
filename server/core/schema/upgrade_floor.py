@@ -5,10 +5,11 @@ and `loom migrate` refuses it with the release to upgrade to first.
 A new deployment is not an upgrade. The run that finds a ledger empty puts its aim, the
 last migration it applies, on its first file's row: in ClickHouse's `applied_by`
 (`new_deployment`), in the Postgres ledger's `new_deployment_aim`. A ledger below its aim
-is that run stopped short (a failed file, a killed boot), and nothing has served it, so
-the next run resumes it whatever the floor (`stopped_short`). At its aim the store may
-serve, or a restore may load a backup into it, so the floor judges it as any other ledger.
-Each release sets these to the release it follows."""
+is that run stopped short (a failed file, a killed boot) and, unless an older image
+finished it (docs/architecture/deployment-moves.md), nothing has served it, so the next
+run resumes it whatever the floor (`stopped_short`). At its aim the store may serve, or a
+restore may load a backup into it, so the floor judges it as any other ledger. Each release
+sets these to the release it follows."""
 
 from __future__ import annotations
 
