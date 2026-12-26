@@ -533,3 +533,15 @@ def test_module_declaration_suppresses_a_conflicting_filename_hint():
     reply = _tool_preview(data, "Reader")
     assert reply["data"]["results"] == [cls, prop, other]
     assert "candidate_result_indexes" not in reply
+
+
+async def test_files_requests_declarations_only_when_enabled():
+    agent, calls = harness({"files": [{"path": "file.py", "declarations": []}]})
+    try:
+        await agent.code.files(glob="**")
+        reply = await agent.code.files(glob="**", include_declarations=True)
+        assert "include_declarations" not in calls[0][1]
+        assert calls[1] == ("/v1/code.files", {**calls[0][1], "include_declarations": True})
+        assert reply["files"][0]["declarations"] == []
+    finally:
+        await agent.close()

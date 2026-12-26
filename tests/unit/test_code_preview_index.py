@@ -18,19 +18,21 @@ _KEY = ("org", "code-a", "local")
 
 
 def _inventory():
-    return [
+    tables = [
         {
             "node": "node",
             "source": name,
             "id": name,
-            "part": "all_1_4_1" if name == "code_chunks" else "",
-            "digest": "a" * 32 if name == "code_chunks" else "",
+            "part": "",
+            "digest": "",
             "masked": False,
             "pending": False,
-            "bytes": 120,
+            "bytes": 0,
         }
         for name in parts._TABLES
     ]
+    chunk = dict(tables[0], id=None, part="all_1_4_1", digest="a" * 32, bytes=120)
+    return [chunk, *tables]
 
 
 @pytest.mark.parametrize(
@@ -39,7 +41,7 @@ def _inventory():
         {"node": None},
         {"node": parts._NIL},
         {"node": "other"},
-        {"id": parts._NIL},
+        {"source": "unknown"},
         {"masked": True},
         {"pending": True},
         {"digest": ""},
@@ -62,10 +64,50 @@ def test_each_source_affects_the_inventory():
     assert parts._checked(records[:-1]) is None
     assert parts._checked(records * parts._MAX_PARTS) is None
     assert parts._checked([dict(r, node="different") for r in records]) != state
-    for i in range(len(records)):
+    assert parts._checked(records[1:]) is None
+    for i, table in enumerate(records[1:], start=1):
         changed = records.copy()
-        changed[i] = dict(records[i], part="all_2_5_0", digest="b" * 32)
-        assert parts._checked(changed) != state
+        changed[i] = dict(table, id=parts._NIL)
+        assert parts._checked(changed) is None
+        changed[i] = dict(table, pending=True)
+        assert parts._checked(changed) is None
+        changed[i] = dict(table, id="replacement")
+        replaced = parts._checked(changed)
+        assert replaced and replaced != state
+        added = dict(records[0], source=table["source"], part="all_2_5_0", digest="b" * 32)
+        updated = parts._checked([*records, added])
+        assert updated and updated != state and table["source"] in updated.populated
+
+
+def test_inventory_tracks_each_digest_and_counts_bytes_across_sources():
+    records = _inventory()
+    other = dict(records[0], source="code_symbols", bytes=parts._MAX_BYTES - records[0]["bytes"])
+    state = parts._checked([*records, other])
+    assert state is not None
+    changed = parts._checked([*records, dict(other, digest="b" * 32)])
+    assert changed and changed != state
+    assert parts._checked([*records, dict(other, bytes=other["bytes"] + 1)]) is None
+
+
+@pytest.mark.parametrize("count", [1, len(parts._TABLES)])
+def test_inventory_counts_an_empty_table_once_and_orders_parts_across_sources(count):
+    part, *tables = _inventory()
+    names = parts._TABLES[:count]
+    limit = parts._MAX_PARTS - (len(tables) - count)
+    active = [dict(part, source=names[i % count], part=f"all_{i}_{i}_0") for i in range(limit)]
+    records = [*tables, *active]
+    state = parts._checked(records)
+    assert state and len(state.parts) == parts._MAX_PARTS
+    assert state == parts._checked(records[::-1])
+    assert state.populated == frozenset(names)
+    assert state.parts == tuple(
+        sorted(
+            [(r["source"], r["source"], r["part"], r["digest"]) for r in active]
+            + [(name, name, "", "") for name in parts._TABLES[count:]]
+        )
+    )
+    assert parts._checked([*records, part]) is None
+    assert parts._checked([*records, tables[0]]) is None
 
 
 def _row(name, words):

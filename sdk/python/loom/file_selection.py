@@ -209,21 +209,27 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
     return candidates
 
 
-def _anchors(query: str) -> set[str]:
+def _ordered_anchors(query: str) -> tuple[str, ...]:
     # Check identifier continuations too. Splitting at a combining mark can
     # turn the suffix of an unrelated name into a requested declaration.
     text = "".join(c if c in ".:" or ("a" + c).isidentifier() else " " for c in query)
     names = (word.strip(".:").replace("::", ".") for word in text.split())
-    return {
-        name
-        for name in names
-        if all(part.isidentifier() for part in name.split("."))
-        and (
-            "_" in name
-            or "." in name
-            or (not name.isupper() and any(c.isupper() for c in name[1:]))
+    return tuple(
+        dict.fromkeys(
+            name
+            for name in names
+            if all(part.isidentifier() for part in name.split("."))
+            and (
+                "_" in name
+                or "." in name
+                or (not name.isupper() and any(c.isupper() for c in name[1:]))
+            )
         )
-    }
+    )
+
+
+def _anchors(query: str) -> set[str]:
+    return set(_ordered_anchors(query))
 
 
 def _declarations(
@@ -284,7 +290,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
 
 
 def _root(word: str) -> str:
-    """Match a plural or gerund to the spelling in a Python name."""
+    """Match a plural or gerund to the spelling in a declaration."""
     word = word.lower().removesuffix("s")
     if len(word) > 6 and word.endswith("ing"):
         return word[:-3]
@@ -315,9 +321,55 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
-def _parts(name: str) -> set[str]:
+# Only a simple signature with a visible body. A Go prototype can also be a
+# function chunk, and the brace of an anonymous return type starts no body.
+_GO_FUNCTION = re.compile(
+    r"func[ \t]+([A-Za-z_]\w*)[ \t]*\([\w \t,.*\[\]]*\)[ \t]*"
+    r"(?:(?:\[\]|\*)?(?!(?:interface|struct)\b)[A-Za-z_]\w*(?:\.\w+)?[ \t]*)?\{",
+    re.ASCII,
+)
+_TS_FUNCTION = re.compile(
+    r"(?:export[ \t]+(?:default[ \t]+)?)?(?:async[ \t]+)?function[ \t]+"
+    r"([A-Za-z_]\w*)[ \t]*\([\w \t,.?:<>\[\]]*\)[ \t]*"
+    r"(?::[ \t]*(?!(?:keyof|readonly)\b)[\w.]+(?:<[\w.]+>)?(?:\[\])?[ \t]*)?\{",
+    re.ASCII,
+)
+
+
+def _top_level_function(row: Mapping[str, Any]) -> str | None:
+    """A package function in Go or a module function in TypeScript."""
+    if row.get("kind") != "function":
+        return None
+    path = row["path"]
+    scope, _, leaf = row["symbol"].partition("::")
+    number, _, source = row["body"].partition("\n")[0].partition("\t")
+    if number != str(row["start_line"]):
+        return None  # The preview can omit a long first line.
+    if path.endswith(".go"):
+        directory, _, package = scope.rpartition(".")
+        if (
+            directory != (path.rpartition("/")[0].replace("/", ".") or "/")
+            or not package.isidentifier()
+        ):
+            return None
+        match = _GO_FUNCTION.match(source)
+    elif path.endswith((".ts", ".tsx", ".mts", ".cts")):
+        if scope != path.rsplit(".", 1)[0].replace("/", "."):
+            return None
+        match = _TS_FUNCTION.match(source)
+    else:
+        return None
+    return match[1] if match and match[1] == leaf else None
+
+
+def _spelling(name: str, *, all_words: bool = False) -> tuple[str, ...]:
     words = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
-    return {_root(word) for word in re.findall(r"[A-Za-z]{3,}", words)}
+    pattern = r"[A-Za-z]+" if all_words else r"[A-Za-z]{3,}"
+    return tuple(_root(word) for word in re.findall(pattern, words))
+
+
+def _parts(name: str) -> set[str]:
+    return set(_spelling(name))
 
 
 def _dependencies(
@@ -349,6 +401,15 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
     if len(words) < 2:
         return ()
     terms = {_root(word) for word in words}
+    if not any(path.endswith(".py") for path in files):
+        # A file stem repeating one word of the function adds no evidence.
+        names = {
+            row["path"]: ("", leaf)
+            for row in rows
+            if row["path"] in files
+            and (leaf := _top_level_function(row))
+            and len(terms & _parts(leaf)) >= 2
+        }
     capitals = {_root(w) for w in words if w.isupper()}
     explicit = []
     matches = []
