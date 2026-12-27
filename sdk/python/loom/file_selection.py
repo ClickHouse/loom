@@ -419,15 +419,33 @@ _COUNTED_LOCATIONS = re.compile(
 _LOCATION_COUNTS = {"single": "1", "one": "1", "both": "2", "two": "2", "three": "3"}
 
 
+# "Where are both paths normalized?" asks for the normalization site.
+_WHERE_TARGET = re.compile(
+    r"\s*(?:[.?!]|$|(?:for|that|which|defined|declared|located|implemented)\b)", re.I
+)
+
+
+def _requested_count(query: str) -> tuple[str, str] | None:
+    requested = None
+    for match in _COUNTED_LOCATIONS.finditer(query):
+        if match[0][:5].lower() == "where" and not _WHERE_TARGET.match(query, match.end()):
+            continue
+        if requested is not None:
+            # Separate counts can apply to different parts of the question.
+            return None
+        number, unit = match[1].lower(), match[2].lower()
+        requested = _LOCATION_COUNTS.get(number, number), unit.removesuffix("s")
+    return requested
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
     """Withhold suggestions that conflict with the number of requested locations."""
     if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
         return ()
     # Count only requested results. A decoder reading two files is one operation.
-    for match in _COUNTED_LOCATIONS.finditer(query):
-        number, unit = match[1].lower(), match[2].lower()
-        expected = _LOCATION_COUNTS.get(number, number)
-        if unit.removesuffix("s") in ("file", "path"):
+    if requested := _requested_count(query):
+        expected, unit = requested
+        if unit in ("file", "path"):
             if str(len(paths)) != expected:
                 return ()
         elif expected != "1" and len(paths) == 1:
