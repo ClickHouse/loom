@@ -919,27 +919,26 @@ SHADOW_IDS_BOUND_MAX: Final = 1_000
 class LabelScope:
     """What one request may read of one set of targets. `targets` are the namespaces the
     gate authorized, sorted, or None for an org-wide read. `unheld` maps a target to the
-    lapsed entries its rows may carry that the request does not hold; `summary_unread`
-    says the removals could not be read, so a row carrying any entry the request does not
-    hold (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the
-    request may read there, and `capped` names the shadows whose sets the loader could not
-    read whole. `per_item` maps a shadow to those of its readable sets that carry items,
-    each item's list having admitted the request: a read under another mode (`Rows`) leaves
-    them out. `own_only` maps a shadow to its sets whose items' lists admit the request
-    but a collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read
-    on the rows `own_actor`, the request's writer, wrote, by a statement over a table that
-    names its writer (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of
-    the readable sets alone never serves them. `org` and `admit` (what the request holds)
-    let the term of a shadow past
-    `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
-    `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
-    the label sets, or the grant of a namespace one names, could not be read, so `shadows`
-    may lack a set the request reads: a read serves fewer rows, while a caller that keeps
-    the readable sets past the request (an erasure's plan) refuses instead. `uncounted`
-    says the request's audience cut label sets of a shadow whose rows no read counts, so
-    each read that takes the scope reads partial for the audience. The condition reads
-    neither, so `cache_key` leaves both out."""
+    lapsed entries its rows may carry that the request does not hold; `summary_unread` says
+    the removals could not be read, so a row carrying any entry the request does not hold
+    (`allowed`) is left out. `shadows` maps a target's shadow to the label sets the request
+    may read there, and `capped` names the shadows whose sets the loader could not read
+    whole. `per_item` maps a shadow to those of its readable sets that carry items, each
+    item's list having admitted the request: a read under another mode (`Rows`) leaves them
+    out. `own_only` maps a shadow to its sets whose items' lists admit the request but a
+    collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read on the
+    rows `own_actor`, the request's writer, wrote, by a statement over a table that names
+    its writer (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of the
+    readable sets alone never serves them. `org` and `admit` (what the request holds) let
+    the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the
+    same rule in SQL over `loom.label_sets`; without `admit` (the sets are not stored in
+    ClickHouse) a term binds the ids the scope holds, and a capped shadow serves only
+    those. `shadows_unread` says the label sets, or the grant of a namespace one names,
+    could not be read, so `shadows` may lack a set the request reads: a read serves fewer
+    rows, while a caller that keeps the readable sets past the request (an erasure's plan)
+    refuses instead. `uncounted` says the request's audience cut label sets of a shadow
+    whose rows no read counts, so each read that takes the scope reads partial for the
+    audience. The condition reads neither, so `cache_key` leaves both out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)

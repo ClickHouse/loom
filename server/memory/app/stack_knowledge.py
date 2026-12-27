@@ -108,20 +108,26 @@ async def collect(
         )
 
     first = await ordinary(top_k)
-    legs = captured[0]
-    # The count and the first served pass take the same heads, read apart once.
-    served = await legs.serving(first) if plan.left_out_sources or plan.marked else None
-    if plan.left_out_sources and served is not None:
-        # A served pass is shadowed only by the ordinary heads it reads beside the copies.
-        await source_search.count_left_out(
-            plan, legs.query, legs=("semantic",), ordinary=ordinary_families(served[0])
-        )
-    if served is None or not plan.marked:
+
+    async def unmarked() -> StackKnowledge:
         selected = await served_hits(
             first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()
         )
         states = await hit_documents.source_states(org, selected)
         return StackKnowledge(selected, selected, None, source_states=states)
+
+    if not (plan.left_out_sources or plan.marked):
+        return await unmarked()
+    legs = captured[0]
+    # The count and the first served pass take the same heads, read apart once.
+    served = await legs.serving(first)
+    if plan.left_out_sources:
+        # A served pass is shadowed only by the ordinary heads it reads beside the copies.
+        await source_search.count_left_out(
+            plan, legs.query, legs=("semantic",), ordinary=ordinary_families(served[0])
+        )
+    if not plan.marked:
+        return await unmarked()
     passes = SearchPasses(plan)
     await collect_pass(top_k, served)
     width = hits_to_ask(top_k)

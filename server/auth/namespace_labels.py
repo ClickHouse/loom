@@ -22,20 +22,20 @@ the label writes one (`label_scope.LABEL_READER_MIGRATION`).
 
 The read condition of a labelled table comes from `request_scope`, the loader boot installs
 behind `label_scope.scope` (`install`): per request and per set of targets, the removal
-entries whose rule lapsed and which the caller does not hold, from one cached read per org of
-`loom.label_removals`, and the label sets of each target's shadow every entry of which the
-request's reach holds now (`shadow_sets`). A label set that carries items is readable only
-once its whole item set loads (`item_sets`) and every item's current list admits the request
-(`items_admitted`); one whose every list admits it but whose item's collection sets a limit
-the request's clamp refuses is read on the reader's own rows alone (`own_only`). A read of
-the removals that fails, or an org that holds more than `label_removals_max` entries,
-hides every row that carries a removal; a failed read is tried
-again a watermark poll interval later, not on every request. A read of the label sets that
-fails serves no shadow row, and an item set or a check that fails serves no row whose label
-carries items. Whether an entry's rule still holds is
-decided from the org's grants to everyone and to the public, its collection tree, its
-org-readable code and the label state (`primitives`), each read as its own cache keeps it,
-so a revoke, a move or a setting change hides the rows in place within a grant poll.
+entries whose rule lapsed and which the caller does not hold, from one cached read per org
+of `loom.label_removals`, and the label sets of each target's shadow every entry of which
+the request's reach holds now (`shadow_sets`). A label set that carries items is readable
+only once its whole item set loads (`item_sets`) and every item's current list admits the
+request (`items_admitted`); one whose every list admits it but whose item's collection sets
+a limit the request's clamp refuses is read on the reader's own rows alone (`own_only`). A
+read of the removals that fails, or an org that holds more than `label_removals_max`
+entries, hides every row that carries a removal; a failed read is tried again a watermark
+poll interval later, not on every request. A read of the label sets that fails serves no
+shadow row, and an item set or a check that fails serves no row whose label carries items.
+Whether an entry's rule still holds is decided from the org's grants to everyone and to the
+public, its collection tree, its org-readable code and the label state (`primitives`), each
+read as its own cache keeps it, so a revoke, a move or a setting change hides the rows in
+place within a grant poll.
 
 A change that would lapse removals is previewed before it is made (`lapse_preview`,
 `newly_lapsing`): the entries whose rule holds now and would not after it, with their
@@ -1286,23 +1286,23 @@ def _log_sets_cut(org: str) -> None:
 
 
 async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
-    """`scope` with each target's shadow label sets the request may read (`shadows`): a
-    set is readable when the request's reach holds every entry of it at the namespace's
-    current incarnation (`label_scope.set_admitted`) and, for a set that carries items,
-    when `_per_item_sets` reads it; such a set is also noted in `per_item`. A set whose
-    items' lists admit the request and a collection limit of its clamp refuses it is
-    readable on the reader's own rows alone (`own_only`, bound to the request's writer,
-    `per_item_scope.PerItemScope.own_actor`). Under a `none` ceiling no item is checked
-    and no such set is read. A shadow whose sets one read could
-    not load whole is `capped`, and a statement judges its sets in SQL by what the request
-    holds of the namespaces the loaded sets name (`admit`); under the Postgres authority
-    no statement can read the sets, so a scope holds no `admit` and a term binds the
-    readable ids it holds. A person entry is held by whom the request reads as. A set that
-    names a namespace the caller reads and the audience does not (`_admission`), or a
-    person entry the caller holds and the audience hides, costs rows no read counts
-    (`uncounted`). Label state that cannot be read serves no shadow row, and a namespace a
-    set names whose grant the gate could not verify holds no set naming it; either way the
-    scope says so (`shadows_unread`), and the removal part of `scope` is kept."""
+    """`scope` with each target's shadow label sets the request may read (`shadows`): a set is
+    readable when the request's reach holds every entry of it at the namespace's current
+    incarnation (`label_scope.set_admitted`) and, for a set that carries items, when
+    `_per_item_sets` reads it; such a set is also noted in `per_item`. A set whose items'
+    lists admit the request and a collection limit of its clamp refuses it is readable on
+    the reader's own rows alone (`own_only`, bound to the request's writer,
+    `per_item_scope.PerItemScope.own_actor`). Under a `none` ceiling no item is checked and
+    no such set is read. A shadow whose sets one read could not load whole is `capped`, and
+    a statement judges its sets in SQL by what the request holds of the namespaces the
+    loaded sets name (`admit`); under the Postgres authority no statement can read the
+    sets, so a scope holds no `admit` and a term binds the readable ids it holds. A person
+    entry is held by whom the request reads as. A set that names a namespace the caller
+    reads and the audience does not (`_admission`), or a person entry the caller holds and
+    the audience hides, costs rows no read counts (`uncounted`). Label state that cannot be
+    read serves no shadow row, and a namespace a set names whose grant the gate could not
+    verify holds no set naming it; either way the scope says so (`shadows_unread`), and the
+    removal part of `scope` is kept."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope

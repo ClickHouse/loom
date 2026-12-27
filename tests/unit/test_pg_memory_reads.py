@@ -598,6 +598,34 @@ async def test_live_heads_reads_only_real_ids_and_storable_names(fake: _PG) -> N
 
 
 @pytest.mark.asyncio
+async def test_live_heads_read_the_readers_own_heads_of_a_set_a_limit_refuses(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow set whose items' lists admit the reader and a collection limit refuses is
+    read on the reader's own rows (`LabelScope.own_only`): the statement binds the reader
+    as its heads' writer, and its heads are answered as read, as on ClickHouse
+    (`test_namespaces_of_id`)."""
+    from server.core import label_scope
+    from server.memory.store import IdHead
+
+    shadow, mid = "n~derived", uuid.uuid4()
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake.rows = [_id_head(shadow, mid, label_set_id=13)]
+    heads = await reads.live_heads("o", [str(mid)], ["n"], strong=False)
+    assert heads == [IdHead(shadow, str(mid), None, "active", False, label_set_id=13)]
+    sql, args = fake.only()
+    assert [13] in args and "sa:x" in args and "row->>'actor' = $" in sql
+
+
+@pytest.mark.asyncio
 async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
     assert (
         await pg_memory.key_heads_across_sessions("o", "n", "a", "u", [NUL], scope=OWN_USER) == []

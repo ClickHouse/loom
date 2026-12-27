@@ -2630,6 +2630,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["team"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A collection's per-item limits decide whether a clamped read serves its content.
+    "per-item limits": lambda c: namespaces_repo.per_item_limits(
+        "acme",
+        ["team"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a name or an org holds rows decides whether a new owner may claim it.
     "name in use": lambda c: namespace_census.in_use(
         "acme",

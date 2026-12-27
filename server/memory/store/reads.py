@@ -577,7 +577,9 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     scope reads them while it leaves out rows of some namespace, and each head is then
     judged by its own namespace's scope (`_readable`). With `own_actor`, a write's writer,
     the names are every target's shadow too, and each head carries its label columns and
-    its writer, which the own-writer clause tests (`label_scope.admits`).
+    its writer, which the own-writer clause tests (`label_scope.admits`); a scope with
+    sets read on the reader's own rows (`LabelScope.own_only`) has each head carry its
+    writer too, which that term tests.
 
     Judged per key: a namespace restored into itself under another agent holds an id
     under two keys, one deleted leaves the other live, and a restore over a key replaces
@@ -595,7 +597,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
         # A capped shadow's head is judged by its entries too (`label_scope.admits`).
         entries = "argMax(input_namespaces, version) AS input_namespaces"
         columns = f", {label_scope.NEWEST_LABEL}, {entries}"
-    if own_actor:
+    if own_actor or label.own_only:
         columns += ", argMax(actor, version) AS actor"
     return f"""
         SELECT namespace,

@@ -9,11 +9,15 @@ entry; '' takes the deployment default again.
 A row whose label carries a copy's item, served in this process (`per_item_writes`), is
 read by the readers the copy's list admits under `any`. Under `off` a reader's
 `memory.list` and automatic `memory.get` leave it out, except for the person who wrote it
-and for a dashboard session; `people` serves it to a person again.
+and for a dashboard session, and so does an agent's pack leave the copy out, while the
+agent's own `memory.get` and `knowledge.get` still serve both; `people` serves them to a
+person again, and to a token that reads as its person. A pack the limit refuses records
+no read of what it left out: the caller's next write stays in its own namespace.
 
-A defect these fail on: a limit a read does not apply, one that binds a dashboard session
-or a caller's own rows, an entry that does not name the limit that refused the call, a
-count of what the caller may not read, and a cleared limit that keeps refusing."""
+A defect these fail on: a limit a read does not apply, one that binds a dashboard session,
+a caller's own rows or a read an agent calls itself, an entry that does not name the
+limit that refused the call, a count of what the caller may not read or one that records
+it as read, and a cleared limit that keeps refusing."""
 
 from __future__ import annotations
 
@@ -25,11 +29,13 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration.per_item_world import PerItemWorld, email
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     ENG,
     R1,
     Writes,
+    kept_entries,
     labelled_reads,
     per_item,
     served,
@@ -117,7 +123,7 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
             await _mirrored_copy.install(
                 org, collection, secret, AccessList(owner=OWNER), embed=secret
             )
-            served = {
+            unclamped = {
                 "field": "include_per_item",
                 "requested": True,
                 "served": {"items": "admitted", "rows": "admitted"},
@@ -125,13 +131,13 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
                 "reason": "left_out",
                 "left_out": 0,
             }
-            clamped = {**served, "setting": "recall_per_item", "reason": "clamped"}
+            clamped = {**unclamped, "setting": "recall_per_item", "reason": "clamped"}
 
             # `people` admits the person and refuses the agent, which may read nothing.
             await limit("people")
             asked = await pack(person)
             assert secret in asked["rendered"]
-            assert _per_item(asked) == served
+            assert _per_item(asked) == unclamped
             refused = await pack(agent)
             assert secret not in refused["rendered"]
             assert _per_item(refused) == clamped
@@ -150,7 +156,7 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
             await limit("")
             again = await pack(person)
             assert secret in again["rendered"]
-            assert _per_item(again) == served
+            assert _per_item(again) == unclamped
     finally:
         try:
             await ch.disconnect()
@@ -158,10 +164,36 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
             await pg.close_pool()
 
 
-# The rows the row case reads, each with what its `memory.get` names beside the key: bot w's
+# The rows the row cases read, each with what its `memory.get` names beside the key: bot w's
 # row and x's labelled row carry `P`'s item, and x's kept row carries it with x's own entry.
 ROWS = {"pricing": {}, "labelled-note": {}, "kept-note": {"user_id": "x"}}
 NOTE = "The list price rises four percent next quarter."
+# A line of `P`'s text, which a pack that serves `P` renders.
+PRICE = "The price list."
+
+
+def _limit(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Both deployment defaults at `value`. They bind `eng`, which `P`'s mirror mirrors and
+    which sets no limit of its own: the bulk one on `memory.list`, the recall one on a pack
+    and on a read marked automatic."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_bulk_per_item_default", value)
+    monkeypatch.setattr(settings, "knowledge_recall_per_item_default", value)
+
+
+async def _pack(w: PerItemWorld, who: str, query: str) -> dict[str, Any]:
+    """`who`'s pack of `eng` for `query`, asking for per-item content: its knowledge section
+    alone, where a copy's passage is served."""
+    body = {
+        "namespace": ENG,
+        "agent": WRITER_AGENT,
+        "query": query,
+        "only_sections": ["knowledge"],
+        "include_knowledge": True,
+        "include_per_item": True,
+    }
+    return dict(await w.ok(who, "context.pack", body))
 
 
 async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_writers(
@@ -169,14 +201,12 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """x read the copy `P`, whose list names x and l, then wrote `labelled-note`, labelled
-    for `P`'s readers, and `kept-note`, kept for x. `P`'s mirror mirrors `eng`, which sets
-    no limit, so the deployment defaults bind it: the bulk one on `memory.list`, the recall
-    one on a `memory.get` marked automatic. Fails when a refused limit serves such a row,
-    when it hides a row from the person who wrote it, or when it binds a dashboard
-    session."""
+    for `P`'s readers, and `kept-note`, kept for x. x's agent token reads as x. Fails when
+    a refused limit serves such a row, when it hides a row from the person who wrote it,
+    when it binds a dashboard session or a read the agent calls itself, or when `people`
+    refuses a token that reads as its person."""
     from server.auth import sign_in_client
     from server.auth.jwt import mint_token
-    from server.settings import settings
 
     w = writes.w
     await writes.read(w.item_p)
@@ -193,22 +223,24 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
         first_party=True,
         sign_in_client=sign_in_client.DASHBOARD,
     )
+    w.tokens["x-agent"] = mint_token(
+        "sa:x-agent",
+        w.org,
+        [ENG, R1],
+        ["viewer"],
+        ttl_seconds=600,
+        creator="x",
+        reads_as_creator=True,
+    )
 
-    def limit(value: str) -> None:
-        monkeypatch.setattr(settings, "knowledge_bulk_per_item_default", value)
-        monkeypatch.setattr(settings, "knowledge_recall_per_item_default", value)
-
-    async def got(who: str) -> set[str]:
-        """The rows `who`'s automatic `memory.get` of each key serves."""
+    async def got(who: str, *, automatic: bool = True) -> set[str]:
+        """The rows `who`'s `memory.get` of each key serves, a read marked automatic unless
+        `automatic` is False."""
+        mark = {"X-Loom-Read": "automatic"} if automatic else {}
         found = set()
         for key, more in ROWS.items():
             body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": key, **more}
-            answer = await w.ok(
-                who,
-                "memory.get",
-                {**body, "include_per_item": True},
-                **{"X-Loom-Read": "automatic"},
-            )
+            answer = await w.ok(who, "memory.get", {**body, "include_per_item": True}, **mark)
             if answer["found"]:
                 found.add(key)
         return found
@@ -219,24 +251,98 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
         entries = (await w.ok(who, "memory.list", body))["entries"]
         return {e["memory_key"] for e in entries} & set(ROWS)
 
+    async def fetched(who: str) -> bool:
+        """Whether `who`'s `knowledge.get` of `P`, unmarked, serves it."""
+        body = {"namespace": ENG, "source_uri": w.p.public_uri, "include_per_item": True}
+        return bool((await w.ok(who, "knowledge.get", body))["found"])
+
     labelled = {"pricing", "labelled-note"}
-    limit("any")
+    _limit(monkeypatch, "any")
     assert await got("xw") == set(ROWS)
     assert await got("l") == labelled
     assert labelled <= await listed("l")
 
     # `off` refuses every caller: l reads none of the rows, and x only the two it wrote.
-    limit("off")
+    _limit(monkeypatch, "off")
     assert await got("xw") == {"labelled-note", "kept-note"}
     assert "pricing" not in await listed("xw")
     assert "labelled-note" in await listed("xw")
     assert await got("l") == set()
     assert not await listed("l")
+    # x's agent token wrote none of them, and its pack leaves `P` out.
+    assert await got("x-agent") == set()
+    assert not await listed("x-agent")
+    assert PRICE not in (await _pack(w, "x-agent", w.p.content))["rendered"]
+    # A read the agent calls itself takes no limit.
+    assert await got("x-agent", automatic=False) == set(ROWS)
+    assert await fetched("x-agent")
     # A dashboard session takes no limit.
     assert await got("l-dashboard") == labelled
     assert labelled <= await listed("l-dashboard")
 
-    # `people` admits a person.
-    limit("people")
+    # `people` admits a person, and a token that reads as its person.
+    _limit(monkeypatch, "people")
     assert await got("l") == labelled
     assert labelled <= await listed("l")
+    assert await got("x-agent") == set(ROWS)
+    assert PRICE in (await _pack(w, "x-agent", w.p.content))["rendered"]
+
+
+async def test_a_clamped_pack_records_no_read_of_what_it_left_out(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """r, whom `P`'s list leaves out, writes into `eng` and may read the copy `R`, whose
+    list names r alone, so no label set of `eng~derived` carries an item r may read. r's
+    pack under `off` leaves `R` out and counts it, and r's next `memory.set` into `eng` is
+    stored there with no label. Fails when counting what a limit left out records it as
+    read, which keeps the caller's next write out of its own namespace."""
+    from server.auth.jwt import mint_token
+    from server.core.datetimes import naive_utc_now
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from server.memory.app import run_reads
+    from tests.integration import _mirrored_copy
+    from tests.integration._resources import grant_rows
+
+    w = writes.w
+    rota = "# Rota\n\nThe night rota starts at ten.\n"
+    await _mirrored_copy.document(
+        w.org,
+        w.p.mirror,
+        f"gdrive:rota#{w.p.source}",
+        rota,
+        title="Rota",
+        access_json=to_json(AccessList(emails=(email("r"),))),
+        tags=("source-id:" + w.p.source,),
+    )
+    granted = {"status": "active", "granted_by": "ops", "revoked_at": None}
+    grant = {"org": w.org, "namespace": ENG, "subject": "r", "role": "writer", "version": 2}
+    await grant_rows(w.store, [{**grant, **granted, "granted_at": naive_utc_now()}])
+    w.tokens["rw"] = mint_token(
+        "r",
+        w.org,
+        [ENG, R1],
+        ["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+        session_id=f"s-{uuid4().hex[:8]}",
+        first_party=True,
+    )
+    # Reads record their items, as on a fleet that runs this build: this process sends no
+    # heartbeat, which would say so.
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
+
+    _limit(monkeypatch, "off")
+    clamped = await _pack(w, "rw", rota)
+    assert "night rota" not in clamped["rendered"]
+    entry = _per_item(clamped)
+    assert entry is not None and (entry["reason"], entry["setting"], entry["left_out"]) == (
+        "clamped",
+        "recall_per_item",
+        1,
+    ), clamped.get("applied")
+    body = {"namespace": ENG, "agent": WRITER_AGENT, "memory_key": "after-clamp", "value": NOTE}
+    wrote = await w.ok("rw", "memory.set", body)
+    (head,) = await writes.heads("after-clamp")
+    assert (wrote["withheld"], head["namespace"], head["user_id"]) == (None, ENG, "-")
+    assert not kept_entries(head["entries"])
