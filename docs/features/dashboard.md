@@ -3837,7 +3837,7 @@ to decide: it is under To decide." when its count is above 0 and "Reports may ha
 something to decide: it is under To decide." when its count is not known or was cut short
 before it found any. A namespace switch opens the first queue of the new namespace where
 something waits. The counts come from `namespace.worklist` calls with `count_only`, each
-naming at most 20 kinds (what one call takes), the counts the rail's badge sums, read
+naming at most 20 kinds (what a replica a release behind takes), the counts the rail's badge sums, read
 again after each decision taken in the Review queue, a draft review or a skill's page
 with `fresh`, so the count holds that decision. Those calls leave out the kinds and links
 Loom suggested: the page counts them in a `namespace.worklist` read of the

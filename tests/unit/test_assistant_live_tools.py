@@ -187,18 +187,15 @@ def test_each_call_counts_as_one_tool_call_and_the_budget_holds_across_requests(
     tool = tools.Tools("acme", HOME, "t", "r")
     _sent(tool, _calls(5))
     assert tool.calls_used == 5 and len(offline) == 1
-    refused = _sent(tool, _calls(6))
-    # Refused unsent, counted as one call, which the calls left it names leave out.
-    assert refused.result == {
-        "error": {"code": "TOOL_BUDGET", "message": "the answer has 4 tool calls left"}
-    }
-    assert len(offline) == 1 and tool.calls_used == 6
-    _sent(tool, _calls(2))
-    assert _sent(tool, _calls(3)).result["error"]["message"] == "the answer has 1 tool call left"
-    _sent(tool, _calls(1))
-    assert tool.calls_used == 10
+    # Calls past the budget end the answer unsent, as any call past it does; in an answer
+    # the wrap-up refuses such a request first.
     with pytest.raises(AssistantUpstreamError, match="tool budget"):
-        _sent(tool, _calls(1, op=f"{HOME}/tickets/open"))
+        _sent(tool, _calls(6))
+    assert len(offline) == 1 and tool.calls_used == 5
+    _sent(tool, _calls(5, op=OPEN))
+    assert tool.calls_used == 10 and len(offline) == 2
+    with pytest.raises(AssistantUpstreamError, match="tool budget"):
+        _sent(tool, _calls(1, op=OPEN))
 
 
 def test_a_live_request_that_would_take_the_tool_calls_past_the_share_wraps_up_the_answer(

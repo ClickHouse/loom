@@ -2605,7 +2605,12 @@ word for how sure it is:
   rely on its units, make no call. Neither does a reply whose page carries no pick with
   text among its first three, with or without time left: a short deadline does not mark
   it `partial`.
-  A second call of the pick model then reads the
+  A caller that needs only the ranking and confidence can set `omit_pick_cause: true`.
+  This skips the second call before the deadline check, including on a report.
+  `retrieval_work.pick_cause_omitted` is 1 when a confident pick has text to explain
+  and the caller declined the explanation. The reply stays eligible for the memo under
+  a separate key. The cursor identifies the same ranking either way.
+  With the default `false`, a second call of the pick model reads the
   report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
   symptom, or the word `NONE` when the code shown does not let it tell. The instruction

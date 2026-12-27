@@ -1,6 +1,7 @@
 """`person_identity.identify_principal`: an account is keyed by every verified spelling and
 verified alias the directory ties to it, a subject no account holds verified by none, a
-deactivated account only when asked, and an unread directory or key raises."""
+deactivated account only when asked, and an unread directory or key raises.
+`identify_principals` keys a list in one read, each subject's own key among its keys."""
 
 from __future__ import annotations
 
@@ -101,3 +102,62 @@ async def test_an_unloaded_entity_key_raises(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(entity_key, "ensure", unavailable)
     with pytest.raises(keyed_hash.EntityKeyUnavailable):
         await person_identity.identify_principal(ORG, "ana@example.com")
+
+
+@pytest.fixture
+def ties(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The directory as `aliases.verified_ties` reads it: an account's spelling ties the
+    account's spellings, the alias's person's included, and the alias ties its person's
+    account spellings alone."""
+    asked: list[dict[str, Any]] = []
+
+    async def verified_ties(
+        org: str, subjects: Any, *, include_inactive: bool = False, **_: Any
+    ) -> dict[str, list[str]]:
+        asked.append({"subjects": list(subjects), "include_inactive": include_inactive})
+        accounts = [(ACTIVE[:2], ACTIVE[2:]), *([(GONE, ())] if include_inactive else [])]
+        out: dict[str, list[str]] = {}
+        for subject in subjects:
+            for account, alias in accounts:
+                if subject.lower() in account:
+                    out[subject] = [subject, *(s for s in account if s != subject.lower())]
+                elif subject.lower() in alias:
+                    out[subject] = list(account)
+        return out
+
+    monkeypatch.setattr(aliases, "verified_ties", verified_ties)
+    return asked
+
+
+@pytest.mark.usefixtures("entity_hash_key")
+async def test_a_list_is_keyed_in_one_read_each_subject_by_its_own_key_too(
+    ties: list[dict[str, Any]],
+) -> None:
+    """Fails when the list takes more than one read, when a verified alias is keyed
+    without its own key, which `identify_principal` gives it, when a deactivated account
+    is keyed unasked, or when a subject no account holds is keyed or left out."""
+    subjects = [*ACTIVE, "bo@example.com", "eve@example.com"]
+    account = PersonIdentity(_keys(*ACTIVE[:2]))
+    assert await person_identity.identify_principals(ORG, subjects) == {
+        "ana@example.com": account,
+        "ana.lima@example.com": account,
+        "al@example.org": PersonIdentity(_keys(*ACTIVE)),
+        "bo@example.com": PersonIdentity(),
+        "eve@example.com": PersonIdentity(),
+    }
+    found = await person_identity.identify_principals(ORG, subjects, include_inactive=True)
+    assert found["bo@example.com"] == PersonIdentity(_keys(*GONE))
+    assert ties == [
+        {"subjects": subjects, "include_inactive": False},
+        {"subjects": subjects, "include_inactive": True},
+    ]
+
+
+@pytest.mark.usefixtures("entity_hash_key")
+async def test_a_list_whose_directory_is_unread_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("directory down")
+
+    monkeypatch.setattr(aliases, "verified_ties", down)
+    with pytest.raises(RuntimeError, match="directory down"):
+        await person_identity.identify_principals(ORG, ["ana@example.com"])

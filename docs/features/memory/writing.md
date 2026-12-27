@@ -994,8 +994,16 @@ with the next step: a `loom memory consolidate` preview with `--min-age-seconds 
 every row just imported is under the preview's default hour (see
 [duplicates](./conflicts-and-refusal.md#duplicates)). `--json` prints one JSON document on
 standard output instead: `dry_run`, `rows`, `duplicates`, `secret_holds`, `secret_lines`,
-`batches`, `complete`, `totals`, `reasons` (each `outcome:reason` with its count) and
-`checkpoint`.
+`batches`, `complete`, `totals`, `withheld`, `reasons` (each `outcome:reason` with its
+count) and `checkpoint`.
+
+`withheld`, which the checkpoint keeps too, counts the written rows that draw on restricted
+items and are labelled with them or kept apart, so they may not reach every reader of the
+namespace: those whose result carries `withheld` or a `withheld_from_readers` above 0. They
+are counted as written too. A row held, skipped or refused stored nothing and is not
+counted, whatever its result carries. When there are any, a line on standard error says
+how many and points to the migration guide's
+[refusals and kept writes](../../guides/migrate-agent-framework.md#refusals-and-kept-writes).
 
 The command exits 0 when every row was written, already held or left as stored, 1 when a
 batch was refused or not answered, a sent field was not applied, or the import held a row
