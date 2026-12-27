@@ -923,6 +923,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.item_links:delete_owned_keys",
             "server.knowledge.store.item_links:derivation_records",
+            # the lineage writer's read of the decisions whose lineage links a purge rewrites
+            # (`item_links_read.lineage_holders`)
+            "server.knowledge.store.item_links:holders_at",
             "server.knowledge.store.item_links:live_owned",
         ),
         _WRITE,

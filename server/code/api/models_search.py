@@ -128,6 +128,8 @@ class CodeSearchInput(
             "and omit it to start a new search."
         ),
     )
+    # A re-search clears the cursor but still serves the page at its verified offset.
+    _page_offset: int = PrivateAttr(default=0)
     # The caller's seen-set: unit ids not to serve again. Dropped from the
     # fused list before diversification on a computed search; skipped while
     # walking the pool on a continuation page.

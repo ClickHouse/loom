@@ -118,6 +118,15 @@ def test_repeated_words_outside_a_qualifier_can_identify_the_other_endpoint():
     assert catalog.shortlist(query, expected_commit=_HEAD) == ("packet/encoder.py", "lib/frame.py")
 
 
+def test_a_matching_filename_must_not_hide_a_linked_pair():
+    catalog = _catalog(
+        _entry("src/persist.ts", "persist", [0, 1, 0, "calls"]),
+        _entry("src/queue.ts", "releaseLocks"),
+    )
+    query = "Where does persist handle an exception, then where are the locks released?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("src/persist.ts", "src/queue.ts")
+
+
 def test_two_questions_can_identify_a_named_caller_and_callee_without_underscores():
     catalog = _catalog(
         _entry("src/batch.ts", "persist", [0, 1, 0, "calls"]),

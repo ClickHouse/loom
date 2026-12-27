@@ -585,14 +585,15 @@ flowchart LR
     gw["loom-green"]
     gk["loom-green-workers"]
   end
-  shared[("loom-shared volume<br/>rate-limit buckets")]
+  shared[("loom-ratelimit tmpfs volume<br/>rate-limit buckets")]
   ch[("ClickHouse<br/>Cloud or OSS")]
   lb --> bw
   bw --> ch
   bk --> ch
   gw -.-> ch
-  bk --- shared
-  gk -.- shared
+  gk -.-> ch
+  bw --- shared
+  gw -.- shared
 ```
 
 - **Server processes hold no durable state.** Cross-replica state (revocations, signing
@@ -608,9 +609,9 @@ flowchart LR
   `LOOM_SEALING_KMS_KEY`, and `LOOM_SEALING_SECRET_PREVIOUS` while a reseal moves values
   off it), and that bucket while rows name objects in it, gets every feature back.
 - **State outside ClickHouse and Postgres.** The code plane's git mirrors under
-  `var/code_repos` (a cache: a host without them re-clones) and the rate-limit buckets
-  on the `loom-shared` volume, neither the system of record; and, while any catalog row
-  names an object in it, `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of those
+  `var/code_repos` (a cache: a host without them re-clones) and the rate-limit table on
+  the `loom-ratelimit` tmpfs volume, neither the system of record; and, while any catalog
+  row names an object in it, `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of those
   originals.
 - **Two containers, one image.** `dev/docker-compose.cloud.yml` runs `loom-server`
   (`LOOM_BACKGROUND_WORKERS=off`) and `loom-workers` (`auto`: it runs the workers while it

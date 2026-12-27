@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 from typing import Any
 
 import pytest
+from loom import file_sources
 from loom.file_catalog import FileCatalog, from_files
 
 _COMMIT = "a" * 40
@@ -79,6 +80,66 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
     assert "currency" not in repr(local) and "jobs.py" not in repr(local)
     with pytest.raises(FrozenInstanceError):
         local.catalog = catalog
+
+
+def test_repeated_identifiers_share_hashes_only_within_one_build(monkeypatch):
+    sources = {
+        "src/one.py": "def load(): return invoiceReceiptTotal + invoiceReceiptTotal",
+        "src/two.py": "def save(): return invoiceReceiptTotal",
+    }
+    catalog = _catalog(sources)
+    digest = file_sources._digest
+    hashed = []
+
+    def count(word):
+        hashed.append(word)
+        return digest(word)
+
+    monkeypatch.setattr(file_sources, "_digest", count)
+    for build in (1, 2):
+        local = catalog.with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert hashed.count("receipt") == hashed.count("@invoiceReceiptTotal") == build
+        first, second = local._documents
+        for doc, count_in_file in ((first, 2), (second, 1)):
+            starts = doc.positions[digest("@invoiceReceiptTotal")]
+            assert len(starts) == count_in_file
+            assert doc.positions[digest("receipt")] == tuple(i + 1 for i in starts)
+
+
+def test_bounded_reuse_keeps_the_same_documents_as_streaming(monkeypatch):
+    text = "if 0 A _Aa_Bb İD2 floor_Total ABC123 floorTotal floor_total " * 4
+    text += "Ab" * 100 + " " + " ".join(f"user{i}" for i in range(2200))
+    sources = {"src/mixed.py": f"def load():\n    # {text}\n    return floor_Total"}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    monkeypatch.setattr(file_sources, "_MEMO_WORDS", 0)
+    streamed = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert streamed == local
+    assert tuple(streamed._documents[0].positions.items()) == tuple(
+        local._documents[0].positions.items()
+    )
+
+
+def test_long_identifiers_still_stop_at_the_term_budget(monkeypatch):
+    word = "Ab" * 10000
+    sources = {"src/long.py": f"def load(): return {word}"}
+    catalog = _catalog(sources)
+    terms = file_sources._terms
+    read = 0
+
+    def observed(text):
+        nonlocal read
+        for term in terms(text):
+            if text == word:
+                read += 1
+            yield term
+
+    monkeypatch.setattr(file_sources, "_terms", observed)
+    monkeypatch.setattr(file_sources, "_FILE_TERMS", 8)
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+    assert 0 < read <= 9
 
 
 def test_published_html_does_not_disable_source_selection():
@@ -787,6 +848,7 @@ async def test_live_preview_and_source_ranking_agree_on_two_files(question: str)
 @pytest.mark.parametrize(
     "question",
     [
+        "Find three files. " + _TWO_STEPS,
         "Where does checkout record the invoice currency?",
         "Show where checkout records the invoice currency and where the queue resumes delivery.",
         _TWO_STEPS + " Where is the shipping label?",

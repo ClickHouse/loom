@@ -128,7 +128,7 @@ class FileCatalog:
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
         answer = _locations(query, match(self._modules, query))
-        return answer or connected(query, (), self._owners, self._links)
+        return answer or _locations(query, connected(query, (), self._owners, self._links))
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

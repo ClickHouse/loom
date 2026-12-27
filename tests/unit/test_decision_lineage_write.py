@@ -134,6 +134,7 @@ class _Planes:
                 memory_id=f"id-{key}",
                 pinned=row.pop("pinned", False),
                 status=row.pop("status", "active"),
+                reach_removed=row.pop("reach_removed", []),
                 tags=["decision"],
                 files=[],
                 verified_by="",
@@ -957,6 +958,58 @@ async def test_a_decision_marked_wrong_since_the_search_defers(
     placed = await _placed(planes.ctx(), _inp("Spill at half"), _quotes(5), None)
     assert placed == placing.Placed("deferred", "decision:other", "it moved since it was read")
     assert planes.mined == [] and planes.writes == [] and planes.inserted == []
+
+
+@pytest.mark.parametrize("verdict", ["same", "changes"])
+async def test_a_source_whose_decisions_carry_removals_is_placed_only_onto_a_row_carrying_them(
+    planes: _Planes, verdict: str
+) -> None:
+    """Fails when a document whose decisions carry a removal is placed onto a decision whose
+    row lacks it: its edge's quotes, or the version it writes, would reach the readers the
+    removal leaves out through that decision."""
+    planes.add("decision:plain")
+    planes.add("decision:held", reach_removed=["h#1:hr", "h#2:ops"])
+    planes.replies = [_verdict("decision:held", verdict)]
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    placed = await _placed(ctx, _inp("Spill at half"), _quotes(5), None)
+    assert placed is not None and placed.key == "decision:held"
+    assert "decision:plain" not in planes.calls[0]
+
+
+async def test_a_source_whose_decisions_carry_removals_writes_its_own_decision_beside_others(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision whose row lacks the source's removal is a target, or costs a
+    model call: the candidate is written as its own decision, with its label."""
+    planes.add("decision:plain")
+    planes.add(_key(), reach_removed=["h#2:ops"])
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    assert await _placed(ctx, _inp(), _quotes(), None) is None
+    assert planes.calls == [] and planes.leases == [] and planes.mined == []
+
+
+async def test_a_change_from_a_source_onto_a_row_short_of_its_removals_defers(
+    planes: _Planes,
+) -> None:
+    """Fails when a source's change is written onto a decision whose row lacks one of the
+    source's removals, read under the lease."""
+    planes.add("decision:other", said=1)
+    row = planes.decisions["decision:other"]["row"]
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    placed = await placing.place_change(ctx, row, _inp("Spill at half"), _quotes(5), None)
+    assert placed == placing.Placed("deferred", "decision:other", "it moved since it was read")
+    assert planes.writes == [] and planes.inserted == [] and planes.mined == []
+
+
+async def test_a_source_whose_decisions_carry_removals_is_linked_to_no_other_scope(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision that carries removals is compared with, or linked to, a
+    decision of another scope, whose readers its label does not bound."""
+    planes.add("decision:other", said=1)
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"]) is None
+    assert planes.searches == 0 and planes.calls == []
 
 
 async def test_a_proposal_the_blacklist_refuses_writes_nothing(planes: _Planes) -> None:

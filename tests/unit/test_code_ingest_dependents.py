@@ -273,17 +273,23 @@ def test_closure_repair_binds_unique_names_and_batches_one_insert_per_table() ->
             _miss("foo", "src/1.cpp", 7),
             _miss("foo", "src/2.cpp", 9),
             _miss("bar", "src/3.cpp"),
+            _miss("checkLength", "src/A.java"),
+            _miss("bar", "src/A.java", 8),
         ],
         table={
             "foo": [("idF", "DB::foo", "function")],
             "bar": [("b1", "A::bar", "function"), ("b2", "B::bar", "function")],
+            "checkLength": [("id", "lib.Checks::Checks.checkLength", "function")],
         },
     )
-    delta = d.CommitDelta(touched_paths={"src/def.cpp"}, names_added={"foo", "bar"})
+    delta = d.CommitDelta(
+        touched_paths={"src/def.cpp", "src/A.java", "lib/Checks.java"},
+        names_added={"foo", "bar", "checkLength"},
+    )
     (closure, deps), seen = _run(repo, delta)
 
-    assert closure.names == 2 and closure.names_unique == 1 and closure.sites_read == 3
-    assert closure.resolved == 2 and closure.left_declined == 1
+    assert closure.names == 3 and closure.names_unique == 2 and closure.sites_read == 5
+    assert closure.resolved == 2 and closure.left_declined == 2
     edges = repo.rows("code_edges")
     assert [
         (e["path"], e["line"], e["to_symbol_id"], e["confidence"], e["indexed_commit"])
@@ -296,12 +302,11 @@ def test_closure_repair_binds_unique_names_and_batches_one_insert_per_table() ->
     # exactly one insert per table for the whole commit
     assert [t for t, _ in repo.inserts] == ["code_edges", "code_call_sites_unresolved"]
 
-    # the bound sites are NOT re-extracted; bar's declined site (now
-    # ambiguous, count stale) and bar's two now-ambiguous targets are
-    assert sorted(p for p, _ in seen) == ["src/3.cpp"]
-    assert deps.by_source["a_declined_sites"] == 1 and deps.reingested == 1
+    # The parser must refresh bar's ambiguity and check the Java caller's receiver.
+    assert sorted(p for p, _ in seen) == ["src/3.cpp", "src/A.java"]
+    assert deps.by_source["a_declined_sites"] == 2 and deps.reingested == 2
     assert all(kw["edges_only"] is True and kw["embedder"] is None for _, kw in seen)
-    assert deps.edges_new == 2 and deps.edges_tombstoned == 1 and deps.misses_tombstoned == 1
+    assert deps.edges_new == 4 and deps.edges_tombstoned == 2 and deps.misses_tombstoned == 2
 
 
 def test_dependents_follow_tombstoned_targets_and_ambiguous_names() -> None:
@@ -357,11 +362,26 @@ def test_python_type_module_change_repairs_reader_without_symbol_tombstone() -> 
     assert [path for path, _ in seen] == [reader]
 
 
-@pytest.mark.parametrize("module", ["pkg/__init__.py", "api.py", "lib/index.ts", "lib/api.mjs"])
-def test_changed_imports_repair_existing_callers_with_no_symbol_delta(module: str) -> None:
+@pytest.mark.parametrize(
+    "module,changed",
+    [
+        ("pkg/__init__.py", "pkg/__init__.py"),
+        ("api.py", "api.py"),
+        ("lib/index.ts", "lib/index.ts"),
+        ("lib/api.mjs", "lib/api.mjs"),
+        ("lib/Checks.java", "lib/Checks.java"),
+        ("lib/Checks.java", "lib/Checks.kt"),
+        ("src/main/java/lib/Checks.java", "src/main/kotlin/lib/Checks.kt"),
+        ("src/main/java/lib/Checks.java", "src/main/kotlin/lib/Checks.java"),
+        ("src/main/java/lib/Checks.java", "src/main/scala/lib/Checks.scala"),
+    ],
+)
+def test_changed_imports_repair_existing_callers_with_no_symbol_delta(
+    module: str, changed: str
+) -> None:
     from server.code.domain.extract.treesitter import file_symbol_id
 
-    ext = "py" if module.endswith(".py") else "ts"
+    ext = module.rpartition(".")[2] if module.endswith((".java", ".py")) else "ts"
     a, b = f"a.{ext}", f"b.{ext}"
     key = file_symbol_id(module)
     header = file_symbol_id("other.h")
@@ -371,13 +391,23 @@ def test_changed_imports_repair_existing_callers_with_no_symbol_delta(module: st
             header: [_edge("other.cpp", header, 1, "includes")],
         }
     )
-    delta = d.CommitDelta(touched_paths={module, "other.h"})
+    delta = d.CommitDelta(touched_paths={changed, "other.h"})
+    assert delta.binding_paths == [module]
     (closure, deps), seen = _run(repo, delta, closure_enabled=False, max_files=1)
     assert delta.empty and closure is None
     assert [path for path, _ in seen] == [a]
     assert deps.candidates == 2 and deps.queued == 1
     assert asyncio.run(d.read_pending(repo, "o", "n"))[0] == [b]
     assert all(opts["edges_only"] and opts["embedder"] is None for _, opts in seen)
+
+
+def test_a_changed_jvm_stem_uses_only_one_java_import_lookup() -> None:
+    paths = {
+        f"src/main/{root}/lib/Checks.{ext}"
+        for root in ("java", "kotlin", "scala")
+        for ext in ("java", "kt", "scala")
+    }
+    assert d.CommitDelta(touched_paths=paths).binding_paths == ["src/main/java/lib/Checks.java"]
 
 
 def test_a_module_past_the_first_thousand_still_repairs_its_importer() -> None:

@@ -231,7 +231,9 @@ When a topic includes a condition such as “while writes stay ordered” or
 name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
-The count alone cannot tell which path answers each question.
+A request such as “which two files” also rules out a list of one or
+three paths. A request for two methods needs more than one filename
+match. The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
@@ -314,6 +316,10 @@ function, method, fixture, class, struct, interface, enum, type, trait and recor
 The tier identifies the source of the line span. An empty list means the index has
 no declaration of those kinds for that file. Each span belongs to the file's
 `indexed_commit`, which can predate the repository head for an unchanged file.
+
+After an edit, the parser can confirm that the same names and spans still
+describe the file. That check covers the complete set of parser declarations.
+Calls and inheritance still need separate evidence at the file revision.
 
 Loom omits `declarations` from every file if the listing is truncated, an index
 error affects any listed file, or freshness or line spans cannot be confirmed.

@@ -22687,7 +22687,72 @@ in ClickHouse as before.
      `tests/unit/test_citation_check.py` and `tests/unit/test_citation_check_text.py`
      check N's side; the mixed-version gate does not check this rule.
 
-930. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+930. **A decision is mined with removals only once every live build keeps them on its
+     record** (`464_decision_removals_gate.sql`, no statement;
+     `DECISION_REMOVALS_MIGRATION` in `server/memory/domain/decision_schema.py`). N writes
+     a decision's record and its field rows with the removals its row carries, so a record
+     read leaves the record out as it leaves out the row. N-1 writes them with none: its
+     rewrite of a decision N mined with removals (`decision.outcome`, a review,
+     `decision.record` or its own miner) keeps the removals on the row, which takes those
+     of the version it replaces, and writes a record that every reader of the namespace
+     reads. So until `machines.fleet_at` says every live process runs migration 464
+     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions
+     would carry removals before any chunk read or model call and reports
+     `rollout_incomplete` as a wait (`ExtractReport.label_wait`): `loom decisions extract`
+     exits 1, and the source sync counts no try and tries the document again on a later
+     pass. It stops the source's turn at a document that carries no label of its own,
+     since every document of its namespace waits with it. A document whose decisions
+     carry no removal is mined as before. **Rollback**: below the migration the rows and
+     records N wrote stay, and N-1 reads them by their label columns; N-1's rewrite of
+     such a decision writes the new record version without the removals.
+     `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
+     file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
+     the mixed-version gate does not check this rule.
+
+931. **The remaining reads name the class their text is read by** (no migration; two
+     response fields added). N names `source_class` on each document of
+     `knowledge.source.inspect`: `imported` for a mirrored source's document, and for any
+     other source's document the class the document stores, `imported` for one that stores
+     none or a class N does not know (`provenance.fenced_class`). N names it on the row a
+     correction plan's item revises too (`plan[].existing`, on every answer that serves a
+     correction's plan), the class of the memory row or procedure, read the same way. N-1
+     serves neither field, which a client reads as its default `""`, and an N-1 client
+     ignores the one N serves. So over MCP N fences a copied or unclassed document's
+     `title` and `source_revision` and such a row's `value`, `graph` and `steps`; N-1
+     serves them as written. A decision whose record has no writer's row names the copied
+     class its record stores on N, `imported` for a record that stores none or a class N
+     does not know, and `""` on N-1, so N fences its text wherever a decision row is
+     served. A `memory.search` hit served the passage its memory was drawn from
+     (`bodies: "source"`) names the stricter class of its own and of the evidence row that
+     holds the passage on N, with no attestation (`verified` false), and its own class and
+     its row's attestation on N-1, so N fences a copied passage under a fact written in
+     Loom. `context.pack`'s `rendered`, the `reader_block` of `memory.search`,
+     `loom_search`'s text and the search results the assistant sends a provider read a hit
+     that names a class N does not know as copied on N, and `context.pack` and
+     `loom_search` read a knowledge passage that names none the same way; N-1 reads only
+     `imported` and `external` as copied there. Each process fences its own answers, so
+     while both builds serve, the same call reads that text fenced from N and as written
+     from N-1. Over HTTP both serve the text as stored. While
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N's `memory.ask` holds a hit
+     served its passage by the passage's row as well as by the hit's own, and neither
+     serves nor stores an answer for an ask that shows source passages; N-1 decides by the
+     hit's row alone and both serves and stores one, so the two builds can answer the same
+     question from different hits. Under the same setting N serves a stored answer that
+     read a typed record before retrieval only when a live record is found at each such
+     key and none of them stores `external`; N-1 reads no record's class there, so the
+     same question can be answered from the store by N-1 and through retrieval by N. Both
+     builds read and write stored answers in one shape. N's statements select
+     `source_class` from `loom.documents`, `loom.memory_records`,
+     `loom.memory_record_versions` and `loom.memory_evidence`, and under the Postgres
+     authority from `loom.records`, columns the schema both builds run on holds, and N
+     writes nothing N-1 does not, so a rollback needs no step.
+     `tests/unit/test_readers_read_copied_by_class.py`,
+     `tests/unit/test_mirror_checked_source_inspect.py`,
+     `tests/unit/test_memory_ask_precedents.py`, `tests/unit/test_source_bodies.py`,
+     `tests/unit/test_correction_plan.py` and `tests/unit/test_untrusted_fence.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+932. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
@@ -22736,7 +22801,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.
-931. **A redaction finds a promoted copy by the value ClickHouse serves too**
+933. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
      its null members and empty objects, with a whole float as an integer and a dotted key
      nested, and `memory.promote` copies the served value. N

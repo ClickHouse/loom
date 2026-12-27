@@ -662,6 +662,25 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
     assert lean_search_result(PAYLOAD, {"explain": True}, "alice") is PAYLOAD
 
 
+@pytest.mark.parametrize(
+    ("named", "kept"),
+    [("imported", True), ("external", True), ("mirrored", True), ("asserted", False), ("", False)],
+)
+def test_a_loom_search_hit_keeps_the_class_its_text_is_read_as_copied_by(
+    named: str, kept: bool
+) -> None:
+    """A lean memory hit keeps its `source_class` when a read takes that class as copied
+    text (`provenance.names_copied`), one this build does not know included, so the
+    structured half is fenced as the text block is. Fails when such a hit loses its class
+    or a hit of Loom's own text keeps one."""
+    from server.transport.lean_results import lean_search_result
+
+    payload = copy.deepcopy(PAYLOAD)
+    payload["memory"]["results"][0]["source_class"] = named
+    hit = lean_search_result(payload, {}, "alice")["memory"]["results"][0]
+    assert hit.get("source_class") == (named if kept else None)
+
+
 def test_a_loom_search_hit_names_its_writer_only_when_it_has_one() -> None:
     """A row no user wrote carries the placeholder `-`, which names nobody: the lean hit
     leaves it out and keeps a named writer, and `explain=true`, the same shape with a
