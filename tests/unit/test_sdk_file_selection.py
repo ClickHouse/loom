@@ -1512,3 +1512,89 @@ async def test_interface_member_answers_a_declaration_question_only():
     )
     assert declared.shortlist == ("src/reader.ts",)
     assert not implemented.shortlist
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Which layer writes events for account updates?", False),
+        ("Where is the conversion from a legacy event to an event handled?", False),
+        ("Which layer writes daily events for account updates?", True),
+        ("Where are daily event objects made?", True),
+        ("daily events", True),
+    ],
+)
+async def test_a_repeated_module_word_cannot_overrule_the_first_hit(question, expected):
+    second = "pkg/events.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::send", "def send(event):"),
+        (second, "pkg.events::daily_events", "def daily_events():"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview and result.path is None
+    assert result.shortlist == ((second,) if expected else ())
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where is the boundary between input and output records?", False),
+        ("The record is short. Find the boundary in the header.", False),
+        ("Which line reads the boundary of a record?", False),
+        ("Which line reads the boundary? Records start at a separator.", False),
+        ("Where do records cross the boundary?", False),
+        ("Find the boundary record", True),
+        ("How does a boundary-record work?", True),
+        ("Where are boundary records read?", True),
+        ("Where does the decoder handle a record?", True),
+    ],
+)
+async def test_a_scattered_class_name_cannot_overrule_the_first_hit(question, expected):
+    second = "pkg/decoder.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        (second, "pkg.decoder::BoundaryRecord", "class BoundaryRecord:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview and result.path is None
+    assert result.shortlist == ((second,) if expected else ())
+
+
+@pytest.mark.parametrize(
+    ("symbol", "query"),
+    [
+        ("BoundaryOfRecord", "Which line reads the boundary of a temporary record?"),
+        ("TypeOfBoundaryRecord", "Which type of iterator visits a record near the boundary?"),
+        ("RecordAndBoundary", "Where is the record and its upper boundary checked?"),
+    ],
+)
+async def test_a_connective_cannot_corroborate_two_distant_words(symbol, query):
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        ("pkg/table.py", "pkg.table::" + symbol, f"class {symbol}:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist
+
+
+async def test_rejecting_a_lower_class_does_not_leave_an_uncontested_function():
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read_record_boundary", "def read_record_boundary(data):"),
+        ("pkg/table.py", "pkg.table::BoundaryRecord", "class BoundaryRecord:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Which line will read a boundary of the record?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+async def test_the_complete_name_can_include_a_connective():
+    label = "BoundaryOfRecord"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        ("pkg/table.py", "pkg.table::" + label, f"class {label}:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Find the boundary of record", namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/table.py",)

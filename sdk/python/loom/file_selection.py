@@ -679,6 +679,24 @@ def _dependencies(
     return tuple(names)
 
 
+def _independent_name(query: str, row: Mapping[str, Any], leaf: str, terms: set[str]) -> bool:
+    """A lower-ranked declaration needs more than its module name in prose."""
+    stem = _root(PurePosixPath(row["path"]).stem.strip("_"))
+    member = terms & _parts(leaf)
+    if stem in terms:
+        return bool(member - {stem}) or bool(re.search(rf"\b{re.escape(leaf)}\b", query))
+    if row["kind"] not in ("class", "class_skeleton"):
+        return True
+    # A class header has no action to corroborate a loose match. Check
+    # consecutive words in the query as well as in the type name.
+    name = _spelling(leaf, all_words=True)
+    for phrase in re.split(r"[^ \t\w-]+", query):
+        words = tuple(_root(word) for word in re.findall(r"\w+", phrase))
+        if any(words[i : i + len(name)] == name for i in range(len(words) - len(name) + 1)):
+            return True
+    return False
+
+
 def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     words = re.findall(r"\b[A-Za-z]{3,}\b", query)
     names = {r["path"]: pair for r in rows if r["path"] in files and (pair := _python_names(r))}
@@ -726,7 +744,17 @@ def _prose_files(query: str, rows: list[Any], files: dict[str, str]) -> tuple[st
             matches.append(path)
     if explicit:
         return tuple(explicit) if len(explicit) == 1 else ()
-    return tuple(matches) if len(matches) == 1 else ()
+    if len(matches) != 1:
+        return ()
+    path = matches[0]
+    owner, leaf = names[path]
+    # Apply the veto after checking for rivals. Rejecting a weak match
+    # must not promote another candidate.
+    if not owner and path != rows[0]["path"]:
+        row = next(r for r in rows if r["path"] == path)
+        if not _independent_name(query, row, leaf, terms):
+            return ()
+    return (path,)
 
 
 def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
