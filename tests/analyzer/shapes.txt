@@ -5951,6 +5951,7 @@ c061920dd4b7	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)
 c062d8143d17	SELECT toString(scope) AS scope_name, agent, user_id, session_id, memory_key, version, ? AS leg_name, cosineDistance(embedding, (SELECT any(CAST(embedding AS Array(Float32))) FROM loom.memory_vectors_
 c067fc892fd1	SELECT toString(memory_id) AS id, memory_key, value, agent, user_id, session_id, toString(content_sha256) AS content_sha256, valid_at, updated_at, status, superseded_by, tombstoned_at, tombstoned_at I
 c070871e5fea	DELETE FROM loom.chunk_ivf WHERE ((org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND user_id = {uid:String}) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Ar
+c077bf735586	SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, version, source_class, status, requires_review, content_sha256, verified_by, verified_at, verified_sha256, confir
 c0850413eac8	SELECT source_uri, groupUniqArray(sha) AS shas FROM (SELECT source_uri, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} AND (blo
 c08820c92bcf	SELECT symbol_id, qualified_name, path, fan_in_calls, fan_in_nontest, fan_in_name, caller_files, defined_files, is_test FROM loom.code_symbol_stats FINAL WHERE org = {org:String} AND namespace = {ns:S
 c08a90ee8a21	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
@@ -7333,7 +7334,6 @@ ebdd5a4c1691	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS sess
 ebeb843555d0	SELECT c.category_id AS category_id, count() AS rows FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstone
 ebf804c151c9	SELECT * FROM loom.scim_users FINAL WHERE deleted = ? AND has(work_addresses, {a:String}) ORDER BY user_name LIMIT {count:UInt32} OFFSET {skip:UInt32}
 ebfc6102b3d7	INSERT INTO loom.decision_sources (org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, memory_id, source_name, doc_user_id, section, doc_revision, origin, item_type, ite
-ec0ec337c7ee	SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, version, source_class, status, requires_review, content_sha256, verified_by, verified_at, verified_sha256, confir
 ec2ab710041b	SELECT org, namespace, agent, user_id, session_id, run_id, actor, source_class, client, repo_id, repo_name, branch, head_sha, base_commit, task_id, task_inbox, status, closed_at, presence, turn_open,
 ec37023708b2	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 ec4762a4092b	SELECT source_uri, count() AS n FROM loom.document_drafts WHERE org = {org:String} AND namespace = {ns:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri

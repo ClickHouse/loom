@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -250,7 +251,15 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
         assert params == tuple([part] for part in _KEY)
         # the head's stored row, sparse and sealed, beside its typed columns; a head that is
         # no procedure comes without its ciphertext and its key
-        row = sealed({"source_class": "asserted", "requires_review": 0, **stored})
+        row = sealed(
+            {
+                "source_class": "asserted",
+                "requires_review": 0,
+                "lock_mode": "read_only",
+                "lock_until": "2027-01-01T07:00:00",
+                **stored,
+            }
+        )
         procedural = stored["memory_type"] == "procedural"
         if not procedural:
             del row[SEALED]
@@ -274,6 +283,8 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
     assert heads[_KEY]["verified_by"] == ""
     assert heads[_KEY]["source_trace"] == ""
     assert heads[_KEY]["tags"] == []
+    assert heads[_KEY]["lock_mode"] == "read_only"
+    assert heads[_KEY]["lock_until"] == datetime(2027, 1, 1, 7)
     assert "value" not in heads[_KEY]
     # A procedure's whole body, opened, for the classifier.
     assert heads[_KEY].get("procedure_fields") == procedure_fields
@@ -474,20 +485,34 @@ async def test_previous_build_cursor_cannot_give_folded_passage_parent_approval(
     assert hit.use_guidance.next_step == "validate_lead"
 
 
-async def test_parked_hit_keeps_review_when_a_metadata_write_advances_the_version(monkeypatch):
-    head = _head()
+@pytest.mark.parametrize(
+    ("source", "current", "kept"),
+    [
+        ("asserted", "asserted", True),
+        ("", "imported", True),
+        ("asserted", "external", False),
+        ("", "asserted", False),
+    ],
+)
+async def test_parked_hit_keeps_review_when_a_metadata_write_advances_the_version(
+    monkeypatch: pytest.MonkeyPatch, source: str, current: str, kept: bool
+) -> None:
+    head = _head(source_class=source)
 
-    async def heads(keys):
+    async def heads(keys: Any) -> dict[Any, Any]:
         return {_KEY: head}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     hit = _hit()
+    hit.source_class = source
     await guidance.attach_search_guidance(_INPUT, [hit], snapshot_only=True)
     parked = search_pages.unparked(search_pages.parked_row(hit))
     assert parked is not None
-    head["version"] += 2
-    assert await guidance.attach_search_guidance(_INPUT, [parked], parked=True) == [parked]
-    assert parked.use_guidance is not None and parked.use_guidance.review == "human"
+    head.update(version=head["version"] + 2, source_class=current)
+    rows = await guidance.attach_search_guidance(_INPUT, [parked], parked=True)
+    assert rows == ([parked] if kept else [])
+    if kept:
+        assert parked.use_guidance is not None and parked.use_guidance.review == "human"
 
 
 @pytest.mark.parametrize("matches", [True, False])

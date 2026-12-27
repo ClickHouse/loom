@@ -20,7 +20,7 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
 # `read_receipts` as a module, not its names: it imports this package, which may be loading it.
 from server.memory.app import names_replaced, read_receipts
-from server.memory.app.code_link_reads import guidance_code_states, unlinked
+from server.memory.app.code_link_reads import demote_for_code, guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
     TrustFields,
     apply_trust,
@@ -50,7 +50,7 @@ from server.memory.app.search.user_contradicted import (
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.upstream import RowRef
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import code_change, fact_scope, memory_stage, record_kinds
+from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.promotion_source import promotion_keys
@@ -177,7 +177,7 @@ def _memory_evidence(
         digest = hash_text(row.get("content_sha256"))
         served_digest = _served_digest(hit, parked)
         named = bool(hit.score_components.get("named_match"))
-        held = head_holds_hit(row, hit, served_digest, require_current=named)
+        held = head_holds_hit(row, hit, served_digest, require_current=named or parked)
         if held is False:
             denied.add(i)
         elif held:
@@ -552,7 +552,7 @@ async def _head_evidence(
         )
     denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
     denied_shared, shared_evidence = _shared_evidence(
-        hits, shared_keys, shared, parked=parked, require_current=current_required
+        hits, shared_keys, shared, parked=parked, require_current=current_required or parked
     )
     denied = denied_memory | denied_shared
     if parked:
@@ -825,10 +825,8 @@ async def attach_search_guidance(
             )
             if parked:
                 _relink_parked(hit, hit.use_guidance)
-                if (
-                    hit.score_components.get("named_match")
-                    and hit.code_state in code_change.STALE
-                    and not code_change.held(row | {"sha": hash_text(row.get("content_sha256"))})
+                if hit.score_components.get("named_match") and demote_for_code(
+                    row | {"sha": hash_text(row.get("content_sha256"))}, hit.code_state
                 ):
                     hit._code_settled = True
             if i in authorized:
