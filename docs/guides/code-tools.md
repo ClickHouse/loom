@@ -126,8 +126,12 @@ partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
-A search suggestion needs a fresh, low-risk preview, a common revision and
-both lexical and vector support for each proposed file. The leading source
+A search suggestion needs a fresh, low-risk preview and a common revision.
+For an explicit question such as `Where is factory.readFrame implemented?`,
+a single exact symbol can supply the path. An implementation question also
+needs a matching nested function opening in the script. The caller still
+gets the preview. Ordinary topic searches rely on both lexical and vector
+support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
 can point to distinct owners in the index. A question naming one declaration
