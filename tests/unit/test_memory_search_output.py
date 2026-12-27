@@ -977,6 +977,7 @@ async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
     monkeypatch.setattr(parked, "get_client", search_pages.get_client)
     _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 4)
     first, _, _, old = world.hits_by_ns["ns"]
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
     # The weakest link is the one that the current decision replaced.
     # An earlier decision can rank high enough to precede its successor.
     world.hits_by_ns["ns"] = [first]
@@ -1005,6 +1006,7 @@ async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
     )
     out = await handle_search(asked)
     assert len(out._memory_hits) == 7
+    assert all(not h.get("below_threshold") for h in out.model_dump()["memory"]["results"])
     monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=2000))
     more = await parked.park(
         op="search.query", auth=None, input=asked, result=out, kept=kept, dropped=7 - kept
@@ -1018,6 +1020,7 @@ async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
             break
         request = SearchInput.model_validate(more.arguments)
         page = await handle_search(request)
+        assert all(not h.get("below_threshold") for h in page.model_dump()["memory"]["results"])
         seen.extend(h.memory_key for h in page._memory_hits)
         more = await parked.park(
             op="search.query",
@@ -1082,6 +1085,8 @@ async def test_a_short_reply_checks_history_even_when_the_answer_fitted(
     if state not in {"live", "include_scoped"}:
         expected = [key for key in expected if key not in {"new", "old"}]
     assert [h.memory_key for h in again._memory_hits] == expected
+    if "old" in expected:
+        assert all(not h.get("below_threshold") for h in again.model_dump()["memory"]["results"])
 
 
 @pytest.mark.usefixtures("pages")

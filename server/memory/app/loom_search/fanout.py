@@ -1476,7 +1476,11 @@ async def cut_memory(
     if any(h.superseded_by for h in hits):
         check = answer_candidate(home, asked.query.strip())
         qualified = [hit for hit in hits if supports_history(hit, check, explain=asked.explain)]
-        qualified.extend(replaced_facts(hits, qualified))
+        # Match the uncut reply. A predecessor included for its link
+        # to an answer is history the reader asked for.
+        for predecessor in replaced_facts(hits, qualified):
+            predecessor.below_threshold = None
+            qualified.append(predecessor)
         visible = {id(hit) for hit in qualified}
         return [(at, hit) for at, hit in served if id(hit) in visible]
     visible = {id(hit) for hit in hits}
