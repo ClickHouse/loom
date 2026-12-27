@@ -65,6 +65,153 @@ def _catalog(sources: dict[str, str], **first: Any) -> FileCatalog:
     return catalog
 
 
+_BATCH = "src/batch/QueueWriter.java"
+_QUOTA = "Why can writeItem hit the record quota in the batch writer?"
+_TRACE = (
+    "Why can writeItem hit the record quota for an incoming item? "
+    "Trace the batch writer from receiving the item to the check that throws."
+)
+
+
+def _writers(
+    *,
+    call="reserve(Queue.INCOMING_ITEM);",
+    guard="if (total >= recordQuota) {",
+    action='throw new LimitException("Record quota exceeded");',
+    helper="private",
+    owner="QueueWriter",
+    tier="treesitter",
+    wrong_span=False,
+    overload=False,
+    rival="flush();",
+):
+    source = (
+        "public class QueueWriter {\n"
+        "  public void writeItem() throws LimitException {\n"
+        "    // Check incoming item when receiving the batch.\n"
+        f"    {call}\n"
+        "  }\n"
+        f"  {helper} void reserve(int kind) throws LimitException {{\n"
+        f"    {guard}\n"
+        f"      {action}\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
+    sources = {_BATCH: source, "src/cache/CacheWriter.java": other, "src/Pool.java": ""}
+
+    def method(name, owner, start, end):
+        return dict(
+            name=name,
+            qualified_name=f"src::{owner}.{name}",
+            kind="function",
+            start_line=start,
+            end_line=end,
+            tier=tier,
+        )
+
+    rows = [_row(p, t) for p, t in sources.items()]
+    offset = call.count("\n")
+    rows[0]["declarations"] = [
+        method("writeItem", "QueueWriter", 2, 3 if wrong_span else 5 + offset),
+        method("reserve", owner, 6 + offset, 10 + offset),
+    ]
+    if overload:
+        rows[0]["declarations"].append(method("reserve", owner, 6, 10))
+    rows[1]["declarations"] = [method("writeItem", "CacheWriter", 2, 4)]
+    reply = {
+        "files": rows,
+        "total": len(rows),
+        "truncated": False,
+        "as_of": {"commit": _COMMIT, "status": "fresh"},
+    }
+    catalog = from_files("org", "code-a", reply)
+    assert catalog is not None
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    return local, sources
+
+
+@pytest.mark.parametrize("query", [_QUOTA, _TRACE])
+def test_a_named_limit_needs_the_matching_writer_and_its_private_check(query):
+    local, sources = _writers()
+    catalog = local.catalog
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_BATCH,)
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    lazy = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert lazy is not None
+    assert lazy.shortlist(query, expected_commit=_COMMIT) == (_BATCH,)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(call="queue.reserve(Queue.INCOMING_ITEM);"),
+        dict(call="queue.\n    reserve(Queue.INCOMING_ITEM);"),
+        dict(call="/*\n    reserve(Queue.INCOMING_ITEM);\n    */"),
+        dict(call='String message = """\n    reserve(Queue.INCOMING_ITEM);\n    """;'),
+        dict(call="work(() -> {\n    reserve(Queue.INCOMING_ITEM);\n    });"),
+        dict(call="// reserve(Queue.INCOMING_ITEM);"),
+        dict(call='log("reserve(Queue.INCOMING_ITEM);");'),
+        dict(call="flush();"),
+        dict(helper="public"),
+        dict(owner="OtherWriter"),
+        dict(overload=True),
+        dict(rival="// writeItem record quota in the batch writer"),
+        dict(tier="scip"),
+        dict(wrong_span=True),
+        dict(guard="if (closed) {"),
+        dict(guard="if (total >= memoryLimit) {"),
+        dict(action='log("throw new LimitException(record quota)");'),
+        dict(action="// throw new LimitException();"),
+    ],
+)
+def test_an_unrelated_exception_cannot_explain_a_named_limit(changes):
+    local, _ = _writers(**changes)
+    assert not local.shortlist(_QUOTA, expected_commit=_COMMIT)
+
+
+def test_a_direct_throw_can_explain_a_different_limit():
+    local, _ = _writers(
+        call="if (bytes > memoryThreshold) {\n      throw new CapacityException();\n    }",
+    )
+    query = "Why does writeItem exceed the memory threshold in the batch writer?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_BATCH,)
+    assert not local.shortlist(_QUOTA, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUOTA.replace("record quota", "other quota"),
+        _QUOTA.replace("record quota", "record quota error 20"),
+        _QUOTA.replace("batch", "cache"),
+        _QUOTA.replace("batch", "batch or cache"),
+        _QUOTA.replace("batch", "batch and cache"),
+        _QUOTA.replace("batch", "no batch"),
+        _QUOTA.replace("batch writer", "writer"),
+        _QUOTA.replace("hit", "prevent"),
+        _QUOTA.replace("hit", "never hit"),
+        _QUOTA.replace("writer", "writer tests"),
+        _QUOTA.replace("writer", "writer after retrying"),
+        _QUOTA.replace("writer", "writer without reserving"),
+        _QUOTA.replace("writer", "writer but not the cache writer"),
+        _TRACE.replace("batch", "cache"),
+        _TRACE.replace("incoming item", "incoming record"),
+        _TRACE.replace("an incoming item", "a queue"),
+        _TRACE.replace("receiving", "refunding"),
+        _TRACE.replace("Trace", "Where does reserve throw? Trace"),
+        _TRACE.replace("that throws", "that prevents the error"),
+    ],
+)
+def test_a_limit_check_cannot_settle_another_operation_or_another_owner(query):
+    local, _ = _writers()
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
 def test_local_source_answers_only_the_questions_that_names_leave_open():
     sources = dict(_SOURCES)
     catalog = _catalog(sources)
@@ -1262,3 +1409,235 @@ async def test_a_call_or_quoted_name_is_not_a_prose_handoff(spelling: str) -> No
     name = "refund2" if "2" in spelling else "refund"
     sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
     assert not await _select(_preview(), _TWO_STEPS.replace("checkout", spelling), sources)
+
+
+def _guarded_reader(
+    *,
+    action='throw new Error("Cannot read the stream buffer while draining")',
+    extra="",
+    copies=1,
+    owner="interface",
+    prefix="",
+    wrong_line=False,
+    duplicate=False,
+    exact="readFrame",
+    card=True,
+):
+    nested = (
+        "export function openReader() {\n"
+        f"  function {exact}(): number {{\n"
+        f"    {prefix}if (drainingBuffer) {{\n"
+        f"      {action}\n"
+        "    }\n"
+        "    return currentFrame\n"
+        "  }\n"
+        "  return { readFrame }\n"
+        "}\n"
+    )
+    sources = {
+        "src/stream.ts": nested,
+        "src/types.ts": "export interface Reader {\n  readFrame(): number\n}\n",
+        "src/other.ts": extra or "export const outputLimit = 100\n",
+    }
+    if copies == 2:
+        sources["src/rival.ts"] = nested
+
+    def entry(name, qualified, start, end, kind="function"):
+        return dict(
+            name=name,
+            qualified_name=qualified,
+            kind=kind,
+            tier="treesitter",
+            start_line=start,
+            end_line=end,
+        )
+
+    files = []
+    for path, text in sources.items():
+        module = path[:-3].replace("/", ".") + "::"
+        file = {**_row(path, text), "declarations": []}
+        if text == nested:
+            file["declarations"] = [entry("openReader", module + "openReader", 1, 9)]
+            file["local_functions"] = {
+                "total": copies,
+                "spans": [[0, "readFrame", 3 if wrong_line else 2, 7]],
+            }
+        elif path.endswith("types.ts"):
+            file["declarations"] = [
+                entry("Reader", module + "Reader", 1, 3, owner),
+                entry("readFrame", module + "Reader::readFrame", 2, 2),
+            ]
+        elif duplicate == "interface":
+            file["declarations"] = [
+                entry("Writer", module + "Writer", 1, 3, "interface"),
+                entry("readFrame", module + "Writer::readFrame", 2, 2),
+            ]
+        elif duplicate:
+            file["declarations"] = [entry("readFrame", module + "readFrame", 1, 1)]
+        files.append(file)
+    answer = dict(
+        files=files, total=len(files), truncated=False, as_of=dict(status="fresh", commit=_COMMIT)
+    )
+    catalog = from_files("org", "code-a", answer, include_links=card)
+    assert catalog
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    return local
+
+
+_BUFFER = "Where does readFrame throw the stream buffer error?"
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _BUFFER,
+        "The stream buffer throws during draining. Where does readFrame enforce this check?",
+        "A draining stream buffer throws. Where does readFrame check that condition?",
+        "Where does readFrame throw an error for a draining stream buffer?",
+    ],
+)
+def test_a_local_guard_can_identify_the_source_behind_an_interface(q):
+    local = _guarded_reader()
+    assert not local.catalog.shortlist(q, expected_commit=_COMMIT)
+    assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.ts",)
+    assert not local.shortlist(q, expected_commit="c" * 40)
+    assert "Cannot read" not in repr(local)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(action='// throw new Error("Cannot read the stream buffer while draining")'),
+        dict(action='console.log("throw stream buffer error")'),
+        dict(action='throw new Error("Payment expired")'),
+        dict(action='throw new Error("stream buffer")', prefix="/* "),
+        dict(prefix="const fake = `"),
+        dict(copies=2),
+        dict(
+            duplicate="interface",
+            extra="export interface Writer {\n  readFrame(): number\n}\n",
+        ),
+        dict(action='throw new Error("The stream buffer " + status)'),
+        dict(action='throw new Error("The stream buffer " + invalid("state"))'),
+        dict(action='throw new Error("The stream buffer " + "drained" + status)'),
+        dict(action='throw new Error("The stream buffer " + "unfinished"'),
+        dict(card=False),
+        dict(duplicate=True, extra="function readFrame() { return 1 }"),
+        dict(owner="class"),
+        dict(wrong_line=True),
+        dict(exact="ReadFrame"),
+        dict(extra="// Where does readFrame throw the stream buffer error?\n" * 20),
+    ],
+)
+def test_a_guard_location_needs_unique_and_concrete_evidence(changes):
+    assert not _guarded_reader(**changes).shortlist(_BUFFER, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is readFrame implemented?",
+        "Where does readFrame throw the invoice reconciliation error?",
+        "Where does readFrame throw the stream buffer error and close the database?",
+        "A stream buffer throws. Where does readFrame write that result?",
+        "A stream buffer throws. Where does readFrame enforce the output limit?",
+        "Where does writeFrame throw the stream buffer error?",
+        "Where does readFrame throw the stream buffer error without retrying?",
+        "Where does readFrame throw the stream buffer error in tests?",
+        "Where do readFrame and writeFrame throw the stream buffer error?",
+        "Does readFrame throw the stream buffer error?",
+        "Closing the stream buffer throws. Where does readFrame enforce that restriction?",
+        "A stream buffer throws. The reader is offline. Where does readFrame enforce that rule?",
+        "A stream buffer throws during shutdown. Where does readFrame enforce this rule?",
+        "The stream buffer rejects reads. Where does readFrame throw this error?",
+        "A stream buffer throws. Where does readFrame throw a billing error?",
+        "A stream buffer error. Where does readFrame throw the buffer error?",
+        "Where does readFrame prevent the stream buffer error?",
+        "Where does readFrame block the stream buffer error?",
+        "Where does readFrame check the stream buffer error?",
+        "Draining the stream buffer throws. Where does readFrame enforce this check?",
+        "A stream buffer throws. Where does readFrame prevent this error?",
+        "The stream buffer throws though the alarm works. Where does readFrame enforce this rule?",
+        "A remote stream buffer throws. Where does readFrame check that condition?",
+    ],
+)
+def test_an_error_message_does_not_prove_another_action(question):
+    assert not _guarded_reader().shortlist(question, expected_commit=_COMMIT)
+
+
+def test_guard_evidence_includes_the_static_parts_of_the_same_message():
+    local = _guarded_reader(
+        action="throw new Error(\n        'The stream ' +\n        'buffer drained'\n      )"
+    )
+    assert local.shortlist(_BUFFER, expected_commit=_COMMIT) == ("src/stream.ts",)
+
+
+def test_a_name_can_also_occur_in_the_report_without_providing_independent_evidence():
+    local = _guarded_reader()
+    enough = "Where does readFrame throw the stream buffer read error?"
+    assert local.shortlist(enough, expected_commit=_COMMIT) == ("src/stream.ts",)
+    assert not local.shortlist(
+        "Where does readFrame throw the stream read error?", expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does readFrame throw error 404 for the stream buffer?",
+        "The stream buffer throws error 404. Where does readFrame enforce this check?",
+        "Where does readFrame throw the stream buffer error before draining?",
+        "Where does readFrame throw the stream buffer error after draining?",
+        "The stream buffer throws before draining. Where does readFrame enforce this check?",
+        "The stream buffer throws after draining. Where does readFrame enforce this check?",
+    ],
+)
+def test_a_guard_must_not_ignore_an_error_code_or_event_order(question):
+    local = _guarded_reader(
+        action='throw new Error("Cannot read stream buffer 403 while draining")',
+        extra="const status = 404\n",
+    )
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "reserve(Queue.OUTGOING_ITEM);",
+        "reserve(Queue.SAVED_ITEM);\n    enqueue(Queue.INCOMING_ITEM);",
+        "reserve(Queue.NOT_INCOMING_ITEM);",
+        "reserve(Queue.INCOMING_RECORD);\n    reserve(Queue.OUTGOING_ITEM);",
+    ],
+)
+def test_a_limit_argument_matches_all_its_qualifiers_on_the_same_call(call):
+    local, _ = _writers(call=call)
+    assert not local.shortlist(_TRACE, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "flush();\n  }\n  public void readItem() {\n    reserve(Queue.INCOMING_ITEM);",
+        "if (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "if (false) {\n    } else if (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "if (1 == 2) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "return;\n    reserve(Queue.INCOMING_ITEM);",
+        "do {\n      continue;\n      reserve(Queue.INCOMING_ITEM);\n    } while (more);",
+        "switch (event) {\n      case BEGIN:\n        break;\n        reserve(Queue.INCOMING_ITEM);\n    }",
+        "while (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }",
+        "if (open)\n      return;\n    else {\n      return;\n    }\n    reserve(Queue.INCOMING_ITEM);",
+        "return; // nothing left\n    reserve(Queue.INCOMING_ITEM);",
+    ],
+)
+def test_a_dead_call_or_adjacent_method_cannot_explain_the_check(call):
+    local, _ = _writers(call=call)
+    assert not local.shortlist(_QUOTA, expected_commit=_COMMIT)
+    assert not local.shortlist(_TRACE, expected_commit=_COMMIT)
+
+
+def test_an_event_loop_may_dispatch_a_private_limit_check_from_a_case():
+    local, _ = _writers(
+        call="int kind = event;\n    do {\n      switch (kind) {\n        case ARRIVED:\n          reserve(Queue.INCOMING_ITEM);\n          break;\n      }\n    } while (pending);"
+    )
+    assert local.shortlist(_TRACE, expected_commit=_COMMIT) == (_BATCH,)

@@ -148,7 +148,7 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's Confirm and Withdraw my confirmation: which of them the caller may
   // take on a decision is the server's answer (`review_actions`).
   "decision.review": "viewer",
-  // The Review queue's Meetings and chat tab: its count and its list.
+  // The Review queue's Decisions tab: its count and its list.
   "decision.review_queue": "viewer",
   "inbox.principals": "admin",
   // The Skills page: its list and a skill's own page read on open, and Check a folder
@@ -180,6 +180,8 @@ export const PAGE_OP_MIN_ROLE = {
   "memory_schema.approve": "admin",
   "profile_schema.set": "admin",
   "profile_schema.clear": "admin",
+  // A tracker namespace's Structure tab reads its vocabulary alone.
+  "namespace.list_ontology": "viewer",
   "namespace.register_ontology": "admin",
   "namespace.confirm_ontology": "admin",
   "namespace.set_inherited_ontology": "admin",

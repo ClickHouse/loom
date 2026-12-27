@@ -134,7 +134,10 @@ def test_the_postgres_term_is_the_same_form() -> None:
 
 @pytest.mark.parametrize("auth", [None, _platform_admin()])
 async def test_the_gate_admits_no_token_to_a_store(auth: AuthInfo | None) -> None:
-    with pytest.raises(PermissionError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        PermissionError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         await authz.check_authorized(auth, Role.VIEWER, org="o", namespace=STORE)
 
 
@@ -239,7 +242,10 @@ async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
 
 
 def test_the_reserved_names_include_the_store_form() -> None:
-    with pytest.raises(ValidationError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        ValidationError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         refuse_unwritable_name(STORE)
     refuse_unwritable_name(NOT_STORES[0])
 
@@ -261,7 +267,10 @@ async def test_restore_refuses_a_store_as_its_target() -> None:
         audit_tail=[],
     )
     restore = NamespaceRestoreInput(org="o", target_namespace=STORE, payload=payload)
-    with pytest.raises(ValidationError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        ValidationError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         await namespace_snapshot.handle_namespace_restore(restore)
 
 
@@ -643,7 +652,10 @@ def test_the_default_namespace_cannot_be_a_store(monkeypatch: pytest.MonkeyPatch
     from server.settings import Settings
 
     monkeypatch.setenv("LOOM_AUTH_REQUIRED", "false")
-    with pytest.raises(SettingsError, match="reserved for mirrors, code stores and derived rows"):
+    with pytest.raises(
+        SettingsError,
+        match="reserved for mirrors, code stores, derived rows and the org's vocabulary",
+    ):
         Settings(default_namespace=STORE, _env_file=None)  # type: ignore[call-arg]
 
 

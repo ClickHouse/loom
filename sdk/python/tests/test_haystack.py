@@ -18,6 +18,7 @@ from haystack.dataclasses import ByteStream
 from haystack.document_stores.errors import DuplicateDocumentError, MissingDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils import Secret
+from loom import LoomPerItemWarning, per_item
 from loom.integrations.haystack import LoomDocumentStore, LoomRetriever
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -72,7 +73,12 @@ def fake(monkeypatch):
             }
         raise AssertionError(op)
 
+    def read(self, op, **fields):
+        # A read the client makes on its own (`_read`), marked so a test can tell it apart.
+        return call(self, op, read="automatic", **fields)
+
     monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
     monkeypatch.setattr(
         LoomDocumentStore,
         "_download",
@@ -157,6 +163,40 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
+    # The search is the client's own read; the writes and the get of the hit after it are not.
+    assert [(op, body.get("read")) for op, body, _ in calls[-2:]] == [
+        ("knowledge.search", "automatic"),
+        ("knowledge.get", None),
+    ]
+    assert [op for op, body, _ in calls if "read" in body] == ["knowledge.search"]
+
+
+def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):
+    monkeypatch.setenv("LOOM_API_KEY", "test-token")
+    db = store(automatic_per_item=True)
+    with db._client() as client:
+        assert client.transport.automatic_per_item is True
+    assert db.to_dict()["init_parameters"]["automatic_per_item"] is True
+    assert LoomDocumentStore.from_dict(db.to_dict()).automatic_per_item is True
+    # A store serialized before the setting existed takes the default.
+    older = db.to_dict()
+    del older["init_parameters"]["automatic_per_item"]
+    assert LoomDocumentStore.from_dict(older).automatic_per_item == "own"
+    with pytest.raises(ValueError, match="automatic_per_item"):
+        store(automatic_per_item="all")
+
+
+def test_the_retriever_s_warning_names_the_store_that_holds_the_setting(monkeypatch):
+    monkeypatch.setattr(per_item, "_WARNED", set())
+    left_out = {"field": "include_per_item", "reason": "left_out", "left_out": 2}
+    answer = {"results": [], "applied": [left_out]}
+    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, op, **fields: answer)
+    with pytest.warns(LoomPerItemWarning) as caught:
+        assert LoomRetriever(store()).run(query="seat") == {"documents": []}
+    assert str(caught[0].message).startswith(
+        "LoomRetriever left out 2 documents you may read: "
+        "set automatic_per_item=True on its LoomDocumentStore"
+    )
 
 
 def test_pipeline_serialization_keeps_environment_secret_not_token(fake, monkeypatch):
@@ -242,9 +282,13 @@ class _SDKWire:
         self.requests = []
         self.clients = []
         self.mirrored = False
+        # A server a release behind, which names a sent `include_per_item` in `ignored_args`.
+        self.older = False
         self.auth = None
         self.on_response = None
         self.page_size = 1
+        # Each request's path and its X-Loom-Read header.
+        self.marks = []
         real_client = httpx.AsyncClient
         mock = httpx.MockTransport(self.respond)
 
@@ -271,12 +315,20 @@ class _SDKWire:
     def seed(self, db, document):
         self.documents[db._uri(document.id)] = document.to_dict(flatten=False)
 
+    def ignored(self, fields):
+        return (
+            {"ignored_args": ["include_per_item"]}
+            if self.older and "include_per_item" in fields
+            else {}
+        )
+
     def respond(self, request):
         path = request.url.path
         fields = (
             dict(request.url.params) if request.method == "GET" else json.loads(request.content)
         )
         self.requests.append((request.method, path, fields))
+        self.marks.append((path, request.headers.get("X-Loom-Read")))
         if self.on_response is not None:
             self.on_response(path)
         if path == "/v1/knowledge.search":
@@ -286,7 +338,9 @@ class _SDKWire:
                 if uri.startswith(fields["uri_prefix"][0])
                 for _ in range(2)
             ]
-            return httpx.Response(200, json={"mirrored": self.mirrored, "results": results})
+            return httpx.Response(
+                200, json={"mirrored": self.mirrored, "results": results, **self.ignored(fields)}
+            )
         if path == "/v1/knowledge.list":
             start = int(fields.get("cursor") or 0)
             uris = list(self.documents)
@@ -306,6 +360,7 @@ class _SDKWire:
                     "mirrored": self.mirrored,
                     "found": fields["source_uri"] in self.documents,
                     "metadata": {"haystack_document": 1},
+                    **self.ignored(fields),
                 },
             )
         if path == "/v1/knowledge.download":
@@ -630,13 +685,28 @@ def test_clean_native_pipeline_keeps_full_document_payload_and_closes_each_facto
         "search_mode": "lexical",
         "top_k": 100,
     }
-    assert [path for _, path, _ in wire.requests] == [
-        "/v1/knowledge.upsert",
-        "/v1/knowledge.search",
-        "/v1/knowledge.get",
-        "/v1/knowledge.download",
+    assert wire.marks == [
+        ("/v1/knowledge.upsert", None),
+        ("/v1/knowledge.search", "automatic"),
+        ("/v1/knowledge.get", None),
+        ("/v1/knowledge.download", None),
     ]
+    assert search["include_per_item"] == "own"
     assert len(wire.clients) == 4
+    wire.assert_closed()
+
+
+def test_retrieval_from_a_server_a_release_behind_returns_the_documents(wire):
+    # The SDK raises when such a server ignored a `knowledge.get` field it checks, so the get
+    # of each hit sends no `include_per_item`; the search sends it, and that is not checked.
+    wire.older = True
+    db = _wire_store()
+    wire.seed(db, _document())
+    documents = LoomRetriever(db).run(query="seat")["documents"]
+    assert [document.id for document in documents] == ["seat"]
+    sent = {path: body for _, path, body in wire.requests}
+    assert sent["/v1/knowledge.search"]["include_per_item"] == "own"
+    assert "include_per_item" not in sent["/v1/knowledge.get"]
     wire.assert_closed()
 
 
@@ -654,6 +724,7 @@ def test_store_serialization_keeps_secret_contract_and_application_owned_restore
         "base_url",
         "api_key",
         "store",
+        "automatic_per_item",
     }
     assert "HAYSTACK_TEST_TOKEN" in json.dumps(serialized)
     assert "offline-test-token" not in json.dumps(serialized)

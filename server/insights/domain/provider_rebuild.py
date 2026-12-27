@@ -69,6 +69,9 @@ EMBEDDING_SURFACES = (
     # The catalogue refresh derives every line from the current cards. Clearing
     # it also covers an endpoint change that keeps the model name and width.
     EmbeddingSurface("knowledge_catalog_index", "embedding", "refresh_catalog"),
+    # The coded copy of `memory_chunks` vectors of memory's `ivf` scopes. Its twin is
+    # published empty, and each `ivf` build fills the copy again from the rebuilt rows.
+    EmbeddingSurface("memory_chunk_ivf", "embedding", "derive_copy"),
     # The index table for memory chunk vectors and its staging table, as `chunk_vectors`
     # is for chunks.
     EmbeddingSurface("memory_chunk_vectors", "embedding", "derive_index"),
@@ -76,6 +79,9 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("memory_chunks", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),
+    # The coded copy of `memory_embeddings` vectors (both) of memory's `ivf` scopes, as
+    # `memory_chunk_ivf` is of `memory_chunks`.
+    EmbeddingSurface("memory_ivf", "embedding", "derive_copy"),
     # The index table for memory search vectors, as `chunk_vectors` is for chunks.
     EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
     EmbeddingSurface("memory_vectors_staging", "embedding", "derive_index"),
@@ -102,7 +108,8 @@ NO_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset(
 EMPTY_TWIN_ACTIONS: frozenset[RebuildAction] = frozenset({"invalidate_cache", "derive_copy"})
 
 # Each copy's twin and the table whose rebuilt rows fill it. The copy's own rebuild step,
-# which comes first in `REBUILD_TABLES`, empties it.
+# which comes first in `REBUILD_TABLES`, empties it. A copy named here is the one place
+# its table's vectors live; the memory copies are not: their builds fill them again.
 COPY_TWINS: dict[str, str] = {"chunk_ivf": "chunks"}
 
 # The tables whose rows may store no vector beside a positive `embedding_dim`: the vector

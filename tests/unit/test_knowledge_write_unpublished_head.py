@@ -536,8 +536,8 @@ def test_a_bulk_add_entry_written_alone_answers_the_refusal_as_its_own_outcome(
 
 
 def test_a_source_workers_batch_reads_no_head_version_and_its_commit_decides(store: _Kept) -> None:
-    """Fails when a source worker's batch, which brings its own read of its rows, reads
-    the heads' versions or is answered before its commit."""
+    """Fails when a source worker's batch reads the heads' versions or is answered before
+    its commit, which decides."""
     store.kept[ONE] = HEAD
 
     @contextlib.asynccontextmanager
@@ -549,7 +549,6 @@ def test_a_source_workers_batch_reads_no_head_version_and_its_commit_decides(sto
         author="worker",
         review_route=turns.WORKER_PUT_BATCH,
         commit_guard=guard,
-        priors={},
         screens={
             ONE: screening.Screened(text, "T", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
         },

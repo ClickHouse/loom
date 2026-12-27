@@ -1829,8 +1829,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
   keys' live heads by namespace and key, inside the reader's user and session, the evidence
   count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
-  matched against its row's head. A failed head read leaves out the chunk rows, the counters
-  or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
+  matched against its row's head; a head read for set chunks that fails beside the chunk
+  leg's stage 2 is made again after the legs. Any other failed head read leaves out the
+  chunk rows, the counters or the set chunks it was for, noted in `degraded`, as a failed
+  ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A replaced row
@@ -2689,7 +2691,9 @@ ends the run before any other write.
 leaves to the recovery worker: after a ClickHouse restore those are the erasures with no
 terminal state, or abandoned since the point, that were requested in the last 88 days, the
 last five for a session erasure (a day inside the days the recovery worker resumes), and an
-older one of either kind is printed for a new request, its ledger row left as it is
+older one of either kind is printed for a new request, its ledger row left as it is, as is
+the row of one of an org whose legal hold the journal's replay did not make again, which
+the reconcile holds back and lists `re-issue`
 ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as

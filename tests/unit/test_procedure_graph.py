@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from server.memory.domain.procedure_graph import (
+    COUNT_MAX,
+    MAX_EDGES,
+    MAX_NODES,
     GraphEdge,
     GraphNode,
     GraphValidationError,
     ProcedureGraph,
     RunStats,
     RunTrace,
+    check_counts,
     dominant_path,
     evolve_graph,
     is_template_ready,
@@ -65,6 +71,53 @@ def test_normalize_rejects_self_loop():
 def test_normalize_rejects_edges_without_nodes():
     with pytest.raises(GraphValidationError, match="no nodes"):
         normalize_graph({"nodes": [], "edges": [{"src": "a", "dst": "b"}]})
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"stats": {"runs": COUNT_MAX + 1}},
+        {"stats": {"ok": 10**400}},
+        {"stats": {"fail": -(2**63)}},
+        {"weight": float("inf")},
+        {"ok_weight": float("-inf")},
+        {"fail_weight": float("nan")},
+        {"weight": 2.0**63},
+        {"ok_weight": -(2.0**63)},
+    ],
+    ids=[
+        "runs_one_past_the_bound",
+        "ok_past_float_range",
+        "fail_at_minus_2_to_the_63",
+        "weight_infinite",
+        "ok_weight_infinite_below_0",
+        "fail_weight_not_a_number",
+        "weight_at_2_to_the_63",
+        "ok_weight_at_minus_2_to_the_63",
+    ],
+)
+def test_normalize_rejects_a_count_or_weight_outside_the_bound(held: dict[str, object]):
+    """A caller's graph that holds a node's run count or an edge's weight that is no
+    finite number from -9223372036854775807 to 9223372036854775807 is refused: a read
+    would not serve the graph a write stored of it. A count of -2**63, which a 64-bit
+    integer holds, is outside the bound, and so is a weight of 2.0**63."""
+    node = {"id": "a", **{k: v for k, v in held.items() if k == "stats"}}
+    edge = {"src": "a", "dst": "b", **{k: v for k, v in held.items() if k != "stats"}}
+    refusal = f"no finite number from -{COUNT_MAX} to {COUNT_MAX}"
+    with pytest.raises(GraphValidationError, match=refusal):
+        normalize_graph({"nodes": [node, {"id": "b"}], "edges": [edge]})
+
+
+def test_normalize_accepts_a_count_and_a_weight_at_the_bound():
+    """The largest count either side of 0 is accepted, and a weight is compared as the
+    float it is: the largest float below 2.0**63 is accepted, either side of 0."""
+    stats = {"runs": COUNT_MAX, "ok": COUNT_MAX, "fail": -COUNT_MAX}
+    most = math.nextafter(2.0**63, 0)
+    edge = {"src": "a", "dst": "b", "weight": most, "fail_weight": -most}
+    g = normalize_graph({"nodes": [{"id": "a", "stats": stats}, {"id": "b"}], "edges": [edge]})
+    assert g.nodes[0].stats.model_dump() == stats
+    assert (g.edges[0].weight, g.edges[0].fail_weight) == (most, -most)
+    assert most == 2.0**63 - 1024
 
 
 # --- steps <-> graph -------------------------------------------------------
@@ -131,6 +184,52 @@ def test_merge_run_failure_counts_fail_not_ok():
     by_id = {n.id: n for n in g.nodes}
     assert by_id["n1"].stats.fail == 1 and by_id["n1"].stats.ok == 0
     assert stats.ok == 0 and stats.total == 1
+
+
+def test_merge_run_keeps_a_count_at_the_largest_the_reads_serve():
+    """A node whose counts are the largest a write accepts keeps them over one more run,
+    so the graph a fold stores is one `check_counts` passes. Fails when the fold adds past
+    the bound, which stores a graph every read then refuses."""
+    g = _linear(2)
+    g.nodes[0].stats.runs = g.nodes[0].stats.ok = g.nodes[1].stats.fail = COUNT_MAX
+    for ok in (True, False):
+        g, _, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "n2"], ok=ok))
+    by_id = {n.id: n.stats for n in g.nodes}
+    assert (by_id["n1"].runs, by_id["n1"].ok, by_id["n1"].fail) == (COUNT_MAX, COUNT_MAX, 1)
+    assert (by_id["n2"].runs, by_id["n2"].ok, by_id["n2"].fail) == (2, 1, COUNT_MAX)
+    check_counts(g)
+
+
+def test_merge_run_keeps_the_run_counts_at_the_largest_the_reads_serve():
+    """The `total` and `ok` a fold answers stay at the largest count the reads serve, as a
+    node's do. Fails when the fold adds past the bound: the counts a write then stores are
+    read as 0."""
+    most = RunStats(total=COUNT_MAX, ok=COUNT_MAX)
+    _, stats, _ = merge_run(_linear(2), most, [], RunTrace(path=["n1", "n2"], ok=True))
+    assert (stats.total, stats.ok) == (COUNT_MAX, COUNT_MAX)
+    _, stats, _ = merge_run(
+        _linear(2), RunStats(total=7, ok=3), [], RunTrace(path=["n1"], ok=False)
+    )
+    assert (stats.total, stats.ok) == (8, 3)
+
+
+def test_merge_run_adds_no_edge_to_a_graph_that_holds_the_most_a_write_accepts():
+    """A graph of `MAX_EDGES` edges gains none from a run that shows a transition it does
+    not have, and the run still counts on its nodes and on the edges it has. One edge
+    short of the bound, the transition is added."""
+    hub = [GraphNode(id="hub"), *(GraphNode(id=f"n{i}") for i in range(MAX_EDGES + 1))]
+    full = ProcedureGraph(
+        nodes=hub, edges=[GraphEdge(src="hub", dst=f"n{i}") for i in range(MAX_EDGES)]
+    )
+    shown = RunTrace(path=["hub", "n0", "n1"], ok=True)
+    g, stats, _ = merge_run(full, RunStats(), [], shown)
+    edges = {(e.src, e.dst): e for e in g.edges}
+    assert len(edges) == MAX_EDGES and ("n0", "n1") not in edges
+    assert edges[("hub", "n0")].weight == edges[("hub", "n0")].ok_weight == 1.0
+    assert [n.stats.runs for n in g.nodes[:3]] == [1, 1, 1] and stats.total == 1
+    short = ProcedureGraph(nodes=hub, edges=full.edges[:-1])
+    g, _, _ = merge_run(short, RunStats(), [], shown)
+    assert len(g.edges) == MAX_EDGES and g.edges[-1].src == "n0" and g.edges[-1].dst == "n1"
 
 
 def test_merge_run_creates_unmodelled_transition_edge():
@@ -574,6 +673,58 @@ def test_localize_unmatched_returns_entry_nodes():
     assert ctx.matched is False and ctx.active is None
     assert ctx.entry_nodes == ["start"]
     assert ctx.hops == []
+
+
+def test_localize_lists_no_more_entry_ids_than_a_graph_a_write_accepts_holds_nodes():
+    """A stored graph of more nodes than a write accepts, none with an incoming edge: an
+    unmatched `at` is answered the first `MAX_NODES` entry ids."""
+    from server.memory.domain.procedure_graph import localize
+
+    g = ProcedureGraph(nodes=[GraphNode(id=f"e{i}") for i in range(MAX_NODES + 5)])
+    ctx = localize(g, "nowhere")
+    assert ctx.matched is False
+    assert ctx.entry_nodes == [f"e{i}" for i in range(MAX_NODES)]
+
+
+def test_localize_lists_no_more_transitions_than_a_graph_a_write_accepts_holds_edges():
+    """A stored graph of more edges than a write accepts: the layers hold `MAX_EDGES`
+    transitions in all, the layer that reaches the bound cut there and no layer after it,
+    which bounds the rendered text and the untaken exits with them."""
+    from server.memory.domain.procedure_graph import localize, render_local_context
+
+    fan = MAX_EDGES - 4
+    nodes = [GraphNode(id="hub"), *(GraphNode(id=f"n{i}") for i in range(fan)), GraphNode(id="z")]
+    edges = [GraphEdge(src="hub", dst=f"n{i}") for i in range(fan)]
+    edges += [GraphEdge(src=f"n{i}", dst="z") for i in range(fan)]
+    g = ProcedureGraph(nodes=nodes, edges=edges)
+    ctx = localize(g, "hub", hops=4, recent_path=["hub", "n0", "hub"])
+    assert [len(layer) for layer in ctx.hops] == [fan, 4]
+    assert [t.src for t in ctx.hops[1]] == ["n0", "n1", "n10", "n100"]
+    assert ctx.looping and len(ctx.exits) == fan - 1
+    assert render_local_context(ctx).count("\n- [") == MAX_EDGES
+    one_layer = localize(ProcedureGraph(nodes=nodes, edges=[*edges[:fan], *edges[:fan]]), "hub")
+    assert [len(layer) for layer in one_layer.hops] == [MAX_EDGES]
+
+
+def test_localize_names_no_more_of_the_proven_path_than_a_graph_a_write_accepts_holds_nodes():
+    """A stored chain of more nodes than a write accepts, every edge taken by a run: the
+    proven path from its first node names the next `MAX_NODES` ids, in `dominant_next`
+    and in the rendered text alike."""
+    from server.memory.domain.procedure_graph import localize, render_local_context
+
+    length = MAX_NODES + 40
+    chain = ProcedureGraph(
+        nodes=[GraphNode(id=f"c{i}") for i in range(length)],
+        edges=[GraphEdge(src=f"c{i}", dst=f"c{i + 1}", weight=1.0) for i in range(length - 1)],
+    )
+    ctx = localize(chain, "c0", hops=1)
+    assert ctx.dominant_next == [f"c{i}" for i in range(1, MAX_NODES + 1)]
+    proven = render_local_context(ctx).splitlines()[-1]
+    assert proven.startswith("Proven path from here: [c1] -> ") and proven.count("[") == MAX_NODES
+    whole = localize(
+        ProcedureGraph(nodes=chain.nodes[:MAX_NODES], edges=chain.edges[: MAX_NODES - 1]), "c0"
+    )
+    assert whole.dominant_next == [f"c{i}" for i in range(1, MAX_NODES)]
 
 
 def test_render_local_context_is_deterministic_and_carries_attributes():

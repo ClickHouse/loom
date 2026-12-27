@@ -924,11 +924,11 @@ First steps:
 
 Open decisions have had an owner whose account was deactivated or removed for longer than
 `memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
-`loom.decision.owners_inactive`). An open decision is served, not superseded, rejected,
-deleted, expired or past its stated validity, and has no recorded outcome, whatever its
-date. The `decision_cascade` pass counts them over every org of the namespace directory
-it may take, whether their decisions were mined or recorded through `decision.record`.
-The server compares each owner's departure with the live setting, so
+`loom.decision.owners_inactive`). An open decision is active, not superseded, rejected,
+conflicted, deleted, expired or past its stated validity, and has no recorded outcome,
+whatever its date. The `decision_cascade` pass counts them over every org of the
+namespace directory it may take, whether their decisions were mined or recorded through
+`decision.record`. The server compares each owner's departure with the live setting, so
 the rule reads no setting. The departure is when the identity provider's SCIM row for the
 person last changed, which a deactivation or a removal does. A repeated deactivation, or a
 later change of a departed person's SCIM user such as a new userName or email list,

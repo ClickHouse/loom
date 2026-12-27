@@ -2624,8 +2624,9 @@ as sent. A row whose answer lost its one verified citation to the screen carries
 `out_support` `supported` with `out_outcome` `ok_unsupported`, and one whose answer the
 screen withheld, `out_outcome` `no_answer`. An answer that ends before its checks run (a
 provider error, the deadline, the output bound) has no trail and is not counted. A
-mirrored answer has none either: its checks run as private work, which puts nothing on
-the row's bag and records no metric. The figures are counts and closed words, never text.
+mirrored answer has none either: its row is marked and keeps none of the answer's facts,
+the trail among them, and its checks run as private work, which records no metric. The
+figures are counts and closed words, never text.
 `loom.answer.support` counts the same answers by `grade`, `check_failed` and `abstain`,
 with no namespace or org attribute.
 `loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
@@ -3077,6 +3078,9 @@ statements run on the serving compute until it is replaced, since it does not re
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts and quotes.
+- `server/assistant/domain/sink.py`, `app/sink.py`: which tool results an answer for an
+  audience beyond its asker hands its model
+  ([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
 - `server/assistant/app/charts.py`, `clarify.py`: the chart and clarification
   declarations the host runs itself.
 - `server/assistant/domain/corrections.py`: citation failure reasons and the correction
