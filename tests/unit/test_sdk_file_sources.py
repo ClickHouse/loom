@@ -1894,3 +1894,48 @@ def test_a_non_interface_passage_is_still_eligible(contrast):
     assert local
     q = _REPEAT.replace("I can", "We can").replace(", but ", contrast)
     assert local.shortlist(q, expected_commit=_COMMIT) == ("src/stream.py",)
+
+
+@pytest.mark.parametrize(
+    "substitute",
+    [
+        " ",
+        "   ",
+        "",
+        "read into the",
+        "read over the",
+        "read to the",
+        "read from the",
+        "read past the",
+        "read without the",
+        "read behind the",
+        "read with the",
+        "read some other",
+    ],
+)
+def test_only_a_direct_action_can_use_the_failing_context(substitute):
+    q = _REPEAT.replace(
+        "read the stream buffer",
+        substitute if not substitute.strip() else substitute + " stream buffer",
+    )
+    local = _guarded_reader()
+    local.catalog.source_paths_for(q, expected_commit=_COMMIT)
+    assert not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Cannot read the stream buffer except while draining",
+        "You may read the stream buffer while draining",
+        "You can only read the stream buffer while draining",
+        "Read the stream buffer while draining instead",
+        "Cannot read the stream buffer unless draining",
+        "Cannot read the stream buffer only while draining",
+        "Cannot read the stream buffer while draining is disabled",
+        "Cannot read the stream buffer while draining is not running",
+    ],
+)
+def test_a_permitted_context_cannot_establish_a_failure(msg):
+    local = _guarded_reader(action='throw new Error("' + msg + '")')
+    assert not local.shortlist(_REPEAT, expected_commit=_COMMIT)

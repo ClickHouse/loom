@@ -258,20 +258,24 @@ def _repeated_action(query: str) -> _Repeated | None:
     sides = _CONTRAST.split(report)
     if len(sides) != 2:
         return None
-    good = re.fullmatch(rf"(?:I|[Ww]e) can ([a-z ]+?) {_CONTEXT},?", sides[0].rstrip())
+    good = re.fullmatch(
+        r"(?:I|[Ww]e) can ([a-z]+) (?:an? |the )?([a-z]+(?: [a-z]+){0,3}?)"
+        rf"(?: directly)? {_CONTEXT},?",
+        sides[0].rstrip(),
+    )
     bad = re.fullmatch(
         rf"doing (?:that|so|the same) {_CONTEXT} (?:throws|raises an error)", sides[1].lstrip()
     )
-    if (
-        not good
-        or not bad
-        or re.search(r"\b(?:in|while|during|and|or|after|before|instead)\b", good[1])
-    ):
+    if not good or not bad:
         return None
-    if not tuple(_terms(good[1].split()[0])):
+    # Intervening prepositions can reverse which object is acted on.
+    words = [good[1], *good[2].split()]
+    if not _COMMON.isdisjoint(words):
         return None
-    action = tuple(_terms(good[1].removesuffix(" directly")))
-    success, failure = set(_terms(good[2])), set(_terms(bad[1]))
+    action = tuple(_terms(" ".join(words)))
+    if len(action) != len(words):
+        return None
+    success, failure = set(_terms(good[3])), set(_terms(bad[1]))
     if (
         len(action) < 2
         or not success
@@ -622,10 +626,24 @@ class _ErrorEvidence(NamedTuple):
 def _error_terms(path: str, guard: str, message: str) -> _ErrorEvidence:
     # Keep the location of each predicate separate from the ordered
     # action. Reversing two words can describe a different failing call.
-    triggers = re.findall(r"\b(?:while|when|in|during) (?:an? |the )?(\w+)", message)
+    # Only a prohibition can identify the failing side of the contrast.
+    # Advice in later sentences may mention a permitted alternative.
+    first = re.split(r"\.(?:\s|['\"])|['\"]\s*\+", message, maxsplit=1)[0].strip("'\" ")
+    clause = re.fullmatch(
+        r"(?i:(?:you )?(?:cannot|may not|must not|can not)) (.+?) "
+        r"(?:while|when|in|during) (?:the |an? )?([a-z]+)(?: is (?:executing|running|active))?",
+        first,
+    )
+    event = ""
+    if clause and not re.search(
+        r"\b(?:except|unless|only|but|outside|until|not|or|and|when|while|if|during)\b",
+        clause[1],
+        re.I,
+    ):
+        event = clause[2]
     words = tuple(_terms(message))
     return _ErrorEvidence(
-        path, frozenset((*_terms(guard), *words)), frozenset(_terms(" ".join(triggers))), words
+        path, frozenset((*_terms(guard), *words)), frozenset(_terms(event)), words
     )
 
 
