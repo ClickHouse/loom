@@ -1480,6 +1480,19 @@ async def cut_memory(
     if any(h.superseded_by for h in hits):
         check = answer_candidate(home, asked.query.strip())
         qualified = [hit for hit in hits if supports_history(hit, check, explain=asked.explain)]
+        # As on a ranked page, a reply of weak hits can still give
+        # evidence. Keep warnings unless a current answer explains the hit.
+        visible = {id(hit) for hit in hits}
+        remaining = [hit for _, hit in served if id(hit) in visible]
+        if remaining and all(hit.below_threshold for hit in remaining):
+            strong = [hit for hit in qualified if not hit._kept_warning]
+            linked = {id(hit) for hit in replaced_facts(hits, strong)}
+            known = {id(hit) for hit in qualified}
+            for hit in remaining:
+                if hit.superseded_by and id(hit) not in linked and id(hit) not in known:
+                    hit._kept_warning = True
+                    if supports_history(hit, check, explain=asked.explain):
+                        qualified.append(hit)
         # Match the uncut reply. A predecessor included for its link
         # to an answer is history the reader asked for.
         for predecessor in replaced_facts(hits, qualified):

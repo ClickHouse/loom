@@ -868,7 +868,6 @@ async def read_page(
                 and isinstance(omitted, list)
                 and isinstance(warned, list)
                 and (omitted or warned)
-                and (ranked or not warned)
                 and all(type(i) is int and i >= 0 for i in omitted + warned)
                 and not set(omitted).intersection(warned)
             ):
@@ -897,7 +896,21 @@ async def read_page(
             if max(omitted + warned) >= prior:
                 return None
             payload = {**original, "history_base": base, "history_omitted": omitted}
-            if warned:
+            if warned and not ranked:
+                refs = original["refs"]
+                for i in warned:
+                    ref = refs[i]
+                    if not isinstance(ref, dict) or ref.get("section") != "memory":
+                        return None
+                    row = ref.get("row")
+                    if (
+                        not isinstance(row, dict)
+                        or not row.get("superseded_by")
+                        or not row.get("below_threshold")
+                    ):
+                        return None
+                payload["history_warned"] = warned
+            elif warned:
                 first = original.get("first_page_scope") or []
                 rows = [*first, *(original.get("hits") or [])]
                 for i in warned:

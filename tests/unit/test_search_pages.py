@@ -342,7 +342,8 @@ def test_only_an_earlier_answer_or_link_keeps_its_revision_without_its_text() ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["shown", "skipped", "future", "unlinked", "strong", "invalid"])
-async def test_only_a_shown_weak_link_can_become_an_answer(case: str) -> None:
+@pytest.mark.parametrize("reply", [True, False])
+async def test_only_a_shown_weak_link_can_become_an_answer(case: str, reply: bool) -> None:
     ch = PageStore()
     rows = cut_answer("latest", "middle", "old").results
     if case != "unlinked":
@@ -350,11 +351,23 @@ async def test_only_a_shown_weak_link_can_become_an_answer(case: str) -> None:
     rows[1].below_threshold = case != "strong"
     rows[2].superseded_by = "middle"
     raw = _encode(1, 3, rows[1:], first_page=rows[:1], extra={"answer_positions": [0]})
+    offset = 0 if case == "future" else 1
+    if reply:
+        raw = json.dumps(
+            {
+                "v": sp.PAGE_VERSION_REFS,
+                "op": "search.query",
+                "history": [],
+                "refs": [{"section": "memory", "row": sp.parked_row(h)} for h in rows],
+            }
+        )
+        offset += 1
     base = sp.page_blob_key(raw)
     ch.by_key[base] = raw
     ref = json.dumps(
         {
-            "v": sp.PAGE_VERSION,
+            "v": sp.PAGE_VERSION_REFS if reply else sp.PAGE_VERSION,
+            **({"op": "search.query"} if reply else {}),
             "history_base": base,
             "history_omitted": [1] if case == "skipped" else [],
             "history_warned": [True] if case == "invalid" else [1],
@@ -362,11 +375,15 @@ async def test_only_a_shown_weak_link_can_become_an_answer(case: str) -> None:
     )
     key = sp.page_blob_key(ref)
     ch.by_key[key] = ref
-    found = await sp.read_parked(ch, "o", "n", sp.make_handle(key, 0 if case == "future" else 1))
+    found = await sp.read_page(
+        ch, "o", "n", sp.make_handle(key, offset), version=None, op="search.query"
+    )
     if case == "shown":
         assert found
-        assert found[2]["answer_positions"] == [0, 1]
-        assert found[2]["hits"][0]["kept_warning"] is True
+        assert found[2]["history_warned"] == [1]
+        if not reply:
+            assert found[2]["answer_positions"] == [0, 1]
+            assert found[2]["hits"][0]["kept_warning"] is True
         assert ch.by_key[base] == raw
     else:
         assert found is None

@@ -1326,6 +1326,76 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("path", ["together", "ranked", "cut_again"])
+@pytest.mark.parametrize("state", ["live", "removed", "too_weak", "middle_gone"])
+async def test_a_short_reply_can_warn_about_a_surviving_decision(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    path: str,
+    state: str,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "chain", 2)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.34)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    first, middle, _, old = world.hits_by_ns["ns"]
+    score = 0.31 if state == "too_weak" else 0.41
+    world.hits_by_ns["ns"] = [
+        first,
+        replace(middle, distance=1 - score, rank_score=score),
+        replace(old, distance=0.82, rank_score=0.18),
+    ]
+    size = 2 if path == "ranked" else 3
+    ask = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=size,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    full = await handle_search(ask)
+    assert [h.memory_key for h in full._memory_hits] == ["first", "new", "old"][:size]
+    cut = await parked.park(
+        op="search.query", auth=None, input=ask, result=full, kept=1, dropped=size - 1
+    )
+    assert cut
+    if state != "live":
+        world.heads["first"] = {"status": "deleted"}
+    next_input = SearchInput.model_validate(cut.arguments)
+    page = await handle_search(next_input)
+    warning = state != "live"
+    expected = [] if state == "too_weak" else [("new", warning), ("old", warning)]
+    section = page.model_dump()["memory"]
+    rows = [(h["memory_key"], bool(h.get("below_threshold"))) for h in section["results"]]
+    assert rows == expected[: size - 1]
+    if not rows or path == "together":
+        return
+    if path == "cut_again":
+        again = await parked.park(
+            op="search.query", auth=None, input=next_input, result=page, kept=1, dropped=1
+        )
+        assert again
+        args = again.arguments
+    else:
+        args = section["cut"]["next"]["arguments"]
+    if state == "middle_gone":
+        world.heads["new"] = {"status": "deleted"}
+    last = (await handle_search(SearchInput.model_validate({"org": "o", **args}))).model_dump()[
+        "memory"
+    ]
+    assert [(h["memory_key"], bool(h.get("below_threshold"))) for h in last["results"]] == (
+        [] if state == "middle_gone" else expected[1:]
+    )
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("hidden", ["deleted", "trimmed"])
 @pytest.mark.parametrize("remove_middle", [True, False])
 @pytest.mark.parametrize("last_width", [1, 2])

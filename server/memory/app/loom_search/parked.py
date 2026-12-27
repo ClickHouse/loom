@@ -593,9 +593,11 @@ async def park(
         start = at[kept] if dropped else end
         if start is None:
             return None
-        if isinstance(result, SearchOutput) and result._skipped_memory:
-            base, skipped = result._skipped_memory
-            if omitted := sorted(i for i in skipped if i < start):
+        if isinstance(result, SearchOutput) and result._reply_history:
+            base, skipped, marked = result._reply_history
+            omitted = sorted(i for i in skipped if i < start)
+            warned = sorted(i for i in marked if i < start)
+            if omitted or warned:
                 blob_key = await search_pages.store_page(
                     get_client(),
                     **search_pages.page_owner(input),
@@ -605,6 +607,7 @@ async def park(
                             "op": op,
                             "history_base": base,
                             "history_omitted": omitted,
+                            **({"history_warned": warned} if warned else {}),
                         }
                     ),
                 )
@@ -948,6 +951,7 @@ class PageAnswer:
     applied: list[Applied] = field(default_factory=list)
     type_check: TypeCheck | None = None
     skipped_memory: set[int] = field(default_factory=set)
+    warned_memory: set[int] = field(default_factory=set)
 
     def hits(self, section: str) -> list[Any]:
         return [hit for _, hit in self.served.get(section, [])]
@@ -1021,11 +1025,25 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
                     for i in range(start, end)
                     if refs[i].get("section") == "memory" and i not in shown
                 }
-                if skipped:
+                warned = {
+                    i
+                    for i, hit in answer.served.get("memory", ())
+                    if start <= i < end
+                    and hit.superseded_by
+                    and hit._kept_warning
+                    and not refs[i]["row"].get("kept_warning")
+                }
+                if skipped or warned:
                     # Refill checks the same earlier decisions as the next reply.
                     answer.skipped_memory.update(blob.get("history_omitted") or ())
                     answer.skipped_memory.update(skipped)
-                    blob = {**blob, "history_omitted": answer.skipped_memory}
+                    answer.warned_memory.update(blob.get("history_warned") or ())
+                    answer.warned_memory.update(warned)
+                    blob = {
+                        **blob,
+                        "history_omitted": answer.skipped_memory,
+                        "history_warned": answer.warned_memory,
+                    }
             start = end
         # Read as its rows were: over the names a named set's reader still reads.
         answer.type_check = await parked_type_check(
@@ -1223,8 +1241,9 @@ async def _earlier_memory(asked: SearchInput, blob: Mapping[str, Any], offset: i
     """Earlier decisions in the ranked results and in this reply's own list."""
     prior = list(blob.get("history") or [])
     skipped = set(blob.get("history_omitted") or ())
+    warned = set(blob.get("history_warned") or ())
     prior.extend(
-        ref["row"]
+        {**ref["row"], "kept_warning": True} if i in warned else ref["row"]
         for i, ref in enumerate(blob["refs"][:offset])
         if ref.get("section") == "memory" and i not in skipped
     )
@@ -1330,9 +1349,9 @@ async def search_query_page(
     out = SearchOutput.model_validate({**sections, "coverage": coverage, "applied": answer.applied})
     out._memory_hits = answer.hits("memory")
     out._parked_page = answer.parked_page()
-    if answer.skipped_memory:
+    if answer.skipped_memory or answer.warned_memory:
         base = found[2].get("history_base", answer.blob_key)
-        out._skipped_memory = (base, answer.skipped_memory)
+        out._reply_history = (base, answer.skipped_memory, answer.warned_memory)
     return out
 
 
@@ -1342,9 +1361,13 @@ async def _resume_ranking(
     """The reply's last page can now say which decisions actually reached the reader."""
     tail = blob["ranked_tail"]
     section["cut"] = tail["cut"]
-    skipped = answer.skipped_memory | set(blob.get("history_omitted") or ())
-    missed = {r["history_rank"] for i in skipped if "history_rank" in (r := blob["refs"][i])}
-    if missed:
+
+    def ranked(indices: set[int]) -> set[int]:
+        return {r["history_rank"] for i in indices if "history_rank" in (r := blob["refs"][i])}
+
+    missed = ranked(answer.skipped_memory | set(blob.get("history_omitted") or ()))
+    warned = ranked(answer.warned_memory | set(blob.get("history_warned") or ()))
+    if missed or warned:
         home = section["cut"]["next"]["arguments"]["namespace"]
         await search_pages.record_history(
             input,
@@ -1352,7 +1375,7 @@ async def _resume_ranking(
             section,
             tail["base"],
             frozenset(tail["omitted"]) | missed,
-            frozenset(tail.get("warned", ())) - missed,
+            (frozenset(tail.get("warned", ())) | warned) - missed,
         )
 
 

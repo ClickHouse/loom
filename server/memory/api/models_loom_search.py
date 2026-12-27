@@ -756,8 +756,8 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     _memory_history: list[dict[str, Any]] = PrivateAttr(default_factory=list)
     # A reply cut can put an answer needed by the ranked tail on another page.
     _ranked_history: RankedHistory | None = PrivateAttr(default=None)
-    # Original reply and the positions a continuation did not show.
-    _skipped_memory: tuple[str, set[int]] | None = PrivateAttr(default=None)
+    # The original reply and the positions skipped or shown with a new warning.
+    _reply_history: tuple[str, set[int], set[int]] | None = PrivateAttr(default=None)
     # The query and filters that earned a ranked page, for a further cut by reply size.
     _memory_page: tuple[str, PageFilters] | None = PrivateAttr(default=None)
     # The same for `memory.private_results`.
