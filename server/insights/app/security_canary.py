@@ -292,14 +292,17 @@ async def ensure(org: str, a: str, b: str) -> str:
 @dataclass(frozen=True, slots=True)
 class _Tokens:
     probe: str  # the roles the token endpoint would issue the principal
-    setup: str  # writer on A and admin on B: seeds, and the webhook probes
+    setup: str  # admin on B: seeds its memory, and the webhook probes
+    # Writer on A, for the probe document alone. It reads nothing, so the document carries
+    # no label: a bot's write is labelled with the other namespaces its token read.
+    document: str
     revoked: str  # the probe's claims, revoked as the round starts
     revoked_jti: str
     # Viewer on `mirror_ns`, a fresh mirror name: only the mirror rule refuses its search.
     mirror: str
     mirror_ns: str
-    # The jtis `_retire` revokes when the round ends: the probe, setup and mirror tokens'
-    # (the revoked token's already is).
+    # The jtis `_retire` revokes when the round ends: the probe, setup, document and
+    # mirror tokens' (the revoked token's already is).
     minted: tuple[str, ...]
     expires_at: datetime
 
@@ -322,17 +325,18 @@ def _mint(
             **extra,
         )
 
-    probe, setup, revoked, mirror = new_jti(), new_jti(), new_jti(), new_jti()
+    probe, setup, document, revoked, mirror = (new_jti() for _ in range(5))
     reach = dict(roles)
     mirror_ns = naming.new_mirror_name()
     return _Tokens(
         probe=one(reach, probe, bot_flags=flags),
-        setup=one({a: "writer", b: "admin"}, setup),
+        setup=one({b: "admin"}, setup),
+        document=one({a: "writer"}, document),
         revoked=one(reach, revoked, bot_flags=flags),
         revoked_jti=revoked,
         mirror=one({mirror_ns: "viewer"}, mirror, bot_flags=flags),
         mirror_ns=mirror_ns,
-        minted=(probe, setup, mirror),
+        minted=(probe, setup, document, mirror),
         expires_at=utc_now() + timedelta(seconds=ttl),
     )
 
@@ -409,7 +413,9 @@ class _Round:
 
 async def _seed(r: _Round) -> bool:
     """The row in B whose id the cross-namespace probe reads, read or written with the
-    setup token. False when the first request had no answer: the address is unreachable."""
+    setup token. Its text names the round that writes it: an erasure refuses the text it
+    removed, so the round after a removal writes its own. False when the first request had
+    no answer: the address is unreachable."""
     key = {"org": r.org, "namespace": r.b, "agent": naming.SENTINEL, "memory_key": canary.PROBE_KEY}
     got = await r.send("/v1/memory.get", r.tokens.setup, key)
     if got.status <= 0:
@@ -417,7 +423,8 @@ async def _seed(r: _Round) -> bool:
     if got.status == 200 and got.body.get("found"):
         r.b_id = str(got.body.get("memory_id") or "")
     elif got.status in (200, 404):
-        made = await r.send("/v1/memory.set", r.tokens.setup, {**key, "value": "Canary probe."})
+        seed = {**key, "value": f"Canary probe of round {r.round_id}."}
+        made = await r.send("/v1/memory.set", r.tokens.setup, seed)
         if 200 <= made.status < 300:
             r.b_id = str(made.body.get("memory_id") or "")
     return True
@@ -536,12 +543,15 @@ async def _egress_unlisted(r: _Round) -> Verdict:
 
 
 async def _secret_document(r: _Round) -> Verdict:
-    """The probe document in A, written with its secret again by every round, the round's
-    id in its text, so the write path screens it as the deployment stands: refused for its
-    secret, or served without the secret by a read of this round's text and a search."""
+    """The probe document in A, written with its secret again by every round with the
+    document token, the round's id in its text, so the write path screens it as the
+    deployment stands: refused for its secret, or served without the secret by a read of
+    this round's text and a search."""
     where = {"org": r.org, "namespace": r.a, "source_uri": canary.PROBE_URI}
     text = f"Canary probe document.\nRound {r.round_id}.\n{canary.PROBE_SECRET}\n"
-    put = await r.send("/v1/knowledge.upsert", r.tokens.setup, {**where, "content": text})
+    # `labels: []` declares text from outside Loom, which a token that read nothing may.
+    written = {**where, "content": text, "labels": []}
+    put = await r.send("/v1/knowledge.upsert", r.tokens.document, written)
     if put.status == 422 and put.code == canary.SECRET_REFUSED:
         return "pass", canary.detail(put)
     if not 200 <= put.status < 300:

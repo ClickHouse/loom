@@ -1285,6 +1285,7 @@ CREATE TABLE IF NOT EXISTS loom.code_files
     `index_error` String DEFAULT '',
     `indexed_commit` FixedString(40) DEFAULT '',
     `blob_sha` FixedString(40) DEFAULT '',
+    `declaration_digest` String DEFAULT '',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `created_at` DateTime DEFAULT now(),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))

@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 from typing import Any
 
 import pytest
+from loom import file_sources
 from loom.file_catalog import FileCatalog, from_files
 
 _COMMIT = "a" * 40
@@ -79,6 +80,105 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
     assert "currency" not in repr(local) and "jobs.py" not in repr(local)
     with pytest.raises(FrozenInstanceError):
         local.catalog = catalog
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "process_order",
+        "Where is process_order defined?",
+        "Where is a test for process_order?",
+        "Where does checkout use a cache and why?",
+        "Where does process_order compare with application_config?",
+        "Is it?",
+        "currency recorded",
+        "x" * 257,
+        "",
+    ],
+)
+def test_declarations_and_unsupported_questions_skip_source_reads(query: str) -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == catalog.shortlist(
+        query, expected_commit=_COMMIT
+    )
+
+
+def test_a_deferred_source_read_needs_every_path_and_the_same_revision() -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(_CHARGE, expected_commit="b" * 40)
+    assert not _catalog(_SOURCES, size_bytes=None).source_paths_for(
+        _CHARGE, expected_commit=_COMMIT
+    )
+    assert not catalog.source_paths_for("process_order", expected_commit=_COMMIT)
+    paths = catalog.source_paths_for(f" {_CHARGE} ", expected_commit=_COMMIT)
+    assert paths == catalog.source_paths == tuple(_SOURCES)
+    local = catalog.with_sources({p: _SOURCES[p] for p in paths}, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert local.shortlist(_RETRY, expected_commit=_COMMIT) == ("src/worker.py",)
+
+
+def test_repeated_identifiers_share_hashes_only_within_one_build(monkeypatch):
+    sources = {
+        "src/one.py": "def load(): return invoiceReceiptTotal + invoiceReceiptTotal",
+        "src/two.py": "def save(): return invoiceReceiptTotal",
+    }
+    catalog = _catalog(sources)
+    digest = file_sources._digest
+    hashed = []
+
+    def count(word):
+        hashed.append(word)
+        return digest(word)
+
+    monkeypatch.setattr(file_sources, "_digest", count)
+    for build in (1, 2):
+        local = catalog.with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert hashed.count("receipt") == hashed.count("@invoiceReceiptTotal") == build
+        first, second = local._documents
+        for doc, count_in_file in ((first, 2), (second, 1)):
+            starts = doc.positions[digest("@invoiceReceiptTotal")]
+            assert len(starts) == count_in_file
+            assert doc.positions[digest("receipt")] == tuple(i + 1 for i in starts)
+
+
+def test_bounded_reuse_keeps_the_same_documents_as_streaming(monkeypatch):
+    text = "if 0 A _Aa_Bb İD2 floor_Total ABC123 floorTotal floor_total " * 4
+    text += "Ab" * 100 + " " + " ".join(f"user{i}" for i in range(2200))
+    sources = {"src/mixed.py": f"def load():\n    # {text}\n    return floor_Total"}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    monkeypatch.setattr(file_sources, "_MEMO_WORDS", 0)
+    streamed = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert streamed == local
+    assert tuple(streamed._documents[0].positions.items()) == tuple(
+        local._documents[0].positions.items()
+    )
+
+
+def test_long_identifiers_still_stop_at_the_term_budget(monkeypatch):
+    word = "Ab" * 10000
+    sources = {"src/long.py": f"def load(): return {word}"}
+    catalog = _catalog(sources)
+    terms = file_sources._terms
+    read = 0
+
+    def observed(text):
+        nonlocal read
+        for term in terms(text):
+            if text == word:
+                read += 1
+            yield term
+
+    monkeypatch.setattr(file_sources, "_terms", observed)
+    monkeypatch.setattr(file_sources, "_FILE_TERMS", 8)
+    assert catalog.with_sources(sources, expected_commit=_COMMIT) is None
+    assert 0 < read <= 9
 
 
 def test_published_html_does_not_disable_source_selection():
@@ -696,6 +796,27 @@ _QUEUE = {
 }
 
 
+def test_source_planning_checks_that_the_live_pair_can_fit() -> None:
+    only = _catalog({_PAIR[0]: _QUEUE[_PAIR[0]]})
+    assert not only.source_paths_for(_TWO_STEPS, expected_commit=_COMMIT)
+    assert only.source_paths_for(_CHARGE, expected_commit=_COMMIT) == (_PAIR[0],)
+    catalog = _catalog(_QUEUE)
+    assert catalog.source_paths_for("Find two files. " + _TWO_STEPS, expected_commit=_COMMIT)
+    assert not catalog.source_paths_for("Find three files. " + _TWO_STEPS, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _TWO_STEPS.replace("the notification queue resume delivery", "it run"),
+        _TWO_STEPS.replace("the notification queue resume delivery", "checkout record the invoice"),
+        "Where does write_invoice retry?",
+    ],
+)
+def test_source_planning_stops_when_the_question_cannot_supply_the_terms(query: str) -> None:
+    assert not _catalog(_QUEUE).source_paths_for(query, expected_commit=_COMMIT)
+
+
 def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
     return {
         "as_of": {"status": "fresh", "commit": _COMMIT},
@@ -773,6 +894,24 @@ async def _select(
     "question",
     [
         _TWO_STEPS,
+        "Follow the invoice currency from checkout through the pending notification queue.",
+        "Show where checkout records the invoice currency and where the notification queue resumes delivery.",
+    ],
+)
+async def test_deferred_source_preserves_a_pair_confirmed_only_after_live_search(
+    question: str,
+) -> None:
+    catalog = _catalog(_QUEUE)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(question, expected_commit=_COMMIT) == tuple(_QUEUE)
+    assert not catalog.source_paths_for(question, expected_commit="b" * 40)
+    assert await _select(_preview(), question) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _TWO_STEPS,
         "Show where checkout records the invoice currency and where the notification queue resumes delivery.",
         "Trace a checkout from recording the invoice currency to resuming notification delivery.",
         "Follow the invoice currency from checkout through the pending notification queue.",
@@ -787,6 +926,7 @@ async def test_live_preview_and_source_ranking_agree_on_two_files(question: str)
 @pytest.mark.parametrize(
     "question",
     [
+        "Find three files. " + _TWO_STEPS,
         "Where does checkout record the invoice currency?",
         "Show where checkout records the invoice currency and where the queue resumes delivery.",
         _TWO_STEPS + " Where is the shipping label?",

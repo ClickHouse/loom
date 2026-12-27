@@ -108,6 +108,33 @@ def test_a_failed_lookup_keeps_the_name_and_says_so(directory) -> None:
     assert notes == ["decision_people: person_unread (ConnectionError)"]
 
 
+@pytest.mark.parametrize(
+    ("value", "asked", "keys"),
+    [
+        ("ana@example.com", [("email", "ana@example.com")], ("ka",)),
+        ("entity:person/ana", [("address", "entity:person/ana")], ("kb",)),
+        ("Ana Ruiz", [], None),
+    ],
+)
+def test_one_lookup_tells_a_sent_person_by_its_form(
+    directory, value: str, asked: list[tuple[str, str]], keys: tuple[str, ...] | None
+) -> None:
+    """`person_identity.identity_of`, which a decision's sent people and a decision filter
+    by person both read: an email is looked up as an account's, an address as a person
+    record's, and a name not at all."""
+    directory.verified["ana@example.com"] = ("ka",)
+    directory.records["entity:person/ana"] = ("kb",)
+    found = asyncio.run(person_identity.identity_of(ORG, value))
+    assert (found.keys if found is not None else None) == keys
+    assert directory.asked == asked
+
+
+def test_a_failed_lookup_of_a_sent_person_raises(directory) -> None:
+    directory.fail = ConnectionError("directory")
+    with pytest.raises(ConnectionError):
+        asyncio.run(person_identity.identity_of(ORG, "entity:person/ana"))
+
+
 def _served(people: list[People]) -> tuple[list[PeopleAddresses], list[str]]:
     async def run() -> tuple[list[PeopleAddresses], list[str]]:
         with degradations.scoped():

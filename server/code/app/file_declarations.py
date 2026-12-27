@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from starlette.exceptions import HTTPException
 
@@ -11,24 +11,27 @@ from server.auth import reach
 from server.code.api.models_common import _safe_path
 from server.code.api.models_grep import CodeFilesOutput
 from server.code.app import file_links
+from server.code.app.index import declaration_digest
 from server.code.app.index.denylist import under_prefixes
-from server.code.app.index.pr_overlay import TYPE_KINDS
 from server.code.app.symbol.coverage import repair_state
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.units import reply_chars, text_block_chars
 from server.code.store.index import CodeRepo
-from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.read_envelope import PAGE_MARGIN_CHARS, current_budget
 from server.observability import degradations
 
 # Bound both the raw rows of both tiers and the whole serialized file list. Past either, the
 # listing answers its paths without declarations.
-_MAX_ROWS = 8192  # not a setting: the outline rows of both tiers one listing reads
 _MAX_BYTES = 2 << 20  # not a setting: the reply a listing with declarations may reach
-_KINDS = FUNCTION_KINDS + TYPE_KINDS
 _FIELDS = ("kind", "qualified_name", "name", "start_line", "end_line", "tier")
 _COMMIT = re.compile("(?!0{40})[0-9a-f]{40}")
 type Row = dict[str, Any]
+
+
+class Listing(NamedTuple):
+    plain: list[Row]
+    head: str
+    linked: list[Row] | None
 
 
 async def generation(repo: CodeRepo, org: str, ns: str) -> int:
@@ -43,17 +46,27 @@ async def generation(repo: CodeRepo, org: str, ns: str) -> int:
 def _declarations(file: Row, rows: list[Row]) -> list[Row] | None:
     """Keep one span per declaration. A compiler can record only the first line
     of a body the parser measured. Conflicting body extents have no safe winner."""
+    retained = bool(file.get("declaration_digest"))
+    if retained and not declaration_digest.matches(file, rows):
+        return None
     spans: dict[tuple[str, int], Row] = {}
     seen: set[tuple[str, int, str]] = set()
     for row in rows:
         start, end = row["start_line"], row["end_line"]
         if (
             row["path"] != file["path"]
-            or row["indexed_commit"] != file["indexed_commit"]
+            or (
+                row["indexed_commit"] != file["indexed_commit"]
+                and not (
+                    retained
+                    and row["tier"] == "treesitter"
+                    and _COMMIT.fullmatch(row["indexed_commit"])
+                )
+            )
             or not 1 <= start <= end <= file["loc"]
             or not row["qualified_name"]
             or not row["name"]
-            or row["kind"] not in _KINDS
+            or row["kind"] not in declaration_digest.KINDS
             or row["tier"] not in ("treesitter", "scip")
         ):
             return None
@@ -85,14 +98,19 @@ async def _listing(
     before: int,
     *,
     include_links: bool,
-) -> tuple[list[Row], str] | None:
+) -> Listing | None:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
     paths = [f["path"] for f in files]
     if any(not _safe_path(p) or "\0" in p or not under_prefixes(prefixes, p) for p in paths):
         return None
     rows, capped = await repo.outline_rows_for_paths(
-        org, ns, paths, kinds=_KINDS, max_rows=_MAX_ROWS + 1, with_revision=True
+        org,
+        ns,
+        paths,
+        kinds=declaration_digest.KINDS,
+        max_rows=declaration_digest.MAX_ROWS + 1,
+        with_revision=True,
     )
     if capped or not rows.keys() <= set(paths):
         return None
@@ -100,7 +118,7 @@ async def _listing(
     if compiler and await repo.scip_stale_paths(org, ns, compiler):
         return None
     # An unchanged file can keep an earlier parsing commit when the repository advances.
-    current = await repo.file_rows_for_paths(org, ns, paths)
+    current = await repo.file_rows_for_paths(org, ns, paths, with_declarations=True)
     result = []
     for file in files:
         path = file["path"]
@@ -113,16 +131,15 @@ async def _listing(
             or live["loc"] != file["loc"]
         ):
             return None
-        declarations = _declarations(file, rows.get(path, []))
+        declarations = _declarations({**live, "path": path}, rows.get(path, []))
         if declarations is None:
             return None
         result.append({**file, "declarations": declarations})
-    if include_links:
-        await file_links.attach(repo, org, ns, result, rows)
+    linked = await file_links.linked_files(repo, org, ns, result, rows) if include_links else None
     head, gap = await repair_state(repo, org, ns, with_head=True)
     if gap or not _COMMIT.fullmatch(head) or before != await repo.state_generation(org, ns):
         return None
-    return result, head
+    return Listing(result, head, linked)
 
 
 async def listing(
@@ -133,7 +150,7 @@ async def listing(
     before: int,
     *,
     include_links: bool,
-) -> tuple[list[Row], str] | None:
+) -> Listing | None:
     try:
         # A failed reference lookup does not affect the declaration reads.
         with degradations.unit():

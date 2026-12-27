@@ -1133,7 +1133,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 111,673 | 111.7 | 27,918 |
+| `core`, `full` | 9 | 112,210 | 112.2 | 28,052 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1144,9 +1144,9 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,406 | 25.4 | 6,351 |
 | `tasks`, `standard` | 16 | 19,328 | 19.3 | 4,832 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 73,866 | 73.9 | 18,466 |
-| `assistant`, `standard` | 38 | 72,049 | 72.0 | 18,012 |
-| `all`, `standard` | 89 | 148,610 | 148.6 | 37,152 |
+| `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
+| `assistant`, `standard` | 38 | 72,287 | 72.3 | 18,071 |
+| `all`, `standard` | 89 | 148,848 | 148.8 | 37,212 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
@@ -1158,18 +1158,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,149 | 20.1 | 5,037 |
 | `tasks`, `compact` | 16 | 14,251 | 14.3 | 3,562 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,167 | 57.2 | 14,291 |
-| `assistant`, `compact` | 38 | 57,519 | 57.5 | 14,379 |
-| `all`, `compact` | 89 | 110,376 | 110.4 | 27,594 |
+| `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
+| `assistant`, `compact` | 38 | 57,757 | 57.8 | 14,439 |
+| `all`, `compact` | 89 | 110,614 | 110.6 | 27,653 |
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 696,377 | 696.4 | 174,094 |
+| `all`, `full` | 89 | 700,271 | 700.3 | 175,067 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,465 | 171.5 | 42,866 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,721 | 96.7 | 24,180 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,703 | 171.7 | 42,925 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 172,500 | 172.5 | 43,125 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 172,738 | 172.7 | 43,184 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1401,8 +1401,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   hoc `sql` or `promql` call runs too, on a live source whose ad hoc switch is on
   (`LOOM_LIVE_SQL_ENABLED` and the source's own switch), whatever the caller's role; on
   any other it reads `refused: sql_disabled`. The checks the native assistant makes
-  before it sends a request (named operations only, its tool budget and the time left)
-  apply to its own answers only
+  before it sends a request (named operations and SQL only, its tool budget and the time
+  left) apply to its own answers only
   ([assistant answers](../architecture/live-broker.md#assistant-answers)).
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
@@ -1576,7 +1576,12 @@ arguments."` followed by each field error, every unknown key with the field
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
   `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
   401, less any `consent_link`: that link goes only to the person the call acts for. For
-  a retryable fault without a specific next step, the message tells the caller when to retry. An unexpected fault
+  a retryable fault without a specific next step, the message tells the caller when to
+  retry. A check Loom could not make before the handler ran (a grants, cell or namespace
+  directory read that failed, a rate limiter that failed) is a fault whose message starts
+  `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
+  for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
+  For a tool that is no op, `<op>` is `tools/call` or `loom_activate`. An unexpected fault
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.

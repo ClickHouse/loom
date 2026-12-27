@@ -5117,6 +5117,12 @@ export interface ConflictRow {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_id: string;
   memory_key: string;
   memory_type: string;
@@ -5510,6 +5516,12 @@ export interface ContextUseGuidance {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   section: string;
   citation: string;
   /** Zero-based item index within the rendered section. */
@@ -6846,6 +6858,11 @@ export interface DecisionPrBlockOutput {
 }
 
 export interface DecisionPrecedentsInput {
+  owner?: string | null;
+  decision_maker?: string | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
+  since?: string | null;
+  until?: string | null;
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   reply_chars?: number | null;
@@ -10549,6 +10566,8 @@ export interface CorrectionPlanExisting {
   version?: number;
   version_text?: string;
   content_sha256?: string;
+  /** The class the row's text is read by: the class the row stores, or `imported` for a row that stores none or a class Loom does not know. Over MCP the value, graph */
+  source_class?: string;
   /** procedure: the graph the procedure serves now. */
   graph?: Record<string, unknown> | null;
   /** procedure: the revision it serves now. */
@@ -15070,6 +15089,7 @@ export interface KnowledgeSourceIdentities {
 export interface KnowledgeSourceDocument {
   source_uri: string;
   title?: string;
+  source_class?: string;
   source_revision?: string;
   ingested_at?: string;
   document_id?: string;
@@ -19653,6 +19673,12 @@ export interface MemorySearchHit {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -20002,17 +20028,17 @@ export interface MemoryGetOutput {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
-  decision_maker?: string | null;
-  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   decision_maker_address?: string | null;
-  owner?: string | null;
-  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   owner_address?: string | null;
-  due?: string | null;
-  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   dependencies_changed?: DependencyChange[];
   dependencies_changed_more?: number;
   dependencies_note?: string;
@@ -21153,6 +21179,12 @@ export interface MemoryEvidenceOutput {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   found: boolean;
   memory_key?: string;
   memory_id?: string;
@@ -21354,6 +21386,12 @@ export interface MemoryForFileHit {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_key: string;
   memory_type: string;
   value: string;
@@ -21558,17 +21596,17 @@ export interface MemoryGetByIdOutput {
   version_text?: string | null;
   audience?: string | null;
   kind_state?: KindState | null;
-  decision_maker?: string | null;
-  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   decision_maker_address?: string | null;
-  owner?: string | null;
-  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   owner_address?: string | null;
-  due?: string | null;
-  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   changed_since?: string;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
@@ -21986,6 +22024,12 @@ export interface InspectRow {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_key: string;
   memory_id: string;
   version: number;
@@ -22304,6 +22348,11 @@ export interface MemoryLinkOutput {
 }
 
 export interface MemoryListInput {
+  owner?: string | null;
+  decision_maker?: string | null;
+  origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
+  since?: string | null;
+  until?: string | null;
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   reply_chars?: number | null;
@@ -22356,6 +22405,12 @@ export interface MemoryListEntry {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   changed_since?: string;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
@@ -22430,6 +22485,7 @@ export interface MemoryListOutput {
   private_entries?: MemoryListEntry[];
   private_total?: number;
   private_namespace?: string;
+  applied?: Applied[];
 }
 
 export interface MemoryLockInput {
@@ -23286,6 +23342,12 @@ export interface MemoryRelatedHit {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -23815,6 +23877,12 @@ export interface StackEntry {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   use_guidance?: UseGuidance | null;
   section: "profile" | "pinned" | "recent_recall" | "procedure" | "knowledge";
   memory_key?: string;
@@ -24014,6 +24082,12 @@ export interface MemoryTimelineEntry {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -26324,6 +26398,12 @@ export interface WorklistItem {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   kind: string;
   memory_key: string;
   memory_id: string;
@@ -27814,13 +27894,18 @@ export interface QuestionPrecedent {
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   memory_key: string;
   namespace: string;
   source_class?: string;
   scenario?: string;
   outcome?: string;
   similarity?: number;
-  decision_maker?: string;
   answered_via?: string;
   addressed_to?: string;
   made_at?: string;
@@ -32679,7 +32764,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": "", "page": "", "audience": "audience"} },
+  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -32928,7 +33013,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 110, audit: true, readOnly: false, appliedFields: {"reaffirm": "", "successor_key": ""} },
-  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.move_to_team", group: "memory", method: "moveToTeam", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },

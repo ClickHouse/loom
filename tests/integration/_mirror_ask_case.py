@@ -77,6 +77,9 @@ class _Scenario:
                 "user_id": "source-owner",
                 "session_id": "ordinary-session",
                 "wait_for_verdict": True,
+                # The scenario's own words, which the writer's token declares as from
+                # outside Loom.
+                "labels": [],
             },
         )
         # Both documents are embedded as the question, so the ask finds them.

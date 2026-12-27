@@ -1903,7 +1903,9 @@ settings:
 
   # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
   # repository job may use, in MiB. Not address space: node reserves far more of that
-  # than it uses. Linux only: macOS refuses to lower the limit. [restart]
+  # than it uses. Linux only: macOS refuses to lower the limit. At least 1024: a tier
+  # job's heap is capped at three quarters of it, which stays above
+  # code_scip_jvm_heap_mb's floor of 512. [restart]
   # code_sandbox_memory_mb: 16384
 
   # Processes and threads one job may run at once (RLIMIT_NPROC, set inside the job's
@@ -2736,8 +2738,9 @@ settings:
 
   # --- dependents, closure repair and call guards ---
 
-  # Recompute edges for files that depend on changed symbols or import changed Python,
-  # JavaScript or TypeScript modules. Each ingest pass drains the overflow. [restart]
+  # Recheck callers of changed symbols and importers of changed Java, Python, JavaScript
+  # or TypeScript files. A competing Kotlin or Scala file also triggers a Java import
+  # check. Each ingest pass drains the overflow. [restart]
   # code_ingest_dependents_enabled: true
 
   # Dependent files re-extracted per commit; the overflow queues for the drain.
@@ -2757,9 +2760,9 @@ settings:
   # of the pass time; also what a first index slice's drains share. [live]
   # code_ingest_dependents_drain_per_pass: 2000
 
-  # Closure repair: a bare function name the commit added with exactly ONE live
-  # definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several
-  # definitions leave them declined. Capped per commit. [restart]
+  # Bind unresolved calls at 0.6 when a name the commit adds has one live definition in
+  # the repository. With dependent repair on, Java callers go through the parser to
+  # check imports and overloads. Capped per commit. [restart]
   # code_closure_repair_enabled: true
 
   # Added and removed names per commit closure repair considers; the rest are skipped.
@@ -6228,6 +6231,10 @@ settings:
   # place). [live]
   # memory_decision_lineage_max_sources: 50
 
+  # Days an open decision's owner may have left (account deactivated or removed) before
+  # the decision counts toward the LoomDecisionOwnersInactive alert's gauge. [live]
+  # memory_decision_owner_inactive_alert_days: 14
+
   # --- fact-leg reads of memory_embeddings ---
 
   # Seconds a process caches its count of patch parts on loom.memory_embeddings
@@ -6649,8 +6656,9 @@ settings:
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
   # per key); otherwise synthesize and store. An ask whose prompt holds its run's
-  # working-memory blocks neither reuses nor stores one. A per-request precedents field
-  # overrides. [live]
+  # working-memory blocks neither reuses nor stores one, nor does an ask that shows
+  # source passages while memory_ask_exclude_unverified_external is on. A per-request
+  # precedents field overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -7695,7 +7703,7 @@ settings:
 
   # Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py).
   # The file is 0600 and never opened through a symlink. Set it for two servers sharing
-  # one cap. [restart]
+  # one cap, on a tmpfs: on disk a write to it can wait on the journal. [restart]
   # ratelimit_shared_path: ""
 
   # Table slots (32 bytes each). Every process of a server must agree; a mismatch falls

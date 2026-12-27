@@ -496,6 +496,36 @@ def test_a_shaped_loom_search_answer_fences_what_came_from_outside(asked):
         assert _fenced(row["title"], "title") and _fenced(row["content"], "content")
 
 
+@pytest.mark.parametrize(
+    "asked", [{"fields": ["owner"]}, {"fields": ["owner"], "format": "table"}, {"format": "table"}]
+)
+def test_a_shaped_answer_fences_a_decision_owner_a_source_gave(asked):
+    """Fails when `fields` keeps a decision hit's owner without the basis beside it, which
+    the fence tells a name a source gave by, or a table's cell of it is not fenced as the
+    hit's field is: a mined decision's owner would reach a model unfenced."""
+    hits = [
+        {
+            "memory_key": "decision:a",
+            "memory_type": "decision",
+            "source_class": "derived",
+            "owner": "Bo Chen",
+            "owner_basis": "field",
+        },
+        {
+            "memory_key": "decision:b",
+            "memory_type": "decision",
+            "source_class": "asserted",
+            "owner": "Ana Ruiz",
+            "owner_basis": "asserted",
+        },
+    ]
+    out = shaped({"memory": {"results": hits}}, "search.query", _search(**asked))
+    for read in _model_reads(out):
+        mined, recorded = _hits(read["memory"])
+        assert _fenced(mined["owner"], "owner") and mined["owner_basis"] == "field"
+        assert (recorded["owner"], recorded["owner_basis"]) == ("Ana Ruiz", "asserted")
+
+
 @pytest.mark.parametrize("asked", SHAPES)
 def test_a_shaped_answer_keeps_a_hits_linked_items_and_fences_them(asked):
     """Fails when `fields` or a table drops the linked items `expand` added to a knowledge

@@ -815,7 +815,8 @@ async def _charged_call(
         if ratelimit.caller_org(auth):
             try:
                 slots.enter_context(gates.tenant_slot(auth, None))
-            except RateLimitedError as e:
+            except (RateLimitedError, ServerBusyError) as e:
+                # The org's share is in use, or a pool's tenant reserve refuses the org.
                 return _early_refused(req, op, auth, e)
         # `loom_op`'s own keys too: on an assistant connection the screen reads them.
         unservable = unservable_name(args) or unservable_name(envelope_of(req))
