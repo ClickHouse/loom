@@ -2,10 +2,10 @@
 the org, which follows it, adds its own alias, copies it, hides it or follows it again; an
 org change answers where it reaches before it is saved; a namespace spelling shadows the
 org's; a term the org retires leaves the namespaces that follow it; the org list counts
-where each term is copied, hidden and shadowed; an org document plans and applies in the org layer,
-again over the terms it leaves as they are, and its reach names the namespace terms its
-aliases shadow; what only a namespace sets is refused; and only an org admin reaches the
-org ops."""
+where each term is copied, hidden and shadowed, a seed relation's spellings included, as
+its dry run does; an org document plans and applies in the org layer, again over the terms
+it leaves as they are, and its reach names the namespace terms its aliases shadow; what
+only a namespace sets is refused; and only an org admin reaches the org ops."""
 
 from __future__ import annotations
 
@@ -183,6 +183,31 @@ def test_the_org_list_names_a_follow_of_one_org_term_that_shadows_another(
     shadowed = listed["receipt"]["shadowed_in"]
     assert [n["namespace"] for n in shadowed["names"]] == [billing]
     assert listed["invoice"]["shadowed_in"]["total"] == 0
+
+
+def test_the_org_list_reaches_a_seed_relation_as_its_dry_run_does(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the list's reach of a seed relation the org uses reads the org row, which
+    stores none of the seed's spellings: billing hides `references` and names an entity
+    type after its alias `related_to`, which the relation's set_inherited dry run counts as
+    a shadow."""
+    org = _Org(control_plane_url, mint_test_token)
+    billing = org.namespaces[0]
+    seed = {"kind": "relation_verb", "name": "references"}
+    org.ok("org.set_inherited_ontology", **seed, action="use_for_memory_facts")
+    org.ok("namespace.set_inherited_ontology", namespace=billing, **seed, action="hide")
+    org.ok("namespace.register_ontology", namespace=billing, kind="entity_type", name="related_to")
+    dry = org.ok(
+        "org.set_inherited_ontology", **seed, action="stop_using_for_memory_facts", dry_run=True
+    )
+    assert dry["reach"]["shadowed"] == [{"namespace": billing, "spelling": "related_to"}]
+    listed = org.ok(
+        "org.list_ontology", kind="relation_verb", names=["references"], with_reach=True
+    )
+    [entry] = listed["entries"]
+    assert [n["namespace"] for n in entry["shadowed_in"]["names"]] == [billing]
+    assert [n["namespace"] for n in entry["hidden_in"]["names"]] == [billing]
 
 
 def test_an_org_document_plans_and_applies_in_the_org_layer(

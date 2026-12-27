@@ -54,21 +54,21 @@ Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `document` | `str \| None` | `None` |  |
-| `starter` | `str \| None` | `None` |  |
-| `format` | `Literal['yaml', 'json']` | `'yaml'` |  |
-| `base` | `str \| None` | `None` |  |
-| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` |  |
-| `prune` | `bool` | `False` |  |
-| `take_file` | `list[TermRef]` | *(computed)* |  |
-| `keep_loom` | `list[TermRef]` | *(computed)* |  |
-| `only` | `list[TermRef] \| None` | `None` |  |
-| `retarget` | `bool` | `False` |  |
-| `source` | `str \| None` | `None` |  |
-| `commit` | `str \| None` | `None` |  |
-| `keep_source` | `bool` | `False` |  |
-| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` |  |
-| `status` | `Literal['accepted', 'pending']` | `'accepted'` |  |
+| `document` | `str \| None` | `None` | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it or starter. |
+| `starter` | `str \| None` | `None` | A starter vocabulary, name or name@version (namespace.list_ontology_starters lists them); send it or document. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | Format of document. |
+| `base` | `str \| None` | `None` | The version of this file Loom last applied, in the document's format; turns on the three-way check. |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term; a starter is always create_only. |
+| `prune` | `bool` | `False` | Also retire terms not in the file (with base: only terms base listed). |
+| `take_file` | `list[TermRef]` | *(computed)* | Terms whose conflicts take the file's values. |
+| `keep_loom` | `list[TermRef]` | *(computed)* | Terms whose conflicts and changes keep Loom's values. |
+| `only` | `list[TermRef] \| None` | `None` | Only these terms; every other is untouched. |
+| `retarget` | `bool` | `False` | Allow a prune when the file names another scope. |
+| `source` | `str \| None` | `None` | Label of the file, such as repo:path, recorded with the apply; a plan answers its last applied version. |
+| `commit` | `str \| None` | `None` | Commit of the file, recorded with the apply. |
+| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file or a starter. |
+| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` | stop writes nothing when any term is refused or a conflict is unresolved; skip leaves refused terms out, and an unresolved conflict still stops. |
+| `status` | `Literal['accepted', 'pending']` | `'accepted'` | Status of created terms; follow entries are written in their layer state. |
 | `expect` | `list[ExpectRow] \| None` | `None` | Optional: a plan's expect, to write what it previewed and refuse a term changed since (changed_since_preview); left out, the apply writes what it plans now. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -77,7 +77,7 @@ Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `rows` | `list[OrgPlanRow]` | type: ignore[assignment] |
+| `rows` | `list[OrgPlanRow]` | One row per term, by kind and name. |
 | `totals` | `dict[str, int]` | Rows per action. |
 | `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
 | `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
@@ -88,7 +88,7 @@ Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
 | `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 | `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
 | `applied` | `AppliedCounts` | What the apply wrote: the term rows it stored and the refused terms it left out. |
-| `reach` | `Reach \| None` |  |
+| `reach` | `Reach \| None` | Where the apply reaches, over every row, read before it wrote; null when no row changes a term. |
 
 ## `org.create`
 
@@ -232,8 +232,8 @@ Export the org's vocabulary as a loom-ontology/1 YAML or JSON file.
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `format` | `Literal['yaml', 'json']` | `'yaml'` |  |
-| `with_meta` | `bool` | `False` |  |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the inherited term's fields at export for a term it follows or copies, and the count of its code refs left out); json has none. |
+| `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -376,29 +376,29 @@ List the org's vocabulary: its own terms, which every namespace of the org inher
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` |  |
-| `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` |  |
-| `names` | `list[str]` | *(computed)* |  |
-| `files_source` | `str \| None` | `None` |  |
-| `with_reach` | `bool` | `False` |  |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
+| `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
+| `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
+| `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
+| `with_reach` | `bool` | `False` | Also count the namespaces that copy, hide or shadow each term; reads the whole org's vocabulary. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `entries` | `list[OrgOntologyEntry]` | The matching terms, ordered by kind, then name. type: ignore[assignment] |
+| `entries` | `list[OrgOntologyEntry]` | The matching terms, ordered by kind, then name. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `derived_max_path` | `int \| None` | Steps a derived rule's path may hold on this deployment (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. |
-| `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
+| `delivery` | `VocabularyDelivery \| None` | Whether agents are told the org's terms, as in a namespace with no term of its own, once per answer; null under a `kind` or a `status` other than accepted, which read only some of them. |
 | `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, 20 per input, those the input names first. |
 | `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
-| `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
+| `type_counts` | `dict[str, int] \| None` | Always null: the org list takes no `counts`. |
 | `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
 | `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
-| `org_layer` | `bool` | True when the org layer holds vocabulary this namespace inherits. |
-| `org_changes` | `list[OrgChange]` | The org terms (and the org's changes of seed relations) changed in the last 7 days, latest first, at most 3; org_changes_total counts them all. |
-| `org_changes_total` | `int` | How many org changes of the last 7 days there are, past the 3 org_changes lists. |
+| `org_layer` | `bool` | Always false: the org layer inherits from the seed alone. |
+| `org_changes` | `list[OrgChange]` | Always empty, as the org layer inherits no org term. |
+| `org_changes_total` | `int` | Always 0, as org_changes is empty. |
 | `shadow_checked` | `bool` | With with_reach: false when the namespaces hold too many distinct spellings to check shadowing. |
 
 ## `org.model_calls`
@@ -435,21 +435,21 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `document` | `str \| None` | `None` |  |
-| `starter` | `str \| None` | `None` |  |
-| `format` | `Literal['yaml', 'json']` | `'yaml'` |  |
-| `base` | `str \| None` | `None` |  |
-| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` |  |
-| `prune` | `bool` | `False` |  |
-| `take_file` | `list[TermRef]` | *(computed)* |  |
-| `keep_loom` | `list[TermRef]` | *(computed)* |  |
-| `only` | `list[TermRef] \| None` | `None` |  |
-| `retarget` | `bool` | `False` |  |
-| `source` | `str \| None` | `None` |  |
-| `commit` | `str \| None` | `None` |  |
-| `keep_source` | `bool` | `False` |  |
-| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` |  |
-| `status` | `Literal['accepted', 'pending']` | `'accepted'` |  |
+| `document` | `str \| None` | `None` | The ontology document, loom-ontology/1, at most 2 MiB (document_too_large); send it or starter. |
+| `starter` | `str \| None` | `None` | A starter vocabulary, name or name@version (namespace.list_ontology_starters lists them); send it or document. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | Format of document. |
+| `base` | `str \| None` | `None` | The version of this file Loom last applied, in the document's format; turns on the three-way check. |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` | create_only never changes an existing term; a starter is always create_only. |
+| `prune` | `bool` | `False` | Also retire terms not in the file (with base: only terms base listed). |
+| `take_file` | `list[TermRef]` | *(computed)* | Terms whose conflicts take the file's values. |
+| `keep_loom` | `list[TermRef]` | *(computed)* | Terms whose conflicts and changes keep Loom's values. |
+| `only` | `list[TermRef] \| None` | `None` | Only these terms; every other is untouched. |
+| `retarget` | `bool` | `False` | Allow a prune when the file names another scope. |
+| `source` | `str \| None` | `None` | Label of the file, such as repo:path, recorded with the apply; a plan answers its last applied version. |
+| `commit` | `str \| None` | `None` | Commit of the file, recorded with the apply. |
+| `keep_source` | `bool` | `False` | Keep each changed term's recorded source; for edits built from listed terms, not from a file or a starter. |
+| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` | stop writes nothing when any term is refused or a conflict is unresolved; skip leaves refused terms out, and an unresolved conflict still stops. |
+| `status` | `Literal['accepted', 'pending']` | `'accepted'` | Status of created terms; follow entries are written in their layer state. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -457,7 +457,7 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `rows` | `list[OrgPlanRow]` | type: ignore[assignment] |
+| `rows` | `list[OrgPlanRow]` | One row per term, by kind and name. |
 | `totals` | `dict[str, int]` | Rows per action. |
 | `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
 | `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
@@ -479,26 +479,26 @@ Register an org term every namespace of the org inherits, or change one (status 
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required |  |
-| `name` | `str` | required |  |
-| `description` | `str` | `''` |  |
-| `usage_notes` | `str \| None` | `None` |  |
-| `code_refs` | `list[str] \| None` | `None` |  |
-| `transitive` | `bool \| None` | `None` |  |
-| `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` |  |
-| `cardinality` | `Literal['', 'one', 'many']` | `''` |  |
-| `inverse` | `str \| None` | `None` |  |
-| `direction` | `str \| None` | `None` |  |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
+| `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
+| `description` | `str` | `''` | Free text on what the name means, at most 4000 characters (a stored description is accepted back unchanged whatever its length); the extraction prompt shows an accepted entity type's first 160 characters, and agents its first 160 when the… |
+| `usage_notes` | `str \| None` | `None` | Operational facts agents are told in full with the entry: units, canonical filters, the other sense of the word. |
+| `code_refs` | `list[str] \| None` | `None` | Up to 8 refs to the code that implements the term, each '&lt;repo>:&lt;path>#&lt;Symbol>' (repo optional when the namespace has one repository; symbol optional). |
+| `transitive` | `bool \| None` | `None` | relation_verb only: A r B and B r C imply A r C. |
+| `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
+| `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
+| `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
+| `direction` | `str \| None` | `None` | '' (links stored as stated) or '&lt;from type>->&lt;to type>'; a link stated the other way round is stored this way. |
 | `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | How far a link is trusted; left out, the relation keeps its class, and a new one follows the source's trust policy; `lead` keeps every link a lead, `strong` makes a declared link strong without a policy entry. |
-| `from_types` | `list[str] \| None` | `None` |  |
-| `to_types` | `list[str] \| None` | `None` |  |
-| `attributes` | `list[RelationAttributeIn] \| None` | `None` |  |
-| `aliases` | `list[str] \| None` | `None` |  |
-| `entity` | `EntitySpec \| None` | `None` |  |
-| `parent_type` | `str \| None` | `None` |  |
-| `derived` | `DerivedIn \| None` | `None` |  |
-| `if_match_sha256` | `str \| None` | `None` |  |
-| `dry_run` | `bool` | `False` |  |
+| `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:&lt;kind>, entity or entity:&lt;kind>; [] allows any. |
+| `to_types` | `list[str] \| None` | `None` | Endpoint types allowed at the to end, as from_types. |
+| `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
+| `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
+| `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
+| `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
+| `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
+| `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
+| `dry_run` | `bool` | `False` | Check the term as a save would and answer where it reaches (reach), without saving it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -598,11 +598,11 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required |  |
-| `name` | `str` | required |  |
-| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts']` | required |  |
-| `if_match_sha256` | `str \| None` | `None` |  |
-| `dry_run` | `bool` | `False` |  |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | Kind of the inherited term. |
+| `name` | `str` | required | Name of the inherited term. |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts']` | required | follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. |
+| `if_match_sha256` | `str \| None` | `None` | Digest from the listing; the change is refused when the term changed since. |
+| `dry_run` | `bool` | `False` | Answer what the change would do, and refuse as the change would, without saving it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

@@ -9,7 +9,7 @@ namespace."""
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, Field, create_model
 
@@ -18,6 +18,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyOutput,
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
+    OrgChange,
+    VocabularyDelivery,
     _OntologyEntry,
 )
 from server.identity.api.models_ontology_files import (
@@ -54,7 +56,9 @@ def _org_input(
     keeps the reply budget and the fields a cut reply continues by, as `model` takes them;
     any other op takes none, as its reply is not fitted. Like `model` it ignores a key it
     does not declare, so the `namespace` and `agent` every client sends with its identity
-    are not refused."""
+    are not refused. It names `model` as `fields_from`: the input has no class statement of
+    the fields it copies, so the generated reference reads their meanings from the comments
+    `model` holds."""
     budget: tuple[type[BaseModel], ...] = () if fitted else (ReplyChars,)
     held = [
         b
@@ -73,7 +77,8 @@ def _org_input(
         if n != "namespace" and n not in drop and n not in resume and n not in inherited
     }
     fields.update(extra)  # a field `model` declares keeps its place
-    return create_model(name, __base__=cast(Any, bases), __doc__=doc, **fields)
+    source: Any = (ClassVar[type[BaseModel]], model)  # a class attribute, not a field
+    return create_model(name, __base__=cast(Any, bases), __doc__=doc, fields_from=source, **fields)
 
 
 OrgRegisterOntologyInput = _org_input(
@@ -88,7 +93,14 @@ OrgRegisterOntologyInput = _org_input(
     saving it.""",
     # above the org there is only the seed, which a build fixes
     drop=("if_match_inherited_sha256",),
-    dry_run=(bool, Field(default=False)),
+    dry_run=(
+        bool,
+        Field(
+            default=False,
+            description="Check the term as a save would and answer where it reaches (reach), "
+            "without saving it.",
+        ),
+    ),
 )
 
 OrgListOntologyInput = _org_input(
@@ -100,7 +112,14 @@ OrgListOntologyInput = _org_input(
     vocabulary.""",
     drop=("origin", "counts"),
     fitted=True,
-    with_reach=(bool, Field(default=False)),
+    with_reach=(
+        bool,
+        Field(
+            default=False,
+            description="Also count the namespaces that copy, hide or shadow each term; reads "
+            "the whole org's vocabulary.",
+        ),
+    ),
 )
 
 # The org layer inherits from the seed alone, whose default is not used, so it holds no
@@ -116,7 +135,14 @@ OrgSetInheritedOntologyInput = _org_input(
     facts use it by default; a namespace that chose its own keeps it. Org admins only;
     dry_run previews and answers where the change reaches.""",
     drop=("if_match_inherited_sha256",),
-    action=(OrgInheritedAction, Field()),
+    action=(
+        OrgInheritedAction,
+        Field(
+            # one line: the TypeScript SDK's JSDoc of the field is its first 160 characters
+            description="follow drops the org's copy; hide and show turn the relation off and "
+            "on across the org; the memory-facts actions set its use where a namespace chose none.",
+        ),
+    ),
 )
 
 OrgExportOntologyInput = _org_input(
@@ -226,6 +252,18 @@ class OrgOntologyEntry(_OntologyEntry):
 class OrgListOntologyOutput(NamespaceListOntologyOutput):
     # The matching terms, ordered by kind, then name.
     entries: list[OrgOntologyEntry]  # type: ignore[assignment]
+    # Whether agents are told the org's terms, as in a namespace with no term of its own,
+    # once per answer; null under a `kind` or a `status` other than accepted, which read
+    # only some of them.
+    delivery: VocabularyDelivery | None = None
+    # Always null: the org list takes no `counts`.
+    type_counts: dict[str, int] | None = None
+    # Always false: the org layer inherits from the seed alone.
+    org_layer: bool = False
+    # Always empty, as the org layer inherits no org term.
+    org_changes: list[OrgChange] = Field(default_factory=list)
+    # Always 0, as org_changes is empty.
+    org_changes_total: int = 0
     # With with_reach: false when the namespaces hold too many distinct spellings to check
     # shadowing.
     shadow_checked: bool = True
@@ -244,4 +282,6 @@ class OrgPlanOntologyOutput(NamespacePlanOntologyOutput):
 
 class OrgApplyOntologyOutput(NamespaceApplyOntologyOutput):
     rows: list[OrgPlanRow]  # type: ignore[assignment]
+    # Where the apply reaches, over every row, read before it wrote; null when no row
+    # changes a term.
     reach: Reach | None = None

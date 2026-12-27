@@ -120,8 +120,20 @@ async def _fault(text: str, fmt: ontology_doc.DocumentFormat = "yaml") -> Valida
         (
             "format: loom-ontology/1\nterms:\n  - kind: relation_verb\n    name: member_of\n"
             "    follow: org\n",
-            "Not applied: line 5: follow names the layer the term comes from, seed or org, "
-            'got "org"',
+            "Not applied: line 5: follow: member_of is a seed relation, which comes from the "
+            "seed: write follow: seed",
+            5,
+        ),
+        (
+            "format: loom-ontology/1\nterms:\n  - kind: relation_verb\n    name: member_of\n"
+            "    copy_of: org\n",
+            "Not applied: line 5: copy_of: member_of is a seed relation, which comes from the "
+            "seed: write copy_of: seed",
+            5,
+        ),
+        (
+            HEAD_A + "    hide: team\n",
+            'Not applied: line 5: hide names the layer the term comes from, seed or org, got "team"',
             5,
         ),
         (

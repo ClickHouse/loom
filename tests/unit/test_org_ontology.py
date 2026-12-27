@@ -6,6 +6,7 @@ an org plan or apply with where it reaches."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,7 +15,11 @@ from pydantic.fields import FieldInfo
 
 from server.core.errors import ValidationError
 from server.identity.api import models_org_ontology as models
-from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
+from server.identity.api.models_namespace_catalog import (
+    NamespaceListOntologyOutput,
+    NamespaceRegisterOntologyInput,
+    _OntologyEntry,
+)
 from server.identity.api.models_ontology_files import (
     ExportPartial,
     NamespaceApplyOntologyOutput,
@@ -24,7 +29,8 @@ from server.identity.api.models_ontology_files import (
 )
 from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
 from server.identity.app import namespace_ontology, ontology_inherited, org_ontology
-from server.identity.domain.ontology_layers import ORG_LAYER, Refused, Term
+from server.identity.domain import ontology_reach
+from server.identity.domain.ontology_layers import ORG_LAYER, SEED_BY_NAME, Refused, Term
 from server.identity.domain.ontology_reach import Candidate
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -488,3 +494,123 @@ async def test_a_reach_links_only_the_namespaces_the_caller_reads(
         ("support", False),
     ]
     assert asked == [["ops", "payments", "support"]]
+
+
+# What only the org op takes, beside the fields it copies from its namespace twin.
+_ORG_ONLY = {
+    "org.register_ontology": "dry_run",
+    "org.list_ontology": "with_reach",
+    "org.set_inherited_ontology": "action",
+}
+
+
+@pytest.mark.parametrize("name", ORG_OPS)
+def test_every_input_field_of_an_org_op_has_a_meaning_in_the_reference(name: str) -> None:
+    """Fails when the generated reference leaves an org input field's meaning empty: the
+    input copies its namespace twin's fields, whose meanings are the comments above them
+    there (`fields_from`), and each field only the org op takes has a description."""
+    from scripts.codegen import docs_reference
+
+    rows = docs_reference._field_rows(OPERATIONS_BY_NAME[name].input_model, True)
+    assert [r for r in rows if r.endswith("|  |")] == []
+
+
+@pytest.mark.parametrize("name", ORG_OPS)
+def test_an_org_input_field_has_its_namespace_twin_s_http_schema(name: str) -> None:
+    """Fails when the HTTP schema describes an org input field otherwise than its namespace
+    twin's, or a field only the org op takes carries no description."""
+    mine = OPERATIONS_BY_NAME[name].input_model.model_json_schema()["properties"]
+    twin = OPERATIONS_BY_NAME[name.replace("org.", "namespace.")].input_model
+    theirs = twin.model_json_schema()["properties"]
+    only = _ORG_ONLY.get(name)
+    assert {k: v for k, v in mine.items() if k != only} == {k: theirs[k] for k in mine if k != only}
+    assert only is None or mine[only]["description"]
+
+
+@pytest.mark.parametrize("name", ORG_OPS)
+def test_no_org_field_meaning_is_a_type_checker_pragma(name: str) -> None:
+    """Fails when an overridden field's `# type: ignore[...]` prints as its meaning."""
+    from scripts.codegen import docs_reference
+
+    op = OPERATIONS_BY_NAME[name]
+    rows = [
+        *docs_reference._field_rows(op.input_model, True),
+        *docs_reference._field_rows(op.output_model, False),
+    ]
+    assert [r for r in rows if "type: ignore" in r] == []
+
+
+def test_the_org_list_says_which_namespace_fields_never_carry_data() -> None:
+    """Fails when the org list's reference describes a field of a namespace's list that is
+    always at its default at the org scope as if it carried data there."""
+    from scripts.codegen.docs_reference import _class_comments
+
+    said = _class_comments(models.OrgListOntologyOutput)
+    for field in ("type_counts", "org_layer", "org_changes", "org_changes_total"):
+        assert said[field].startswith("Always"), field
+    assert "this namespace" not in said["delivery"] and "origin" not in said["delivery"]
+
+
+def _served(kind: str, name: str, **fields: Any) -> _OntologyEntry:
+    at = datetime(2026, 1, 2)
+    return _OntologyEntry(
+        kind=kind, name=name, status="accepted", description="", created_by="", updated_at=at
+    ).model_copy(update=fields)
+
+
+async def test_the_list_reaches_the_terms_it_serves_as_it_serves_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `with_reach` builds a candidate from an org row rather than the entry the
+    list serves: an org use of a seed relation stores no alias or inverse, yet a namespace
+    term spelled as the seed's alias shadows it, as the term's set_inherited dry run counts.
+    A row the list does not serve (vendor, as a `names` filter leaves one out) is not
+    reached, and a seed relation the org sets nothing of has no reach."""
+    seed = SEED_BY_NAME["references"]
+    at = datetime(2026, 1, 2)
+    rows = [
+        {"kind": "relation_verb", "name": "references", "status": "accepted", "updated_at": at},
+        {"kind": "entity_type", "name": "invoice", "status": "accepted", "updated_at": at},
+        {"kind": "entity_type", "name": "vendor", "status": "accepted", "updated_at": at},
+    ]
+    served = NamespaceListOntologyOutput(
+        org="acme-list-reach",
+        namespace=ORG_LAYER,
+        entries=[
+            _served("entity_type", "invoice", aliases=["bill"]),
+            _served(
+                "relation_verb",
+                "references",
+                origin="seed",
+                aliases=list(seed.aliases),
+                inverse=seed.inverse,
+            ),
+            _served("relation_verb", "blocks", origin="seed", inverse="blocked_by"),
+        ],
+    )
+    asked: list[list[Candidate]] = []
+
+    async def listed(_input: Any) -> tuple[NamespaceListOntologyOutput, list[dict[str, Any]]]:
+        return served, rows
+
+    async def reach(_org: str, candidates: list[Candidate], **_k: Any) -> Any:
+        asked.append(list(candidates))
+        return ontology_reach.reach(candidates, [], ["billing"])
+
+    async def readable(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(namespace_ontology, "list_ontology", listed)
+    monkeypatch.setattr(org_ontology, "org_reach", reach)
+    monkeypatch.setattr(org_ontology, "_readable", readable)
+    sent = models.OrgListOntologyInput(org="acme-list-reach", with_reach=True)
+    out = await org_ontology.handle_org_list_ontology(sent)
+    [candidates] = asked
+    assert {c.name: c.spellings for c in candidates} == {
+        "invoice": ("invoice", "bill"),
+        "references": ("references", "related_to", "referenced_by"),
+    }
+    entries = {e.name: e for e in out.entries}
+    assert entries["invoice"].copied_in is not None and entries["blocks"].copied_in is None
+    await org_ontology.handle_org_list_ontology(sent)
+    assert len(asked) == 1  # the same candidates are served from the cache
