@@ -65,16 +65,25 @@ for, so the plan never reads a memory whose label carries items only some reader
 whoever calls. It names the repository's rules left out so in `restricted`, at most 20, with
 their id, key and namespace, only to a caller every item's list admits; it counts them
 nowhere, and a caller any item's list leaves out, a namespace token included, gets none. The
-lists are checked as a count checks them, which reads no item and asks no source live: the
-answer is never marked `mirrored: true` for it, and an item past its source's recheck age
-admits no caller. A rule is judged by its current version, and one that carries a removal
-the caller does not hold is not named, as the caller's own reads leave it out. Nor is a key
-the plan finds live in a row it may add, or one it was named: a kept memory's disclosure
-copies it into the namespace and keeps the kept version as it was. The names are advisory:
-a read of those rules that passes `memory_instructions_locate_max_rows_to_read`
-names none and notes `restricted_too_broad`, and one that fails names none and notes
-`restricted_unread`. A line Loom wrote earlier whose memory was revised under such a label
-stays as the file holds it, for every caller.
+rules are read first, key-only, so a plan for a repository with no such rule checks no
+item's list. The lists are checked as a count checks them, which reads no item and asks no
+source live: the answer is never marked `mirrored: true` for it, and an item past its
+source's recheck age admits no caller. A rule is judged by its current version, and one that
+carries a removal the caller does not hold is not named, as the caller's own reads leave it
+out. Nor is a key the plan finds live in a row it may add, or one it was named: a kept
+memory's disclosure copies it into the namespace and keeps the kept version as it was. The
+names are advisory: a read of those rules that passes
+`memory_instructions_locate_max_rows_to_read` names none and notes `restricted_too_broad`,
+and one that fails names none and notes `restricted_unread`, both only to a caller some
+item's list admits.
+
+A memory revised under a label that names other namespaces or carries items is stored in
+the namespace's derived shadow, and a line Loom wrote earlier from it follows that version:
+the plan judges the line by it when the caller reads it, and rewrites the line when it
+changed. A version whose label carries items is never read, so its line stays as the file
+holds it, for every caller, as does one the caller cannot read. A disclosure stores such a
+memory again without its items, under its namespaces' label alone, and the next plan of a
+caller who reads them rewrites the line as for any rule.
 
 ## The marker
 
@@ -160,7 +169,7 @@ looks at that memory:
 | No longer one line of text                                                             | remove, `no longer one line of text`              |
 | [Out of date](#out-of-date-memories)                                                   | remove, `out of date: PR #812 merged 2026-12-09`  |
 | Changed since the line was written, active, and its text copied from outside Loom      | leave the line, and list the memory in `copied`   |
-| Revised under a label that carries items                                               | leave the line                                    |
+| Revised under a label that carries items, or one the caller cannot read                | leave the line                                    |
 | Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
 | Otherwise                                                                              | leave the line                                    |
 

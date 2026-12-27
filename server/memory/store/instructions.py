@@ -10,7 +10,7 @@ the older one back, so every read selects `state` and the caller filters in Pyth
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
@@ -19,7 +19,6 @@ from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
-from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -163,12 +162,12 @@ async def locate_repo_keys(
 
 
 # The keys of derived shadows filed under the team or one user whose newest version still
-# carries the repository's tag, is live and active, and is stored under a label set bound
-# for its shadow that the request's removal entries do not leave out (`/*sets*/`): the
-# repository's memories a plan leaves out because their label carries items. The tag finds
-# the keys, through its bloom filter; then every version of each is read by its sort key,
-# so a later version that dropped the tag or left the set decides. Keys and ids only,
-# never a value.
+# carries the repository's tag, is live and active, and is stored under one of the label
+# sets bound for its shadow (`/*sets*/`), with that version's label set and removals: the
+# repository's memories a plan leaves out because their label carries items, judged by
+# their set and removals after the read. The tag finds the keys, through its bloom filter;
+# then every version of each is read by its sort key, so a later version that dropped the
+# tag or left the set decides. Keys, ids and label columns only, never a value.
 _LOCATE_PER_ITEM_SQL = f"""
 SELECT namespace, memory_key, argMax(memory_id, version) AS head_id, {label_scope.newest_label()}
 FROM loom.memory
@@ -191,24 +190,35 @@ LIMIT {{cap:UInt32}}
 """
 
 
+@dataclass(frozen=True, slots=True)
+class LeftOutHead:
+    """A key a plan leaves out because its newest version's label carries items: its
+    shadow, key and memory id, and that version's label set and removals."""
+
+    namespace: str
+    memory_key: str
+    memory_id: str
+    label_set_id: int
+    reach_removed: tuple[str, ...]
+
+
 async def locate_per_item_keys(
     org: str,
-    label: label_scope.LabelScope,
+    sets: Mapping[str, Collection[int]],
     repo_tag: str,
     *,
     user_id: str,
     scope: ReadFilters,
     cap: int,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, str]]:
-    """`(namespace, memory_key, memory_id)` of each key of the derived shadows `label` lets
-    in sets that carry items of (`per_item`), filed under the team or `user_id`, inside
-    `scope`, whose newest version carries `repo_tag`, is live and active, and is stored
-    under one of those sets, less the keys its removal entries leave out
-    (`label_scope.removals_and`); the most recently updated first, at most `cap`.
-    ClickHouse's copy under either authority, as `locate_repo_keys` reads it, and like it
-    raises `LocateTooBroad` past `memory_instructions_locate_max_rows_to_read` rows read."""
-    shadows = sorted(label.per_item)
+) -> list[LeftOutHead]:
+    """Each key of the derived shadows `sets` names, filed under the team or `user_id`,
+    inside `scope`, whose newest version carries `repo_tag`, is live and active, and is
+    stored under one of its shadow's sets there; the most recently updated first, at most
+    `cap`. ClickHouse's copy under either authority, as `locate_repo_keys` reads it, and
+    like it raises `LocateTooBroad` past `memory_instructions_locate_max_rows_to_read` rows
+    read."""
+    shadows = sorted(s for s, ids in sets.items() if ids)
     if not shadows:
         return []
     params: dict[str, Any] = {
@@ -218,18 +228,24 @@ async def locate_per_item_keys(
         "uid": user_id,
         "cap": cap,
     }
-    sets = []
+    terms = []
     for i, shadow in enumerate(shadows):
-        params[f"s{i}"], params[f"i{i}"] = shadow, sorted(label.per_item[shadow])
-        removals = label_scope.removals_and(label, target_of(shadow), params, prefix=f"lr{i}")
-        sets.append(
-            f"(namespace = {{s{i}:String}} AND label_set_id IN {{i{i}:Array(UInt64)}}{removals})"
-        )
+        params[f"s{i}"], params[f"i{i}"] = shadow, sorted(sets[shadow])
+        terms.append(f"(namespace = {{s{i}:String}} AND label_set_id IN {{i{i}:Array(UInt64)}})")
     sql = _LOCATE_PER_ITEM_SQL.replace("/*scope*/", scope_and(scope, params)).replace(
-        "/*sets*/", " OR ".join(sets)
+        "/*sets*/", " OR ".join(terms)
     )
     rows = await _query_located(sql, params, ch)
-    return [(str(r["namespace"]), str(r["memory_key"]), str(r["head_id"])) for r in rows]
+    return [
+        LeftOutHead(
+            namespace=str(r["namespace"]),
+            memory_key=str(r["memory_key"]),
+            memory_id=str(r["head_id"]),
+            label_set_id=int(r["label_set_id"]),
+            reach_removed=tuple(r["reach_removed"] or ()),
+        )
+        for r in rows
+    ]
 
 
 async def _query_located(

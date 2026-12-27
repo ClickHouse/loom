@@ -283,15 +283,15 @@ ORDER BY created_at DESC
 LIMIT {RUN_RECORDS_MAX} BY rid
 LIMIT {{lim:UInt32}}"""
 
-# The ids and keys of the current decision records the named runs wrote in one derived
-# shadow under one of the label sets bound, less those the request's removal entries leave
-# out: the rows a pull request's block, which reads under a `none` per-item ceiling, leaves
-# out and counts for its caller alone. The run-id field rows name the records, each run's
-# share as `_RUN_FIELD_ROWS` reads it; the PREWHERE names sort-key columns only, so FINAL
-# merges every version of a record before its state and label columns are tested. No
-# record text is read. `AS rec`, never `AS record_id`: the alias would shadow the column.
-_PER_ITEM_RUN_KEYS = f"""
-SELECT toString(record_id) AS rec, memory_key
+# The ids, keys and label columns of the current decision records the named runs wrote in
+# one derived shadow under one of the label sets bound: the rows a pull request's block,
+# which reads under a `none` per-item ceiling, leaves out and counts for its caller alone,
+# judged by their set and removals after the read. The run-id field rows name the records,
+# each run's share as `_RUN_FIELD_ROWS` reads it; the PREWHERE names sort-key columns only,
+# so FINAL merges every version of a record before its state and label columns are tested.
+# No record text is read. `AS rec`, never `AS record_id`: the alias would shadow the column.
+_PER_ITEM_RUN_ROWS = f"""
+SELECT toString(record_id) AS rec, memory_key, label_set_id, reach_removed
 FROM loom.memory_records FINAL
 PREWHERE org = {{org:String}}
   AND namespace = {{shadow:String}}
@@ -1152,24 +1152,31 @@ async def run_decision_keys(
     return [(run, key) for run, key, _ in current], [(run, key) for run, key, _ in departed]
 
 
-async def per_item_run_keys(
+class LeftOut(NamedTuple):
+    """A current decision record a pull request's block left out for the items its label
+    carries: its key, its label set and the removal entries it carries."""
+
+    key: str
+    label_set_id: int
+    reach_removed: tuple[str, ...]
+
+
+async def per_item_run_rows(
     org: str,
     shadow: str,
     run_ids: Sequence[str],
-    label: label_scope.LabelScope,
+    sets: Collection[int],
     *,
     scope: ReadFilters,
     per_run: int,
     ch: _CHClient | None = None,
-) -> list[str]:
-    """The keys of the current decision records `run_ids` wrote in the derived shadow
-    `shadow` under one of the label sets that carry items `label` lets in there
-    (`per_item`), less those its removal entries leave out (`label_scope.removals_and`),
-    inside `scope`, at most `per_run` a run on average: what a pull request's block left
-    out because their label carries items. Keys only. Under Postgres a record counts only
-    while a head holds it, as the block judges its own records (`_run_records`): the
-    projection can lag a record the heads already retired."""
-    sets = label.per_item.get(shadow)
+) -> list[LeftOut]:
+    """The current decision records `run_ids` wrote in the derived shadow `shadow` under one
+    of the label sets `sets`, inside `scope`, at most `per_run` a run on average: what a
+    pull request's block left out because their label carries items, which its caller's
+    count judges by their set and removals. Keys and label columns only. Under Postgres a
+    record counts only while a head holds it, as the block judges its own records
+    (`_run_records`): the projection can lag a record the heads already retired."""
     if not run_ids or not sets:
         return []
     params: dict[str, Any] = {
@@ -1180,8 +1187,7 @@ async def per_item_run_keys(
         "sets": sorted(sets),
         "lim": per_run * len(run_ids),
     }
-    removals = label_scope.removals_and(label, naming.target_of(shadow), params)
-    sql = _PER_ITEM_RUN_KEYS.replace("/*scope*/", scope_and(scope, params) + removals)
+    sql = _PER_ITEM_RUN_ROWS.replace("/*scope*/", scope_and(scope, params))
     rows = await (ch or _default_client()).query_all(sql, params)
     if pg.enabled() and rows:
         held = await pg_records.current_records(
@@ -1189,7 +1195,10 @@ async def per_item_run_keys(
         )
         current = {str(r["rec"]) for r in held}
         rows = [r for r in rows if str(r["rec"]) in current]
-    return list(dict.fromkeys(str(r["memory_key"]) for r in rows))
+    return [
+        LeftOut(str(r["memory_key"]), int(r["label_set_id"]), tuple(r["reach_removed"] or ()))
+        for r in rows
+    ]
 
 
 async def _run_records(

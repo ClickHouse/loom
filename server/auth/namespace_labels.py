@@ -63,6 +63,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from itertools import batched
@@ -1459,27 +1460,55 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
     }
 
 
-async def scope_with_items(org: str, targets: Iterable[str]) -> LabelScope:
+async def sets_with_items(org: str, targets: Iterable[str]) -> dict[str, frozenset[int]]:
+    """Each derived shadow of `targets` with its loaded label sets that carry items
+    (`shadow_sets`, this process's copy), whatever the request holds; a shadow with none is
+    absent. What a count picks its left-out rows by, key-only, before `scope_with_items`
+    checks the items of the sets those rows carry; none for a request with no caller,
+    which `scope_with_items` admits to none. Raises what the read raises."""
+    from server.auth.context import current_auth
+
+    shadows = [naming.shadow_of(t) for t in targets if not naming.is_reserved_name(t)]
+    if current_auth() is None or not shadows:
+        return {}
+    held = await shadow_sets(org, shadows)
+    return {
+        shadow: ids
+        for shadow, loaded in held.items()
+        if (ids := frozenset(s.label_set_id for s in loaded.sets if s.item_set_id))
+    }
+
+
+async def scope_with_items(
+    org: str, targets: Iterable[str], *, sets: frozenset[tuple[str, int]] | None = None
+) -> LabelScope:
     """The request's scope over `targets` as a read that lets in rows whose label carries
     items would take it, whatever `per_item_ceiling` the caller runs under: the removal
     part (`unheld`, `summary_unread`) and, in `per_item`, each shadow's label sets that
     carry items whose every entry the request holds and whose every item's list admits it
-    (`_with_shadows`). For a surface that reads under a `none` ceiling and counts, for its
-    caller alone, the rows it left out: a statement picks them by those sets and leaves out
-    what the removal part does (`label_scope.removals_and`). The items' lists are checked
-    for the caller even where the op serves no per-item content (a rendered block), as a
-    count that serves none checks them (`label_scope.counting_items`): the request is not
-    marked as one that read a mirror, and nothing is noted on the running read, so the
-    count records no read of an item. `per_item` is empty for a request with no caller,
-    and when the label state or a grant cannot be read."""
+    (`_with_shadows`); with `sets`, the `(shadow, label set id)` pairs a count's rows
+    carry, only those (`PerItemScope.checked_sets`), so no other set's items are loaded or
+    checked. For a surface that reads under a `none` ceiling and counts, for its caller
+    alone, the rows it left out, judged by those sets and the removal part
+    (`label_scope.removals_admit`). The items' lists are checked for the caller even where
+    the op serves no per-item content (a rendered block), as a count that serves none
+    checks them (`label_scope.counting_items`): the request is not marked as one that read
+    a mirror, and nothing is noted on the running read, so the count records no read of an
+    item. `per_item` is empty for a request with no caller, and when the label state or a
+    grant cannot be read."""
     from server.auth.context import current_auth
 
     names = tuple(sorted({t for t in targets if not naming.is_reserved_name(t)}))
     auth = current_auth()
     if auth is None or not names:
         return LabelScope(targets=names)
+    narrowed = (
+        nullcontext()
+        if sets is None
+        else per_item_scope.bound(replace(per_item_scope.current(), checked_sets=sets))
+    )
     try:
-        with code_entries_once(), label_scope.counting_items():
+        with code_entries_once(), label_scope.counting_items(), narrowed:
             removals = await _scope(auth, org, names, await _removals(org))
             return await _with_shadows(org, removals, check_items=True)
     except Exception as e:  # noqa: BLE001 — an unread grant counts no row

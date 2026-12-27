@@ -36,6 +36,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.errors import NotFoundError
 from server.core.logging_config import log_value
+from server.core.naming import target_of
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
@@ -184,7 +185,10 @@ async def _pr_block(inp: DecisionPrBlockInput) -> DecisionPrBlockOutput:
     )
     cands, departed, unresolved, unread = await _assemble(org, reads, marker, scope)
     failed += unread
-    restricted = None if left_out is None else len(left_out.difference(c.key for c in cands))
+    # A key the block reads as a candidate, keeps word for word from the sent block or
+    # lists as removed is counted there alone.
+    accounted = {c.key for c in cands} | unresolved | departed.keys()
+    restricted = None if left_out is None else len(left_out - accounted)
     owner = pr_block_select.owners(
         cands, inp.pr_number, places.run_prs, places.paths, places.complete
     )
@@ -409,29 +413,44 @@ async def _restricted(
 ) -> set[str] | None:
     """The keys of the runs' current decisions in the shadows of `nss` that the block leaves
     out because their label carries items, of those the caller would read if the block let
-    such rows in (`namespace_labels.scope_with_items`): every entry held, every item's list
-    admitting the caller, and no removal entry the caller lacks. Empty for any other
-    caller, so the count says nothing to a reader no list admits. Keys only, and no read of
-    an item is recorded: the block shows none of them. None when such a caller's count
-    cannot be read, which the answer's null count says and which never fails the block,
-    so no client refuses the block for it. Label state that cannot be read admits
-    no caller, so it counts none and says nothing: a reader no list admits would learn
-    that such rows exist."""
+    such rows in: every entry held, every item's list admitting the caller, and no removal
+    entry the caller lacks. Empty for any other caller, so the count says nothing to a
+    reader no list admits. The records are read first, key-only, under the shadows' loaded
+    sets that carry items (`namespace_labels.sets_with_items`), so only the sets they carry
+    are checked (`namespace_labels.scope_with_items`), and a request whose shadows hold no
+    such set or no such record checks no item. No read of an item is recorded: the block
+    shows none of them. None when an admitted caller's count cannot be read, which the
+    answer's null count says and which never fails the block, so no client refuses the
+    block for it. Label state that cannot be read admits no caller, so it counts none and
+    says nothing: a reader no list admits would learn that such rows exist."""
     if not run_ids:
         return set()
-    label = await namespace_labels.scope_with_items(org, nss)
     try:
+        carrying = await namespace_labels.sets_with_items(org, nss)
         found = await bounded_gather(
             NAMESPACE_READS,
             (
-                records.per_item_run_keys(org, shadow, run_ids, label, scope=scope, per_run=PER_RUN)
-                for shadow in label.per_item
+                records.per_item_run_rows(org, shadow, run_ids, sets, scope=scope, per_run=PER_RUN)
+                for shadow, sets in carrying.items()
             ),
         )
     except Exception as e:  # noqa: BLE001 — an uncounted restriction never fails the block
+        if not (await namespace_labels.scope_with_items(org, nss)).per_item:
+            return set()
         log.warning("decision.pr_block: restricted decisions uncounted: %s", e)
         return None
-    return {key for keys in found for key in keys}
+    rows = [(shadow, r) for shadow, got in zip(carrying, found, strict=True) for r in got]
+    if not rows:
+        return set()
+    label = await namespace_labels.scope_with_items(
+        org, nss, sets=frozenset((shadow, r.label_set_id) for shadow, r in rows)
+    )
+    return {
+        r.key
+        for shadow, r in rows
+        if r.label_set_id in label.per_item.get(shadow, ())
+        and label_scope.removals_admit(label, target_of(shadow), r.reach_removed)
+    }
 
 
 async def _places(

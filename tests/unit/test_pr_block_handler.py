@@ -15,7 +15,6 @@ import pytest
 
 from server.code.app import history, pr_decisions_state, run_links
 from server.code.domain import pr_decisions as pd
-from server.core import label_scope
 from server.core.errors import NotFoundError
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -629,33 +628,40 @@ def test_merged_lists_at_the_read_cap_are_partial(
     assert complete == {8} and degraded == []
 
 
-# The keys the runs' decisions stored under a label that carries items hold in the shadow,
-# each with the removal entries its record carries.
-_ON_ITEMS = {_key(3): (), _key(4): ("ops#0:everyone",), _key(1): ()}
+SHADOW = f"{NS}~derived"
+# The runs' decision records stored in the shadow under a label set that carries items, by
+# key: the set and the removal entries the record carries.
+_ON_ITEMS = {_key(3): (21, ()), _key(4): (21, ("ops#0:everyone",)), _key(1): (22, ())}
 
 
-def _per_item(monkeypatch: pytest.MonkeyPatch, world: World, found: LabelScope) -> None:
-    """`found` as the caller's per-item scope, and the run keys' read over `_ON_ITEMS` as its
-    statement reads them: the sets the scope lets in, less the rows its removal entries
-    leave out (`label_scope.removals_and`, judged here as `admits` judges a fetched row)."""
+def _per_item(
+    monkeypatch: pytest.MonkeyPatch,
+    world: World,
+    admitted: LabelScope,
+    carrying: frozenset[int] = frozenset({21, 22, 23}),
+    rows: dict[str, tuple[int, tuple[str, ...]]] = _ON_ITEMS,
+) -> None:
+    """The shadow's loaded sets that carry items (`carrying`), the runs' records stored
+    under them (`rows`, as the statement reads them under the sets it is given), and
+    `admitted` as the caller's scope over the sets those records carry."""
 
-    async def scope_with_items(org: str, targets: Any) -> LabelScope:
-        world.note("scope_with_items", list(targets))
-        return found
+    async def sets_with_items(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        world.note("sets_with_items", list(targets))
+        return {SHADOW: carrying} if carrying else {}
 
-    async def per_item_run_keys(
-        org: str, shadow: str, run_ids: Any, label: LabelScope, *, scope: Any, per_run: int
-    ) -> list[str]:
-        world.note("per_item_run_keys", (shadow, list(run_ids), sorted(label.per_item[shadow])))
-        target = shadow.removesuffix("~derived")
-        return [
-            key
-            for key, removed in _ON_ITEMS.items()
-            if label_scope.admits({"namespace": target, "reach_removed": removed}, label)
-        ]
+    async def per_item_run_rows(
+        org: str, shadow: str, run_ids: Any, sets: Any, *, scope: Any, per_run: int
+    ) -> list[records.LeftOut]:
+        world.note("per_item_run_rows", (shadow, list(run_ids), sorted(sets)))
+        return [records.LeftOut(k, s, r) for k, (s, r) in rows.items() if s in sets]
 
+    async def scope_with_items(org: str, targets: Any, *, sets: Any = None) -> LabelScope:
+        world.note("scope_with_items", (list(targets), None if sets is None else sorted(sets)))
+        return admitted
+
+    monkeypatch.setattr(app.namespace_labels, "sets_with_items", sets_with_items)
     monkeypatch.setattr(app.namespace_labels, "scope_with_items", scope_with_items)
-    monkeypatch.setattr(records, "per_item_run_keys", per_item_run_keys)
+    monkeypatch.setattr(records, "per_item_run_rows", per_item_run_rows)
 
 
 def test_decisions_on_items_are_counted_apart_and_the_block_is_one_text(
@@ -663,15 +669,16 @@ def test_decisions_on_items_are_counted_apart_and_the_block_is_one_text(
 ) -> None:
     """The runs' decisions stored under a label that carries items are never read for the
     block: `restricted` counts them for a caller every item's list admits, apart from
-    `private`, and neither `private_keys` nor the block's text changes with the count. A
-    key the block also reads as a candidate is counted once, there."""
+    `private`, and neither `private_keys` nor the block's text changes with the count. The
+    records are read first, so only the sets they carry are checked. A key the block also
+    reads as a candidate is counted once, there."""
     world.decide(1)
     private = world.decide(2, minutes=1, writer=("claude", "u1", "-"))
-    shadow = f"{NS}~derived"
-    _per_item(monkeypatch, world, LabelScope((NS,), per_item={shadow: frozenset({21, 22})}))
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={SHADOW: frozenset({21, 22})}))
     out = _call(run_id="r1")
-    assert world.calls["scope_with_items"] == [[NS]]
-    assert world.calls["per_item_run_keys"] == [(shadow, ["r1"], [21, 22])]
+    assert world.calls["sets_with_items"] == [[NS]]
+    assert world.calls["per_item_run_rows"] == [(SHADOW, ["r1"], [21, 22, 23])]
+    assert world.calls["scope_with_items"] == [([NS], [(SHADOW, 21), (SHADOW, 22)])]
     assert (out.withheld.restricted, out.withheld.private, out.withheld.sensitive) == (2, 1, 0)
     assert [k.key for k in out.withheld.private_keys] == [private]
     assert [d.key for d in out.decisions] == [_key(1)] and out.degraded == []
@@ -680,6 +687,27 @@ def test_decisions_on_items_are_counted_apart_and_the_block_is_one_text(
     other = _call(run_id="r1")
     assert other.withheld.restricted == 0 and other.withheld.private == 1
     assert other.block == out.block and other.hash == out.hash
+
+
+@pytest.mark.parametrize(
+    ("carrying", "rows"),
+    [(frozenset(), _ON_ITEMS), (frozenset({21}), {})],
+    ids=["no-set-with-items", "no-record-under-one"],
+)
+def test_a_count_with_nothing_to_count_checks_no_item(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    carrying: frozenset[int],
+    rows: dict[str, tuple[int, tuple[str, ...]]],
+) -> None:
+    """Fails when the block checks items' lists, which loads item sets and reads mirrors'
+    access lists, for shadows that hold no set that carries items, or no run record under
+    one."""
+    world.decide(1)
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={SHADOW: carrying}), carrying, rows)
+    out = _call(run_id="r1")
+    assert out.withheld.restricted == 0 and "scope_with_items" not in world.calls
+    assert len(world.calls.get("per_item_run_rows", [])) == (1 if carrying else 0)
 
 
 @pytest.mark.parametrize(
@@ -696,11 +724,37 @@ def test_a_restricted_decision_the_callers_removals_leave_out_is_not_counted(
     caller as for no list's member. Fails when the count names a row the caller's own
     reads leave out, which tells it that such a row exists."""
     world.decide(1)
-    shadow = f"{NS}~derived"
-    _per_item(monkeypatch, world, LabelScope((NS,), per_item={shadow: frozenset({21})}, **removals))
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={SHADOW: frozenset({21})}, **removals))
     out = _call(run_id="r1")
     assert out.withheld.restricted == 1  # _key(3) alone: _key(4) carries the removal
-    assert world.calls["per_item_run_keys"] == [(shadow, ["r1"], [21])]
+
+
+def test_a_sent_entry_the_block_keeps_or_removes_is_not_counted_restricted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sent entry no read resolves is kept word for word, and one whose decision left is
+    listed in `removed`; when the current record of either moved to a label that carries
+    items, the block still accounts for it. Fails when an admitted caller reads such an
+    entry in the block and also counts it as left out."""
+    k1, k3, k5 = world.decide(1), world.decide(3, minutes=1), world.decide(5, minutes=2)
+    sent = _call(run_id="r1", body="Intro.\n").body or ""
+    world.keys[NS] = [(run, k) for run, k in world.keys[NS] if k != k3]
+    world.facts[NS] = [
+        f._replace(live=f.memory_key != k5) for f in world.facts[NS] if f.memory_key != k3
+    ]
+    del world.at[NS][k3]
+
+    async def key_states(org: str, ns: str, keys: Any, **_: Any) -> dict[str, Any]:
+        return {k: SimpleNamespace(departure="retired", successor_key="", live=False) for k in keys}
+
+    monkeypatch.setattr(app, "key_states", key_states)
+    rows = {**_ON_ITEMS, k5: (21, ())}
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={SHADOW: frozenset({21})}), rows=rows)
+    out = _call(run_id="r1", body=sent)
+    (kept,) = (e.raw for e in pb.find_block(sent).entries if e.key == k3)  # type: ignore[union-attr]
+    assert kept in out.block and [(r.key, r.why) for r in out.removed] == [(k5, "retired")]
+    assert [d.key for d in out.decisions] == [k1]
+    assert out.withheld.restricted == 1  # _key(4) alone
 
 
 def test_a_restricted_count_that_fails_is_null_and_the_block_renders(
@@ -708,20 +762,21 @@ def test_a_restricted_count_that_fails_is_null_and_the_block_renders(
 ) -> None:
     """Fails when an admitted caller's count that could not be read answers as no
     restricted decision, or as a part no client offers or applies: the count never
-    changes the block, so the block is served to apply."""
+    changes the block, so the block is served to apply. A caller no list admits learns
+    nothing from the failure: its count is 0, as when nothing is left out."""
     world.decide(1)
-    _per_item(monkeypatch, world, LabelScope((NS,), per_item={f"{NS}~derived": frozenset({21})}))
 
-    async def fails(*_: Any, **__: Any) -> list[str]:
+    async def fails(*_: Any, **__: Any) -> list[records.LeftOut]:
         raise RuntimeError("timeout")
 
-    monkeypatch.setattr(records, "per_item_run_keys", fails)
+    _per_item(monkeypatch, world, LabelScope((NS,), per_item={SHADOW: frozenset({21})}))
+    monkeypatch.setattr(records, "per_item_run_rows", fails)
     out = _call(run_id="r1")
     assert out.withheld.restricted is None and out.degraded == []
     assert [d.key for d in out.decisions] == [_key(1)]
-    # A caller no list admits runs no read, so nothing fails for it.
+    assert world.calls["scope_with_items"] == [([NS], None)]
     _per_item(monkeypatch, world, LabelScope((NS,)))
-    monkeypatch.setattr(records, "per_item_run_keys", fails)
+    monkeypatch.setattr(records, "per_item_run_rows", fails)
     other = _call(run_id="r1")
     assert (other.withheld.restricted, other.degraded) == (0, [])
     assert (other.block, other.hash) == (out.block, out.hash)

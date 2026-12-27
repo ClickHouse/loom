@@ -18,7 +18,6 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from loom import instruction_sync as sync
 
 from server.auth import authz, namespace_labels
-from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RegistryUnread
@@ -36,7 +35,7 @@ from server.memory.domain.instruction_lines import id12
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store import reads
-from server.memory.store.instructions import LocateTooBroad
+from server.memory.store.instructions import LeftOutHead, LocateTooBroad
 from server.memory.store.rows import ZERO_UUID
 from server.observability import degradations
 from server.operations.base import Role
@@ -619,16 +618,24 @@ async def test_cited_line_of_a_derived_shadow_row_the_request_may_not_read_stays
 
 
 def _admitted(
-    monkeypatch: pytest.MonkeyPatch, found: dict[str, frozenset[int]], **removals: Any
+    monkeypatch: pytest.MonkeyPatch,
+    found: dict[str, frozenset[int]],
+    carrying: frozenset[int] = frozenset({2, 5}),
+    **removals: Any,
 ) -> list[Any]:
-    """The shadow sets that carry items the caller's every item's list admits it to, with
-    the request's removal part (`removals`)."""
+    """The shadow's loaded sets that carry items (`carrying`), and the sets of those the
+    caller's every item's list admits it to (`found`), with the request's removal part
+    (`removals`). Answers the targets and the sets each check of the items asked for."""
     asked: list[Any] = []
 
-    async def scope_with_items(org: str, targets: Any) -> LabelScope:
-        asked.append(list(targets))
+    async def sets_with_items(org: str, targets: Any) -> dict[str, frozenset[int]]:
+        return {SHADOW: carrying} if carrying else {}
+
+    async def scope_with_items(org: str, targets: Any, *, sets: Any = None) -> LabelScope:
+        asked.append((list(targets), None if sets is None else sorted(sets)))
         return LabelScope(tuple(targets), per_item=found, **removals)
 
+    monkeypatch.setattr(namespace_labels, "sets_with_items", sets_with_items)
     monkeypatch.setattr(namespace_labels, "scope_with_items", scope_with_items)
     return asked
 
@@ -639,8 +646,9 @@ async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admit
 ) -> None:
     """The plan reads no memory whose label carries items: a caller every item's list
     admits gets those of the repository's rules named in `restricted`, with no text and in no
-    count; any other caller, a namespace token among them, gets none. Fails when such a
-    rule is added, counted, or named to a caller a list leaves out."""
+    count; any other caller, a namespace token among them, gets none. The rules are read
+    first, so only the sets they carry are checked. Fails when such a rule is added,
+    counted, or named to a caller a list leaves out."""
     _label_scope(monkeypatch, shadows={SHADOW: (1, 2)}, per_item={SHADOW: frozenset({2})})
     asked = _admitted(monkeypatch, {SHADOW: frozenset({2})} if admitted else {})
     world.memory(1)
@@ -649,12 +657,31 @@ async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admit
     )
     world.memory(3, ns=SHADOW, label_set_id=2, located=False, user_id="u9")
     out = await plan()
-    assert asked == [["P"]] and added_ids(out) == [mid(1)]
+    assert asked == [(["P"], [(SHADOW, 2)])] and added_ids(out) == [mid(1)]
     named = [(r.memory_id, r.key, r.namespace) for r in out.restricted]
     assert named == ([(mid(2), "rules/k2", "P")] if admitted else [])
-    assert world.restricted_reads == ([{SHADOW: {2}}] if admitted else [])
+    assert world.restricted_reads == [{SHADOW: {2, 5}}]
     assert out.scanned.repo_tagged == 1 and out.copied == []
     assert "release branch" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("carrying", "on_items"),
+    [(frozenset(), True), (frozenset({2}), False)],
+    ids=["no-set-with-items", "no-rule-under-one"],
+)
+async def test_a_plan_with_no_rule_on_items_checks_no_item(
+    world: World, monkeypatch: pytest.MonkeyPatch, carrying: frozenset[int], on_items: bool
+) -> None:
+    """Fails when the plan checks items' lists, which loads item sets and reads mirrors'
+    access lists, for shadows that hold no set that carries items, or no rule under one."""
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})}, carrying)
+    world.memory(1)
+    if on_items:
+        world.memory(2, ns=SHADOW, label_set_id=2, located=False)
+    out = await plan()
+    assert (asked, out.restricted, added_ids(out)) == ([], [], [mid(1)])
+    assert world.restricted_reads == ([{SHADOW: {2}}] if carrying else [])
 
 
 @pytest.mark.parametrize(
@@ -665,24 +692,31 @@ async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admit
     ],
     ids=["past-the-locate-ceiling", "failed"],
 )
+@pytest.mark.parametrize("admitted", [True, False])
 async def test_a_restricted_read_that_cannot_answer_names_none_and_says_so(
-    world: World, monkeypatch: pytest.MonkeyPatch, error: Exception, noted: str
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    noted: str,
+    admitted: bool,
 ) -> None:
     """Past `memory_instructions_locate_max_rows_to_read`, or when it fails, the read of the
     rules left out for their items names none and the answer notes restricted_too_broad or
-    restricted_unread; the plan goes on, since it adds no such rule either way."""
+    restricted_unread to a caller some list admits; the plan goes on, since it adds no such
+    rule either way. A caller no list admits learns nothing from the failure."""
     _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
-    _admitted(monkeypatch, {SHADOW: frozenset({2})})
+    asked = _admitted(monkeypatch, {SHADOW: frozenset({2})} if admitted else {})
     world.memory(1)
     world.memory(2, ns=SHADOW, label_set_id=2, located=False)
 
-    async def fails(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+    async def fails(*_: Any, **__: Any) -> list[LeftOutHead]:
         raise error
 
     monkeypatch.setattr(world, "locate_per_item_keys", fails)
     out = await plan()
-    assert (out.restricted, added_ids(out)) == ([], [mid(1)])
-    assert any(f"restricted_{noted}" in note for note in degradations.current())
+    assert (out.restricted, added_ids(out), asked) == ([], [mid(1)], [(["P"], None)])
+    notes = [note for note in degradations.current() if "restricted_" in note]
+    assert [f"restricted_{noted}" in note for note in notes] == ([True] if admitted else [])
 
 
 @pytest.mark.parametrize(
@@ -728,45 +762,76 @@ async def test_a_key_the_plan_adds_is_not_named_restricted(
     assert [(r.memory_id, r.key) for r in out.restricted] == [(mid(9), "rules/k9")]
 
 
+NEW_RULE = "Deploy only from the release branch."
+
+
 @pytest.mark.parametrize(
-    ("loaded", "removed"),
+    ("readable", "per_item", "rewritten"),
     [
-        (ShadowSet(7, ("r1#0",), 102, 1), False),
-        (ShadowSet(7, ("r1#0",)), True),
-        (ShadowSet(8, ("r1#0",)), False),
+        ({SHADOW: (7,)}, {SHADOW: frozenset({7})}, False),
+        ({SHADOW: (7,)}, {}, True),
+        ({}, {}, False),
     ],
-    ids=["set-with-items", "set-with-no-item", "set-not-loaded-yet"],
+    ids=["set-with-items", "set-with-no-item", "set-the-request-cannot-read"],
 )
-async def test_a_line_whose_memory_moved_to_a_label_with_items_stays(
-    world: World, monkeypatch: pytest.MonkeyPatch, loaded: ShadowSet, removed: bool
+async def test_a_line_whose_memory_moved_to_its_shadow_follows_the_version_there(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    readable: dict[str, tuple[int, ...]],
+    per_item: dict[str, frozenset[int]],
+    rewritten: bool,
 ) -> None:
-    """A revision under a label that carries items stores the next version in the derived
-    shadow and deletes the one under the namespace. Fails when the plan removes the line as
-    a deleted memory, which tells every reader of the file that the rule changed; a move
-    to a label with no item is a deletion the plan reads as before. A set the replica's
-    cached sets do not hold yet counts as one that carries items."""
+    """A labelled revision stores the next version in the derived shadow and deletes the
+    one under the namespace; a disclosure that drops a labelled row's items in place leaves
+    it there under its entries' label alone. Fails when the plan removes the line as a
+    deleted memory, which tells every reader of the file that the rule went away, or when
+    it does not rewrite the line from a version there the request reads: under the plan's
+    `none` ceiling a set that carries items is never read, nor is a set the request cannot
+    read or this replica does not cache yet."""
+    _label_scope(monkeypatch, shadows=readable, per_item=per_item)
     world.memory(1)
     world.ref(1)
-    world.memory(1, ns=SHADOW, label_set_id=7, located=False)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7, located=False)
     world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
-
-    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {s: ShadowSets((loaded,)) for s in shadows}
-
-    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
-    assert [r.reason for r in out.removed] == (["deleted in Loom"] if removed else [])
-    assert (out.updated, bool(out.edits)) == ([], removed)
+    assert out.removed == []
+    assert [(u.text, u.reason) for u in out.updated] == (
+        [(NEW_RULE, "that memory changed since it was added")] if rewritten else []
+    )
+    assert (NEW_RULE in (out.new_text or "")) == rewritten
+    # Only the label of a version the request does not read is read.
+    shadow_key = (ORG, SHADOW, "a", "-", "-", "rules/k1")
+    assert any(shadow_key in keys for keys in world.head_reads) == rewritten
+
+
+async def test_a_line_found_under_both_names_is_rewritten_from_the_shadow(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory id has one current version across a namespace and its shadow, so a marker
+    that finds the deleted version under the namespace and the live one in the shadow
+    finds one memory. Fails when the plan reads two memories there and leaves a disclosed
+    rule's line as the file holds it."""
+    _label_scope(monkeypatch, shadows={SHADOW: (7,)})
+    world.memory(1)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [(u.memory_id, u.text) for u in out.updated] == [(mid(1), NEW_RULE)]
+    assert (out.removed, out.added) == ([], [])
 
 
 async def test_a_deleted_memory_reads_no_shadow(world: World) -> None:
-    """Only a version a labelled revision deleted is followed to its shadow."""
+    """Only a version a labelled revision deleted is followed to its shadow, and a shadow
+    with no live version leaves the memory deleted."""
     world.memory(1)
     world.ref(1)
     world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC))
     out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
     assert [r.reason for r in out.removed] == ["deleted in Loom"]
     assert not any(k[1] == SHADOW for keys in world.label_reads for k in keys)
+    world.revise(1, source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [r.reason for r in out.removed] == ["deleted in Loom"]
 
 
 # ---- eligibility

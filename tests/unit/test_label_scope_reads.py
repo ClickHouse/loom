@@ -139,11 +139,12 @@ _LABEL_HEADS = (
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
 _PER_ITEM_KEYS = (
-    "the keys of the rows a read under a `none` per-item ceiling leaves out, under the label "
-    "sets that carry items whose every list admits the caller "
-    "(`namespace_labels.scope_with_items`), less what the caller's removal entries leave out "
-    "(`label_scope.removals_and`): the decision block counts them and the instructions plan "
-    "names them for that caller alone, keys and ids only, never a value"
+    "the keys of the rows a read under a `none` per-item ceiling leaves out, under the "
+    "shadows' label sets that carry items (`namespace_labels.sets_with_items`), with their "
+    "label set and removals, judged after the read by the sets whose every list admits the "
+    "caller (`namespace_labels.scope_with_items`) and by the caller's removal entries "
+    "(`label_scope.removals_admit`): the decision block counts them and the instructions "
+    "plan names them for that caller alone, keys, ids and label columns only, never a value"
 )
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
@@ -1152,7 +1153,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.memory.store.instructions:locate_per_item_keys",
-            "server.memory.store.records:per_item_run_keys",
+            "server.memory.store.records:per_item_run_rows",
         ),
         _PER_ITEM_KEYS,
     ),

@@ -14,7 +14,10 @@ the other is named restricted to x.
 Two more keys go the same way: one bot w keeps for x, named to x only when the plan is for
 x, and one whose line the sent file holds, revised in run w0 so its version under `eng` is
 deleted (`labels.SUPERSEDED_TRACE`) and the next one stored in the shadow under `P`'s
-label. That line stays as the file holds it, for every caller alike.
+label. That line stays as the file holds it, for every caller alike, until x discloses the
+shadow version from the dashboard (`memory.update_by_id`, `disclosure_world`), which stores
+it again without its items: every caller's plan then rewrites the line from it, as for any
+team rule, and names the key restricted no more.
 """
 
 from __future__ import annotations
@@ -27,10 +30,16 @@ import pytest
 from server.core.label_scope import label_identity
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.instruction_lines import marker_for
+from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
+    Disclosing,
+    disclosing,
+    writes,
+)
 from tests.integration.label_world import labelled_reads as labelled_reads
 from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
+    R1,
     ROWS,
     SHADOW,
     PerItemWorld,
@@ -65,6 +74,17 @@ async def _relabel(w: PerItemWorld, key: str, label: int) -> None:
         " WHERE org = {org:String} AND namespace = {shadow:String} AND memory_key = {key:String})",
         {"org": w.org, "shadow": SHADOW, "label": label, "key": key},
     )
+
+
+async def _shadow_id(w: PerItemWorld, key: str) -> str:
+    """The memory id of `key`'s live version in the shadow."""
+    (row,) = await w.store.query_all(
+        "SELECT toString(memory_id) AS id FROM loom.memory FINAL WHERE org = {org:String}"
+        " AND namespace = {shadow:String} AND memory_key = {key:String}"
+        " AND tombstoned_at IS NULL SETTINGS select_sequential_consistency = 1",
+        {"org": w.org, "shadow": SHADOW, "key": key},
+    )
+    return str(row["id"])
 
 
 async def _plan(w: PerItemWorld, who: str, body: dict[str, Any]) -> Any:
@@ -108,10 +128,10 @@ async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admit
         assert out["scanned"]["repo_tagged"] == 1, who
 
 
-async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays(
-    per_item: PerItemWorld,  # noqa: F811
+async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays_until_disclosed(
+    disclosing: Disclosing,  # noqa: F811
 ) -> None:
-    w = per_item
+    w = disclosing.w
     rule = "Standups move to Tuesday."
     cited = await _set(w, "standup", rule, run=False, tags=[TAG])
     await _set(w, "standup", "Standups move to Wednesday.", run=True)
@@ -147,3 +167,20 @@ async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays(
         assert {r["key"] for r in out.get("restricted", [])} == restricted, (who, user_id)
         lines = [out.get(k, []) for k in ("added", "updated", "removed", "edits")]
         assert (lines, out.get("new_text")) == ([[], [], [], []], None), (who, out)
+
+    # x's dashboard token reads `r1` too, which the version's label names.
+    disclosing.dashboard("x", ENG, R1)
+    await disclosing.disclose(await _shadow_id(w, "standup"))
+    revised = "Standups move to Wednesday."
+    for who, user_id, restricted in (
+        ("x", "-", set(ROWS)),
+        ("x", "x", {*ROWS, "discounts"}),
+        ("r", "x", set()),
+        ("b", "x", set()),
+    ):
+        out = await _plan(w, who, body | {"user_id": user_id})
+        assert {r["key"] for r in out.get("restricted", [])} == restricted, (who, user_id)
+        updated = [(u["key"], u["memory_id"], u["text"]) for u in out.get("updated", [])]
+        assert updated == [("standup", cited, revised)], (who, out)
+        assert (out.get("added", []), out.get("removed", [])) == ([], []), (who, out)
+        assert revised in out["new_text"] and rule not in out["new_text"], (who, out)

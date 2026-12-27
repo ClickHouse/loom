@@ -1325,6 +1325,15 @@ def removals_and(
     return "".join(f" AND {t}" for t in terms)
 
 
+def removals_admit(scope: LabelScope, target: str, removed: Collection[str]) -> bool:
+    """Whether `scope` keeps a row of `target` or its shadow that carries the removal
+    entries `removed`, as `removals_and` judges it in SQL: for rows read by another key and
+    judged after the read."""
+    if any(e in scope.unheld.get(target, ()) for e in removed):
+        return False
+    return not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
+
+
 def _unread_sql(scope: LabelScope, params: dict[str, Any], a: str, prefix: str) -> str:
     """While the removals are unread, a row is kept only when every entry it carries is
     one the request holds (`allowed`)."""

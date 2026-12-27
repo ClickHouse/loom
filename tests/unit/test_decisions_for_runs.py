@@ -271,16 +271,13 @@ def test_a_busy_run_leaves_the_other_runs_their_records(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_keys_a_pr_block_leaves_out_for_items_are_read_as_a_read_would_serve_them(
+def test_the_records_a_pr_block_leaves_out_for_items_are_read_with_their_label(
     tmp_path: Path,
 ) -> None:
-    """The runs' current decision records stored in the shadow under a set that carries
-    items the caller is admitted to, newest version first: one superseded since, one under
-    another set and one another run wrote are not counted, nor one whose record carries a
-    lapsed removal the caller does not hold, or, while the removals are unread, one that
-    carries an entry the caller does not hold. Fails when the count names a record the
-    caller's own reads leave out."""
-    from server.core.label_scope import LabelScope
+    """The runs' current decision records stored in the shadow under one of the sets given,
+    newest version first, each with its set and removals: one superseded since, one under
+    another set and one another run wrote are not read. Fails when the count judges a
+    record by a version it replaced, or loses the removals the caller's count judges."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     shadow = "n~derived"
@@ -309,20 +306,18 @@ def test_the_keys_a_pr_block_leaves_out_for_items_are_read_as_a_read_would_serve
         if newer:
             asyncio.run(ch.insert("loom.memory_records", [{**row, "version": 2, "status": newer}]))
 
-    def keys(**label: Any) -> list[str]:
-        found = LabelScope(("n",), per_item={shadow: frozenset({21})}, **label)
-        return sorted(
-            asyncio.run(
-                records.per_item_run_keys(
-                    "o", shadow, ["r1"], found, scope=WHOLE_NAMESPACE, per_run=50, ch=ch
-                )
-            )
+    def rows(*sets: int) -> list[records.LeftOut]:
+        read = records.per_item_run_rows(
+            "o", shadow, ["r1"], sets, scope=WHOLE_NAMESPACE, per_run=50, ch=ch
         )
+        return sorted(asyncio.run(read))
 
-    assert keys() == ["decision:plain", "decision:removed"]
-    assert keys(unheld={"n": ("acme/ops#0:everyone",)}) == ["decision:plain"]
-    assert keys(summary_unread=True) == ["decision:plain"]
-    assert keys(summary_unread=True, allowed=frozenset({"acme/ops#0"})) == [
+    assert rows(21) == [
+        records.LeftOut("decision:plain", 21, ()),
+        records.LeftOut("decision:removed", 21, ("acme/ops#0:everyone",)),
+    ]
+    assert [r.key for r in rows(21, 22)] == [
+        "decision:other-set",
         "decision:plain",
         "decision:removed",
     ]
@@ -332,10 +327,9 @@ def test_under_postgres_a_left_out_record_counts_while_a_head_holds_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ClickHouse's projection can lag a record the heads already retired: under Postgres
-    the keys a PR block leaves out for their items name only records a head of the shadow
-    holds, each key once. Fails when the count holds a decision the block's own read of
-    the heads no longer serves."""
-    from server.core.label_scope import LabelScope
+    the records a PR block leaves out for their items are only those a head of the shadow
+    holds. Fails when the count holds a decision the block's own read of the heads no
+    longer serves."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     asked: list[tuple[str, list[str]]] = []
@@ -348,17 +342,24 @@ def test_under_postgres_a_left_out_record_counts_while_a_head_holds_it(
 
     monkeypatch.setattr(records.pg, "enabled", lambda: True)
     monkeypatch.setattr(records.pg_records, "current_records", current_records)
+    label = {"label_set_id": 21, "reach_removed": []}
     projected = [
-        {"rec": "a", "memory_key": "decision:a"},
-        {"rec": "a2", "memory_key": "decision:a"},
-        {"rec": "retired", "memory_key": "decision:retired"},
+        {"rec": "a", "memory_key": "decision:a", **label},
+        {"rec": "retired", "memory_key": "decision:retired", **label},
     ]
     ch = RecordingCH().on("AS rec, memory_key", projected)
-    label = LabelScope(("n",), per_item={"n~derived": frozenset({21})})
-    keys = asyncio.run(
-        records.per_item_run_keys(
-            "o", "n~derived", ["r1"], label, scope=WHOLE_NAMESPACE, per_run=50, ch=ch
+    rows = asyncio.run(
+        records.per_item_run_rows(
+            "o", "n~derived", ["r1"], [21], scope=WHOLE_NAMESPACE, per_run=50, ch=ch
         )
     )
-    assert keys == ["decision:a"]
-    assert asked == [("n~derived", ["a", "a2", "retired"])]
+    assert rows == [records.LeftOut("decision:a", 21, ())]
+    assert asked == [("n~derived", ["a", "retired"])]
+    assert (
+        asyncio.run(
+            records.per_item_run_rows(
+                "o", "n~derived", ["r1"], [], scope=WHOLE_NAMESPACE, per_run=50
+            )
+        )
+        == []
+    )

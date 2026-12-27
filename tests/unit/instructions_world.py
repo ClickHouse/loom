@@ -30,7 +30,7 @@ from server.memory.app.event_ref_reads import Marked
 from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
-from server.memory.store.instructions import Located, LocateTooBroad, RefRow
+from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.operations.base import Role
@@ -210,29 +210,27 @@ class World:
     async def locate_per_item_keys(
         self,
         org: str,
-        label: label_scope.LabelScope,
+        sets: Mapping[str, frozenset[int]],
         tag: str,
         *,
         user_id: str,
         scope: ReadFilters,
         cap: int,
-    ) -> list[tuple[str, str, str]]:
-        """The live, active heads of the shadows `label` lets in sets that carry items of,
-        tagged `tag`, filed under the team or `user_id` and stored under one of their
-        shadow's sets, less those its removal entries leave out (judged as `admits` judges
-        a fetched row of the shadow's target)."""
-        self.restricted_reads.append({s: set(ids) for s, ids in label.per_item.items()})
+    ) -> list[LeftOutHead]:
+        """The live, active heads of the shadows `sets` names, tagged `tag`, filed under the
+        team or `user_id` and stored under one of their shadow's sets, with their label
+        columns."""
+        self.restricted_reads.append({s: set(ids) for s, ids in sets.items()})
         return [
-            (r.namespace, r.memory_key, str(r.memory_id))
+            LeftOutHead(
+                r.namespace, r.memory_key, str(r.memory_id), r.label_set_id, tuple(r.reach_removed)
+            )
             for r in self.heads.values()
-            if r.label_set_id in label.per_item.get(r.namespace, ())
+            if r.label_set_id in sets.get(r.namespace, ())
             and tag in r.tags
             and r.status == "active"
             and r.tombstoned_at is None
             and r.user_id in ("-", "", user_id)
-            and label_scope.admits(
-                {"namespace": target_of(r.namespace), "reach_removed": r.reach_removed}, label
-            )
         ][:cap]
 
     async def refs_for_repo(self, org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
@@ -285,12 +283,17 @@ class World:
         }
 
     async def rows_by_keys(
-        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool
+        self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False
     ) -> dict[tuple[str, ...], MemoryRow]:
-        assert include_tombstoned
+        """Each key's head, as the store's read of them gives it: a deleted one only with
+        `include_tombstoned`."""
         if keys:  # the store sends no statement for no key
             self.head_reads.append(list(keys))
-        return {k: self.heads[k] for k in keys if k in self.heads}
+        return {
+            k: self.heads[k]
+            for k in keys
+            if k in self.heads and (include_tombstoned or self.heads[k].tombstoned_at is None)
+        }
 
     async def label_heads(
         self, keys: list[tuple[str, ...]], *, include_tombstoned: bool = False

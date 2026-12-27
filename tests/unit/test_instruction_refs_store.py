@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from server.core import ch as core_ch
-from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
@@ -222,9 +221,8 @@ async def _locate_repo_keys(ch: RecordingCH) -> object:
 
 
 async def _locate_per_item_keys(ch: RecordingCH) -> object:
-    label = LabelScope(("P",), per_item={"P~derived": frozenset({21})})
     return await store.locate_per_item_keys(
-        ORG, label, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
+        ORG, {"P~derived": frozenset({21})}, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
     )
 
 
@@ -317,14 +315,11 @@ async def test_a_failed_read_serves_the_memory_without_refs(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_locate_per_item_keys_judges_each_keys_newest_version_and_its_removals(
-    tmp_path: Path,
-) -> None:
+async def test_locate_per_item_keys_judges_each_keys_newest_version(tmp_path: Path) -> None:
     """The keys of the shadow whose newest version is tagged, live, active and stored under
-    a set that carries items the caller is admitted to. Fails when a version the key
-    replaced decides (a later one dropped the tag, moved to another set or was deleted), or
-    when a key whose newest version carries a lapsed removal the caller does not hold, or,
-    while the removals are unread, an entry it does not hold, is named."""
+    one of the sets given, with that version's set and removals. Fails when a version the
+    key replaced decides (a later one dropped the tag, moved to another set, changed its
+    removals or was deleted)."""
     shadow = "P~derived"
     ch = KeptCH(tmp_path, ddl("memory"))
     base = {"org": ORG, "namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
@@ -347,27 +342,25 @@ async def test_locate_per_item_keys_judges_each_keys_newest_version_and_its_remo
             row["memory_id"] = f"00000000-0000-0000-0000-{n:06d}{version:06d}"
             await ch.insert("loom.memory", [row])
 
-    async def keys(**label: Any) -> list[str]:
-        found = LabelScope(("P",), per_item={shadow: frozenset({21})}, **label)
-        located = await store.locate_per_item_keys(
-            ORG, found, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
-        )
-        return sorted(key for _, key, _ in located)
-
-    assert await keys() == ["moved-in", "plain", "removal-cleared", "removed"]
-    held = ["moved-in", "plain", "removal-cleared"]
-    assert await keys(unheld={"P": ("acme/ops#0:everyone",)}) == held
-    assert await keys(summary_unread=True) == held
-    ((namespace, key, memory_id),) = await store.locate_per_item_keys(
+    located = await store.locate_per_item_keys(
+        ORG, {shadow: frozenset({21})}, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
+    )
+    assert sorted((h.memory_key, h.label_set_id, h.reach_removed) for h in located) == [
+        ("moved-in", 21, ()),
+        ("plain", 21, ()),
+        ("removal-cleared", 21, ()),
+        ("removed", 21, tuple(removed)),
+    ]
+    (head,) = await store.locate_per_item_keys(
         ORG,
-        LabelScope(("P",), per_item={shadow: frozenset({21})}),
+        {shadow: frozenset({21})},
         TAG,
         user_id="u9",
         scope=ReadFilters(scope="own_user", user_id="u9", session_id=None),
         cap=20,
         ch=ch,
     )
-    assert (namespace, key, memory_id) == (
+    assert (head.namespace, head.memory_key, head.memory_id) == (
         shadow,
         "another-user",
         "00000000-0000-0000-0000-000009000001",

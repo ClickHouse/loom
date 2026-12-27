@@ -1621,18 +1621,10 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         prefixes=["01234567-89ab"] if c["prefixes"] else (),
         ch=ch,
     )
-    # Two shadows, one with a lapsed removal the caller does not hold, while the removals
-    # are unread.
-    label = label_scope.LabelScope(
-        targets=(NS, "n2"),
-        unheld={NS: ("acme/private#0:everyone",)},
-        summary_unread=True,
-        allowed=frozenset({"acme/team#0"}),
-        per_item={f"{NS}~derived": frozenset({21, 22}), "n2~derived": frozenset({23})},
-    )
+    # Two shadows' sets that carry items.
     await instructions.locate_per_item_keys(
         ORG,
-        label,
+        {f"{NS}~derived": frozenset({21, 22}), "n2~derived": frozenset({23})},
         "repo:0123456789",
         user_id="u1",
         scope=own if c["narrowed"] else WHOLE_NAMESPACE,

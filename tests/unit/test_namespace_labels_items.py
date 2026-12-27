@@ -500,6 +500,40 @@ async def test_scope_with_items_answers_under_a_none_ceiling_and_notes_no_read(
         assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
 
 
+async def test_scope_with_items_checks_only_the_sets_a_counts_rows_carry(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count that read its rows first names the sets they carry: only those sets' items
+    are loaded and checked. Fails when the count loads and checks every set the shadow
+    holds, whatever its rows carry."""
+    _removals(monkeypatch, ())
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.scope_with_items(ORG, ["c"], sets=frozenset({(SHADOW, 22)}))
+    assert found.per_item == {SHADOW: frozenset({22})}
+    assert world.loads == [[102]] and world.check.asked == [[B, C]]
+    assert per_item_scope.current().checked_sets is None
+
+
+async def test_sets_with_items_names_each_shadows_sets_that_carry_items(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loaded sets that carry items, whatever the request holds and with no item read;
+    none for a request with no caller, and no read for no target."""
+    read: list[list[str]] = []
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        read.append(list(shadows))
+        return {s: ShadowSets(SETS if s == SHADOW else SETS[3:]) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    found = await namespace_labels.sets_with_items(ORG, ["c", "d", "c~derived"])
+    assert found == {SHADOW: frozenset({21, 22, 23})}
+    assert read == [[SHADOW, "d~derived"]] and world.check.asked == []
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
+    assert await namespace_labels.sets_with_items(ORG, ["c"]) == {}
+    assert len(read) == 1
+
+
 async def test_scope_with_items_carries_the_removal_part_of_the_request(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

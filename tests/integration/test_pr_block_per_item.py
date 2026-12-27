@@ -3,18 +3,20 @@ on a server that requires a token (`disclosure_world`).
 
 Bot w records a team decision into `eng` in run w0, and the test moves its rows to
 `eng~derived` under the label set that carries `P`, as a write that read `P` would store
-them; a second decision is kept the same way for x, filed under x, and a third stays in
-`eng` unlabelled. The block for the PR that names run w0 shows the third and neither of the
-others, for anyone, also when sent `include_per_item: true`: a pull request description
-reaches readers no item's list was checked for. It counts both in `withheld.restricted` for
-x, whom `P`'s list admits, apart from `private`, and none for r, whom the list leaves out,
-and bot b, whom the label's entries admit; the block and its hash are the same text for all
-three. Checking `P`'s list for the count reads no item, so no answer is marked `mirrored`.
-x then discloses the team decision's row from the dashboard (`memory.update_by_id`), which
-stores the row again without its items and leaves its record versions under the label they
-were written with (`declassify.NOT_REWRITTEN`): the block reads the record, so it leaves the
-decision out still, for every caller, and x's count keeps it, until the decision is
-recorded again.
+them; a second decision is kept the same way for x, filed under x, a third is filed under x
+with no label, and a fourth stays in `eng` unlabelled. The block for the PR that names run
+w0 shows the fourth and none of the others, for anyone, also when sent
+`include_per_item: true`, which the answer names in `ignored_args`: a pull request
+description reaches readers no item's list was checked for. It counts the first two in
+`withheld.restricted` for x, whom `P`'s list admits, and none for r, whom the list leaves
+out, and bot b, whom the label's entries admit; the third is `private` for all three, and
+the footer's "kept private" count names it alone, so the block and its hash are the same
+text for all three. Checking `P`'s list for the count reads no item, so no answer is marked
+`mirrored`. x then discloses the team decision's row from the dashboard
+(`memory.update_by_id`), which stores the row again without its items and leaves its
+record versions under the label they were written with (`declassify.NOT_REWRITTEN`): the
+block reads the record, so it leaves the decision out still, for every caller, and x's
+count keeps it, until the decision is recorded again.
 """
 
 from __future__ import annotations
@@ -167,6 +169,7 @@ async def test_decisions_on_items_are_left_out_and_counted_only_for_whom_every_l
     public = await _decide(w, "Release train weekly", on_items=False)
     team = await _decide(w, "Price list cadence")
     kept = await _decide(w, "Discount approvals", user_id="x")
+    held = await _decide(w, "Holiday rota", user_id="x", on_items=False)
     stored = await w.store.query_all(
         "SELECT DISTINCT namespace, label_set_id FROM loom.memory_records FINAL"
         " WHERE org = {org:String} AND memory_key IN {keys:Array(String)}"
@@ -175,20 +178,26 @@ async def test_decisions_on_items_are_left_out_and_counted_only_for_whom_every_l
     )
     assert [(r["namespace"], int(r["label_set_id"])) for r in stored] == [(SHADOW, w.label)]
     x = await _block(w, "x")
-    assert (x["withheld"]["restricted"], x["withheld"]["private"]) == (2, 0)
-    for out in (x, await _block(w, "x", include_per_item=True)):
+    assert (x["withheld"]["restricted"], x["withheld"]["private"]) == (2, 1)
+    assert "include_per_item" not in x.get("ignored_args", [])
+    sent = await _block(w, "x", include_per_item=True)
+    assert "include_per_item" in sent.get("ignored_args", []), sent
+    for out in (x, sent):
         assert [d["key"] for d in out["decisions"]] == [public]
-        assert out["withheld"].get("private_keys", []) == []
-        assert public in out["block"] and team not in out["block"] and kept not in out["block"]
+        assert [k["key"] for k in out["withheld"]["private_keys"]] == [held]
+        assert "Not shown here: 1 kept private." in out["block"]
+        assert public in out["block"]
+        assert all(k not in out["block"] for k in (team, kept, held))
     for who in ("r", "b"):
         other = await _block(w, who)
-        assert (other["withheld"]["restricted"], other["withheld"]["private"]) == (0, 0), who
+        assert (other["withheld"]["restricted"], other["withheld"]["private"]) == (0, 1), who
+        assert [k["key"] for k in other["withheld"]["private_keys"]] == [held], who
         assert (other["block"], other["hash"]) == (x["block"], x["hash"]), who
-    assert (await _block(w, "x", include_per_item=True))["hash"] == x["hash"]
+    assert sent["hash"] == x["hash"]
 
     await _disclose(disclosing, team)
     for who, restricted in (("x", 2), ("r", 0), ("b", 0)):
         out = await _block(w, who)
         assert [d["key"] for d in out["decisions"]] == [public], who
-        assert out["withheld"]["restricted"] == restricted, who
+        assert (out["withheld"]["restricted"], out["withheld"]["private"]) == (restricted, 1)
         assert (out["block"], out["hash"]) == (x["block"], x["hash"]), who
