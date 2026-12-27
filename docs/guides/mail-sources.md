@@ -189,12 +189,13 @@ process composes email threads, counts none, nor does an entry that answers `fai
 A new mail source assigned with no `access` is mirrored: each thread is read by its mailbox's
 delegates or members, as its access list names them, and by nobody else in the namespace.
 A deployment that stores no mirrored source refuses such an assignment 422 `BAD_CONFIG`
-(`mirrored_disabled`). One assigned `access: namespace` is read by every reader of the
-namespace, and since that widens who reads it, it is confirmed as a switch to the namespace
-is: the assignment is refused 412 `PRECONDITION_FAILED` (`preview_required`) until it sends
-the `preview_sha256` its preview answered with the namespace's `readers`. `loom knowledge
-source assign` shows that preview and the command that confirms it; the dashboard's review
-says so and its save sends the hash.
+(`mirrored_sources_off`), as it refuses any mirrored source. One assigned
+`access: namespace` is read by every reader of the namespace, and since that widens who
+reads it, it is confirmed as a switch to the namespace is: the assignment is refused 412
+`PRECONDITION_FAILED` (`preview_required`) until it sends the `preview_sha256` its
+preview answered with the namespace's `readers`. `loom knowledge source assign` shows that
+preview and the command that confirms it; the dashboard's review says so and its save
+sends the hash.
 
 The worker lists each mailbox's members at every pass, from the same call that reads its
 evidence, and sends the list with every put of one of its threads, as the thread's access
@@ -203,14 +204,17 @@ addresses lower-cased, distinct and sorted, joined by newlines), its size and wh
 listing was complete (`mailbox_members`); the source's sync state keeps those and the time,
 never an address. The server writes a thread only when its list hashes to its mailbox's
 latest complete report, so every thread of a mailbox carries the same list. A put is
-otherwise answered, and writes nothing:
+otherwise answered, in this order, and writes nothing:
 
 | Put status                | When                                                                                                                   |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `mailbox_members_unknown` | The mailbox has no report yet, or its last listing was not complete                                                    |
 | `access_missing`          | The put carries no list                                                                                                |
-| `access_mismatch`         | The list names a group, a domain or anyone, or its addresses hash otherwise than the report                            |
 | `acl_too_large`           | The list holds more than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` entries; make the source read by every reader instead |
+| `mailbox_members_unknown` | The mailbox has no report yet, or its last listing was not complete                                                    |
+| `access_mismatch`         | The list names a group, a domain or anyone, or its addresses hash otherwise than the report                            |
+
+The first two are answered as the list is read, before the thread's record is; the member
+check runs once its mailbox is admitted.
 
 Nothing is truncated. When a delegate is removed upstream, the next pass reports the new
 list and sends each changed thread with it; a thread checked against the report before the
@@ -237,10 +241,15 @@ An outside sender's body is kept only when the terms in force say `outside_bodie
 and link with no body, and `external_senders_effective` on the source's answers says
 `omit_bodies`. A worker's spec states `outside_bodies: allow` in its contract's terms for
 outside senders' bodies to be stored. Until the worker's first done commit stores its
-declared contract, no outside body is stored. Where the org's verified domains cannot be
-read, every sender is outside. A thread's first part counts the messages left out for an
-outside sender (`external_left_out`) and for an exclusion (`excluded_left_out`).
-Attachment content is never read or stored, so it is never searchable.
+declared contract, no outside body is stored. The org's verified domains
+([verified domains](../operations/sso.md#verified-domains)) mark who is inside, so a
+deployment that runs no cell router, which verifies no domain, reads every sender as
+outside: there `include` keeps no outside body unless the terms allow it, and `exclude`
+leaves every message out. Every sender is outside too while the domains cannot be read.
+A thread's first part counts the messages left out for an outside sender
+(`external_left_out`) and for an exclusion (`excluded_left_out`); a reply keeps none of
+the text it quotes of a message left out. Attachment content is never read or stored,
+so it is never searchable.
 
 ```bash
 loom knowledge source update --namespace support --name help-desk \
@@ -252,9 +261,12 @@ loom knowledge source update --namespace support --name help-desk \
 A worker's spec declares the provider's terms in its contract
 ([source contracts](../architecture/source-contract.md)), and an admin's `terms` on the
 card can only tighten them. For a mail source, terms that bound copies make the source
-rolling: each copy is derived again before the window ends, and a copy not derived again
-is purged with the decisions mined from it, with no call to the provider. A thread put
-unchanged once its copy is past the window's re-derive age is written again.
+rolling. Loom derives nothing again itself, since the worker holds the content: a copy
+past the window is purged with the decisions mined from it, with no call to the
+provider, and is written again when the worker next sends its thread, which for a source
+that lists only changed threads is its next full listing. A thread put unchanged once
+its copy is past the window's re-derive age is written anew, so a thread the worker
+keeps sending is not purged.
 
 `knowledge.source.list`, `knowledge.source.inspect`, the assignment and its preview answer
 the line the card shows for the terms, `mail_terms_line`; the dashboard, the card and

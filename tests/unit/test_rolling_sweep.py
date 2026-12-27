@@ -474,7 +474,7 @@ async def test_a_worker_fed_source_under_bounded_terms_is_purged_and_never_fetch
     async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
         return {card: terms} if card in [tuple(k) for k in keys] else {}
 
-    monkeypatch.setattr(rolling_sweep.catalog_store, "read_cards", read_cards)
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
     world.rolling_since(src)
     tag = copy_tag(src)
     expire = rolling.Rolling(7, True).expire_age
@@ -491,6 +491,28 @@ async def test_a_worker_fed_source_under_bounded_terms_is_purged_and_never_fetch
     world.calls.clear()
     await world.sweep()
     assert world.calls["remove"] == [] and not world.state(src).get(rolling.SINCE_KEY)
+
+
+async def test_an_org_whose_cards_are_unread_leaves_only_its_worker_fed_sources_unswept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an unread card stops the sweep of a native source, or when a worker-fed
+    source whose terms are unread is swept, cleared or left out of the overdue count."""
+    drive, fed = _src(), _fed()
+    world = World(monkeypatch, drive, fed)
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        raise RuntimeError("cards unread")
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(drive)
+    world.rolling_since(fed)
+    world.copy("https://example.com/old", EXPIRE)
+    tally = await world.sweep()
+    assert world.calls["remove"] == [(["https://example.com/old"], "rolling_expired", "retention")]
+    assert tally.sources == 1 and tally.overdue == 1 and world.gauge == [1]
+    assert world.state(fed)[rolling.SINCE_KEY] == STARTED.isoformat()
+    assert [f[0] for f in world.failures] == ["rolling sweep cards"]
 
 
 async def test_a_strict_copy_is_removed_and_its_revision_recorded(

@@ -167,15 +167,16 @@ def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
     assert rolling.may_be_rolling({"source_kind": "gdrive"})
     assert not rolling.may_be_rolling({"source_kind": "notion"})
     assert not rolling.may_be_rolling({"source_kind": ["gdrive"]})
-    assert rolling.document_rolling({"source_kind": "gdrive"}, None) == rolling.Rolling(28, True)
-    assert (
-        rolling.document_rolling({"source_kind": "gdrive"}, _source(kind_options=ATTESTED)) is None
-    )
-    stamped = {"source_kind": "gdrive", "source_terms": "rolling"}
-    assert rolling.document_rolling(stamped, _source(kind_options=ATTESTED)) == (
-        rolling.Rolling(28, True)
-    )
-    assert rolling.document_rolling({"source_kind": "gdrive"}, _source("notion")) == (
+    unstamped = {"source_kind": "gdrive"}
+    assert rolling.document_rolling(unstamped, None, None) == rolling.Rolling(28, True)
+    attested = _source(kind_options=ATTESTED)
+    assert rolling.document_rolling(unstamped, attested, rolling.rolling_of(attested)) is None
+    stamped = {**unstamped, "source_terms": "rolling"}
+    assert rolling.document_rolling(stamped, attested, None) == rolling.Rolling(28, True)
+    # A source's own window, as its caller read it, a worker-fed source's from its terms.
+    week = rolling.Rolling(7, True)
+    assert rolling.document_rolling(stamped, attested, week) == week
+    assert rolling.document_rolling(unstamped, _source("notion"), None) == (
         rolling.Rolling(28, True)
     )
 

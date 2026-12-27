@@ -184,7 +184,6 @@ from server.knowledge.app import (
     catalog_probe,
     catalog_tags,
     conformance,
-    contract_view,
     copy_freshness,
     coverage_sources,
     document_effects,
@@ -213,6 +212,7 @@ from server.knowledge.app import (
     source_state_notices,
     source_tiers,
     source_unread,
+    source_windows,
     suppression,
     writes,
 )
@@ -224,7 +224,6 @@ from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudge
 from server.knowledge.domain import (
     access_list,
     card_tags,
-    contract_choice,
     convert,
     email_thread,
     entry_links,
@@ -253,6 +252,7 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
@@ -266,6 +266,7 @@ from server.knowledge.domain.mail_guard import (
 from server.knowledge.domain.source_contract import (
     PERSON_LISTING,
     WORDS,
+    Terms,
     WordResult,
     check_link_pattern,
 )
@@ -301,7 +302,6 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.domain.unfurl import Sections, UnfurlConfig
 from server.knowledge.domain.worker_originals import ORIGINALS, WORKER_ORIGINALS_MIGRATION
-from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
@@ -401,10 +401,10 @@ def copy_bound_s(src: KnowledgeSource, config: AssignedSourceConfig) -> int:
 _turn_controls: TtlCache[tuple[str, str, str, str, str], TurnControls] = TtlCache(
     30, name="knowledge.worker_turn_controls"
 )
-# A turn's rolling window, by source and holder (`turn_window`): its puts read the terms
-# in force once, and a change of the card's terms reaches them within 30 s.
-_turn_windows: TtlCache[tuple[str, str, str, str, str], tuple[rolling.Rolling | None]] = TtlCache(
-    30, name="knowledge.worker_turn_windows"
+# A turn's card contract, by source and holder (`turn_card`): its puts read the terms in
+# force from it once, and a change of the card's terms reaches them within 30 s.
+_turn_cards: TtlCache[tuple[str, str, str, str, str], CardContract] = TtlCache(
+    30, name="knowledge.worker_turn_cards"
 )
 # A turn's profile reads, by source and holder (`turn_profiles`): its puts' derives read
 # the source's stored profile once, and a profile change reaches them within 30 s.
@@ -3830,23 +3830,29 @@ class CopyWriter(NamedTuple):
     rederive_before: datetime | None = None
 
 
-async def turn_window(turn: Turn) -> rolling.Rolling | None:
-    """The rolling window of the turn's source (`rolling.rolling_of`): from the terms in
-    force, its spec's declared contract the turn's state holds tightened by its card's
-    terms, read once a turn for 30 s. A card that cannot be read raises, so no copy is
-    written as if its terms kept it longer."""
+async def turn_card(turn: Turn) -> CardContract:
+    """The contract columns of the turn's source's card (`source_windows.card_of`), read
+    once a turn for 30 s. A card that cannot be read raises, so no copy is written as if
+    its terms kept more."""
     src = turn.src
     key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
-    cached = _turn_windows.get(key, MISS)
-    if cached is MISS:
-        card = (src.namespace, src.name, src.source_id)
-        with decision_reads():
-            row = (await catalog_store.read_cards(src.org, [card])).get(card)
-        declared = contract_view.contract_of(src, turn.detail).terms
-        terms = contract_choice.effective_terms(declared, contract_choice.card_contract(row))
-        cached = (rolling.rolling_of(src, terms),)
-        _turn_windows.put(key, cached)
-    return cached[0]
+    card = _turn_cards.get(key)
+    if card is None:
+        card = await source_windows.card_of(src)
+        _turn_cards.put(key, card)
+    return card
+
+
+async def turn_terms(turn: Turn) -> Terms:
+    """The terms in force of the turn's source (`conformance.worker_terms`): its spec's
+    declared contract the turn's state holds, tightened by its card's terms (`turn_card`)."""
+    return conformance.worker_terms(turn.src, turn.detail, (await turn_card(turn)).terms)
+
+
+async def turn_window(turn: Turn) -> rolling.Rolling | None:
+    """The rolling window of the turn's source (`source_windows.window`), under the terms
+    in force (`turn_card`)."""
+    return source_windows.window(turn.src, turn.detail, await turn_card(turn))
 
 
 async def turn_writer(

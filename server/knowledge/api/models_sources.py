@@ -86,6 +86,7 @@ from server.knowledge.domain.kinds.base import (
 )
 from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
+from server.knowledge.domain.kinds.mail import AutomatedSenders
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
     UNSHARE_BOUND_MAX_S,
@@ -97,7 +98,6 @@ from server.knowledge.domain.mail_guard import (
     ATTESTATION_TEXT_MAX,
     SENDER_EXCLUSIONS_MAX,
     AttachmentNames,
-    AutomatedSenders,
     ExternalSenders,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
@@ -3201,7 +3201,8 @@ _EXTERNAL_SENDERS = (
     "the message, `omit_bodies` keeps its turn (sender, time and link) with no body, "
     "`exclude` leaves it out and counts it. Unless the terms in force say "
     "`outside_bodies: allow`, `include` reads as `omit_bodies`, which "
-    "`external_senders_effective` shows. null keeps it (`include` for a new source)."
+    "`external_senders_effective` shows. A deployment with no cell router verifies no "
+    "domain, so there every sender is outside. null keeps it (`include` for a new source)."
     + _SENDERS_GATED
 )
 _SENDER_EXCLUSIONS = (

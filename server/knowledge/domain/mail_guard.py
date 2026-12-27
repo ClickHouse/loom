@@ -25,6 +25,7 @@ from typing import Any, Final, Literal
 from server.core.errors import BadConfigError, ValidationError
 from server.core.hashing import sha256_value
 from server.core.keyed_hash import CONTACT_RE
+from server.knowledge.domain.kinds.mail import AutomatedSenders
 from server.knowledge.domain.modes import terms_ceiling
 from server.knowledge.domain.source_contract import Terms, tighter_terms
 
@@ -40,7 +41,6 @@ SHAPE: Final = "email_thread"
 # with no body stored, or left out.
 ExternalSenders = Literal["include", "omit_bodies", "exclude"]
 EXTERNAL_SENDERS: Final[tuple[ExternalSenders, ...]] = ("include", "omit_bodies", "exclude")
-AutomatedSenders = Literal["include", "exclude"]
 AttachmentNames = Literal["on", "off"]
 # not a setting: the wire's bound on a source's sender exclusions
 SENDER_EXCLUSIONS_MAX: Final = 500
@@ -448,13 +448,8 @@ def merge_attestations(
 
 def sender_exclusions_of(sent: Sequence[str]) -> tuple[str, ...]:
     """The sent exclusions lower-cased, each once in the order sent: each an address or an
-    `@domain`, at most `SENDER_EXCLUSIONS_MAX`; BAD_CONFIG otherwise."""
+    `@domain`, BAD_CONFIG otherwise. The wire holds the list to `SENDER_EXCLUSIONS_MAX`."""
     found = tuple(dict.fromkeys(e.strip().lower() for e in sent))
-    if len(found) > SENDER_EXCLUSIONS_MAX:
-        raise BadConfigError(
-            f"sender_exclusions: at most {SENDER_EXCLUSIONS_MAX} addresses or domains",
-            reason="sender_exclusions",
-        )
     for entry in found:
         local, at, domain = entry.rpartition("@")
         if not at or "." not in domain or any(c.isspace() or c == "@" for c in local + domain):
@@ -616,11 +611,10 @@ def terms_line(declared: Terms | None, admin: Terms | None) -> str:
     return f"{line}. {outside}"
 
 
-def external_senders_effective(config: MailConfig, effective: Terms | None) -> ExternalSenders:
+def external_senders_effective(config: MailConfig, effective: Terms) -> ExternalSenders:
     """The rule a source applies to outside senders: its `external_senders`, raised to
-    `omit_bodies` from `include` unless the terms in force (`effective`, None before
-    they are known) say `outside_bodies: allow`."""
-    allowed = effective is not None and effective.outside_bodies == "allow"
-    if config.external_senders == "include" and not allowed:
+    `omit_bodies` from `include` unless the terms in force (`effective`) say
+    `outside_bodies: allow`."""
+    if config.external_senders == "include" and effective.outside_bodies != "allow":
         return "omit_bodies"
     return config.external_senders

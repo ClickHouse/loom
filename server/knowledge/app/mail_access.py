@@ -15,7 +15,8 @@ list every document.
 A message from a sender outside the org's verified domains is kept as the source's
 `external_senders` says, and its body only when the terms in force say
 `outside_bodies: allow` (`sender_rules`): a spec states that in its contract's terms, and
-until its declared contract is stored no outside body is stored.
+until its declared contract is stored no outside body is stored. A deployment with no
+cell router verifies no domain, so there every sender is outside.
 """
 
 from __future__ import annotations
@@ -26,14 +27,11 @@ from typing import Any, Final
 
 from server.auth import identity_index
 from server.core import instances
-from server.core.ch import decision_reads
-from server.core.errors import BadConfigError
 from server.core.hashing import sha256_text
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import conformance
 from server.knowledge.domain import access_list
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.contract_choice import card_contract
 from server.knowledge.domain.email_thread import SenderRules
 from server.knowledge.domain.mail_guard import (
     MAIL_TERMS_MIGRATION,
@@ -41,11 +39,9 @@ from server.knowledge.domain.mail_guard import (
     external_senders_effective,
     terms_line,
 )
-from server.knowledge.domain.source_contract import Terms, tighter_terms
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
-from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -56,9 +52,14 @@ FEATURE: Final = "mail_terms"
 # The put statuses of a thread the member check refuses, beside `access_missing`.
 MEMBERS_UNKNOWN: Final = "mailbox_members_unknown"
 MISMATCH: Final = "access_mismatch"
+# The put status of a thread whose list is past the deployment's entry cap, answered as
+# the list is read, before the member check.
 TOO_LARGE: Final = "acl_too_large"
 # not a setting: how long a process keeps an org's verified domains
 DOMAINS_CACHE_S: Final = 300.0
+# not a setting: how long a process keeps none after a failed read of them, so a router
+# that does not answer is not asked again by every put
+DOMAINS_RETRY_S: Final = 30.0
 _domains: TtlCache[str, frozenset[str]] = TtlCache(
     DOMAINS_CACHE_S, name="knowledge.mail_org_domains", maxsize=256
 )
@@ -68,23 +69,6 @@ async def mail_terms_open() -> bool:
     """Whether every live process runs `MAIL_TERMS_MIGRATION`, read at most once per
     `instances.FLEET_CACHE_S` per process; False on a read error."""
     return await instances.fleet_at_cached(MAIL_TERMS_MIGRATION)
-
-
-def default_access() -> str:
-    """The access a new mail source takes when its assignment sends none: `mirrored`, each
-    thread read by its mailbox's delegates or members. A mail source never defaults to
-    every reader of its namespace: one sent `access: namespace` is confirmed as a widening,
-    and a deployment that stores no mirrored source refuses one sent without it
-    (BAD_CONFIG `mirrored_disabled`)."""
-    if not settings.knowledge_mirrored_sources_enabled:
-        raise BadConfigError(
-            "a mail source is read per thread by its mailbox's delegates or members, and "
-            "this deployment stores no mirrored source: send access=namespace, confirmed "
-            "with its preview's preview_sha256, for every reader of the namespace to read "
-            "its threads",
-            reason="mirrored_disabled",
-        )
-    return MIRRORED_ACCESS
 
 
 def members_sha256(emails: Iterable[str]) -> str:
@@ -118,8 +102,9 @@ def check_access(
     reader of its namespace reads sends no list and is never refused here. Else, in
     order: `mailbox_members_unknown` with no report or an incomplete one; `access_missing`
     with no list; `access_mismatch` for a list that names more than addresses, or whose
-    addresses hash otherwise than the report; `acl_too_large` past the deployment's entry
-    cap. Nothing is truncated."""
+    addresses hash otherwise than the report. A list past the deployment's entry cap was
+    answered `acl_too_large` as it was read (`worker_mail.over_cap`), and nothing is
+    truncated."""
     if src.access != MIRRORED_ACCESS:
         return ""
     reported = _report(entries, mailbox)
@@ -129,8 +114,6 @@ def check_access(
         return "access_missing"
     if _names_more(access) or members_sha256(access.emails) != reported:
         return MISMATCH
-    if access_list.entry_count(access) > int(settings.knowledge_source_acl_max_entries):
-        return TOO_LARGE
     return ""
 
 
@@ -154,31 +137,6 @@ async def list_for(
     return access
 
 
-def declared_terms(src: KnowledgeSource, detail: Mapping[str, Any]) -> Terms | None:
-    """The terms of the contract a done commit stored for the source's assigned digest
-    (`conformance.declared_of`): those of a spec that declares none allow copies; None
-    before the worker's first done commit and under another digest."""
-    declared = conformance.declared_of(detail, conformance.spec_digest(src))
-    if declared is None:
-        return None
-    return declared.terms.terms() if declared.terms is not None else Terms("allowed")
-
-
-async def admin_terms(src: KnowledgeSource) -> Terms | None:
-    """The terms the source's card holds (`terms_override`); None for none. A decision
-    read: the terms decide what of a thread is stored."""
-    card = (src.namespace, src.name, src.source_id)
-    with decision_reads():
-        row = (await catalog_store.read_cards(src.org, [card])).get(card)
-    return card_contract(row).terms
-
-
-def effective_terms(declared: Terms | None, admin: Terms | None) -> Terms:
-    """The terms in force: the declared ones, or before they are stored the default that
-    allows copies and states no `outside_bodies`, tightened by the admin's."""
-    return tighter_terms(declared if declared is not None else Terms("allowed"), admin)
-
-
 def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None) -> dict[str, Any]:
     """What a mail source's answers carry of its terms, so no client computes them: the
     Terms line (`mail_guard.terms_line`) and the rule its outside senders are kept under,
@@ -186,17 +144,18 @@ def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None
     return {
         "mail_terms_line": terms_line(declared, admin),
         "external_senders_effective": external_senders_effective(
-            config, effective_terms(declared, admin)
+            config, conformance.terms_in_force(declared, admin)
         ),
     }
 
 
 async def inside_domains(org: str) -> frozenset[str]:
-    """The mail domains `org` verified, kept `DOMAINS_CACHE_S` per process. None can be
-    read where the deployment keeps no domain claims, or while its router does not answer:
-    then every sender is outside, so an unread list stores no more than the terms allow."""
+    """The mail domains `org` verified, kept `DOMAINS_CACHE_S` per process. None on a
+    deployment with no cell router, which verifies no domain, and for `DOMAINS_RETRY_S`
+    after its router did not answer: then every sender is outside, so an unread list
+    stores no more than the terms allow."""
     if not identity_index.on():
-        return frozenset()  # a deployment with no router holds no verified domain
+        return frozenset()
     found = _domains.get(org, MISS)
     if found is not MISS:
         return found
@@ -204,6 +163,7 @@ async def inside_domains(org: str) -> frozenset[str]:
         rows = await identity_index.domains(org)
     except Exception as e:  # noqa: BLE001 — an unread domain list reads every sender as outside
         log.info("mail sender rules: verified domains unread: %s", type(e).__name__)
+        _domains.put(org, frozenset(), ttl_s=DOMAINS_RETRY_S)
         return frozenset()
     found = frozenset(str(r.get("domain") or "").strip().lower() for r in rows) - {""}
     _domains.put(org, found)
@@ -229,11 +189,7 @@ __all__ = [
     "MEMBERS_UNKNOWN",
     "MISMATCH",
     "TOO_LARGE",
-    "admin_terms",
     "check_access",
-    "declared_terms",
-    "default_access",
-    "effective_terms",
     "inside_domains",
     "list_for",
     "mail_terms_open",

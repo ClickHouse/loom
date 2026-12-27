@@ -58,7 +58,8 @@ export const MAIL_WORDS = {
     "Only when the provider cannot scope the credential to these mailboxes. A credential that reaches more is still refused.",
   external: "Senders outside the organization",
   externalInclude: "Include",
-  externalIncludeHint: "Their bodies are kept only where the provider's terms allow it.",
+  externalIncludeHint:
+    "Their bodies are kept only where the provider's terms allow it. A sender is outside unless the organization verified their domain, and a deployment with no cell router verifies none.",
   externalOmit: "Keep without bodies",
   externalOmitHint: "Each message keeps its sender, time and link.",
   externalExclude: "Leave out",

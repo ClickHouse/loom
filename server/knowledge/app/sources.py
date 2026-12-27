@@ -209,6 +209,7 @@ from server.knowledge.app import (
     source_titles,
     source_unfurl,
     source_unread,
+    source_windows,
     sources_queue,
     sync_health,
 )
@@ -594,30 +595,53 @@ def options_shown(src: KnowledgeSource, *, shown: bool = True) -> dict[str, Any]
     }
 
 
-def _purged_on_removal(src: KnowledgeSource) -> bool:
-    """Whether removing `src` purges every copy it wrote once the fleet finishes such a
-    purge: an active rolling source."""
-    return src.active and rolling.rolling_of(src) is not None
+# The contract columns of a card not read: no terms of the admin's.
+_NO_CARD = CardContract()
 
 
-async def _removals_purge(srcs: Sequence[KnowledgeSource]) -> bool:
+def windows_shown(
+    srcs: Sequence[KnowledgeSource],
+    details: Mapping[str, Mapping[str, Any]],
+    contracts: Mapping[str, CardContract],
+) -> dict[str, rolling.Rolling | None]:
+    """{name: window} of one namespace's sources (`source_windows.window`), from the sync
+    states and cards' contract columns by name an answer already read; a card not read
+    reads as one that sets no terms."""
+    return {
+        s.name: source_windows.window(s, details.get(s.name, {}), contracts.get(s.name) or _NO_CARD)
+        for s in srcs
+    }
+
+
+def _purged_on_removal(src: KnowledgeSource, window: rolling.Rolling | None) -> bool:
+    """Whether removing `src`, whose window is `window`, purges every copy it wrote once
+    the fleet finishes such a purge: an active rolling source."""
+    return src.active and window is not None
+
+
+async def _removals_purge(
+    srcs: Sequence[KnowledgeSource], windows: Mapping[str, rolling.Rolling | None]
+) -> bool:
     """Whether every live process finishes a removed rolling source's purge
     (TERMS_ATTESTATION_MIGRATION), read once from the process's fleet cache, and only
-    when one of `srcs` is such a source."""
-    if not any(_purged_on_removal(s) for s in srcs):
+    when one of `srcs`, under its window in `windows` (by name), is such a source."""
+    if not any(_purged_on_removal(s, windows[s.name]) for s in srcs):
         return False
     return await instances.fleet_at_cached(domain.TERMS_ATTESTATION_MIGRATION)
 
 
-def _terms_shown(src: KnowledgeSource, *, shown: bool, purge: bool) -> dict[str, Any]:
+def _terms_shown(
+    src: KnowledgeSource, window: rolling.Rolling | None, *, shown: bool, purge: bool
+) -> dict[str, Any]:
     """An entry's `terms_attested_at`, to a caller `shown` the items, and
-    `removal_purges`: whether removing the source deletes every copy it wrote, an active
-    rolling source's when the fleet finishes such a purge (`purge`, `_removals_purge`)."""
+    `removal_purges`: whether removing the source, under `window`, deletes every copy it
+    wrote, an active rolling source's when the fleet finishes such a purge (`purge`,
+    `_removals_purge`)."""
     stored = src.kind_options.get(rolling.ATTESTATION_KEY) if shown else None
     at = stored.get("at") if isinstance(stored, Mapping) else None
     return {
         "terms_attested_at": at if isinstance(at, str) else "",
-        "removal_purges": purge and _purged_on_removal(src),
+        "removal_purges": purge and _purged_on_removal(src, window),
     }
 
 
@@ -2264,7 +2288,8 @@ async def handle_knowledge_source_list(
         admin_role=viewer.admin,
         op="knowledge.source.list",
     )
-    purge = await _removals_purge(found)  # each entry's `removal_purges`, read once
+    windows = windows_shown(found, sync_details, cards.contracts)
+    purge = await _removals_purge(found, windows)  # each entry's `removal_purges`, read once
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     synced: set[str] = set()  # the sources whose sync block the caller is shown
@@ -2316,7 +2341,7 @@ async def handle_knowledge_source_list(
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
-                **_terms_shown(s, shown=details, purge=purge),
+                **_terms_shown(s, windows[s.name], shown=details, purge=purge),
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
@@ -2562,7 +2587,7 @@ async def _fill_mailboxes(
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
         card = contracts.get(src.name)
         terms = mail_access.terms_answer(
-            config, mail_access.declared_terms(src, detail), card.terms if card else None
+            config, conformance.declared_terms(src, detail), card.terms if card else None
         )
         entry.mail_terms_line = terms["mail_terms_line"]
         entry.external_senders_effective = terms["external_senders_effective"]
@@ -2986,6 +3011,7 @@ async def handle_knowledge_source_inspect(
             admin=lambda: viewer.admin(src),
             op="knowledge.source.inspect",
         )
+        window = windows_shown([src], {src.name: detail}, cards.contracts)[src.name]
         mapped = await _reads_as_shown(src, viewer)
         output = KnowledgeSourceInspectOutput(
             name=src.name,
@@ -3027,7 +3053,9 @@ async def handle_knowledge_source_inspect(
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
-            **_terms_shown(src, shown=details, purge=await _removals_purge([src])),
+            **_terms_shown(
+                src, window, shown=details, purge=await _removals_purge([src], {src.name: window})
+            ),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[
@@ -7125,7 +7153,7 @@ async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
     that is not rolling, or until every live process finishes such an entry without
     reading the removed source's mode again (TERMS_ATTESTATION_MIGRATION): the rolling
     sweep removes the copies of a source removed before that at their expiry age."""
-    if not _purged_on_removal(src):
+    if not _purged_on_removal(src, (await source_windows.windows([src]))[src.source_id]):
         return False
     if not await machines.fleet_at(ch.get_client(), domain.TERMS_ATTESTATION_MIGRATION):
         return False

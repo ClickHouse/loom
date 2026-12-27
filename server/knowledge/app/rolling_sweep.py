@@ -11,9 +11,11 @@ retired one once the copies derived before the source began rolling are past the
 go to its sync state (`rolling.EXPIRED_KEY`), which no turn fetches again.
 
 A source a worker feeds is rolling when its terms in force (its spec's declared contract,
-tightened by its card's terms) bound its copies (`rolling.worker_window`). Loom cannot
+tightened by its card's terms) bound its copies (`source_windows.window`). Loom cannot
 derive such a copy again, since the worker holds the content: the leg removes each copy
-past its expire age with no fetch, and the worker's next put of it is written anew.
+past its expire age with no fetch, and the worker's next put of it is written anew. The
+cards that hold those terms are read an org at a time: an org whose cards cannot be read
+leaves only its worker-fed sources unswept, each counted overdue while it rolls.
 
 The leg also sweeps each removed rolling source, which no turn reaches again, until one
 complete sweep past the removal's expire age found every copy it left due. It stamps the
@@ -48,22 +50,21 @@ from typing import Any, Final
 from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances, leases
-from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
+from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import (
-    contract_view,
     decision_mining,
     document_removals,
     document_state,
     legal_holds,
     mirrors,
+    source_windows,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_governance import PassReads
-from server.knowledge.domain import contract_choice, kinds, mining, rolling
+from server.knowledge.domain import kinds, mining, rolling
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
-from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import (
     GDRIVE_ROLLING_MIGRATION,
@@ -78,7 +79,6 @@ from server.knowledge.domain.sources import (
     json_object,
     turn_lease_name,
 )
-from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as store
@@ -165,6 +165,10 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         windows = await _windows(details)
         now = utc_now()
         for src, detail in sorted(details, key=lambda sd: _order(*sd)):
+            if src.source_id not in windows:
+                # Its terms unread: not swept, and overdue while it rolls.
+                tally.overdue += bool(src.active and detail.get(rolling.SINCE_KEY))
+                continue
             window = windows[src.source_id]
             if not _due(src, detail, window, now):
                 tally.overdue += _overdue(src, detail, window, now)
@@ -213,31 +217,22 @@ def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
 async def _windows(
     details: Sequence[tuple[KnowledgeSource, Mapping[str, Any]]],
 ) -> dict[str, rolling.Rolling | None]:
-    """{source id: its window} of each source and its sync state: a native source's from
-    its kind and options (`rolling.rolling_of`); a worker-fed source's from the terms in
-    force, its spec's declared contract tightened by its card's terms, the cards read
-    once an org. A card that cannot be read raises, so the pass sweeps nothing."""
+    """{source id: its window} of each source and its sync state (`source_windows`): a
+    native source's from its kind and options, with no read; a worker-fed source's from its
+    terms in force, its card read with its org's others. An org whose cards cannot be read
+    leaves its worker-fed sources out, so none of them is swept or cleared as if its terms
+    bound nothing; the others are swept."""
     out = {s.source_id: rolling.rolling_of(s) for s, _ in details if not is_assigned(s)}
-    fed: dict[str, list[tuple[KnowledgeSource, Mapping[str, Any]]]] = defaultdict(list)
+    fed: dict[str, list[source_windows.Fed]] = defaultdict(list)
     for s, detail in details:
         if is_assigned(s):
             fed[s.org].append((s, detail))
     for org, some in sorted(fed.items()):
-        keys = [(s.namespace, s.name, s.source_id) for s, _ in some]
-        with decision_reads():
-            cards = await catalog_store.read_cards(org, keys)
-        for (s, detail), key in zip(some, keys, strict=True):
-            out[s.source_id] = rolling.rolling_of(s, _terms_in_force(s, detail, cards.get(key)))
+        try:
+            out |= await source_windows.fed_windows(org, some)
+        except Exception as e:  # noqa: BLE001 — one org's unread cards must not stop the others' sweeps
+            pass_context.note_failure(e, "rolling sweep cards")
     return out
-
-
-def _terms_in_force(
-    src: KnowledgeSource, detail: Mapping[str, Any], card: Mapping[str, Any] | None
-) -> Terms:
-    """A worker-fed source's terms in force: its declared contract's, as its contract view
-    reads them, tightened by its card's (`contract_choice.effective_terms`)."""
-    declared = contract_view.contract_of(src, detail).terms
-    return contract_choice.effective_terms(declared, contract_choice.card_contract(card))
 
 
 def _order(src: KnowledgeSource, detail: Mapping[str, Any]) -> tuple[str, str, str, str]:
@@ -319,7 +314,10 @@ async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _H
     """`sweep`, with the heartbeats of older builds the pass read once (`beats`)."""
     detail = await _read_state(src)
     now = utc_now()
-    window = (await _windows([(src, detail)]))[src.source_id]
+    windows = await _windows([(src, detail)])
+    if src.source_id not in windows:
+        return out  # its terms unread
+    window = windows[src.source_id]
     if not _due(src, detail, window, now):
         return out
     if window is None:

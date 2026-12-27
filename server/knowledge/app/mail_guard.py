@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -56,6 +56,7 @@ from server.knowledge.domain.mail_guard import (
     Verdict,
 )
 from server.knowledge.domain.org_identity import address_hash
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import person_addresses
@@ -464,12 +465,18 @@ class ThreadGate:
     """The guard of one call's email thread puts of `src`, deciding each thread's mailbox as
     a claim does: on the card's mail fields, read once, the evidence `detail` (the turn's
     sync state) holds and the person stores' facts about it, read fresh once a mailbox,
-    so a put racing a claim that withholds a mailbox is refused too."""
+    so a put racing a claim that withholds a mailbox is refused too. `terms` answers the
+    terms in force, which the turn reads once (`source_worker_turns.turn_terms`)."""
 
-    def __init__(self, src: KnowledgeSource, detail: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        src: KnowledgeSource,
+        detail: Mapping[str, Any],
+        terms: Callable[[], Awaitable[Terms]],
+    ) -> None:
         self._src = src
-        self._detail = detail
         self._entries = stored_entries(detail)
+        self._terms = terms
         self._card_read = False
         self._config: MailConfig | None = None  # None too for a source with no mail fields
         self._rules: dict[str, str] = {}
@@ -493,14 +500,10 @@ class ThreadGate:
 
     async def senders(self) -> SenderRules:
         """What a thread keeps of each message by its sender, from the card's mail fields
-        and the terms in force (the declared contract the turn's state holds, tightened by
-        the card's terms), read once for the call (`mail_access.sender_rules`)."""
+        and the terms in force, read once for the call (`mail_access.sender_rules`)."""
         if self._senders is None:
             config = await self._mail() or MailConfig(shape=rules.SHAPE, mailboxes=())
-            terms = mail_access.effective_terms(
-                mail_access.declared_terms(self._src, self._detail),
-                await mail_access.admin_terms(self._src),
-            )
+            terms = await self._terms()
             self._senders = await mail_access.sender_rules(self._src.org, config, terms)
         return self._senders
 
@@ -554,7 +557,7 @@ async def reported(
     src: KnowledgeSource,
     detail: Mapping[str, Any],
     evidence: Sequence[KnowledgeSourceWorkerMailboxEvidence] | None,
-    members: Sequence[KnowledgeSourceWorkerMailboxMembers] | None = None,
+    members: Sequence[KnowledgeSourceWorkerMailboxMembers] | None,
 ) -> dict[str, dict[str, Any]] | None:
     """The sync state's mailbox entries once a turn's last commit reported `evidence` and
     `members`: each mailbox the evidence names with it (a failed read keeps the stored

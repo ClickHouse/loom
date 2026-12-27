@@ -199,6 +199,15 @@ takes the defaults only, since it takes no `kind_options`: its window is 28 days
 re-derivation on. A rolling source's contract card shows `rolling(N)` as its admin's
 choice, and `modes` for it is refused (reason `rolling_days`).
 
+A source a worker feeds is rolling when its terms in force bound its copies: its spec's
+declared terms, tightened by its card's `terms` ([source contracts](source-contract.md)),
+are `bounded` with N days. Loom cannot derive such a copy again, since the worker holds
+the content: the governance pass purges each copy past its expire age with no fetch, and
+a put of an item unchanged past its re-derive age is written anew. Every check that
+decides by a source's window (the sweep, a suite pin, a decision sample's draw, a
+removal's purge and the revocation purge) reads a worker-fed source's from its terms
+(`source_windows.window`).
+
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the
 latest a purge of it could start and still be done by the window's end. Before then it
@@ -1797,8 +1806,9 @@ owner still grants the credential: the stopped sources keep their restorable ret
 Each trigger first queues the source's restorable retirement, and writes the revocation
 entry only when the source is rolling, or when its mode cannot be read
 (`revocation_purge.rolling_ids`, which a legal hold's placement warning reads too): a
-native source whose sync writes its copies under a window (`rolling.rolling_of`), whatever
-its card computes, or another whose card computes the rung `rolling`. A shared Drive
+source whose copies are kept under a window (`source_windows.windows`: a native source's
+from its kind, a worker-fed source's from its terms in force), whatever its card
+computes, or another whose card computes the rung `rolling`. A shared Drive
 source's card in a team namespace computes `none` while a release does not prove its words,
 and its copies are still kept only for the window. An entry already pending keeps its
 earlier time, its walk and the cause its records name; a revocation from a newer registry

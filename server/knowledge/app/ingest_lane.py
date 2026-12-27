@@ -301,7 +301,9 @@ class _Lane:
         """The guard of the call's email threads, which reads the source's card once and
         each mailbox's facts once for the call."""
         if self._mail is None:
-            self._mail = mail_guard.ThreadGate(self.turn.src, self.turn.detail)
+            turn = self.turn
+            terms = functools.partial(turns.turn_terms, turn)
+            self._mail = mail_guard.ThreadGate(turn.src, turn.detail, terms)
         return self._mail
 
     def withheld_counts(self) -> Counter[str]:

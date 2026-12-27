@@ -216,15 +216,18 @@ async def rolling_window(
 ) -> rolling.Rolling | None:
     """The window a document's copy is under (`rolling.document_rolling`): its
     `source_terms` stamp, or for an unstamped Drive copy its source's, the one its
-    `source_name` names in `namespace`. The source is read only when the copy may be
-    rolling (`rolling.may_be_rolling`); a failed read raises."""
+    `source_name` names in `namespace`, with that source's own window
+    (`source_windows.windows`). The source is read only when the copy may be rolling
+    (`rolling.may_be_rolling`); a failed read raises."""
     if not rolling.may_be_rolling(metadata):
         return None
+    from server.knowledge.app import source_windows
     from server.knowledge.store import sources as source_store
 
     name = str(metadata.get("source_name") or "")
     src = await source_store.get_source(org, namespace, name) if name else None
-    return rolling.document_rolling(metadata, src)
+    own = (await source_windows.windows([src]))[src.source_id] if src is not None else None
+    return rolling.document_rolling(metadata, src, own)
 
 
 # A copy a decision rests on: (document namespace, source name, address, revision, when

@@ -38,7 +38,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mirrors, worker_spec
+from server.knowledge.app import conformance, mirrors, source_windows, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -226,6 +226,11 @@ class _Registry:
     ) -> dict[str, Any]:
         return {name: self.states[name] for name in names if name in self.states}
 
+    async def read_states_across(
+        self, sources: dict[tuple[str, str, str], str], **_: Any
+    ) -> dict[tuple[str, str, str], Any]:
+        return {key: self.states[key[2]] for key in sources if key[2] in self.states}
+
     async def write_state(
         self, org: str, namespace: str, name: str, *, state_value: str, detail: Any, **_: Any
     ) -> None:
@@ -305,6 +310,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(assigned, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(worker_spec, "store", fake)
+    monkeypatch.setattr(source_windows, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -1163,6 +1169,33 @@ def test_the_assignment_gate_names_its_migration_file() -> None:
 
 
 # --- removal: the copies are retired by the source's id, never by its name ------------
+
+
+@pytest.mark.parametrize(("storage", "purged"), [("bounded", True), ("allowed", False)])
+def test_a_removal_purges_the_copies_its_terms_bound(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, storage: str, purged: bool
+) -> None:
+    """Fails when an assigned source is taken as unbounded for want of its terms: its
+    card's terms bound its copies, and its removal queues their purge as a native rolling
+    source's does."""
+    from server.knowledge.app import revocation_purge
+
+    terms = json.dumps({"storage": storage, "bounded_days": 7})
+    queued: list[tuple[str, str]] = []
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {**catalog_store.CARD_DEFAULTS, "terms_override": terms} for k in keys}
+
+    async def queue(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        queued.append((src.source_id, cause))
+        return True
+
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+    monkeypatch.setattr(revocation_purge, "queue", queue)
+    source_id = _assign().source_id
+    out = _remove()
+    assert queued == ([(source_id, "source_removed")] if purged else [])
+    assert (out.copies == "purging") is purged
 
 
 def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) -> None:

@@ -233,24 +233,22 @@ def rolling_kind(kind: object) -> bool:
     return spec is not None and spec.ceiling.storage == "bounded"
 
 
-def rolling_of(src: KnowledgeSource, terms: Terms | None = None) -> Rolling | None:
+def rolling_of(src: KnowledgeSource) -> Rolling | None:
     """The window of a source the sync worker writes: every source of a rolling kind
     (`rolling_kind`), with `rolling_days` (default `DEFAULT_DAYS`) and `rolling_rederive`
-    (default on) from its `kind_options`. None for another kind and an attested source
-    that sets no `rolling_days`, which keeps its copies as any source. A worker-fed
-    source's window comes from `terms`, the terms in force for it (its spec's tightened
-    by its admin's), which the caller read (`worker_window`); None without them."""
-    if is_worker_source(src):
-        return worker_window(terms)
-    return window_of(src.kind, src.kind_options)
+    (default on) from its `kind_options`. None for another kind, an attested source that
+    sets no `rolling_days`, which keeps its copies as any source, and a source a worker
+    feeds, whose window its terms in force set (`worker_window`): a caller that decides
+    by the window of any source reads it with `source_windows.window`."""
+    return None if is_worker_source(src) else window_of(src.kind, src.kind_options)
 
 
-def worker_window(terms: Terms | None) -> Rolling | None:
+def worker_window(terms: Terms) -> Rolling | None:
     """The window of a worker-fed source whose terms in force are `terms`: bounded terms,
     whose ceiling is `rolling(bounded_days)`, keep each copy that many days. The worker
     holds the content, so Loom derives no copy again itself: a copy past the window is
     purged and the next put of it is written anew (`rederive` on). None for other terms."""
-    if terms is None or terms.storage != "bounded":
+    if terms.storage != "bounded":
         return None
     return Rolling(max(1, terms.bounded_days), True)
 
@@ -526,18 +524,21 @@ def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
     return metadata.get(TERMS_KEY) == TERMS or rolling_kind(metadata.get("source_kind"))
 
 
-def document_rolling(metadata: Mapping[str, Any], src: KnowledgeSource | None) -> Rolling | None:
+def document_rolling(
+    metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
+) -> Rolling | None:
     """The window a document's copy is under, from its metadata and `src`, the source its
-    `source_name` names (None when none is registered): a stamped copy is rolling, under
-    its source's window or else the default; an unstamped copy of a rolling kind is under
-    its source's window, and the default when its source is gone or is now of another
-    kind; any other is under none."""
+    `source_name` names (None when none is registered), whose own window is `window`
+    (`source_windows.window`): a stamped copy is rolling, under its source's window or
+    else the default; an unstamped copy of a rolling kind is under its source's window,
+    and the default when its source is gone or is now of another kind; any other is under
+    none."""
     if not may_be_rolling(metadata):
         return None
-    if src is not None and src.kind != metadata.get("source_kind"):
-        src = None  # a source added again under the name: not the one that wrote the copy
-    window = rolling_of(src) if src is not None else None
-    if metadata.get(TERMS_KEY) == TERMS or src is None:
+    if src is None or src.kind != metadata.get("source_kind"):
+        # None registered, or one added again under the name: not the one that wrote it.
+        return Rolling(DEFAULT_DAYS, True)
+    if metadata.get(TERMS_KEY) == TERMS:
         return window or Rolling(DEFAULT_DAYS, True)
     return window
 

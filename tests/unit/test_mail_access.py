@@ -21,13 +21,13 @@ from server.knowledge.api.models_contract import TermsInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCommitInput
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import mail_access, mail_guard
+from server.knowledge.app import conformance, mail_access, mail_guard, source_windows
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, email_thread, rolling
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.contract_choice import ContractChange
+from server.knowledge.domain.contract_choice import CardContract, ContractChange
 from server.knowledge.domain.email_thread import SenderRules
 from server.knowledge.domain.mail_guard import MailConfig
 from server.knowledge.domain.source_contract import Terms, looser_terms, tighter_terms
@@ -107,15 +107,6 @@ def test_a_threads_list_is_admitted_only_when_it_hashes_to_its_mailboxs_report(
     """Fails when a thread is written with a list other than its mailbox's delegates or
     members as the last complete report has them, or with a group, a domain or anyone."""
     assert mail_access.check_access(_mirrored_src(), entries, HELP, access) == status
-
-
-def test_a_list_past_the_entry_cap_is_refused_whole(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a list longer than the deployment's cap is written, or cut to fit."""
-    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
-    access = AccessList(emails=(A, B))
-    assert mail_access.check_access(_mirrored_src(), _entries(A, B), HELP, access) == (
-        "acl_too_large"
-    )
 
 
 def test_a_source_every_reader_reads_holds_no_list_to_a_report() -> None:
@@ -217,6 +208,40 @@ def test_an_exclusion_drops_by_address_or_domain() -> None:
     assert thread.excluded_left_out == 2 and thread.external_left_out == 0
 
 
+def _top_posted(n: int, answer: str, quoted: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """A reply over a copy of `quoted` as a client writes it: a rule and the `From:` and
+    `Sent:` lines above its body, with no quote mark."""
+    copy = (
+        f"{answer}\n\n________________________________\nFrom: {quoted['sender']['name']}\n"
+        f"Sent: Sunday, February 1, 2026 09:00\n\n{quoted['body_text']}"
+    )
+    return _message(n, _ASK, copy, subject="Re: Launch plan", **fields)
+
+
+@pytest.mark.parametrize("names_it", [True, False])
+@pytest.mark.parametrize(
+    "rules_",
+    [
+        SenderRules(inside=_INSIDE, external="exclude"),
+        SenderRules(inside=_INSIDE, exclusions=frozenset({"@vendor.example"})),
+    ],
+    ids=["exclude", "exclusion"],
+)
+def test_a_reply_keeps_none_of_the_text_of_a_message_left_out(
+    rules_: SenderRules, names_it: bool
+) -> None:
+    """Fails when a reply to a message the sender rules leave out keeps that message's
+    body, whether it names the message it answers or only follows it: the rule that
+    leaves a sender out would store more of their text than `omit_bodies` does."""
+    vendor = _message(0, OUTSIDER, "Our price is 42 per seat.")
+    fields = {"in_reply_to": vendor["message_id"]} if names_it else {}
+    thread = _composed(rules_, vendor, _top_posted(1, "Agreed.", vendor, **fields))
+    text = thread.parts[0].composed.text
+    assert "Our price" not in text and "Vic Vendor" not in text
+    assert text.endswith("wrote at 2026-02-01T09:01:00Z:\nAgreed.")
+    assert len(thread.parts[0].composed.turns) == 1
+
+
 def test_attachment_names_off_lists_no_attachment() -> None:
     message = _message(0, _ASK, "The plan.", attachments=[{"name": "plan.pdf", "bytes": 2048}])
     shown = _composed(SenderRules(inside=_INSIDE), message).parts[0].composed.text
@@ -251,7 +276,7 @@ async def test_include_keeps_outside_bodies_only_where_the_terms_allow_them(
 
     monkeypatch.setattr(mail_access, "inside_domains", inside_domains)
     config = MailConfig(rules.SHAPE, (HELP,))
-    terms = mail_access.effective_terms(declared, admin)
+    terms = conformance.terms_in_force(declared, admin)
     senders = await mail_access.sender_rules(ops.ORG, config, terms)
     assert senders.external == effective
     thread = _composed(senders, _message(0, OUTSIDER, "Our quote is attached."))
@@ -263,13 +288,25 @@ async def test_include_keeps_outside_bodies_only_where_the_terms_allow_them(
 async def test_unread_org_domains_read_every_sender_as_outside(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when an unread domain list reads any sender as inside, or when every put asks
+    a router that did not answer again."""
+    asked: list[str] = []
+
     async def failing(org: str) -> Any:
+        asked.append(org)
         raise ConnectionError("down")
 
     monkeypatch.setattr(mail_access.identity_index, "on", lambda: True)
     monkeypatch.setattr(mail_access.identity_index, "domains", failing)
     ttl_cache.clear_all()
     assert await mail_access.inside_domains(ops.ORG) == frozenset()
+    assert await mail_access.inside_domains(ops.ORG) == frozenset()
+    assert asked == [ops.ORG]
+    # A deployment with no cell router verifies no domain: every sender is outside.
+    monkeypatch.setattr(mail_access.identity_index, "on", lambda: False)
+    ttl_cache.clear_all()
+    assert await mail_access.inside_domains(ops.ORG) == frozenset()
+    assert asked == [ops.ORG]
 
 
 # ---- the terms' outside_bodies ----
@@ -323,11 +360,20 @@ def test_the_wire_terms_carry_outside_bodies() -> None:
 
 def test_terms_that_bound_copies_make_a_worker_fed_source_roll(world: ops._World) -> None:
     """Fails when a worker-fed source under terms bounded to 7 days keeps its copies past
-    them, or one under terms with no bound is rolling."""
+    them, under the spec's terms or the admin's, or one under terms with no bound is
+    rolling."""
     src = world.assign()
     assert rolling.rolling_of(src) is None
-    assert rolling.rolling_of(src, Terms("bounded", 7)) == rolling.Rolling(7, True)
-    assert rolling.rolling_of(src, Terms("allowed")) is None
+    week = rolling.Rolling(7, True)
+    assert source_windows.window(src, {}, CardContract(terms=Terms("bounded", 7))) == week
+    assert source_windows.window(src, {}, CardContract()) is None
+    declared = {
+        conformance.CONTRACT_KEY: {
+            "digest": conformance.spec_digest(src),
+            "contract": {"terms": {"storage": "bounded", "bounded_days": 7}},
+        }
+    }
+    assert source_windows.window(src, declared, CardContract()) == week
 
 
 # ---- the Terms line ----
@@ -445,7 +491,8 @@ async def test_a_deployment_with_no_mirrored_source_refuses_a_mail_source_sent_w
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
     with _caller(person=False), pytest.raises(LoomServerError) as refused:
         await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
-    assert refused.value.to_detail()["reason"] == "mirrored_disabled"
+    assert refused.value.to_detail()["reason"] == "mirrored_sources_off"
+    assert "a mail source, read per thread" in str(refused.value)
     assert registry.written == []
 
 

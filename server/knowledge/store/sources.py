@@ -80,6 +80,8 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION
+from server.knowledge.domain.email_thread import FORMAT as EMAIL_THREAD_FORMAT
+from server.knowledge.domain.email_thread import MAILBOX_KEY
 from server.knowledge.domain.live_chunks import (
     has_live_chunks_sql,
     live_chunk_keys_sql,
@@ -3975,7 +3977,7 @@ async def mailbox_access(
         row = await (ch or _default_client()).query_one(
             f"SELECT access_json {_ASSIGNED_COPIES} "
             "AND JSONExtractString(metadata, {item_key:String}) = {item_type:String} "
-            "AND JSONExtractString(metadata, 'mailbox') = {mailbox:String} "
+            "AND JSONExtractString(metadata, {mailbox_key:String}) = {mailbox:String} "
             "ORDER BY ingested_at DESC, version DESC LIMIT 1",
             params={
                 "org": org,
@@ -3983,7 +3985,8 @@ async def mailbox_access(
                 "prefix": assigned_prefix(source_id),
                 "actor": SYNC_WORKER_ACTOR,
                 "item_key": ITEM_TYPE_KEY,
-                "item_type": "email_thread",
+                "item_type": EMAIL_THREAD_FORMAT,
+                "mailbox_key": MAILBOX_KEY,
                 "mailbox": mailbox,
             },
         )
@@ -4212,8 +4215,8 @@ __all__ = [
     "latest_by_id",
     "latest_source",
     "lent_by",
-    "mailbox_access",
     "list_sources",
+    "mailbox_access",
     "member_entry",
     "page_addresses",
     "pending_delete_sources",

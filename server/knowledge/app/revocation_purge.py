@@ -6,8 +6,9 @@ A trigger that learns of a revocation (a connected account stopped, a shared cre
 token refused on two sync turns far enough apart, a worker's report that its access was
 withdrawn) or of a rolling source's removal, after which its terms keep no copy, queues
 the source under the sources lease it holds (`queue`): only a source that is rolling
-(`rolling_ids`: a native source under a window, or one whose card computes the rung
-`rolling`), or whose mode cannot be read then, and once. An entry already pending
+(`rolling_ids`: a source under a window, a native one's from its kind and a worker-fed
+one's from its terms in force, or one whose card computes the rung `rolling`), or whose
+mode cannot be read then, and once. An entry already pending
 keeps its earlier time, its walk and the cause of the records it wrote, and takes the
 newer registry row a second revocation came from, with the homes that row reaches, and a
 removal's cause. The entry is due `rolling_revocation_purge_s` after Loom learned of the
@@ -76,7 +77,13 @@ from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, utc_now
 from server.core.logging_config import log_value
 from server.erasure.app import receipt_markers
-from server.knowledge.app import document_removals, document_state, hold_release, legal_holds
+from server.knowledge.app import (
+    document_removals,
+    document_state,
+    hold_release,
+    legal_holds,
+    source_windows,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import removals
@@ -85,7 +92,6 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE, SOURCE_REMOVED, Removal
-from server.knowledge.domain.rolling import rolling_of
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as removals_store
@@ -157,16 +163,19 @@ class Tally:
 
 
 async def rolling_ids(srcs: Sequence[KnowledgeSource]) -> frozenset[str]:
-    """The ids of `srcs`, sources of one namespace, whose copies are rolling: a native
-    source whose sync turn writes them under a window (`rolling.rolling_of`), whatever its
-    card computes, since a card whose words a release does not prove computes a lower rung
+    """The ids of `srcs`, sources of one namespace, whose copies are rolling: one under a
+    window (`source_windows.windows`: a native source whose sync turn writes its copies
+    under one, a worker-fed source whose terms in force bound them), whatever its card
+    computes, since a card whose words a release does not prove computes a lower rung
     while its copies are still kept only for the window; and one whose card computes the
     rung `rolling`, active or not (`catalog.computed_rungs`), the others' read together as
     decision statements: a purge is decided by them. Raises when their sync states or
     modes cannot be read."""
     from server.knowledge.app import catalog  # in-body: catalog's imports reach this module
 
-    windowed = {s.source_id for s in srcs if rolling_of(s) is not None}
+    with sequential_reads(), decision_reads():
+        found = await source_windows.windows(srcs)
+    windowed = {i for i, window in found.items() if window is not None}
     carded = [s for s in srcs if s.source_id not in windowed]
     if not carded:
         return frozenset(windowed)

@@ -17,9 +17,9 @@ copies at the previous home are retired, and its next turn, a full one once they
 gone, sends every document to the new home. A switch to `mirrored` narrows who reads the
 copies and applies at once; one to `namespace` widens it, so the call confirms it with
 the `preview_sha256` its preview answered (`_hash_of`). A new mail source is read per
-thread by its mailbox's delegates or members when `access` is left out
-(`mail_access.default_access`); one sent `access: namespace` widens that, so it is
-confirmed the same way (`_wide_mail_hash`). The subject's kind decides the
+thread by its mailbox's delegates or members when `access` is left out, so it needs the
+namespace's mirror as any mirrored source does; one sent `access: namespace` widens that,
+so it is confirmed the same way (`_wide_mail_hash`). The subject's kind decides the
 place (`_require_place`). An agent's subject syncs only the agent's own
 namespace, and not while the agent has lent it to another agent (`grants.share_agent`
 refuses the other way round). Any other subject, a service account that runs a worker
@@ -384,8 +384,8 @@ class _Request:
     identity_stream_sent: bool
     identity_kind_sent: bool
     contract: Mapping[str, Any]  # the contract fields sent, by name
-    # A mail source sent with no `access`: a new one is read per thread
-    # (`mail_access.default_access`), a held one keeps its own.
+    # A mail source sent with no `access`: a new one is read per thread, a held one keeps
+    # its own.
     mail_default: bool = False
     # A mail source sent with `access: namespace`: a new one is read by every reader of
     # the namespace only once its preview's `preview_sha256` confirms it.
@@ -425,6 +425,14 @@ class _Plan:
     held: KnowledgeSource | None = None
     # A new mail source every reader of the namespace reads: confirmed as a widening.
     wide_mail: bool = False
+
+
+# What a deployment with mirrored sources off refuses of a new mail source sent with no
+# `access` (`sources.mirror_refusal`).
+_MAIL_DEFAULT = (
+    "a mail source, read per thread by its mailbox's delegates or members unless it is "
+    "sent access=namespace with its preview's preview_sha256,"
+)
 
 
 def _request(input: WorkerAssignFields) -> _Request:
@@ -500,8 +508,6 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
         else:
             held = await store.get_source(row.org, row.namespace, request.name)
     assigned = held if held is not None and domain.is_assigned(held) else None
-    if assigned is None and request.mail_default:
-        mail_access.default_access()  # refuses where no mirrored source is stored
     if assigned is not None and not request.access_sent:
         row = _kept(request, assigned)
     if assigned is not None:
@@ -537,7 +543,8 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
     if row.access == MIRRORED_ACCESS:
         # A resent mirrored assignment is taken, so its worker keeps its turns.
         if assigned is None or assigned.access != MIRRORED_ACCESS:
-            if refused := source_ops.mirror_refusal("access: mirrored"):
+            what = _MAIL_DEFAULT if request.mail_default else "access: mirrored"
+            if refused := source_ops.mirror_refusal(what):
                 raise refused
         if request.config.changed_since:
             raise BadConfigError(
@@ -762,7 +769,7 @@ class _Mail(NamedTuple):
         if self.after is None:
             return {}
         return mail_access.terms_answer(
-            self.after, mail_access.declared_terms(src, self.detail), admin
+            self.after, conformance.declared_terms(src, self.detail), admin
         )
 
 

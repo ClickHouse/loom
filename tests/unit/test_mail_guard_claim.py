@@ -86,7 +86,7 @@ def _entry(evidence: MailboxEvidence) -> dict[str, Any]:
 async def test_a_source_that_is_no_mail_source_names_no_mailbox(mail_pass: _Pass) -> None:
     assert await mail_guard.claim_mailboxes(SRC, {}) is None
     report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared")]
-    assert await mail_guard.reported(SRC, {}, report) is None
+    assert await mail_guard.reported(SRC, {}, report, None) is None
 
 
 async def test_before_every_process_reads_mail_sources_a_claim_reads_no_card(
@@ -137,7 +137,7 @@ async def test_the_last_commit_stores_each_mailboxs_evidence_and_verdict(
         KnowledgeSourceWorkerMailboxEvidence(address=A, type="group", credential_scope="mailboxes"),
         KnowledgeSourceWorkerMailboxEvidence(address="B@Example.com", failed=True),
     ]
-    entries = await mail_guard.reported(SRC, detail, report)
+    entries = await mail_guard.reported(SRC, detail, report, None)
     assert entries is not None and list(entries) == [A, B, C]
     # The same evidence keeps when it was first reported.
     assert entries[A]["evidence"]["reported_at"] == "earlier"
@@ -157,7 +157,7 @@ async def test_the_last_commit_stores_each_mailboxs_evidence_and_verdict(
 async def test_new_evidence_is_decided_as_it_lands(mail_pass: _Pass) -> None:
     mail_pass.card(A)
     report = [KnowledgeSourceWorkerMailboxEvidence(address=A, type="user")]
-    entries = await mail_guard.reported(SRC, {}, report)
+    entries = await mail_guard.reported(SRC, {}, report, None)
     assert entries is not None
     assert (entries[A]["verdict"], entries[A]["rule"]) == ("refused", "user_mailbox")
     assert entries[A]["evidence_sha256"] == MailboxEvidence(type="user").sha256()
@@ -203,7 +203,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     report = [
         KnowledgeSourceWorkerMailboxEvidence(address=A, type="shared", credential_scope="mailboxes")
     ]
-    entries = await mail_guard.reported(SRC, {}, report)
+    entries = await mail_guard.reported(SRC, {}, report, None)
     assert entries is not None and entries[A]["facts_read"] is False
     assert entries[A]["rule"] == "person_stores_unread"
     config = rules.mail_config(mail_pass.mail)
@@ -218,7 +218,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
     assert "attest" not in shown.refusal
     # A commit that reads every store decides on what it read.
     mail_pass.readable = True
-    entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report)
+    entries = await mail_guard.reported(SRC, {mail_guard.STATE_KEY: entries}, report, None)
     assert entries is not None and entries[A]["facts_read"] is True
     verdicts = mail_guard.decide_all(config, entries, mail_guard.last_facts(entries))
     assert verdicts[A].state == "ok"

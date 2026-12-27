@@ -82,9 +82,10 @@ async def put(
 ) -> Answer:
     """A put of an email thread's record written as the source's copies, labelled from
     `declared` as a text put's copy is: `unchanged` for an address the exclusion list
-    names, `access_missing`, `unchanged` for one the source's retention or first-run
-    window keeps out, then invalid input for a payload that cannot be read or is not the
-    text `text_sha256` names, `too_large`, `invalid_format`, `mailbox_refused`, then as
+    names, `access_missing` (`acl_too_large` for a list past the entry cap), `unchanged`
+    for one the source's retention or first-run window keeps out, then invalid input for
+    a payload that cannot be read or is not the text `text_sha256` names, `too_large`,
+    `invalid_format`, `mailbox_refused`, the member check's status (`thread_of`), then as
     `write` answers. Its answer counts what of the upload its copies do not keep, as a
     text put's does."""
     checked = turns.checked_upload(input)
@@ -104,7 +105,7 @@ async def thread_of(
     `access` it carries; else the answer, before anything of it is composed:
     `invalid_format` naming the first field the format refuses, `mailbox_refused` with
     the rule, or the member check's status (`mailbox_members_unknown`, `access_missing`,
-    `access_mismatch`, `acl_too_large`), then `too_large` for a thread of more than
+    `access_mismatch`), then `too_large` for a thread of more than
     `email_thread.MAX_PARTS` parts, none of which is composed."""
     try:
         record = await asyncio.to_thread(email_thread.parse, text)
@@ -150,7 +151,7 @@ async def _admitted(
     if inflated is None:
         return Answer(status="too_large")
     turn = admitted.turn
-    gate = mail_guard.ThreadGate(turn.src, turn.detail)
+    gate = mail_guard.ThreadGate(turn.src, turn.detail, functools.partial(turns.turn_terms, turn))
     thread = await thread_of(gate, inflated[0], input.document_id, admitted.access)
     if isinstance(thread, Answer):
         return thread
