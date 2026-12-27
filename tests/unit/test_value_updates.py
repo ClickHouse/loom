@@ -55,6 +55,22 @@ def test_a_history_with_another_target_keeps_both(other: str) -> None:
     assert multiple_targets(note)
 
 
+@pytest.mark.parametrize(
+    ("site", "other"),
+    [("in production", "in staging"), ("at station 1", "at station 2"), ("on node 1", "on node 2")],
+)
+def test_a_site_on_each_side_of_an_alternative(site: str, other: str) -> None:
+    from server.memory.domain.conflicts import multiple_targets
+
+    def claim(n: int, prior: str) -> str:
+        return f"For billing, the retry delay is {n}ms {site} instead of 4ms {prior}."
+
+    assert not multiple_targets(claim(1, site))
+    assert multiple_targets(claim(1, other))
+    peer = _peer("one", "first", claim(1, other), "2023-05-23") | {"cos": 0.99}
+    assert not vu.decide_links("two", "next", claim(2, other), "2023-05-24", [peer])
+
+
 def test_value_tokens_find_times_money_and_units() -> None:
     assert value_tokens(OLD) == {"27:12", "5k"}
     assert value_tokens("paid $40 and 12% tax at 5:30pm") == {"$40", "12%", "5:30pm"}

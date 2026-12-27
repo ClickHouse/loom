@@ -697,12 +697,18 @@ def _service_targets(text: str) -> Iterator[str]:
 
 def _distinct_sites(text: str) -> bool:
     """Two deployments can name the same property without naming a service."""
-    if not _CLAUSE_GAP.search(text) or not _QUALIFIER.search(text):
+    if not _SITE_GAP.search(text) or not _QUALIFIER.search(text):
         return False
     sites: set[str] = set()
-    for clause in _CLAUSE_GAP.split(text):
+    for clause in _SITE_GAP.split(text):
         statement = clause.rstrip(".!?")
-        field = _CHANGE_FROM.search(statement) or _READING_FIELD.search(statement)
+        # In “at 10:00 instead of 09:00 on Tuesday”, the preposition
+        # introduces the time. Only Tuesday qualifies the meeting.
+        field = (
+            _CHANGE_FROM.search(statement)
+            or _MEASURE_START.search(statement)
+            or _READING_FIELD.search(statement)
+        )
         if field:
             before = _SITE_WITH_SERVICE.search(statement[: field.start()].rstrip())
             if before:
@@ -911,7 +917,9 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
 
 
 # “It was 9 attempts” and “It is now 40” can finish a change across a full stop.
-_READING_GAP = re.compile(rf"{_SENTENCE_GAP.pattern}(?!(?:but\s+)?(?:it|they|now)\b)", re.I)
+_READING_GAP = re.compile(
+    rf"{_SENTENCE_GAP.pattern}(?!(?:but\s+)?(?:it(?!\s+applies\s+to\b)|they|now)\b)", re.I
+)
 
 
 def _current_readings(text: str, peer: str) -> str:
@@ -1140,6 +1148,10 @@ _CLAUSE_GAP = re.compile(
 )
 
 
+# In “1ms in production instead of 4ms in staging” each side names a site.
+_SITE_GAP = re.compile(rf"{_CLAUSE_GAP.pattern}|\s+instead\s+of\s+", re.I)
+
+
 _LIMIT_TERM = re.compile(r"\b(?:min(?:imum)?|max(?:imum)?|limit|cap)\b", re.I)
 
 
@@ -1233,6 +1245,8 @@ def _compound_site(text: str) -> bool:
         if not count or not _READING.search(claim):
             continue
         # A previous reading of this station belongs to the same claim.
+        # Removing a repeated station leaves whitespace before the history.
+        claim = re.sub(r"(?<!\s)\s+([.,])(?=\s|$)", r"\1", claim)
         current, _ = _stated_values(claim.rstrip(" .!?"))
         # The punctuation and digits in a service identifier are not readings.
         if service := _FOR_TARGET.search(current):
@@ -1322,6 +1336,15 @@ def _inline_target(text: str) -> tuple[str, str]:
     A schedule such as “set for 6 pm” supplies the value itself."""
     text = _service_last(text)
     claim = first_statement(text).rstrip(".!?")
+    suffix = text[len(claim) :]
+    lead, comma, rest = claim.partition(",")
+    if comma and _FOR_WORD.search(claim):
+        if service := _FOR_TARGET.fullmatch(" " + lead.strip()):
+            claim = rest.strip() + service[0]
+        elif location := _LEADING_SITE.fullmatch(lead.strip()):
+            claim = rest.strip() + " " + location["site"]
+            if location["scope"]:
+                claim += " for " + location["scope"]
     target = _FOR_TARGET.search(claim)
     if not target:
         return text, ""
@@ -1344,7 +1367,12 @@ def _inline_target(text: str) -> tuple[str, str]:
     elif site := _TRAILING_SITE.search(stated):
         scope += site["site"]
         body = body.removesuffix(site["site"])
-    return body + text[len(claim) :], _service_name(scope)
+    # “Delay in production for billing is 1ms” names the same target as
+    # “delay for billing is 1ms in production”.
+    if before := _TRAILING_SITE.search(body[: value.start()].rstrip()):
+        scope = _target_at(scope, before["site"])
+        body = body[: before.start()] + " " + body[value.start() :]
+    return body + suffix, _service_name(scope)
 
 
 def _split_target(text: str) -> tuple[str, str]:

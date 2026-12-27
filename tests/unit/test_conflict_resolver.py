@@ -2783,6 +2783,10 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry policy is on for billing.",
             "The retry policy was on for billing. Now it is off. This applies to shipping.",
         ),
+        (
+            "For billing, the retry delay is 1ms in production instead of 4ms in staging.",
+            "For billing, the retry delay is 2ms in production instead of 4ms in staging.",
+        ),
     ],
 )
 async def test_a_change_naming_two_targets_needs_a_person(
@@ -2898,12 +2902,35 @@ async def test_a_limit_after_another_change_keeps_its_summary(
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("agrees", [True, False])
 @pytest.mark.parametrize("site", ["in production", "at station 1", "on node 2"])
+@pytest.mark.parametrize(
+    ("earlier", "changed"),
+    [
+        (
+            "The retry delay is {n}ms for billing {site}.",
+            "The retry delay changed from 2ms to 1ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay {site} for billing is {n}ms.",
+            "The retry delay for billing is 1ms {site}, down from 2ms.",
+        ),
+        (
+            "For billing {site}, the retry delay is {n}ms.",
+            "The retry delay is 1ms {site} instead of 2ms. It applies to billing.",
+        ),
+        (
+            "The timeout is 1ms for billing {site}. The retry delay is {n}ms {site}. It applies to billing.",
+            "The timeout is 1ms for billing {site}. The retry delay is 1ms {site}, down from 2ms. It applies to billing.",
+        ),
+    ],
+)
 async def test_a_measurement_keeps_its_service_and_site_across_clauses(
-    row_env: NS, reverse: bool, agrees: bool, site: str
+    row_env: NS, reverse: bool, agrees: bool, site: str, earlier: str, changed: str
 ) -> None:
-    peer = 1 if agrees else 2
-    first = f"The retry delay is {peer}ms for billing {site}."
-    second = f"The retry delay changed from 2ms to 1ms {site}. This applies to billing."
+    from server.memory.domain.conflicts import same_content_words
+
+    first = earlier.format(n=1 if agrees else 2, site=site)
+    second = changed.format(site=site)
+    assert same_content_words(first, second) is agrees
     _pair_values(row_env, *((second, first) if reverse else (first, second)))
     row_env.mem.conflict_with = ["m2"]
     row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
