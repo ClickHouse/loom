@@ -803,3 +803,43 @@ def test_a_helper_must_reach_the_operation_on_its_input_even_without_a_reported_
     ):
         assert view
         assert view.shortlist(q, expected_commit=_SHA) == (tuple(sources) if reachable else ())
+
+
+@pytest.mark.parametrize("change", ["early return", "dead branch", "other parameter"])
+@pytest.mark.parametrize("report", ["", "A manifest sent to AddManifest. "])
+def test_a_conditional_error_needs_the_caller_to_forward_the_requested_argument(change, report):
+    caller = _CALLER.replace("AddBundle", "AddManifest")
+    helper = _HELPER
+    if change == "early return":
+        caller = caller.replace("    a.files", "    return\n    a.files")
+    elif change == "dead branch":
+        caller = caller.replace("    a.files", "    if false {\n        a.files").replace(
+            "validate(manifest)", "validate(manifest)\n    }"
+        )
+    else:
+        caller = caller.replace("manifest []byte", "manifest, certificate []byte").replace(
+            "validate(manifest)", "validate(certificate)"
+        )
+        helper = helper.replace("a manifest", "a certificate")
+    q = (
+        report
+        + "Where does AddManifest delegate manifest validation? Which function propagates the error when decoding fails?"
+    )
+    catalog, sources = _catalog(caller, helper)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(q, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "prior", ["if len(data) == 0 {\n        return nil, nil\n    }", "log.Println(len(data))"]
+)
+def test_a_general_error_location_can_follow_a_guard_or_logging(prior):
+    caller = _CALLER.replace("AddBundle", "AddManifest")
+    helper = _HELPER.replace("    files, err :=", f"    {prior}\n    files, err :=")
+    catalog, sources = _catalog(caller, helper)
+    q = "Where does AddManifest delegate manifest validation? Which function propagates the decoding error?"
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)

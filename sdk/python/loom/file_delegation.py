@@ -85,7 +85,7 @@ def _roots(word: str) -> set[str]:
 class Evidence(NamedTuple):
     actions: frozenset[bytes]
     operations: frozenset[bytes]
-    stores_error: bool
+    forwarded_errors: frozenset[bytes]
     subjects: frozenset[bytes]
     inputs: frozenset[bytes]
     topics: frozenset[bytes]
@@ -97,8 +97,8 @@ class Delegation(NamedTuple):
     topic: str
     action: str
     operation: str
-    reported: bool
-    receiver_state: bool = False
+    needs_input: bool
+    verify_flow: bool = False
 
     def paths(
         self,
@@ -106,13 +106,13 @@ class Delegation(NamedTuple):
         digest: Callable[[str], bytes],
     ) -> tuple[str, ...]:
         proof = evidence.get(self.link)
-        if not proof or (self.receiver_state and not proof.stores_error):
+        if not proof:
             return ()
         for word, terms in (
-            (self.operation, proof.operations),
+            (self.operation, proof.forwarded_errors if self.verify_flow else proof.operations),
             (self.action, proof.actions),
             (self.subject, proof.subjects),
-            (self.topic, proof.inputs if self.reported else proof.topics),
+            (self.topic, proof.inputs if self.needs_input else proof.topics),
         ):
             if word and not any(digest(w) in terms for w in _roots(word)):
                 return ()
@@ -211,6 +211,7 @@ class _Request(NamedTuple):
     topic: str
     action: str
     operation: str
+    conditional: bool
 
 
 def _questions(text: str, name: str) -> _Request | None:
@@ -249,7 +250,7 @@ def _questions(text: str, name: str) -> _Request | None:
     sender = _handoff(asks[0], name, event)
     if not sender or (helper_first and sender[0] == "it"):
         return None
-    return _Request(report, receiver, *sender, operation)
+    return _Request(report, receiver, *sender, operation, bool(failure[3]))
 
 
 def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
@@ -285,7 +286,7 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         or len(catalog._matches(target.qualified.replace("::", "."))) != 1
     ):
         return None
-    report, receiver, subject, topic, action, operation = request
+    report, receiver, subject, topic, action, operation, conditional = request
     if report or receiver:
         if report:
             reported = _reported_receiver(report, name, topic)
@@ -303,12 +304,15 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
             topic,
             action,
             operation,
-            True,
-            bool(receiver),
+            needs_input=True,
+            verify_flow=bool(receiver) or conditional,
         )
     if subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
-        # Both names are checked against the selected source headers.
-        return Delegation(link, "", topic, action, operation, False)
+        # A conditional failure needs the actual argument and its error
+        # path even if the question does not name the receiver.
+        return Delegation(
+            link, "", topic, action, operation, needs_input=conditional, verify_flow=conditional
+        )
     return None
 
 
@@ -341,10 +345,24 @@ def _body(lines: list[str], row: _Declaration) -> list[str]:
     return [s.strip() for s in body]
 
 
+def _blocked(body: list[str], index: int) -> bool:
+    # A completed early guard can precede the operation. An unconditional
+    # return or an unentered branch cannot supply the selected call.
+    depth = 0
+    skipped = False
+    for line in _setup(body, index):
+        if not depth:
+            if re.match(r"(?:return\b|goto\b|panic\()", line):
+                return True
+            skipped = line == "if false {"
+        depth += line.count("{") - line.count("}")
+    return skipped and depth > 0
+
+
 def _assigns(caller: list[str], a: _Declaration, b: _Declaration) -> bool:
     # Another local call may not appear among the cross-file links.
     calls = []
-    for line in caller[1:-1]:
+    for index, line in enumerate(caller[1:-1], start=1):
         code = line.partition("//")[0].strip()
         # Count possible competing assignments before accepting a simple call.
         # A nested argument or a trailing comment must not hide a rival.
@@ -354,6 +372,8 @@ def _assigns(caller: list[str], a: _Declaration, b: _Declaration) -> bool:
         if not match:
             return False
         if match[1] != "_":
+            if _blocked(caller, index):
+                return False
             calls.append(match)
     if len(calls) != 1:
         return False
@@ -625,28 +645,28 @@ def error_operations(
         if not target or not target[0].endswith(", error) {"):
             continue
         terms: set[bytes] = set()
+        forwarded: set[bytes] = set()
         subjects, inputs, stores = _subjects(lines[a.path], a, caller)
         for i in range(1, len(target) - 3):
             match = _ASSIGN.fullmatch(target[i])
             if not match or not match[1].isidentifier() or match[1] == "_":
                 continue
             err, _, operation = match.groups()
-            # The error return must follow a reachable operation on the
-            # helper input, even if the question omits the caller's state.
-            if _returns_error(target[i + 1 : i + 4], err) and _reads_input(
-                target, b.name, i, match
-            ):
+            if _returns_error(target[i + 1 : i + 4], err) and not _blocked(target, i):
                 # In a callback name the verb can precede the type suffix.
                 words = _spelling(re.sub(r"Fn$", "Func", operation))
                 if words:
                     verb = words[-2] if len(words) > 1 and words[-1] == "func" else words[0]
                     if len(verb) >= 4:
-                        terms.add(digest(verb))
+                        key = digest(verb)
+                        terms.add(key)
+                        if stores and _reads_input(target, b.name, i, match):
+                            forwarded.add(key)
         if terms:
             result[link] = Evidence(
                 frozenset(digest(w) for w in _actions(lines[b.path], b)),
                 frozenset(terms),
-                stores,
+                frozenset(forwarded),
                 frozenset(map(digest, subjects)),
                 frozenset(map(digest, inputs)),
                 frozenset(map(digest, _topics(_doc(lines[a.path], a), link))),
