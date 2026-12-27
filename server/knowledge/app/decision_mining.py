@@ -28,9 +28,10 @@ label is the one its namespace gives every document. The org's switch, a hold on
 namespace's model calls and the namespace's share of its daily cost cap
 (`knowledge_source_sync_cap_share`) leave the rows waiting. A failed try is counted on
 the revision and given up after `failures.GIVE_UP_PASSES`; a document that ran out of a
-whole pass's read time is given up at once, and one that ran out of less is mined first
-at the next pass, its source first among its org's. Nothing runs before every live
-process runs `DECISION_MINING_MIGRATION`.
+whole pass's read time is given up at once. A document with a failed try comes first at
+the next pass, waiting since or not, and its source first among its org's, so one that
+ran out of read time after a late start gets the most of that pass. Nothing runs before
+every live process runs `DECISION_MINING_MIGRATION`.
 
 Counts. Once it has mined, the process that scanned an org counts each of its mining
 sources' rows by state and keeps them in a state row of the source's namespace
@@ -769,9 +770,10 @@ async def mine_batch(
             for m in sources:
                 await _wait_all(org, by_source[m.sid], why, result)
             return
-        # A source whose first row last ran out of read time (`ripe_batch` puts such a row
-        # first) starts first, so that row gets the most of the pass.
-        sources.sort(key=lambda m: by_source[m.sid][0].reason != "out_of_time")
+        # A source whose first row has a failed try (`ripe_batch` puts such rows first)
+        # starts first, so a row that ran out of read time after a late start gets the most
+        # of the pass.
+        sources.sort(key=lambda m: by_source[m.sid][0].tries == 0)
         heads = await _heads(org, rows)
         notices = await _notices(org, sources)
     org_gate = asyncio.Semaphore(MINING_CONCURRENCY)

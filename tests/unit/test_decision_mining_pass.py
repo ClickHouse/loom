@@ -111,7 +111,7 @@ class _Table:
             ),
             key=lambda r: (
                 r.source_id,
-                r.reason != "out_of_time",
+                r.tries == 0,
                 -r.said_at.timestamp(),
                 r.doc_namespace,
                 r.source_uri,
@@ -899,14 +899,15 @@ def test_a_document_out_of_a_whole_pass_s_read_time_is_given_up_at_once(world: _
     assert (row.state, row.reason, result.given_up) == ("failed", "too_large_for_pass", 1)
 
 
+@pytest.mark.parametrize("waits", [False, True])
 @pytest.mark.parametrize("behind", ["row", "source"])
 def test_a_document_out_of_time_from_a_late_start_goes_first_and_is_not_given_up(
-    world: _World, monkeypatch: pytest.MonkeyPatch, behind: str
+    world: _World, monkeypatch: pytest.MonkeyPatch, behind: str, waits: bool
 ) -> None:
     """Fails when a document that ran out of read time because it started late, behind a
-    newer document of its source or behind another source, keeps that place: it starts
-    late at every pass and is given up after its tries, though no run had the read time
-    it needs."""
+    newer document of its source or behind another source, keeps that place, or goes
+    back to it once a pass over the cost cap made it wait: it starts late again and is
+    given up after its tries, though no run had the read time it needs."""
     real = time.monotonic
     elapsed = [0.0]
     monkeypatch.setattr(
@@ -934,6 +935,10 @@ def test_a_document_out_of_time_from_a_late_start_goes_first_and_is_not_given_up
         late[0] = False
         world.write(f"new{n}", said=NOW - timedelta(hours=n))
         world.run()
+        if waits:
+            world.over_cap = {(ORG, NS)}
+            world.run()
+            world.over_cap = set()
     assert world.uris_mined() == ["new0", "big", "big", "new1", "new2"]
     big = world.table.of("big", big_src.source_id)
     assert (big.state, big.mined_revision) == ("mined", "r1")

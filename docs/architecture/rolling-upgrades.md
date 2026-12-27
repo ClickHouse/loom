@@ -24002,12 +24002,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      over a native source the worker records as mined each revision the source's `mined`
      key names, then removes both keys. Every read of the rows that a write of them
      follows (the import, a page of the backfill or the scan, the settle of a run) is
-     sequentially consistent, whichever process's pass carries the backfill on, and so
-     is the read again of a source's chosen rows once its lease is held, so no document
-     N-1 mined is mined again. The choice of ripe rows and the counts are not. Where a source's backfill stands, and the counts of its rows,
-     are `loom.code_index_state` rows of its namespace under the `decision_mining/`
-     prefix, which N's `CodeRepo.state_generation` leaves out; N-1 writes none, and after
-     a rollback it counts the rows N left, which no longer move.
+     sequentially consistent, whichever process's pass carries the backfill on, and so is
+     the read again of a source's chosen rows once its lease is held, so no document N-1
+     mined is mined again. The choice of ripe rows and the counts are not. Where a
+     source's backfill stands, and the counts of its rows, are `loom.code_index_state`
+     rows of its namespace under the `decision_mining/` prefix, which N's
+     `CodeRepo.state_generation` leaves out; N-1 writes none, and after a rollback it
+     counts the rows N left, which no longer move.
      `knowledge.source.list` and `knowledge.source.inspect` serve `pending_extract`,
      `extract_error`, `extracted`, `unextracted` and `last_extracted_at` from the sync
      state until then and from the counts the worker keeps after, with `flagged_pinned` 0. A

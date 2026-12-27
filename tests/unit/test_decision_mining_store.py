@@ -66,7 +66,7 @@ def test_the_ripe_rows_of_every_source_are_one_statement() -> None:
     asyncio.run(store.ripe_batch(ORG, [A, B, A], T0, 20, ch=ch))
     [sent] = ch.statements()
     assert "LIMIT {per:UInt32} BY source_id" in sent.sql
-    assert "ORDER BY source_id, reason = 'out_of_time' DESC, said_at DESC" in sent.sql
+    assert "ORDER BY source_id, tries > 0 DESC, said_at DESC" in sent.sql
     assert (sent.params["ids"], sent.params["per"], sent.params["all"]) == ([A, B], 20, 40)
 
 
@@ -138,8 +138,10 @@ def test_the_ripe_rows_come_newest_said_first_per_source(kept: KeptCH) -> None:
     asyncio.run(store.write(ORG, [_row(A, "a3", 3, state="mined", version=2)], ch=kept))
     chosen = asyncio.run(store.ripe_batch(ORG, [A], now, 3, ch=kept))
     assert [r.source_uri for r in chosen] == ["a2", "a1", "a0"]
-    # A row whose last try ran out of read time comes first, so it gets the most of a pass.
-    asyncio.run(store.write(ORG, [_row(A, "a0", 0, reason="out_of_time", version=2)], ch=kept))
+    # A row with a failed try comes first, waiting since or not, so a row that ran out of
+    # read time after a late start gets the most of a pass.
+    waited = _row(A, "a0", 0, state="waiting", reason="over_cap", tries=1, version=2)
+    asyncio.run(store.write(ORG, [waited], ch=kept))
     chosen = asyncio.run(store.ripe_batch(ORG, [A], now, 3, ch=kept))
     assert [r.source_uri for r in chosen] == ["a0", "a2", "a1"]
 
