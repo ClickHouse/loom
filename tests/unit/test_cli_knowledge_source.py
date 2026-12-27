@@ -500,6 +500,13 @@ def test_add_prints_the_default_it_took_with_the_update_that_changes_it(
     answer["applied"] = []
     assert run_source([*add, "--mining"]) == 0
     assert "Decision mining: on (set by you)" in capsys.readouterr().err
+    # A sent switch the default holds, as the add after a Slack notice sends it, is the
+    # default's, as the source card says.
+    answer |= {"applied": [{**applied, "requested": False}], "mining_origin": "chat"}
+    assert run_source([*add, "--no-mining"]) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for chat sources;" in err and "set by you" not in err
+    answer["applied"] = []
     # An older server's answer names no default: no line.
     assert run_source(add) == 0
     assert "Decision mining" not in capsys.readouterr().err

@@ -183,6 +183,28 @@ describe("DecisionMining", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails when the busy state of a reset shows on the field's Save button instead of the
+  // button pressed.
+  it("shows the reset pressed as busy while its save runs, and not the Save beside it", async () => {
+    let answer: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    shown(
+      source({ daily_budget_usd: 40, daily_budget_default: false, quiet_period_s: 600, quiet_period_default: false }),
+    );
+    const user = userEvent.setup();
+    const reset = screen.getByRole("button", { name: `${USE_DEFAULT} for the budget` });
+    await user.click(reset);
+    expect(reset).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: SAVE_BUDGET })).not.toHaveAttribute("aria-busy");
+    expect(screen.getByRole("button", { name: `${USE_DEFAULT} for the quiet period` })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    answer(new Response(JSON.stringify({ name: "eng-chat" })));
+    await settle();
+    expect(reset).not.toHaveAttribute("aria-busy");
+  });
+
   it("sends the quiet period in seconds alone, and offers the default only for a value of its own", async () => {
     shown(source({}));
     expect(screen.queryByRole("button", { name: new RegExp(USE_DEFAULT) })).toBeNull();

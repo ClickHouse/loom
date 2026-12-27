@@ -163,14 +163,14 @@ export interface MiningAnswer {
 }
 
 /** The switch an add took by default, from its answer's `applied`; null when the add sent
- *  one or took none. */
+ *  one other than its origin's default, or took none. */
 export function miningDefault(answer: MiningAnswer): boolean | null {
   const taken = (answer.applied ?? []).find((a) => a.field === "mine_decisions");
   return taken ? taken.served === true : null;
 }
 
-/** The confirmation's line for the switch an add took by default; "" when the add sent one
- *  or took none. */
+/** The confirmation's line for the switch an add took by default, sent as it or not; ""
+ *  when the add sent another or took none. */
 export function miningAppliedLine(answer: MiningAnswer): string {
   const on = miningDefault(answer);
   if (on === null) return "";

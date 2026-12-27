@@ -70,7 +70,9 @@ const quietUnit = (seconds: number) => (seconds % 60 === 0 ? 60 : 1);
 /** The quiet period field's text: the stored period in its field's step. */
 const shownQuiet = (seconds: number) => String(seconds / quietUnit(seconds));
 
-type Field = "switch" | "budget" | "quiet";
+/** What a save changes, so the control pressed alone shows it is busy: a field set, or
+ *  put back to the deployment's default (`-reset`). */
+type Field = "switch" | "budget" | "budget-reset" | "quiet" | "quiet-reset";
 
 /**
  * A source's decision mining in its details' Content section: the lines `loom knowledge
@@ -284,10 +286,10 @@ function MiningBlock({
               <BusyButton
                 type="empty"
                 htmlType="button"
-                busy={false}
-                aria-disabled={busy !== null || undefined}
+                busy={busy === "budget-reset"}
+                aria-disabled={(busy !== null && busy !== "budget-reset") || undefined}
                 aria-label={`${USE_DEFAULT} for the budget`}
-                onClick={() => busy === null && void setOptions("budget", { reset: ["daily_budget_usd"] })}
+                onClick={() => busy === null && void setOptions("budget-reset", { reset: ["daily_budget_usd"] })}
               >
                 {USE_DEFAULT}
               </BusyButton>
@@ -321,10 +323,10 @@ function MiningBlock({
               <BusyButton
                 type="empty"
                 htmlType="button"
-                busy={false}
-                aria-disabled={busy !== null || undefined}
+                busy={busy === "quiet-reset"}
+                aria-disabled={(busy !== null && busy !== "quiet-reset") || undefined}
                 aria-label={`${USE_DEFAULT} for the quiet period`}
-                onClick={() => busy === null && void setOptions("quiet", { reset: ["quiet_period_s"] })}
+                onClick={() => busy === null && void setOptions("quiet-reset", { reset: ["quiet_period_s"] })}
               >
                 {USE_DEFAULT}
               </BusyButton>

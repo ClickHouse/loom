@@ -3648,7 +3648,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         description="Shared credential only: whether decisions are mined from the source's "
         "documents; false writes the documents and mines none. null takes the default for the "
         "source's origin, on only for an origin knowledge_mine_decisions_default_origins "
-        "lists, reported in `applied`. A mirrored source and a rolling gdrive source take no "
+        "lists, reported in `applied`, as is a value equal to that default; another value is "
+        "stored as set by an admin. A mirrored source and a rolling gdrive source take no "
         "default and are not mined: true is refused (BAD_CONFIG) for either. A connected or "
         "crawl source is mirrored and never mined.",
     )
@@ -3803,8 +3804,9 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
     applied: list[Applied] = Field(
         default_factory=list,
-        description="The options the add took a default for: `mine_decisions` sent as null, "
-        "with the switch stored (`served`) and the setting that chose it.",
+        description="The options whose default the add took: `mine_decisions` sent as null "
+        "or as the default for the source's origin (`requested`), with the switch stored "
+        "(`served`) and the setting that chose it.",
     )
     mining_origin: str = Field(
         default="",
@@ -5469,10 +5471,10 @@ class WorkerAssignFields(BaseModel):
     mine_decisions: bool | None = Field(
         None,
         description="Whether decisions are mined from the copies; null on the first "
-        "assignment takes the default for the source's origin, reported in `applied`, and on "
-        "a later change keeps the stored value. true is refused (BAD_CONFIG) with "
-        "access=mirrored; a value is stored once every live process runs the decision "
-        "mining worker (503 OVERLOADED `rollout_incomplete`).",
+        "assignment takes the default for the source's origin, reported in `applied` as is a "
+        "value equal to it, and on a later change keeps the stored value. true is refused "
+        "(BAD_CONFIG) with access=mirrored; a value is stored once every live process runs "
+        "the decision mining worker (503 OVERLOADED `rollout_incomplete`).",
     )
     preview_sha256: str = Field(
         "",
@@ -5561,9 +5563,9 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     )
     applied: list[Applied] = Field(
         default_factory=list,
-        description="The options the call took a default for: `mine_decisions` sent as null "
-        "on the call that made the source, with the switch stored (`served`) and the setting "
-        "that chose it.",
+        description="The options whose default the call took: `mine_decisions` sent as null "
+        "or as the default for the source's origin (`requested`) on the call that made the "
+        "source, with the switch stored (`served`) and the setting that chose it.",
     )
     mining_origin: str = Field(
         default="",

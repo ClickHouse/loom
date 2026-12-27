@@ -1,11 +1,11 @@
 """A new source's decision mining default: the origin of each kind and declared shape, the
 switch an add or a first assignment stores with none sent (on only for an origin
-`knowledge_mine_decisions_default_origins` lists), the answer's `applied` entry naming the
-setting, the reason stored with the source's mining options, a later assignment with none
+`knowledge_mine_decisions_default_origins` lists) or with that default sent, the answer's
+`applied` entry naming the setting, the reason stored with the source's mining options, a later assignment with none
 sent keeping the stored switch and one that sends it storing it as an admin's, and the
 mining options an add sends: stored beside the reason once every process mines within
-them, and refused before any probe for a source never mined or a field both sent and
-reset."""
+them, and refused before any probe for a source never mined, a field both sent and reset
+or a selection field the kind does not record."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from server.knowledge.domain.mining_defaults import (
     ORIGIN_NOT_LISTED,
     SET_BY_ADMIN,
     Choice,
+    applied,
     choose,
     shown_reason,
     source_origin,
@@ -68,18 +69,32 @@ def test_each_kind_and_declared_shape_is_mined_as_its_origin(
 
 
 def test_a_sent_switch_is_stored_as_sent_and_none_takes_the_origin_s_default() -> None:
-    assert choose("issue", True, refused=False, listed=()) == Choice(True, SET_BY_ADMIN)
+    assert choose("issue", True, refused=False, listed=()) == Choice(True, SET_BY_ADMIN, True)
     assert choose("meeting", False, refused=False, listed=("meeting",)) == Choice(
-        False, SET_BY_ADMIN
+        False, SET_BY_ADMIN, False
     )
     assert choose("meeting", None, refused=False, listed=("meeting",)) == Choice(
-        True, ORIGIN_LISTED, defaulted=True
+        True, ORIGIN_LISTED
     )
     assert choose("issue", None, refused=False, listed=("meeting",)) == Choice(
-        False, ORIGIN_NOT_LISTED, defaulted=True
+        False, ORIGIN_NOT_LISTED
     )
     # A source whose documents are never mined takes no default and no reason.
     assert choose("meeting", None, refused=True, listed=("meeting",)) == Choice(False, "")
+
+
+def test_a_sent_switch_equal_to_the_origin_s_default_holds_by_it() -> None:
+    """Fails when the switch a client sends to confirm the default its dry run named (the
+    add after a Slack notice) is stored, and answered, as an admin's choice."""
+    off = choose("chat", False, refused=False, listed=())
+    assert off == Choice(False, ORIGIN_NOT_LISTED, False)
+    on = choose("chat", True, refused=False, listed=("chat",))
+    assert on == Choice(True, ORIGIN_LISTED, True)
+    [taken] = applied(off)
+    assert (taken.field, taken.requested, taken.served) == ("mine_decisions", False, False)
+    assert (taken.setting, taken.reason) == (SETTING, "default")
+    assert [a.served for a in applied(on)] == [True]
+    assert applied(choose("chat", True, refused=False, listed=())) == []
 
 
 def test_a_default_reason_the_switch_no_longer_has_reads_as_set_by_an_admin() -> None:
@@ -217,14 +232,24 @@ def test_an_add_s_options_wait_for_every_process_to_mine_within_them_before_any_
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_an_option_both_sent_and_reset_is_refused_before_any_probe(
-    fake: _Store, dry_run: bool
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"daily_budget_usd": 5, "reset": ["daily_budget_usd"]}, "mining_reset_conflict"),
+        # A Notion source's documents record no channel.
+        ({"select": {"channels": ["C024BE91L"]}}, "mining_select_field"),
+    ],
+    ids=["reset_conflict", "select_field"],
+)
+def test_options_the_source_cannot_take_are_refused_before_any_probe(
+    fake: _Store, dry_run: bool, options: dict[str, Any], reason: str
 ) -> None:
-    conflict = {"daily_budget_usd": 5, "reset": ["daily_budget_usd"]}
-    added = _add(kind="notion", config=PAGES, mining=conflict, dry_run=dry_run)
+    """Fails when an add spends an upstream probe, a dry run's included, before refusing
+    an option both sent and reset or a selection field its kind does not record."""
+    added = _add(kind="notion", config=PAGES, mining=options, dry_run=dry_run)
     with pytest.raises(LoomServerError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
-    assert refused.value.to_detail()["reason"] == "mining_reset_conflict"
+    assert refused.value.to_detail()["reason"] == reason
     assert fake.probes == [] and fake.rows == {}
 
 

@@ -14677,7 +14677,7 @@ export interface KnowledgeSourceAddOutput {
   transcription_unread?: boolean;
   /** The source's tier against this deployment's: unchecked, inherited, match or override. */
   tier_check?: TierCheckView | null;
-  /** The options the add took a default for: `mine_decisions` sent as null, with the switch stored (`served`) and the setting that chose it. */
+  /** The options whose default the add took: `mine_decisions` sent as null or as the default for the source's origin (`requested`), with the switch stored (`served`) */
   applied?: Applied[];
   /** What the source's documents are mined as (meeting, chat, email, issue or document), the origin its decision mining default follows; '' for a source whose docume */
   mining_origin?: string;
@@ -17748,7 +17748,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
   mailbox_credential_ack?: boolean | null;
-  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
+  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied` as is a value equal t */
   mine_decisions?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
@@ -17775,7 +17775,7 @@ export interface KnowledgeSourceWorkerAssignOutput {
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
   contract?: ContractView | null;
-  /** The options the call took a default for: `mine_decisions` sent as null on the call that made the source, with the switch stored (`served`) and the setting that  */
+  /** The options whose default the call took: `mine_decisions` sent as null or as the default for the source's origin (`requested`) on the call that made the source, */
   applied?: Applied[];
   /** On the call that made the source, what its documents are mined as (email for a mail source, else document), the origin its decision mining default follows; '' o */
   mining_origin?: string;
@@ -17830,7 +17830,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
   mailbox_credential_ack?: boolean | null;
-  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
+  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied` as is a value equal t */
   mine_decisions?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;

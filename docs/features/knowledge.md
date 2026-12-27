@@ -5018,15 +5018,18 @@ origin. A source's origin is `meeting` for `recording`, `chat` for `slack`, `iss
 `linear` and `github`, and `document` for any other native kind; a source assigned to a
 worker subject takes it from the shape its first assignment declares (`email` for
 `email_thread`, else `document`). A switch sent with the add or with the assignment that
-makes the source is stored as sent, and a source whose documents are never mined (a
-mirrored one, a rolling Drive source) takes no default, stores off and refuses `true`
-(`BAD_CONFIG`). Changing the setting changes no stored source.
+makes the source is stored as sent: one other than its origin's default as set by an
+admin, and one equal to it as the default, which is what the add that confirms a Slack
+notice sends. A source whose documents are never mined (a mirrored one, a rolling Drive
+source) takes no default, stores off and refuses `true` (`BAD_CONFIG`). Changing the
+setting changes no stored source.
 
 An add or a first assignment that took the default names it in `applied`
 (`{"field": "mine_decisions", "requested": null, "served": false, "setting":
-"knowledge_mine_decisions_default_origins", "reason": "default"}`) and answers the
-source's `mining_origin`. `loom knowledge source add` prints the switch it stored and
-the update that turns it the other way:
+"knowledge_mine_decisions_default_origins", "reason": "default"}`, with `requested` the
+switch sent when it equals the default) and answers the source's `mining_origin`.
+`loom knowledge source add` prints the switch it stored and the update that turns it the
+other way:
 
 ```text
 Decision mining: off (default for chat sources; loom knowledge source update --namespace team --name support --mining turns it on)
@@ -5149,16 +5152,17 @@ loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=t
 #### A source's mining state
 
 `knowledge.source.list` and `knowledge.source.inspect` answer `mining` for each source
-whose documents may be mined: its switch, its `origin`, why the switch holds
-(`default_reason`: `origin_listed`, `origin_not_listed`, `set_by_admin`, or empty for a
-source added before the reason was kept), the containers it mines (`select`, each value
-with the name the source's items show for it), its exclusions, its daily budget and
-whether that is the deployment's, its quiet period and, while its switch is on, what it
-spent in the current UTC day, the documents queued for the next day's budget and pending,
-and whether its stored documents are still being found (`discovering`); a source whose
-switch is off answers 0 and false for them, and costs no read. A source whose documents
-are never mined answers `not_mined`, the sentence that says why: a client reads it first,
-since the view's other fields are left at their zero values. A failed read of the spend or
+whose sync block the caller is shown, and null to every other caller: its switch, its
+`origin`, why the switch holds (`default_reason`: `origin_listed`, `origin_not_listed`,
+`set_by_admin`, or empty for a source added before the reason was kept), the containers
+it mines (`select`, each value with the name the source's items show for it), its
+exclusions, its daily budget and whether that is the deployment's, its quiet period and,
+while its switch is on, what it spent in the current UTC day, the documents queued for
+the next day's budget and pending, and whether its stored documents are still being found
+(`discovering`); a source whose switch is off answers 0 and false for them, and costs no
+read. Of those sources, one whose documents are never mined answers `not_mined`, the
+sentence that says why: a client reads it first, since the view's other fields are left
+at their zero values. A failed read of the spend or
 of the discovery state leaves its figures at 0 and names `mining_unread` in `degraded`.
 A switch sent to a source assigned to a worker subject, by `knowledge.source.update` or a
 later `knowledge.source.worker_assign`, stores `set_by_admin` with it. A native source's

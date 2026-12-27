@@ -119,5 +119,7 @@ def test_the_card_s_read_and_inspect_print_one_mining_view(
         text = printed()
         if card() == before:
             break
+    else:
+        pytest.fail("the source's mining view kept changing between reads")
     for line in mining_lines(before):
         assert line in text.splitlines(), line

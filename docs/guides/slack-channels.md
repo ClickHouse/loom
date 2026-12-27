@@ -153,7 +153,7 @@ loom knowledge source add --namespace eng --name eng-slack --kind slack \
 
 Post the notice, then run the printed command, which ends in `--members-notified`. Run
 without `--mining` or `--no-mining`, the printed command carries the one the dry run's
-default took, which the notice names.
+default took, which the notice names, and the source card says the default chose it.
 
 **Over HTTP**, send `knowledge.source.add` with `dry_run: true` first, then with
 `members_notified: true`:

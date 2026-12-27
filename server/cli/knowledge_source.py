@@ -1368,14 +1368,13 @@ def _mining_default_line(
     args: argparse.Namespace, sent: bool | None, out: Mapping[str, Any]
 ) -> str:
     """The line an add or the assignment that makes a source prints for the switch it
-    stored: the one the run `sent`, else the default its answer's `applied` reports, with
-    its origin and the update that changes it; '' for neither (a source whose documents
-    are never mined, or an older server's answer)."""
-    if sent is not None:
-        return f"Decision mining: {'on' if sent else 'off'} (set by you)"
+    stored: the default its answer's `applied` reports, sent as it (the add after a Slack
+    notice) or not, with its origin and the update that changes it; else the one the run
+    `sent`; '' for neither (a source whose documents are never mined, or an older server's
+    answer)."""
     on = _mining_default(out)
     if on is None:
-        return ""
+        return "" if sent is None else f"Decision mining: {'on' if sent else 'off'} (set by you)"
     origin = _one_line(str(out.get("mining_origin", "")))
     command = _again(args, "update", ["--name", args.name, *_switch_flags(not on)], notified=False)
     state, then = ("on", "off") if on else ("off", "on")

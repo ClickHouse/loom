@@ -8,9 +8,10 @@ a source assigned to a worker subject (a mapped, table or push source included) 
 declared shape names, a mail source's as `email`. A new source mines by default only when
 its origin is one the deployment lists (`knowledge_mine_decisions_default_origins`): the
 origins whose decision quality check passed. A switch sent with the add or the
-assignment is stored as sent, and a source whose documents are never mined takes no
-default. The reason is stored with the source's mining options, so the source card and
-`loom knowledge source inspect` say why the switch holds.
+assignment is stored as sent, set by an admin unless it is the default, and a source
+whose documents are never mined takes no default. The reason is stored with the source's
+mining options, so the source card and `loom knowledge source inspect` say why the switch
+holds.
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ ORIGIN_LISTED: Final = "origin_listed"
 ORIGIN_NOT_LISTED: Final = "origin_not_listed"
 SET_BY_ADMIN: Final = "set_by_admin"
 DEFAULT_REASONS: Final = (ORIGIN_LISTED, ORIGIN_NOT_LISTED, SET_BY_ADMIN)
+# The reasons that say the origin's default holds the switch.
+_BY_ORIGIN: Final = (ORIGIN_LISTED, ORIGIN_NOT_LISTED)
 # The key of a source's mining options (`Controls.mining_json`) the reason is stored under.
 REASON_KEY: Final = "default_reason"
 # The setting that lists the origins mined by default, as an answer's `applied` names it.
@@ -54,35 +57,37 @@ def source_origin(kind: str, shape: str | None = None) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Choice:
-    """A new source's switch, the reason stored with it ('' for none) and whether the
-    server chose it (`defaulted`), which the answer's `applied` reports."""
+    """A new source's switch, the reason stored with it ('' for none) and the switch its
+    call sent (`sent`, None for none)."""
 
     on: bool
     reason: str
-    defaulted: bool = False
+    sent: bool | None = None
 
 
 def choose(origin: str, sent: bool | None, *, refused: bool, listed: Collection[str]) -> Choice:
-    """The switch a new source of `origin` stores: `sent` as sent, set by an admin; with
-    none sent, off for a source whose documents are never mined (`refused`), and else on
-    exactly when `listed` holds its origin."""
-    if sent is not None:
-        return Choice(sent, SET_BY_ADMIN)
+    """The switch a new source of `origin` stores: the default for its origin, on exactly
+    when `listed` holds it, unless `sent` differs, which is stored as sent, set by an
+    admin; with none sent, off with no reason for a source whose documents are never mined
+    (`refused`). A sent switch equal to the default holds by it: a client that confirms
+    the default its dry run named, as the add after a Slack notice does, sends it."""
     if refused:
-        return Choice(False, "")
-    on = origin in listed
-    return Choice(on, ORIGIN_LISTED if on else ORIGIN_NOT_LISTED, defaulted=True)
+        return Choice(False, "") if sent is None else Choice(sent, SET_BY_ADMIN, sent)
+    default = origin in listed
+    if sent is not None and sent != default:
+        return Choice(sent, SET_BY_ADMIN, sent)
+    return Choice(default, ORIGIN_LISTED if default else ORIGIN_NOT_LISTED, sent)
 
 
 def applied(choice: Choice) -> list[Applied]:
-    """An answer's `applied` for the switch a new source took: its default, when the call
-    sent none and the server chose it."""
-    if not choice.defaulted:
+    """An answer's `applied` for the switch a new source took, when its origin's default
+    holds it: sent as none (`requested` null) or as the default."""
+    if choice.reason not in _BY_ORIGIN:
         return []
     return [
         Applied(
             field="mine_decisions",
-            requested=None,
+            requested=choice.sent,
             served=choice.on,
             setting=SETTING,
             reason="default",

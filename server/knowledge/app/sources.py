@@ -3215,10 +3215,7 @@ async def _add_admitted(
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
     if input.credential_mode != "shared":
         # A connected or crawl source is kept in the namespace's mirror, so never mined.
-        _add_mining_refusal(input, kind, options, mirrored=True)
-    if input.mining is not None:
-        # Before any probe, a dry run's included: a field both sent and reset (422).
-        controls_domain.merge_mining({}, input.mining.sent(), input.mining.reset)
+        _require_add_mining(input, _added_source(input, kind, options, mirrored=True))
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -3390,8 +3387,6 @@ async def _add_shared(
         tier_override=tier_override,
     )
     src = _with_credential(src, input.credential)
-    if input.mining is not None:
-        _require_select_fields(src, input.mining)
     _require_governable_add(src, controls, rules)
     if kind == "github":
         mode = _mode_check(src, CardContract())
@@ -5451,13 +5446,15 @@ async def _add_mining(
     """The switch a new shared source of `kind` with its parsed kind `options` stores
     (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
     records, and why its documents are never mined ('' when they may be,
-    `_add_mining_refusal`): the switch as sent, else the default for its origin, and off
-    with no default for a source never mined. Mining options sent wait, before any probe,
-    for every live process to mine within them (503 `rollout_incomplete`); a dry run
-    stores nothing, so it does not wait."""
-    why = _add_mining_refusal(input, kind, options, mirrored=mirrored)
+    `mining.refusal`): the switch as sent, else the default for its origin, and off with no
+    default for a source never mined. Before any probe, the mining sent is checked
+    (`_require_add_mining`) and options sent wait for every live process to mine within
+    them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
+    held = _added_source(input, kind, options, mirrored=mirrored)
+    _require_add_mining(input, held)
     if input.mining is not None and not input.dry_run:
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
+    why = mining.refusal(held)
     choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
@@ -5467,15 +5464,13 @@ async def _add_mining(
     return choice, why
 
 
-def _add_mining_refusal(
+def _added_source(
     input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
-) -> str:
-    """Why the documents of the source an add makes are never mined (`mining.refusal`),
-    judged before its probe on its kind, credential mode, parsed kind `options` and access,
-    kept in the namespace's mirror (`mirrored`) or not; '' when they may be. Such an add
-    that sends mining on or mining options is refused (BAD_CONFIG with that sentence), as
-    an update and an assignment are."""
-    held = KnowledgeSource(
+) -> KnowledgeSource:
+    """The source an add makes, as far as its mining is judged before its probe: its kind,
+    credential mode, parsed kind `options` and access, kept in the namespace's mirror
+    (`mirrored`) or not."""
+    return KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
         name="",
@@ -5485,10 +5480,21 @@ def _add_mining_refusal(
         credential_mode=input.credential_mode,
         access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
     )
-    why = mining.refusal(held)
-    if why and (input.mine_decisions or input.mining is not None):
+
+
+def _require_add_mining(input: KnowledgeSourceAddInput, held: KnowledgeSource) -> None:
+    """Refuse the mining an add sends that the source it makes (`held`, `_added_source`)
+    cannot take, before any probe, a dry run's included: mining on or mining options for a
+    source whose documents are never mined (BAD_CONFIG with `mining.refusal`'s sentence,
+    reason the field sent), as an update and an assignment are; an option both sent and
+    reset (422 `mining_reset_conflict`); a selection naming a field its documents do not
+    carry (422 `mining_select_field`)."""
+    sent = input.mining
+    if (why := mining.refusal(held)) and (input.mine_decisions or sent is not None):
         raise BadConfigError(why, reason="mine_decisions" if input.mine_decisions else "mining")
-    return why
+    if sent is not None:
+        controls_domain.require_unconflicted(sent.sent(), sent.reset)
+        _require_select_fields(held, sent)
 
 
 async def _added_mining_json(

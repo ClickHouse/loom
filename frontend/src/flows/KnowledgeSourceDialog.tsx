@@ -326,7 +326,7 @@ type AddSourceProps = DialogProps & {
    *  the server stored the source without a field the form sent, which the dialog says,
    *  so the caller shows no success. `mining`: the line for the mining switch the server
    *  chose by default (`miningAppliedLine`), a slack add's from its check, whose switch the
-   *  add sends; "" when the form sent one or none was taken. */
+   *  add sends; "" when the form sent one other than the default or none was taken. */
   onAdded: (
     name: string,
     to: { namespace: string; title: string } | undefined,

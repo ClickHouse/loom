@@ -24558,8 +24558,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `knowledge_mine_decisions_default_origins`, which is not live. N's CLI therefore
      prints the confirming command with `--mining` or `--no-mining` from the dry run's
      `applied`, and N's dashboard sends that switch with the Add after its Check, so
-     either build stores the switch the posted notice named. An add confirmed from an
-     N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining with
+     either build stores the switch the posted notice named; N stores one equal to its
+     own default with the default's reason, as when none is sent. An add confirmed from
+     an N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining with
      each channel's notice recorded as naming it: turn such a source's mining off after
      the rollout.
      **Rollback**: N-1 reads the switch N stored, so a source N added with its default
