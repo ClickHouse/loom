@@ -2900,6 +2900,14 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
             "The retry delay was 2ms in production for billing, now 1ms in production for shipping.",
         ),
         (
+            "The retry delay is 1ms on node 2. It was 2ms on node 2 on March 12.",
+            "The retry delay changed from 4ms on node 2 to 1ms on node 2 on March 12.",
+        ),
+        (
+            "The retry delay is 1ms, previously 2ms at 10 am.",
+            "The retry delay changed from 4ms to 1ms at 10 am.",
+        ),
+        (
             "The retry delay is 1ms. It was 2ms on March 12.",
             "The retry delay changed on March 12 from 4ms to 1ms.",
         ),

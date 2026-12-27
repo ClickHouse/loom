@@ -344,11 +344,8 @@ _HISTORY_END = re.compile(
     _HISTORY_LINK + rf"\s+(?P<previous>{_OLD_VALUE})(?P<day>\s+on\s+{_CALENDAR_DAY})?\.?\s*$",
     re.IGNORECASE,
 )
-_DATED_HISTORY = re.compile(
-    _HISTORY_LINK
-    + rf"\s+(?P<previous>{_OLD_VALUE})\s+(?:{_ON_DAY.pattern}|"
-    + rf"at\s+(?:{_CLOCK}|noon|midnight)\b|(?:until|before|after|during|by)\s+\S|"
-    + r"on\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b)",
+_QUALIFIED_HISTORY = re.compile(
+    _HISTORY_LINK + rf"\s+(?P<previous>{_RATE}|{_OLD_VALUE})(?=\s+{VALUE_QUALIFIER}\s+\S)",
     re.I,
 )
 
@@ -378,10 +375,7 @@ _MEASURE_VERB = (
     rf"|(?:was|were|used\s+to\s+be)\s+at\s+(?={_CLOCK}\b))"
 )
 _MEASURE = re.compile(rf"{_MEASURE_VERB}(?P<value>{_RATE})$", re.I)
-_ON_DATE = re.compile(rf"\s+{_ON_DAY.pattern}[.!?]?\s*$", re.I)
-_CHANGE_DATE = re.compile(
-    rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>{_ON_DATE.pattern})", re.I
-)
+_ON_DATE = re.compile(rf"\s+(?P<event>{_ON_DAY.pattern})[.!?]?\s*$", re.I)
 _CURRENT = re.compile(r"\b(?:is|are)\s+(?:now|currently)\s+(?P<where>[^.!?]+)$", re.I)
 _PLACE = re.compile(r"\b(?:office|headquarters|address|location|region|site|city|country)\b", re.I)
 
@@ -463,10 +457,11 @@ def _ambiguous_change(text: str, peer: str = "") -> bool:
         return True
     offset, stop = _change_span(text, peer)
     statement = text[offset:stop]
-    if _earlier_qualifier(statement):
+    reading, _ = _measurement_day(statement)
+    if _earlier_qualifier(reading):
         return True
     text, peer = text[offset:], peer[offset:]
-    head = _one_service(statement)
+    head = _one_service(reading)
     claim, _ = _history_target(head)
     change = _CHANGE_FROM.search(head) or _WAS_NOW.search(head) or _HISTORY_END.search(claim)
     if not change:
@@ -748,12 +743,38 @@ def _distinct_sites(text: str) -> bool:
     return len(sites) > 1
 
 
+def _measurement_day(text: str) -> tuple[str, str]:
+    """Read the date of an explicit change apart from the site.
+    “Changed on March 12 from ...” and “... to 40 in production on
+    March 12” date the change. A date on the earlier amount stays there."""
+    if not _ON_DAY.search(text):
+        return text, ""
+    change = _FROM.search(text) or _WAS.search(text)
+    if not change:
+        return text, ""
+    subject = change["subject"] if change.re is _FROM else ""
+    if not _QUANTITY.search(subject or text[: change.start()]):
+        return text, ""
+    if change.re is _FROM and change["event"]:
+        return text[: change.start("event")] + text[change.end("event") :].lstrip(), change["event"]
+    day = _ON_DATE.search(text)
+    if not day:
+        return text, ""
+    link = (_TO if change.re is _FROM else _NOW).search(text, change.end(), day.start())
+    if not link or not (amount := _measurement_at(text, link.end())) or _TIME.search(amount[0]):
+        return text, ""
+    where = text[amount.end() : day.start()]
+    if where and not (_SITE_WITH_SERVICE.fullmatch(where) or _FOR_TARGET.fullmatch(where)):
+        return text, ""
+    return text[: day.start()] + text[day.end("event") :], day["event"]
+
+
 def _located_reading(sentence: str) -> str:
     """Keep the current site when a measured aside follows it. An
     earlier reading with its own service or site stays in the comparison."""
     # A service on the earlier amount can repeat the current one. A
     # different location must survive for the review decision.
-    sentence = _shared_place(sentence)
+    sentence = _shared_place(_measurement_day(sentence)[0])
     body, target = _history_target(sentence)
     if target and _distinct_sites(sentence):
         return sentence
@@ -765,15 +786,42 @@ def _located_reading(sentence: str) -> str:
     return sentence
 
 
+def _qualified_history(text: str) -> bool:
+    """Only a known site or service can carry over from an earlier amount.
+    A time or other qualifier can describe just the previous reading."""
+    for history in _QUALIFIED_HISTORY.finditer(text):
+        if history["alternative"] and _TIME.search(history["previous"]):
+            # “10:00 instead of 09:00 on Tuesday” still refers to Tuesday.
+            continue
+        gap = _SENTENCE_GAP.search(text, history.end())
+        context = text[history.end() : gap.start() if gap else None].rstrip(".!? ")
+        if history["movement"] and not _SERVICE_VALUE.fullmatch(history["previous"]):
+            # “It moved from Paris in June” describes a separate event.
+            if not _ON_DATE.fullmatch(context):
+                continue
+        if _PLACE_NUMBER.fullmatch(context.strip()) or re.fullmatch(
+            rf"\s+with\s+{_SERVICE_WORD}", context, re.I
+        ):
+            continue
+        if service := _FOR_TARGET.fullmatch(context):
+            if not (site := _TRAILING_SITE.search(service["scope"])):
+                continue
+        elif not (site := _SITE_WITH_SERVICE.fullmatch(context)):
+            return True
+        place = site["site"]
+        if _DEPLOYMENT.fullmatch(place) or _PLACE_NUMBER.fullmatch(place.strip()):
+            continue
+        # A repeated site already qualifies the current amount.
+        claim = _SENTENCE_GAP.split(text[: history.start()])[-1]
+        if _service_name(place) != _service_name(_service_site(claim)):
+            return True
+    return False
+
+
 def multiple_targets(text: str) -> bool:
     """A decision about one reading or service cannot retire a whole record."""
     if _CHANGE_WORD.search(text) and _QUALIFIER.search(text):
-        # “It was 2ms on Tuesday” dates the old reading. “10:00
-        # instead of 09:00 on Tuesday” keeps the meeting on Tuesday.
-        if any(
-            not (m["alternative"] and _TIME.search(m["previous"]))
-            for m in _DATED_HISTORY.finditer(text)
-        ):
+        if _qualified_history(text):
             return True
         text = " ".join(_located_reading(sentence) for sentence in _READING_GAP.split(text))
     if _compound_site(text) or _distinct_sites(text):
@@ -994,6 +1042,21 @@ def _history_scope(text: str) -> tuple[str, str]:
     return text, ""
 
 
+def same_change_elsewhere(left: str, right: str) -> bool:
+    """“40, up from 12 in Asia” and the same change in Europe can coexist.
+    Both measurements must match before considering the different scopes."""
+    if _SENTENCE_GAP.search(left) or _SENTENCE_GAP.search(right):
+        return False
+    a, x = _history_scope(left)
+    b, y = _history_scope(right)
+    return bool(
+        a == b
+        and x.casefold() != y.casefold()
+        and _TRAILING_SITE.fullmatch(x.rstrip(".!?"))
+        and _TRAILING_SITE.fullmatch(y.rstrip(".!?"))
+    )
+
+
 def _change_span(text: str, peer: str = "") -> tuple[int, int]:
     """Skip a complete change shared with the peer. Keep a present
     statement with its history, even when only “It was ...” differs."""
@@ -1008,7 +1071,7 @@ def _change_span(text: str, peer: str = "") -> tuple[int, int]:
             previous = ""
             continue
         sentence = text[start : end.start()]
-        pair = previous + sentence
+        pair, _ = _measurement_day(previous + sentence)
         # A service can separate “was” from “now”. Keep the original
         # pair when checking a repeated site such as “on node 2”.
         located = _shared_place(pair)
@@ -1036,19 +1099,20 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     start, end = _change_span(text, peer)
     suffix = original[end - 1 :] if end < len(original) else ""
     applies = _APPLIES.match(original, end)
-    text, target = _history_target(_one_service(text[start:end]))
+    reading, event = _measurement_day(text[start:end])
+    text, target = _history_target(_one_service(reading))
     previous: list[str] = []
-    date = event = ""
-    # A second sentence can follow the change in either record. Compare
-    # dates within the statements, before any shared follow-up.
-    comparison = peer.removesuffix(suffix)
+    # A timeout and a later limit can each have their own date. Compare
+    # the corresponding statements, keeping “It was ...” with its claim.
     dated_peer = False
-    if _ON_DAY.search(text) and _ON_DAY.search(comparison):
-        first, last = _change_span(comparison, original)
-        dated_peer = bool(_ON_DAY.search(comparison, first, last))
+    if (event or _ON_DAY.search(text)) and _ON_DAY.search(peer):
+        index = sum(1 for _ in _READING_GAP.finditer(original, 0, end))
+        counterparts = _READING_GAP.split(peer)
+        if index < len(counterparts):
+            dated_peer = bool(_ON_DAY.search(counterparts[index]))
 
     def replace_change(match: re.Match[str]) -> str:
-        nonlocal date, event
+        nonlocal event
         current = _stated_change(match)
         if current != match[0]:
             previous.append(match["old"])
@@ -1056,22 +1120,9 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
             # “changed from ... on March 12” when the peer also gives a day.
             if dated_peer and match.re is _CHANGE_FROM and match["event"]:
                 event = match["event"]
-            # A date can repeat the old amount in an undated comparison.
-            subject = match["subject"] or match.string[: match.start()]
-            if (
-                _QUANTITY.search(subject)
-                and (dated := _CHANGE_DATE.match(match.string, match.end()))
-                and not _TIME.search(dated["value"])
-                and not dated_peer
-            ):
-                date = dated["date"]
         return current
 
     value = _WAS_NOW.sub(replace_change, _CHANGE_FROM.sub(replace_change, text))
-    value = value.removesuffix(date)
-    if event:
-        body = value.rstrip(".!?")
-        value = f"{body} {event}" + value[len(body) :]
     # “It was approved” adds a fact. Keep only comparable measurements
     # or states of one attribute as history in the bare “It was” form.
     tail = _HISTORY_END.search(value)
@@ -1083,6 +1134,9 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     if not previous:
         return original, []
     value += target
+    if dated_peer and event:
+        body = value.rstrip(".!?")
+        value = f"{body} {event}" + value[len(body) :]
     if suffix:
         # A repeated “This applies to ...” can name the service again.
         if applies and (inline := _FOR_TARGET.search(value.rstrip(".!?"))):
@@ -1106,10 +1160,11 @@ def _current_readings(text: str, peer: str) -> str:
     if not previous or not _CHANGE_WORD.search(value) or not _SENTENCE_GAP.search(value):
         return value
     sentences = _READING_GAP.split(value)
+    counterparts = _READING_GAP.split(peer)
     for i, sentence in enumerate(sentences):
         if not _CHANGE_WORD.search(sentence) or not _LIMIT_TERM.search(sentence):
             continue
-        current, prior = _stated_values(sentence, peer)
+        current, prior = _stated_values(sentence, counterparts[i] if i < len(counterparts) else "")
         if prior:
             # Removing “, up from 9.” also consumes the full stop.
             sentences[i] = current.rstrip(".") + "." if sentence.endswith(".") else current
@@ -1135,10 +1190,16 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
         # Compare the service like the target checks do, without folding
         # a person's name, the amount or any following sentence.
         if service := _VALUE_SERVICE.search(value):
+            # Keep a date after both the site and the service, whichever
+            # one the writer put first.
+            scope = service["scope"]
+            day = _ON_DATE.search(scope)
+            end = day.start() if day else len(scope)
             value = (
-                value[: service.start("service")]
+                value[: service.end("value")]
                 + " for "
-                + _service_name(service["scope"])
+                + _target_at(scope[:end], service["site"] or "")
+                + scope[end:]
                 + value[service.end() :]
             )
         return _THOUSANDS.sub("", re.sub(r"(?<!\s)\s+again$", "", value, flags=re.I))

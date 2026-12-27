@@ -1269,7 +1269,19 @@ async def test_a_date_on_a_change_survives_a_followup(
 @pytest.mark.parametrize(
     "history", [". It was", ", previously", ", formerly", ", down from", " instead of"]
 )
-@pytest.mark.parametrize("when", ["until Monday", "at 10:00", "on March 12", "on 2025-03-12"])
+@pytest.mark.parametrize(
+    "when",
+    [
+        "until Monday",
+        "at 10:00",
+        "on March 12",
+        "on 2025-03-12",
+        "at 10 am",
+        "on March 12th",
+        "in March",
+        "on 3/12",
+    ],
+)
 @pytest.mark.parametrize("peer", ["is 1ms", "changed from 4ms to 1ms", "was 4ms, now 1ms"])
 async def test_a_date_on_a_past_reading_does_not_date_the_present(
     env: NS, reverse: bool, threshold: float, history: str, when: str, peer: str
@@ -1281,6 +1293,61 @@ async def test_a_date_on_a_past_reading_does_not_date_the_present(
         f"The retry delay is 1ms{history} 2ms {when}.",
         f"The retry delay {peer} {when}.",
     )
+
+
+@pytest.mark.parametrize(
+    "site",
+    ["in production", "on node 2", "for billing in production", "at station 1", "for billing"],
+)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "changed from 2ms {site} to 1ms {site} on March 12",
+        "changed on March 12 from 2ms to 1ms {site}",
+        "was 2ms {site}, now 1ms {site} on March 12",
+    ],
+)
+@pytest.mark.parametrize("suffix", ["", " Ask the operator."])
+def test_a_change_dates_the_measurement_and_keeps_the_site(
+    site: str, change: str, suffix: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    changed = "The retry delay " + change.format(site=site) + "." + suffix
+    for day in ("", " on March 12", " on March 13"):
+        note = f"The retry delay is 1ms {site}{day}." + suffix
+        agrees = day != " on March 13"
+        assert same_content_words(note, changed) is agrees
+        assert same_content_words(changed, note) is agrees
+
+
+@pytest.mark.parametrize("history", [". It was", ", formerly", ", down from", " instead of"])
+def test_a_repeated_site_already_qualifies_the_present_amount(history: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    claim = "The retry delay is 1ms in prod.east for billing."
+    change = f"The retry delay is 1ms in prod.east{history} 2ms for billing in prod.east."
+    for left, right in ((claim, change), (change, claim)):
+        assert same_content_words(left, right)
+        assert not same_content_words(left, right.replace("prod.east", "prod.west"))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize("baseline", ["is 40s", "changed from 22s to 40s"])
+@pytest.mark.parametrize("limit", ["is 8", "changed from 3 to 8"])
+async def test_a_later_change_uses_the_date_of_its_own_claim(
+    env: NS, reverse: bool, threshold: float, baseline: str, limit: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    changed = (
+        "The timeout changed from 12s to 40s. The retry limit changed on March 12 from 4 to 8."
+    )
+    peer = f"The timeout {baseline}. The retry limit {limit} on March "
+    await _expect_dispute(env, reverse, threshold, changed, peer + "14.")
+    assert same_content_words(changed, peer + "12.")
+    assert same_content_words(peer + "12.", changed)
 
 
 async def _expect_dispute(
