@@ -548,3 +548,35 @@ def test_validation_cannot_take_the_whole_object_or_redirect_storage(step):
 )
 def test_early_exits_with_trivia_and_multiple_arms_still_stop_construction(step):
     _pick(last=_END.replace("opts.flag = false", step))
+
+
+@pytest.mark.parametrize(
+    "code,controls",
+    [
+        ("if err = run(reader.reset); err != nil {return err}", False),
+        (
+            "j.active = reader; if err = change(reader.tag, j.active); err != nil {return err}",
+            False,
+        ),
+        ("if err = check(reader.tag, j.active.reset); err != nil {return err}", False),
+        ("if err = check(reader.tag, j.active.tag); err != nil {return err}", True),
+        ("if err = check(reader.link); err != nil {return err}", False),
+        (
+            "for _, x := range j.readers { if err = check(reader.tag, x.tag); err != nil {return err} }",
+            True,
+        ),
+    ],
+)
+def test_validate_only_comparable_data_from_the_declared_reader(code, controls):
+    body = _PASS.replace("readers []*Reader", "readers []*Reader\n    active *Reader").replace(
+        "j.readers = append", code + "; j.readers = append"
+    )
+    last = (
+        _END.replace("    tag string", "    tag string\n    link *Reader")
+        + """
+func run(f func()) error { f(); return nil }
+func (r *Reader) reset(){ r.options = readerOptions{} }
+func change(s string,r *Reader) error {r.options=readerOptions{}; return nil}
+"""
+    )
+    _pick(_ASK, middle=body, last=last, expected=_PATHS if controls else ())

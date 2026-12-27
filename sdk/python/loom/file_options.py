@@ -465,7 +465,7 @@ def _finite_loop(node: Node) -> bool:
     )
 
 
-def _preserves(steps: list[Node], recv: str, out: str, err: str, slot: str) -> bool:
+def _preserves(steps: list[Node], recv: str, out: str, err: str, fields: dict[str, str]) -> bool:
     """Before the final append, allow validation and direct storage in the receiver."""
     pending = steps.copy()
     while pending:
@@ -479,9 +479,16 @@ def _preserves(steps: list[Node], recv: str, out: str, err: str, slot: str) -> b
                     or n.child_by_field_name("alternative")
                     or len(body) != 1
                     or _text(body[0]) != f"return {err}"
+                    or not (
+                        validation := re.fullmatch(
+                            rf"{err} = \w+\({out}\.(\w+)(?:, (?!{out}\b)\w+(?:\.\w+)*\.\1)?\)",
+                            _text(init),
+                        )
+                    )
+                    # A method value or a pointer can mutate the stored options.
                     or not re.fullmatch(
-                        rf"{err} = \w+\({out}\.(?!{slot}\b)\w+(?:, (?!{out}\b)\w+(?:\.\w+)*)*\)",
-                        _text(init),
+                        r"(?:\[\])?(?:string|bool|u?int(?:8|16|32|64)?)",
+                        fields.get(validation[1], ""),
                     )
                 ):
                     return False
@@ -562,7 +569,7 @@ def _forwards(
             or not _stores(decls, after[-2], bridge, recv, out)
         ):
             return False
-        return _preserves(after[1:-2], recv, out, err, target.slot)
+        return _preserves(after[1:-2], recv, out, err, _fields(decls[target.owner]))
     return False
 
 
