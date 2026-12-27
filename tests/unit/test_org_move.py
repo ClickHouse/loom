@@ -383,6 +383,7 @@ _RAW_MUTATIONS = {
     "server/knowledge/store/conversations.py": _HELPER,
     "server/knowledge/store/datasets.py": _HELPER,
     "server/knowledge/store/ingestions.py": _CLEARED,
+    "server/memory/store/capture_inbox.py": _KEEPER,
     "server/memory/store/graph_projections.py": _KEEPER,
     "server/memory/store/webhooks.py": _CLEARED,
     "server/code/store/index/answers.py": _INVENTORY,
