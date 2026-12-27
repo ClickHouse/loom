@@ -149,13 +149,17 @@ def _parser() -> Parser | None:
         return None
 
 
-def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+def rust_package(catalog: FileCatalog) -> bool:
     files = catalog._modules
-    if (
-        not 3 <= len(files) <= 32
-        or not all(m.path.endswith(".rs") for m in files)
-        or sum(m.size_bytes or 0 for m in files) > _BUDGET
-    ):
+    return (
+        3 <= len(files) <= 32
+        and all(m.path.endswith(".rs") for m in files)
+        and sum(m.size_bytes or 0 for m in files) <= _BUDGET
+    )
+
+
+def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+    if not rust_package(catalog):
         return {}
     methods: dict[_Key, _Declaration] = {}
     conflicts = {name.lower() for name in catalog._owners}
@@ -212,10 +216,12 @@ def _text(node: Node | None) -> str:
 
 
 class _Module(NamedTuple):
+    root: Node
     imports: dict[str, str]
     children: set[str]
     types: dict[str, set[str]]
     functions: dict[str, Node]
+    structs: dict[str, Node]
     facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
 
 
@@ -233,11 +239,25 @@ def _items(parent: Node) -> Iterator[Node]:
         marked = False
 
 
+def _conditional(root: Node) -> bool:
+    # Inspect attribute tokens only. A comment or feature name can say cfg.
+    pending = [n for n in root.named_children if n.type == "inner_attribute_item"]
+    while pending:
+        node = pending.pop()
+        if node.type == "identifier" and _text(node) == "cfg":
+            return True
+        if node.type in {"inner_attribute_item", "attribute", "token_tree"}:
+            pending.extend(n for n in node.named_children if not n.is_extra)
+    return False
+
+
 def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
     if root.has_error or root.descendant_count > 20_000:
         return None
+    if _conditional(root):
+        return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
-    result = _Module({}, set(), {}, {}, {})
+    result = _Module(root, {}, set(), {}, {}, {}, {})
     for item in _items(root):
         if item.type == "use_declaration":
             use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))
@@ -256,6 +276,8 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
             name = _text(item.child_by_field_name("name"))
             if _verified(item, rows.get(scope + name), path):
                 result.types[name] = set()
+                if item.type == "struct_item":
+                    result.structs[name] = item
                 if item.type == "enum_item" and (body := item.child_by_field_name("body")):
                     result.types[name].update(
                         _text(v.child_by_field_name("name"))
@@ -466,12 +488,13 @@ def _evidence(
     return Stage("src/" + receiver + ".rs", frozenset(words))
 
 
-def stage_links(
-    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
-) -> dict[_Key, Stage | None]:
-    entries = _entries(catalog)
-    if not entries or not (parser := _parser()):
-        return {}
+ModuleLoader = Callable[[str], _Module | None]
+
+
+def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoader | None:
+    """Share verified syntax trees during construction. Never keep the loader in the catalog."""
+    if not rust_package(catalog) or _LIB not in sources or not (parser := _parser()):
+        return None
     rows = {d.qualified: d for group in catalog._owners.values() for d in group}
     counts = Counter(d.qualified for group in catalog._owners.values() for d in group)
     rows = {k: d for k, d in rows.items() if counts[k] == 1}
@@ -485,6 +508,12 @@ def stage_links(
             modules[path] = _module(path, parser.parse(text.encode()).root_node, rows)
         return modules.get(path)
 
-    if not (root := load("lib")):
+    return load
+
+
+def stage_links(
+    catalog: FileCatalog, load: ModuleLoader | None, digest: Callable[[str], bytes]
+) -> dict[_Key, Stage | None]:
+    if not load or not (entries := _entries(catalog)) or not (root := load("lib")):
         return {}
     return {key: _linked(key[0], row, root, load, catalog, digest) for key, row in entries.items()}

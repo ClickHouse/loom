@@ -26,7 +26,11 @@ from pydantic import BaseModel, Field
 MAX_NODES = 256  # a real tool-catalog graph is 131 nodes
 MAX_EDGES = 1024
 MAX_PATH = 128
-MAX_RUNS_KEPT = 50  # bounded trace log; aggregate run_stats survives truncation
+# not a setting: a write over a procedure refuses a row that holds more `runs` than this
+# bounded trace log keeps (aggregate run_stats survives truncation), so a change either
+# way needs a rolling-upgrade rule: a lower bound refuses rows an earlier build wrote,
+# and a higher one has build N-1 refuse the rows build N writes.
+MAX_RUNS_KEPT = 50
 MAX_ATTR = 512  # per edge attribute (condition / guidance / pitfalls)
 # not a setting: the largest count a client's 64-bit integer reads
 COUNT_MAX = 2**63 - 1

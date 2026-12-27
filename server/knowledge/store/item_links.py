@@ -688,7 +688,9 @@ async def relabel_record(
     ch: _CHClient | None = None,
 ) -> None:
     """The derivation record of `uri` written again with the label columns given, every
-    other column kept, at a version past its own and `now_ns`; nothing when it has none."""
+    other column kept, at a version past its own and `now_ns`; nothing when it has none.
+    The record is read on every replica's writes: one a replica behind it answered would
+    write an older version past every other."""
     params = {
         "org": org,
         "ns": namespace,
@@ -697,7 +699,8 @@ async def relabel_record(
         "reach_removed": list(reach_removed),
         "now_ns": now_ns,
     }
-    await (ch or _default_client()).execute(_RELABEL_RECORD, params)
+    with sequential_reads():
+        await (ch or _default_client()).execute(_RELABEL_RECORD, params)
 
 
 class DerivationRecord(NamedTuple):

@@ -3491,8 +3491,8 @@ other failure says "Not recorded:" with the server's words and the request id. Y
 is kept with the conversation in this browser, so a reload shows the pressed thumb; the
 note is not. An answer whose record the server did not keep, or from a server that records
 none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
-Nor does a conversation History opens while chat is not set up: it is read-only and keeps
-no label.
+A conversation that History opens while chat is not set up shows none either: it is
+read-only and keeps no label.
 
 ### A page's address and its namespace
 
@@ -4972,7 +4972,9 @@ operation.
   in the dashboard, the thumbs under an Ask AI answer and the feedback dialog
   ([answer feedback](#answer-feedback));
   `loom call assistant.feedback.submit run_id=<run id> label=wrong`. Not served over MCP:
-  only a person labels an answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+  the person who read an answer labels it with their own credential, and a token with no
+  person behind it labels over HTTP as `automation`
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 

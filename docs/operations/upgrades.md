@@ -4379,6 +4379,14 @@ Follow its lines:
   row Postgres committed. Its ClickHouse reads wait up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase those rows first, or roll forward
   instead.
+- `rollback_kept_sides`, below the release that leaves a person's kept version beside the
+  shared version of its key, fails while a live kept version in a shadow stands beside a
+  live memory, working-memory block or document of its target under the same row key. The
+  older build reads such a kept version as its key's other version and removes it with its
+  next write or delete of the shared one. Under the Postgres memory authority it fails
+  while any label set holds a kept entry, read from Postgres. Its ClickHouse reads wait up
+  to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Roll forward instead, or share or delete
+  those kept versions first.
 - `rollback_per_item_reads`, below the release that records per-item reads, warns while
   any is held. Each names the person who read a mirrored document and the document's
   address. In ClickHouse the older build purges a document without deleting its item

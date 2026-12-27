@@ -216,9 +216,9 @@ tokens grow with the square of its rounds of reads. Size the bounds for the answ
 expect from what one request holds:
 
 - P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
-  (about 26 KB with SQL and facet counting offered), the catalogue and the guide, within
-  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 54 KB of ASCII
-  text at the defaults.
+  (about 26 KB with SQL, facet counting and charts offered), the catalogue and the
+  guide, within `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About
+  54 KB of ASCII text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
   bound; older messages past it are left out and counted in `history_used`.
 - Q, the question, and the K results read so far, each at most

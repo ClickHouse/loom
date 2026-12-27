@@ -1,8 +1,9 @@
 name: stable contracts
 
-# A pull request that changes a pinned op's schema since its merge base names the op in its
-# changelog entry, and one that raises a contract takes the Backward Incompatible Change
-# category and has its deprecation rows in the newest final release
+# A pull request that changes a pinned op's schema since its merge base, pins an op or
+# unpins one names the op in backticks in its changelog entry, under a category that takes
+# one, and one that raises a contract takes the Backward Incompatible Change category, says
+# `contract N` and has its deprecation rows in the newest final release
 # (scripts/gates/stable_contract_changelog.py). Each request of the merge base's stable-op
 # vectors, one per field of each pinned op, must still be taken by the head's input models
 # while the head keeps the op at that contract: the vectors file is regenerated from those

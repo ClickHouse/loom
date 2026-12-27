@@ -627,6 +627,21 @@ async def test_a_list_due_at_no_revision_spends_no_upload_in_either_lane() -> No
     assert batch_server.uploaded() == put_server.uploaded() == list("abcde")
 
 
+async def test_a_changed_text_at_no_revision_whose_list_is_due_spends_no_upload() -> None:
+    """A mirrored turn that may send two uploads, of five documents whose copies hold no
+    revision, older text and a list due. With no revision the worker cannot tell a list
+    sent again from a changed text, so it takes each upload for its list and both lanes
+    store all five. Fails when either lane counts them against the bound: their lists
+    would be read again only turns later, past what readers trust."""
+    (by_put, put_server, _), (by_batch, batch_server, _) = await _both_lanes(
+        _at_no_revision(changed=True, checked_at=""), SyncLimits(documents_per_turn=2)
+    )
+
+    assert by_batch.counts == by_put.counts == {**_NO_COUNTS, "listed": 5, "uploaded": 5}
+    assert by_batch.listing == by_put.listing == "complete"
+    assert batch_server.uploaded() == put_server.uploaded() == list("abcde")
+
+
 @pytest.mark.parametrize("stop", ["over_cap", "over_budget"])
 async def test_a_capped_source_fetches_no_more_new_documents_by_batch_than_by_put(
     stop: str,

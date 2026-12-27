@@ -96,9 +96,9 @@ export interface PreviewState<R> {
  * The line an agent reads for the term `ask` describes, rendered by the server from the form
  * as it stands, `PREVIEW_WAIT_MS` after its last change; an answer to an older ask is dropped.
  * `place` puts a refusal on the field it names, as a save's refusal is put (null for one that
- * names no field, shown as a failure); a 404 ends the previews for the dialog's life. While
- * `typing` (the form holds a value still being typed, which a save would be refused for) no
- * line is asked, and the last answer stays.
+ * names no field, shown as a failure); the answer of a server without the op (`isOpAbsent`)
+ * ends the previews for the dialog's life. While `typing` (the form holds a value still being
+ * typed, which a save would be refused for) no line is asked, and the last answer stays.
  */
 export function useLinePreview<R>(
   scope: { org: string; namespace: string },

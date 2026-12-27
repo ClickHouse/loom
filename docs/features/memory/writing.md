@@ -119,7 +119,11 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   readers every item's list admits. `per_item_outcome` (`auto`, `labelled` or
   `kept`) asks for one; `applied` says when it was served otherwise
   ([outcomes](../../architecture/labels.md#outcomes)). A bulk write answers them on each
-  result.
+  result. A kept row is your own version of its key: everyone else keeps reading the
+  shared version, which `withheld.shared_unchanged` names, and `memory.update_by_id` with
+  `per_item_outcome: labelled` and no new content shares the kept row, as it is, with the
+  target's readers its items admit
+  ([kept versions and sharing](../../architecture/labels.md#kept-versions-and-sharing)).
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,

@@ -187,6 +187,49 @@ def test_a_counting_scope_answers_one_entry_with_each_item_left_out_once(unbound
     assert entry is not None and entry.left_out == 2
 
 
+def test_the_entry_names_the_callers_own_sections_it_served(unbound: None) -> None:
+    """Each once, sorted, and only once a read counted; nothing outside a request."""
+    per_item_scope.note_own_sections(["persona"])
+    assert per_item_scope.own_sections() == []
+    per_item_scope.bind(resolve(RECALL, "own", MCP))
+    per_item_scope.note_own_sections(["style", "persona"])
+    per_item_scope.note_own_sections(["style"])
+    assert per_item_scope.own_sections() == ["persona", "style"]
+    assert per_item_scope.applied_entry() is None
+    per_item_scope.note_left_out()
+    entry = per_item_scope.applied_entry()
+    assert entry is not None
+    assert entry.served == {"items": "none", "rows": "own", "own_sections": ["persona", "style"]}
+
+
+@pytest.mark.parametrize(
+    ("scope", "checks_rows"),
+    [
+        (resolve(RECALL, "own", PACK), True),
+        (resolve(RECALL, False, PACK), True),
+        (resolve(BULK, True, LIST), False),
+    ],
+    ids=["own", "false", "true, clamped"],
+)
+def test_a_read_that_checks_its_rows_items_checks_rows_alone_where_none_is_served(
+    scope: PerItemScope, checks_rows: bool, unbound: None
+) -> None:
+    """Every item its check admits, under no collection limit and counting nothing; a
+    request that serves documents still reads as one that serves them, and marks."""
+    sets = frozenset({("team~derived", 7)})
+    per_item_scope.bind(scope)
+    with per_item_scope.checking_rows(sets):
+        held = per_item_scope.current()
+    assert (held.items, held.rows, held.clamp, held.counts) == (
+        Items.ADMITTED,
+        scope.rows,
+        frozenset(),
+        False,
+    )
+    assert (held.checks_rows, held.checked_sets) == (checks_rows, sets)
+    assert per_item_scope.current() == scope
+
+
 def test_a_failed_count_names_no_number(unbound: None) -> None:
     """A partial count would read as exact; the next request counts afresh."""
     per_item_scope.bind(resolve(RECALL, None, MCP))

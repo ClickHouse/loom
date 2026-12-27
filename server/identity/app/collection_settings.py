@@ -54,15 +54,7 @@ async def handle_collection_settings_set(
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     limits = {name: getattr(input, name) for name in LIMIT_NAMES}
-    sent = (
-        attribution_settings.changes(input)
-        or bool(label_settings.sent(input))
-        or any(v is not None for v in limits.values())
-    )
-    if not patch and grouping is None and not sent and not input.dry_run:
-        raise ValidationError("supply at least one collection setting")
-    if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
-        raise ValidationError("collection settings require a non-personal collection")
+    _refuse_unsettable(input, patch, grouping, limits)
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
     await decision_categories.admit(patch, ch)
@@ -135,6 +127,25 @@ async def handle_collection_settings_set(
             )
             changed = True
     return await _answer(input, row, changed, opt_out, labels, verdict)
+
+
+def _refuse_unsettable(
+    input: CollectionSettingsSetInput,
+    patch: dict[str, Any],
+    grouping: Any,
+    limits: dict[str, Any],
+) -> None:
+    """Refuse what this op cannot set: a call that sends no setting and is no dry run, and
+    a namespace that is not a collection or is a personal one."""
+    sent = (
+        attribution_settings.changes(input)
+        or bool(label_settings.sent(input))
+        or any(v is not None for v in limits.values())
+    )
+    if not patch and grouping is None and not sent and not input.dry_run:
+        raise ValidationError("supply at least one collection setting")
+    if not sharing.is_collection(input.namespace) or sharing.is_personal(input.namespace):
+        raise ValidationError("collection settings require a non-personal collection")
 
 
 async def _answer(
