@@ -782,7 +782,7 @@ async def test_the_upstream_groups_read_skips_the_rows_that_name_no_reader(
     clickhouse_local.run(
         [
             before,
-            *clickhouse_local.migration("466_group_members_by_member.sql"),
+            *clickhouse_local.migration("485_group_members_by_member.sql"),
             "INSERT INTO loom.knowledge_group_members SELECT 'acme', 'ns', 's', "
             "leftPad(toString(number), 6, '0'), '', "
             "[concat('u', toString(number), '@example.com'), 'x@other.org'], "
