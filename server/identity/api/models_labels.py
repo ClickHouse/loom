@@ -9,7 +9,7 @@ from typing import Annotated, Final
 from pydantic import BaseModel, Field, StringConstraints
 
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, MCP_HIDDEN
 
 # The label fields, in the order the server stores and the refusals name them.
 LABEL_FIELDS: Final = (
@@ -37,6 +37,7 @@ BotName = Annotated[str, StringConstraints(min_length=1, max_length=BOT_NAME_MAX
 
 DefaultLabelField = Annotated[
     list[LabelNamespaceName] | None,
+    LEDGER_HIDDEN,
     Field(
         default=None,
         max_length=LABEL_NAMES_MAX,

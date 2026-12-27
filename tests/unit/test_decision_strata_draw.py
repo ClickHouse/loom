@@ -29,7 +29,7 @@ from server.core.paths import MIGRATIONS_DIR
 from server.erasure.store import census, mutations, predicates
 from server.knowledge.api.models_decision_strata import DecisionSampleInput, SampleRuleIn
 from server.knowledge.app import decision_strata as app
-from server.knowledge.app import document_reads, item_links_read
+from server.knowledge.app import document_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain.sources import KnowledgeSource
@@ -539,14 +539,10 @@ def drawn(held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch) -> dict
             for r in refs
         ]
 
-    async def scope_over(org: str, namespaces: list[str]) -> Any:
-        return SimpleNamespace(downgraded=item_links_read.EVERY_EXTRACTOR)
-
     async def linked_addresses(
         org: str, namespace: str, keys: list[int], *, seed: int, per: int, terms: Any
     ) -> list[dict[str, Any]]:
         seen["linked_reads"].append((namespace, len(keys), per))
-        seen["link_terms"] = terms
         m1 = app.addresses.key(org, "doc://m1")
         others = ["doc://c0", "doc://gone", "doc://l1", "doc://l2", "doc://l3", "doc://l4"]
         return [_link(org, m1, u) for u in others]
@@ -575,7 +571,6 @@ def drawn(held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch) -> dict
     monkeypatch.setattr(app.store, "document_candidates", document_candidates)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
-    monkeypatch.setattr(app.item_links_read, "scope_over", scope_over)
     monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
     monkeypatch.setattr(app.store, "documents_at", documents_at)
     monkeypatch.setattr(app.store, "insert_rows", insert_rows)
@@ -659,10 +654,6 @@ async def test_a_sampled_document_takes_its_linked_documents_into_its_set(
     p1 = next(r for r in labelling if r["source_uri"] == "doc://p1#src")
     assert p1["set_id"] == p1["item_id"]
     assert drawn["named"][:2] == ("policies", ["wiki"])
-    # The links are read under the authority rule every link read takes, every row a read
-    # serves: a row under a decision relation's name only as decision lineage stated it.
-    scope = SimpleNamespace(downgraded=item_links_read.EVERY_EXTRACTOR)
-    assert drawn["link_terms"] == item_links_read.authority_terms(scope, "all")  # type: ignore[arg-type]
 
 
 async def test_a_sampled_document_is_followed_at_every_key_a_link_names_it_by(

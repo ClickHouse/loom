@@ -789,10 +789,10 @@ class KnowledgeClient:
         `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
         told from a miss, and the fields that say which span the answer holds and how it
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-        `set_changed`), and with `links` its `graph`. An unknown name is refused
-        (`ValidationError`, reason `unknown_field`); without `content` the answer covers
-        the whole span. A server a release behind names `fields` in `ignored_args` and
-        answers every field.
+        `set_changed`), a labelled document's `label`, and with `links` its `graph`. An
+        unknown name is refused (`ValidationError`, reason `unknown_field`); without
+        `content` the answer covers the whole span. A server a release behind names
+        `fields` in `ignored_args` and answers every field.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,

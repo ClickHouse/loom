@@ -126,5 +126,6 @@ async def test_short_set_answer_is_not_read_twice() -> None:
         {},
         search_input=SimpleNamespace(org="o", namespace="n", agent="a", user_id=None),
         answer=answer,
+        held_out=True,
     )
     assert second == "" and n == 0

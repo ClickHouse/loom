@@ -85,7 +85,7 @@ An org term is hidden, never retired, and takes no `memory_facts`. A follow, cop
 
 YAML carries two comments above an entry, which a reader of the file sees and nothing reads back:
 
-- Above a `follow` or `copy_of` entry, the inherited term's shared fields as they were at export (`seed at export: …`, `org acme at export: …`), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed or the org changes changes only this line.
+- Above a `follow` or `copy_of` entry, the inherited term's shared fields as they were at export (`seed at export: …`, `org acme at export: …`, or `seed and org acme at export: …` for a seed relation whose description, usage notes, cardinality or relation fields the org changed), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed or the org changes changes only this line.
 - Above a term with code refs in repositories you cannot read, how many: `# 2 code refs in repositories you cannot read are left out`. The refs are never named.
 
 ## Export

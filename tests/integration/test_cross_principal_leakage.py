@@ -2740,6 +2740,57 @@ def test_knowledge_source_list_unresolved(control_plane_url, mint_test_token, ch
         assert answered(named, eng) == answered(named, nobody)
 
 
+def test_knowledge_source_list_unresolved_lapsed(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`knowledge.source.list` with `unresolved`, over check rows that carry a removal
+    which lapsed. An admin of `eng` who does not read the removed namespace is shown no
+    count and no sample of a link whose row carries it, and a target only rows hidden from
+    it hold counts unresolved under the link's own address, while one a plain row holds
+    stays resolved; an admin who reads the removed namespace is shown the hidden link and
+    the held target resolved, so the report is no empty read."""
+    from tests.integration._sources import seed_source
+
+    base, tag, nonce = control_plane_url, uuid.uuid4().hex[:6], _canary()
+    org = unique_org("leak-unresolved-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    seed_source(ch_client, org, eng, "tracker")
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    hidden = f"issue://example/{nonce}"
+    held = f"https://wiki.example.com/{tag}/held"
+    plain = f"https://wiki.example.com/{tag}/plain"
+    rows = [
+        _check_row(org, eng, f"kb://{tag}/a.md", hidden, "unresolved", [])
+        | {"reach_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/a.md", held, "resolved", [eng])
+        | {"holder_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/b.md", plain, "resolved", [eng]),
+    ]
+    ch_client.insert(
+        "loom.link_target_checks", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    at = {"org": org, "namespace": eng, "unresolved": True}
+    # A list may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def report(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "knowledge.source.list", at)
+        assert r.status_code == 200, r.text[:300]
+        (entry_of,) = r.json()["sources"]
+        return entry_of["unresolved"], r.text
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    shown, text = report(admin)
+    assert (shown["links"], shown["unresolved"]) == (2, 1), shown
+    assert [a for g in shown["groups"] for a in g["samples"]] == [held]
+    assert nonce not in text and removed not in text, text[:300]
+    both = mint_test_token(org=org, namespaces=[eng, removed], roles=["admin"], subject="ivy")
+    inside, _ = report(both)
+    assert (inside["links"], inside["unresolved"]) == (3, 1), inside
+    assert [a for g in inside["groups"] for a in g["samples"]] == [hidden]
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -23716,6 +23767,84 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
     subjects = [json.loads(row["subject"]) for row in read()]
     counted = {s["kind"]: s["ids"].get(added[s["kind"]][0]) for s in subjects}
     assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}
+
+
+def test_an_audit_row_whose_subject_leaves_a_name_out_answers_no_row_hash(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A row's `row_hash` covers its stored subject. T's default label names K and J, then
+    J alone, and `audit.list` answers the two `namespace.label_settings` rows to a viewer
+    of T who reads J and not K with K left out: both answer `row_hash` as `''`, at the time
+    and request id the org admin's rows carry. The controls: the org admin, who reads K,
+    gets the 64 hex characters of each, and the viewer gets T's other rows, whose subjects
+    are answered as stored, with the hash the org admin gets."""
+    event = "namespace.label_settings"
+    org, tag = unique_org("label-hash"), uuid.uuid4().hex[:6]
+    t, k, j = (f"{name}-{tag}" for name in ("team", "board", "finance"))
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    viewer = person(f"val-{tag}@example.com", [t, j], "viewer")
+
+    def register(namespace: str, **fields: Any) -> dict[str, Any]:
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject, **fields}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    for namespace in (t, k, j):
+        register(namespace)
+    acl_change_adopted()
+    for default_label in ([k, j], [j]):
+        dry = register(t, default_label=default_label, dry_run=True)
+        value = str(dry["label_preview"]["preview_sha256"])
+        assert register(t, default_label=default_label, preview_sha256=value)["registered"]
+        acl_change_adopted()
+
+    def listed(token: str, who: str) -> httpx.Response:
+        """`audit.list`'s 200 to `token` for T's rows, once it holds both label changes
+        and a registration: a row lands after its call answers."""
+        got: list[httpx.Response] = []
+
+        def both() -> bool:
+            body = {"org": org, "namespace": t, "limit": 100}
+            got.append(_past_own_pace(control_plane_url, token, "audit.list", body))
+            if got[-1].status_code != 200:
+                return False
+            events = [row["event_type"] for row in got[-1].json()["rows"]]
+            return events.count(event) == 2 and "namespace.register" in events
+
+        wait_until(both, max_wait=30, interval=0.5, description=f"{who} reads T's rows")
+        return got[-1]
+
+    def hashes(answer: httpx.Response) -> dict[tuple[str, str, str], str]:
+        """Each row's `row_hash` by its event, time and request id."""
+        rows = answer.json()["rows"]
+        return {(r["event_type"], r["ts"], r["request_id"]): r["row_hash"] for r in rows}
+
+    # The viewer first: every row it is answered is in the org admin's later answer.
+    scoped = listed(viewer, "the viewer of T")
+    assert k not in scoped.text, scoped.text[:300]
+    whole = hashes(listed(boss, "the org admin"))
+    # The positive control: the org admin reads every row with its hash.
+    assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in whole.values()), whole
+    changes = [key for key in whole if key[0] == event]
+    assert len(changes) == 2
+    served = hashes(scoped)
+    assert [served[key] for key in changes] == ["", ""]
+    # The viewer's other rows are answered as stored, with the hash the row stores.
+    others = {key: h for key, h in served.items() if key[0] != event}
+    assert "namespace.register" in {key[0] for key in others}
+    assert others == {key: whole[key] for key in others}
 
 
 def test_a_label_settings_audit_row_names_only_the_label_namespaces_its_reader_reads(

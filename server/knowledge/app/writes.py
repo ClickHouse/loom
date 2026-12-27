@@ -91,6 +91,7 @@ from server.knowledge.app import (
     field_masking,
     hidden_reads,
     hidden_visible,
+    item_links_write,
     key_outputs,
     legal_holds,
     link_targets,
@@ -3365,7 +3366,8 @@ async def _store_edit(
 
 async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
-    revision's chunks relabelled at the new version, under the source's claim: a
+    revision's chunks relabelled at the new version and the links, facet values and record
+    it owns after it (`item_links_write.relabel_owner`), under the source's claim: a
     declassified document whose label still names a namespace. False, writing nothing,
     when another write has the source's claim, taken without waiting as a move takes its
     claims, or when the head moved since `live` was read. The target's regression suites
@@ -3397,6 +3399,7 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
             )
         except PublicationPending:  # committed: the delivery worker publishes it
             pass
+        await item_links_write.relabel_owner(org, ns, uri, label)
     return True
 
 

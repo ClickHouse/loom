@@ -79,6 +79,9 @@ class _MergingCH:
         if "loom.memory_record_fields" in sql:
             return []
         rows = self.mirror if "loom.memory_record_versions" in sql else self.live
+        if "loom.memory_record_versions FINAL" in sql:
+            # FINAL keeps the last row inserted of each version.
+            rows = list({(r["record_id"], r["version"]): r for r in rows}.values())
         rows = [
             r
             for r in rows
@@ -88,14 +91,6 @@ class _MergingCH:
             and r["tombstoned_at"] is None
         ]
         rows.sort(key=lambda r: (r["updated_at"], r["version"]), reverse=True)
-        if "LIMIT 1 BY record_id, version" in sql:
-            seen: set[tuple[str, int]] = set()
-            rows = [
-                r
-                for r in rows
-                if (r["record_id"], r["version"]) not in seen
-                and not seen.add((r["record_id"], r["version"]))
-            ]
         return [
             {
                 "rid": r["record_id"],

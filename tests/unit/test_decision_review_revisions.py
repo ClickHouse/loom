@@ -187,8 +187,8 @@ async def test_a_correction_sets_the_people_fields_as_reviewed(people: _People) 
     assert payload["outcome"] == RECORD["outcome"]
     (record,) = people.m.op.world.records
     assert (record.action, record.fields) == ("correct", ("owner", "due"))
-    assert out.people is not None and out.people.owner == "Dana"
-    assert out.people.unlinked == ["owner"]
+    assert out.stored_people is not None and out.stored_people.owner == "Dana"
+    assert out.stored_people.unlinked == ["owner"]
 
 
 async def test_a_correction_links_a_person_named_verifiably(
@@ -212,8 +212,8 @@ async def test_a_correction_links_a_person_named_verifiably(
     assert json.loads(payload["owner_ref"])["keys"] == ["k-dana"]
     assert json.loads(payload["decision_maker_ref"])["keys"] == []
     assert people_tags(read_people(payload, writer_agent="")) == ["decision:owner:k-dana"]
-    assert out.people is not None
-    assert (out.people.owner_address, out.people.unlinked) == (
+    assert out.stored_people is not None
+    assert (out.stored_people.owner_address, out.stored_people.unlinked) == (
         "entity:person/k-dana",
         ["decision_maker"],
     )
@@ -260,7 +260,7 @@ async def test_a_persons_confirm_turns_the_people_leads_reviewed(people: _People
     assert stamp["record"]["owner_basis"] == "reviewed"
     (record,) = people.m.op.world.records
     assert (record.action, record.fields) == ("confirm", ("owner",))
-    assert out.people is not None and out.people.owner_basis == "reviewed"
+    assert out.stored_people is not None and out.stored_people.owner_basis == "reviewed"
     # A repeat rewrites nothing.
     await _review(BEN)
     assert len(people.restamps) == 1
@@ -285,7 +285,7 @@ async def test_a_confirm_leaves_a_quoted_owner_as_quoted(people: _People) -> Non
     bases = (stamp["record"]["owner_basis"], stamp["record"]["decision_maker_basis"])
     assert bases == ("stated", "reviewed")
     assert people.m.op.world.records[0].fields == ("decision_maker",)
-    assert out.people is not None and out.people.owner_basis == "stated"
+    assert out.stored_people is not None and out.stored_people.owner_basis == "stated"
 
 
 async def test_a_confirm_changes_only_the_basis_keys(people: _People) -> None:
@@ -313,7 +313,7 @@ async def test_a_confirm_names_its_leads_and_leaves_a_record_that_moved(people: 
     assert people.restamps == [] and people.record["owner_basis"] == "field"
     (record,) = people.m.op.world.records
     assert (record.action, record.fields) == ("confirm", ("owner",))
-    assert out.people is not None and out.people.owner_basis == "field"
+    assert out.stored_people is not None and out.stored_people.owner_basis == "field"
 
 
 async def test_a_confirm_restamps_only_once_its_record_stands(
@@ -347,7 +347,7 @@ async def test_a_repeated_confirm_finishes_the_restamp_its_record_names(people: 
     assert stamp["record"]["owner_basis"] == "reviewed"
     (record,) = people.m.op.world.records  # the repeat writes no record of its own
     assert again.changed and again.review_id == record.review_id
-    assert again.people is not None and again.people.owner_basis == "reviewed"
+    assert again.stored_people is not None and again.stored_people.owner_basis == "reviewed"
     assert not (await _review(BEN)).changed
 
 

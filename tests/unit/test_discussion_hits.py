@@ -943,11 +943,11 @@ def test_a_decision_quote_s_facts_carry_the_link_only_while_the_switch_is_on(
     async def item_rows(org: str, namespace: str, uris: Any) -> dict[str, Any]:
         return {u: turns[u] for u in uris}
 
-    async def head_labels(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+    async def head_columns(org: str, namespace: str, uris: Any, *_a: Any, **_k: Any) -> Any:
         return {u: heads[u] for u in uris}
 
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
-    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_columns", head_columns)
     facts = asyncio.run(discussion_reads.item_facts("acme", "team", list(heads)))
     assert facts["zoom://m/1"].recording_link == REC
     switch["rows"]["weekly"] = _controls_row(on=False)

@@ -64,8 +64,8 @@ from server.settings import settings
 
 _SEEDS = tuple(sorted(SEED_BY_NAME))
 
-# (org, org layer fingerprint) -> the list's reach of every org term, kept the snapshot
-# TTL, so namespace changes show within it.
+# (org, the candidates' hash) -> the list's reach of the org terms it lists, kept the
+# snapshot TTL, so namespace changes show within it.
 _reach_cache: TtlCache[tuple[str, int], ontology_reach.Reach] = TtlCache(
     lambda: settings.namespace_ontology_cardinality_ttl_s,
     name="identity.ontology_reach",
@@ -248,7 +248,13 @@ async def handle_org_list_ontology(input: Any) -> OrgListOntologyOutput:
     entries = [_as_org(e.model_dump()) for e in out.entries]
     checked = True
     if input.with_reach:
-        reached = await _list_reach(input.org, rows)
+        # the terms the org layer holds a row of, as the list serves them: a seed relation's
+        # spellings are the seed's with the org's, as a dry run of the same term reads them
+        stored = {(r["kind"], r["name"]) for r in rows}
+        reached = await _list_reach(
+            input.org,
+            [_candidate(e, "change") for e in entries if (e["kind"], e["name"]) in stored],
+        )
         checked = reached.shadow_checked
         parts = {
             key: (part, ontology_reach.Sample(len(shadowing), tuple(shadowing[:REACH_NAMES_MAX])))
@@ -271,17 +277,20 @@ async def handle_org_list_ontology(input: Any) -> OrgListOntologyOutput:
     )
 
 
-async def _list_reach(org: str, rows: Sequence[Mapping[str, Any]]) -> ontology_reach.Reach:
-    """The reach of every term of the org layer, whose rows the list read (`rows`), cached
-    per org and those rows' keys, statuses and update times, which every org write
-    changes."""
-    key = (org, hash(tuple((r["kind"], r["name"], r["status"], r["updated_at"]) for r in rows)))
+async def _list_reach(org: str, candidates: Sequence[Candidate]) -> ontology_reach.Reach:
+    """The reach of the listed org terms (`candidates`), cached per org and candidates: a
+    term's reach reads its candidate and the namespaces alone, so an org write that changes
+    a candidate reads again, and another list of the same terms is served from the cache.
+    A list of no org term reads nothing, so it is never refused for an unread directory."""
+    if not candidates:
+        return ontology_reach.Reach()
+    key = (org, hash(tuple(candidates)))
     hit = _reach_cache.get(key)
     if hit is not None:
         return hit
 
     async def read() -> ontology_reach.Reach:
-        reached = await org_reach(org, [_candidate(r, "change") for r in rows])
+        reached = await org_reach(org, candidates)
         _reach_cache.put(key, reached)
         return reached
 

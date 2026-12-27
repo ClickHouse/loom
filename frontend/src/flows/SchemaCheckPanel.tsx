@@ -21,7 +21,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
   ATTACHED,
@@ -401,7 +401,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       } catch (e) {
         if (!live()) return;
         reading.current = false;
-        setView(isOpAbsentNotMissing(e) ? { kind: "absent" } : { kind: "error", error: e });
+        setView(isOpAbsent(e) ? { kind: "absent" } : { kind: "error", error: e });
       }
     },
     [readReason, place.org, place.namespace, target.kind, name, agent, read.sha, attempt],

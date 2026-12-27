@@ -141,6 +141,8 @@ _ACTING_FOR: Final[Mapping[str, ActingFor]] = {
 Delegation = Literal["", "consented"]
 
 BotFlagReason = Literal["grants_only", "grants_only_read"]
+# Whether every live replica enforces bot flags (`state`).
+FlagsState = Literal["pending", "enforced"]
 # The refusal of a grants-only bot on a route outside the op endpoint.
 NOT_ON_ROUTE: Final = "this route is not open to a grants-only bot"
 # Why a replace would drop a flag this build's `bots.create` cannot pass.
@@ -497,7 +499,7 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
     return out
 
 
-async def state() -> Literal["pending", "enforced"]:
+async def state() -> FlagsState:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
     enforces read-only, grants-only and strict acting-for bots; `pending` before, and when
     the fleet cannot be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read

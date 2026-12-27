@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import not_reserved_sql
 from server.insights.store import receipts
 from server.insights.store.receipts import ExportPosition, ReadsScope
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
@@ -28,8 +29,7 @@ ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
 SCOPE = ReadsScope(" AND namespace IN {ns_list:Array(String)}", {"ns_list": ["n1"]})
 PLATFORM = ReadsScope(
-    " AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')"
-    " AND namespace NOT IN {ns_hidden:Array(String)}",
+    f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
     {"ns_hidden": ["r1"]},
     private=True,
 )
