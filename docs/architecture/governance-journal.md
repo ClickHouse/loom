@@ -784,8 +784,8 @@ rows through its own path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
-its key alone) would let an erasure of its org delete them. Every erasure of that org but
-a session erasure that completed after the hold, by its receipt or by the erasure ledger
+its key alone) would let an erasure of its org delete them. Every erasure of that org, but
+a session erasure, that completed after the hold, by its receipt or by the erasure ledger
 under the Postgres authority, or that has no completion and may have been running when the
 hold was placed (one with no receipt, or under the Postgres authority one the reconcile
 counts as still open), is therefore listed, and the run neither runs it nor writes its

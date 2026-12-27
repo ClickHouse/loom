@@ -77,8 +77,8 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   request (`left_to_the_operator`), and nothing is written for it unless the run also
   holds it back for a legal hold. The ledger row of a requeued erasure reads open:
   `requeue` clears an abandonment of it after the checkpoint. The reconcile requeues no
-  open erasure but a session erasure of an org whose legal hold its journal replay did
-  not make again: it writes the restored row, where that row would still run, as
+  open erasure, but a session erasure, of an org whose legal hold its journal replay
+  did not make again: it writes the restored row, where that row would still run, as
   `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`), and it writes
   nothing to Postgres, where the ledger row is left as it is; the run after the hold
   is placed again requeues the erasure.
