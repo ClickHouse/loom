@@ -617,7 +617,8 @@ usually at the next append. A detached
 answer is stored once. It stops at the first answer that says to retry, which
 includes a server configuration it has not finished, and keeps the rest. A write
 the server refuses for good is dropped. So is a usage write it answers without
-recording, which also ends the replay. A replay also drops every write it took
+recording, which also ends the replay. A usage write whose answer was cut off
+before its count waits for the next replay. A replay also drops every write it took
 of this server and token whose session is off the record, one it did not post
 included. A write whose cited run the server does not know is sent once
 more without the citation. A usage write waits while `LOOM_USAGE` is off. A write

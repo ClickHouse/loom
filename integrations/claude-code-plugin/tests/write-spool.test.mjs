@@ -104,7 +104,8 @@ function server(answer = () => 200) {
     const key = opts.headers["Idempotency-Key"];
     const a = answer(key, calls.length);
     calls.push({ op, body, key, ...opts });
-    return typeof a === "number" ? { status: a, body: a < 300 ? { ok: true } : null } : a;
+    const ok = { ok: true, recorded: body?.turns?.length ?? 0 };
+    return typeof a === "number" ? { status: a, body: a < 300 ? ok : null } : a;
   };
   return { calls, post };
 }
@@ -1339,6 +1340,33 @@ test("a usage write answered 200 with nothing recorded counts as a drop, and the
     assert.deepEqual([out.sent, out.refused, out.kept], [2, 1, 2]);
     assert.deepEqual(keys(tmp), ["usage", "event"]);
     assert.equal(spoolBacklog({ tmp, now }).drops.refused, 1);
+  }));
+
+test("a usage write whose 200 has no count that can be read waits under its key, and so do the lines behind it", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const turns = [{ message_id: "m1" }];
+    seed(tmp, [
+      { key: "cut", op: "cost.record_turns", body: { turns }, ts_ms: now - 2000 },
+      { key: "next", op: "cost.record_turns", body: { turns }, ts_ms: now - 1000 },
+    ]);
+    for (const body of [null, {}]) {
+      const cut = server(() => ({ status: 200, body }));
+      const out = await replayWrites({ tmp, now, post: cut.post, isOff: () => false });
+      assert.deepEqual(
+        cut.calls.map((c) => c.key),
+        ["cut"],
+      );
+      assert.deepEqual([out.sent, out.refused, out.kept], [0, 0, 2]);
+      assert.deepEqual(keys(tmp), ["cut", "next"]);
+    }
+    const s = server();
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.deepEqual([out.sent, out.kept], [2, 0]);
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["cut", "next"],
+    );
   }));
 
 test("replay expires a line two minutes before the server's record of its key does", () =>

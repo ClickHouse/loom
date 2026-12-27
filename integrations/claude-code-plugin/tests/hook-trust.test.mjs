@@ -35,6 +35,10 @@ test("only a Codex hook leaves a marker, touched at most every ten minutes", (t)
   const env = home(t);
   noteHookRan("loom-run.mjs", "SessionEnd", "claude-code", { env });
   assert.equal(fs.existsSync(marker(env, "loom-run.mjs", "SessionEnd")), false);
+  for (const job of ["/tmp/loom-write-replay-1-2.json", "C:\\Temp\\loom-flush-1-2.json", ""]) {
+    noteHookRan("loom-flush.mjs", job, "codex", { env });
+  }
+  assert.equal(fs.existsSync(path.dirname(marker(env, "loom-flush.mjs"))), false, "a detached worker leaves none");
   const now = Date.now();
   noteHookRan("loom-run.mjs", "SessionEnd", "codex", { env, now });
   const file = marker(env, "loom-run.mjs", "SessionEnd");

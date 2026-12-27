@@ -66,9 +66,10 @@ const cleanup = (box) => fs.rmSync(box.dir, { recursive: true, force: true });
  *  (`committed`, by key); the ops in `hold` are then never answered and those
  *  in `drop` lose their connection; a key already committed is answered at
  *  once, as a replay; the write `heldKey` is answered after `release()`;
- *  `status` is what another op answers with. `openMs` of a request is how long
+ *  `status` is what another op answers with; the answer to an op in `cut` ends
+ *  after its headers and five bytes of its body. `openMs` of a request is how long
  *  its client waited, from its arrival to the end of its connection. */
-async function standIn({ hold = [], drop = [], status = {}, port = 0, heldKey = "", answer = {} } = {}) {
+async function standIn({ hold = [], drop = [], cut = [], status = {}, port = 0, heldKey = "", answer = {} } = {}) {
   let release;
   const released = new Promise((r) => (release = r));
   const seen = [];
@@ -99,11 +100,10 @@ async function standIn({ hold = [], drop = [], status = {}, port = 0, heldKey = 
       }
       if (heldKey && key === heldKey) await released;
       res.writeHead(status[op] ?? 200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify(
-          status[op] >= 400 ? { detail: [{ msg: "bad" }] } : { ok: true, replayed: Boolean(replayed), ...answer },
-        ),
-      );
+      const ok = { ok: true, replayed: Boolean(replayed), recorded: body?.turns?.length ?? 0, ...answer };
+      const text = JSON.stringify(status[op] >= 400 ? { detail: [{ msg: "bad" }] } : ok);
+      if (cut.includes(op)) res.write(text.slice(0, 5), () => req.socket.destroy());
+      else res.end(text);
     });
   });
   server.on("connection", (s) => {
@@ -659,6 +659,45 @@ test("a usage write answered 200 starts a replayer only when the server recorded
       await loom.close();
       cleanup(box);
     }
+  }
+});
+
+test("a usage write whose 200 is cut off is spooled under its key, and starts no replayer", async () => {
+  const box = sandbox();
+  const loom = await standIn({ cut: ["cost.record_turns"] });
+  try {
+    await stop(box, loom.url);
+    const [sent] = loom.ofOp("cost.record_turns");
+    assert.ok(sent.body.turns.length, "the hook posted its usage");
+    assert.deepEqual(
+      spooled(box).map((l) => [l.op, l.key]),
+      [["cost.record_turns", sent.key]],
+    );
+    assert.deepEqual(
+      fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-")),
+      [],
+    );
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("replay jobs under Codex leave no hook marker", async () => {
+  const box = sandbox();
+  const loom = await standIn();
+  try {
+    for (const n of [1, 2]) {
+      const job = path.join(box.tmp, `loom-write-replay-${n}-${n}.json`);
+      fs.writeFileSync(job, "{}");
+      const r = await run(REPLAY, [job], envOf(box, loom.url, { LOOM_CLIENT: "codex" }), "");
+      assert.equal(r.code, 0);
+      assert.equal(fs.existsSync(job), false);
+    }
+    assert.equal(fs.existsSync(path.join(box.home, ".loom", "state", "hooks")), false);
+  } finally {
+    await loom.close();
+    cleanup(box);
   }
 });
 

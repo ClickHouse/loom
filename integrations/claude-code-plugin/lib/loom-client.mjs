@@ -42,7 +42,7 @@ import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, par
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
-import { SPOOLED_OPS, appendWrite, spoolable, startReplay, unrecorded } from "./write-spool.mjs";
+import { SPOOLED_OPS, appendWrite, spoolable, startReplay, taken } from "./write-spool.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
@@ -1413,7 +1413,8 @@ function spoolInflight() {
  *
  * An op in SPOOLED_OPS sent with a token that has a jti carries an
  * Idempotency-Key, and a request that got no answer (spoolable: refused or
- * unreachable, or past its bound, or cut off by the process's exit) is kept in
+ * unreachable, or past its bound, or cut off by the process's exit), or a usage
+ * write whose 2xx answer has no count that can be read (`taken`), is kept in
  * the write spool with the headers it was sent with, to be posted again with
  * the same key. The bound, the exit timer and the hook's wait do not change.
  */
@@ -1460,11 +1461,10 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
       const entry = _inflight.get(key);
       _inflight.delete(key);
       if (!entry) return res;
-      if (spoolable(res)) appendWrite(entry.line, { bearer });
+      const answered = res.status >= 200 && res.status < 300 ? taken(res, entry.line) : "";
+      if (spoolable(res) || answered === "keep") appendWrite(entry.line, { bearer });
       // The server took the write: what waited for it can go now.
-      else if (res.status >= 200 && res.status < 300 && !unrecorded(res, entry.line)) {
-        startReplay({ srv: entry.line.srv, tid });
-      }
+      else if (answered === "sent") startReplay({ srv: entry.line.srv, tid });
     } catch {
       /* the answer goes to the caller whatever the spool did */
     }

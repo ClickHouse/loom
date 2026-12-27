@@ -458,10 +458,13 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   return out;
 }
 
-/** Whether `res` is the answer to a usage write whose insert failed: 200 with
- *  `recorded: 0` for turns that were sent. */
-export function unrecorded(res, { op, body }) {
-  return op === "cost.record_turns" && Boolean(body?.turns?.length) && res.body?.recorded === 0;
+/** What the 2xx answer `res` to a write says of it: "sent"; for a usage write that
+ *  sent turns, "unrecorded" when its insert failed (`recorded: 0`), and "keep" when no
+ *  count can be read (a body cut off after the 200), since it may be that failure. */
+export function taken(res, { op, body }) {
+  if (op !== "cost.record_turns" || !body?.turns?.length) return "sent";
+  if (!Number.isInteger(res.body?.recorded)) return "keep";
+  return res.body.recorded === 0 ? "unrecorded" : "sent";
 }
 
 /** What replaying a line did, from the answer to it: "sent", "conflict" and
@@ -472,13 +475,13 @@ export function unrecorded(res, { op, body }) {
  *  refuses for its own configuration (`detail.category`) is kept; so is a
  *  request that never got an answer. Every other answer, a 403
  *  or 404 included, would come again for these bytes: the line is dropped and
- *  the next one tried. "unrecorded" (`unrecorded`) drops the line, since the
- *  server stores that answer under its key, and leaves every later one for
- *  another pass. */
+ *  the next one tried. A 2xx is judged by `taken`: "unrecorded" drops the line,
+ *  since the server stores that answer under its key, and leaves every later one
+ *  for another pass. */
 function verdict(res, line) {
   const status = Number(res?.status) || 0;
   const detail = res?.body?.detail;
-  if (status >= 200 && status < 300) return unrecorded(res, line) ? "unrecorded" : "sent";
+  if (status >= 200 && status < 300) return taken(res, line);
   if (status === 409 && detail?.code === "IDEMPOTENT_CONFLICT") return "conflict";
   // The server's own state (a store not set up, session protection off), not
   // this line's: every line would get the same answer, a later pass another.
@@ -520,7 +523,8 @@ function postOp(srv) {
  * record, fail closed, read again before each post and before the put-back, so
  * for a line the pass did not reach too) is dropped (`off_record`); one whose op
  * `allowed(op)` refuses is kept; a 2xx ends it, except a usage write the server
- * did not record, which is dropped (`refused`) and stops the pass; a 409
+ * did not record, which is dropped (`refused`) and stops the pass, and one whose
+ * answer has no count, which is kept and stops it; a 409
  * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a 503
  * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
  * configuration refusal keeps it and stops the pass (`verdict`), unless its

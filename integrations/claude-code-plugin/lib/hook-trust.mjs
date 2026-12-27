@@ -37,9 +37,10 @@ const NO_RECORD = "loom-session-unrecorded";
 const markerPath = (script, event, env) => durablePath("hooks", `codex-${script}-${event}`, { env });
 
 /** Mark that Codex ran `script` (a file name: loom-run.mjs) for `event`, at
- *  most once every ten minutes; nothing for another client. */
+ *  most once every ten minutes; nothing for another client, or for a detached
+ *  worker, whose first argument is its job file's path and no event's name. */
 export function noteHookRan(script, event, client, { env = process.env, now = Date.now() } = {}) {
-  if (client !== "codex" || !script || !event) return;
+  if (client !== "codex" || !script || !/^\w+$/.test(event)) return;
   const file = markerPath(script, event, env);
   try {
     if (now - fs.statSync(file).mtimeMs <= TOUCH_EVERY_MS) return;
