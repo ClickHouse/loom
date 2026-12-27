@@ -1973,10 +1973,10 @@ the search's plan, when it reads mirrors, is failed as a failed candidate read f
 it serves and counts no mirrored copy, names no number for what the per-item scope leaves
 out where it leaves a source out, and adds no entry of its own to `degraded`. The facet
 counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unknown
-where no document of the namespaces' own was written since, named
-`search.query: set_changed_unread (mirror_unread)`, as under any failed plan. The asks of
-the search's plan wait what the filters' plans left of `knowledge_live_search_timeout_s`:
-its waited time starts at the sum of theirs.
+where its scope digests as on the first page and no document of the namespaces' own was
+written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
+failed plan. The asks of the search's plan wait what the filters' plans left of
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
