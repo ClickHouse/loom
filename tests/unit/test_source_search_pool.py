@@ -47,7 +47,6 @@ def world(monkeypatch):
         discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
-        marked=False,
     )
     plan.listing_current = lambda _namespace, _source: True
     plan.current = lambda item: plan.listing_current(item.document["namespace"], SID)
@@ -445,29 +444,22 @@ async def test_a_left_out_count_bounds_each_leg_after_the_readers_check(world, m
 
 
 @pytest.mark.parametrize("fails", ["statement", "check"])
-@pytest.mark.parametrize(
-    ("marked", "serves"),
-    [(False, False), (True, False), (True, True)],
-    ids=["serves-none", "clamped-all-refused", "clamped-serves"],
-)
-async def test_a_failed_left_out_count_names_no_count_and_marks_a_serving_mirror_unread(
-    world, monkeypatch, fails, marked, serves
+@pytest.mark.parametrize("serves", [False, True], ids=["serves-none", "clamped-serves"])
+async def test_a_failed_left_out_count_names_no_count_and_fails_only_a_plan_that_serves_none(
+    world, monkeypatch, fails, serves
 ):
-    """A plan whose scope serves no copy loses none to the failure, nor does a marked
-    plan whose every source a collection limit refused; a clamped plan that serves the
-    copies of the collections its limits admit (`discovery_sources`) serves none of them
-    once the plan failed, and says so as a failed search does. Fails when a failed count
-    leaves a number, marks a plan that serves nothing unread, leaves a serving plan's
-    lost copies unnoted, or reads on once its check failed."""
+    """A plan whose scope serves no copy is failed, so it counts no more; a clamped plan
+    that serves the copies of the collections its limits admit (`discovery_sources`) keeps
+    them, since its served pass checks each on its own reads. Fails when a failed count
+    leaves a number, costs a serving plan its copies, marks a mirror unread, or reads on
+    once its check failed."""
     plan, q, _sizes, _opened, _closed, _install = world
     plan.discovery_sources = {(STALE_MIRROR, STALE_SID): "docs"} if serves else {}
     plan.left_out_sources = {(MIRROR, SID): "docs"}
-    plan.marked = marked
     read: list[int] = []
 
     async def failing_check(batch, *, chunks):
-        plan.failed = True  # as a failed read of `ReadPlan.check_left_out` fails the plan
-        return []
+        raise RuntimeError("private row")  # as a failed read of `ReadPlan.check_left_out`
 
     plan.check_left_out = failing_check
 
@@ -489,8 +481,8 @@ async def test_a_failed_left_out_count_names_no_count_and_marks_a_serving_mirror
         per_item_scope.note_left_out()
         await app.count_left_out(plan, q, legs=("semantic",))
         entry = per_item_scope.applied_entry()
-    assert plan.failed and plan.unread is serves
-    assert degradations.current() == (["knowledge: mirror_unread"] if serves else [])
+    assert plan.failed is not serves and not plan.unread
+    assert degradations.current() == []
     assert entry is not None and entry.left_out is None
     assert len(read) == (0 if fails == "statement" else 64)
 

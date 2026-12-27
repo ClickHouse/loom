@@ -799,10 +799,15 @@ def _note_taken(scope: LabelScope) -> None:
     """Note what `scope` lets in on the running read (`request_work.note_admitted`) and,
     when the request's audience cut labelled rows of it, on the count open around the read
     (`reach.note_uncounted`): each read that takes the scope, a repeat that the request's
-    memo answers too."""
+    memo answers too. A scope with sets read on the reader's own rows alone (`own_only`)
+    leaves the other rows of those sets out, and a search leg the reader's own too, which
+    no read counts, so the request's per-item count names no number
+    (`per_item_scope.note_uncounted`)."""
     request_work.note_admitted(scope.readable_sets, label_scope.sql_admitted(scope))
     if scope.uncounted:
         reach.note_uncounted()
+    if scope.own_only:
+        per_item_scope.note_uncounted()
 
 
 # The orgs whose removals this process last failed to read, each with when (monotonic).

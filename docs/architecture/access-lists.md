@@ -405,9 +405,9 @@ of the row, and every plan of the request takes that read (`per_item_scope.limit
 nothing keeps it past the request, so a narrowed limit binds from the next one. A failed
 read serves no copy, notes `mirror_unread` and names no count. The memory stack of
 `context.pack` counts the left-out copies of a plan it serves from, as the document search
-does; a failed count fails that plan, so it serves the admitted collections' copies no
-more than the refused ones, and notes `mirror_unread` when the plan had such copies to
-serve.
+does. A failed count answers `left_out: null` and fails only a plan that serves no copy:
+a plan that serves the admitted collections' copies keeps serving them, each checked by
+the served pass's own reads, which fail closed.
 
 A row whose label carries per-item entries takes the clamp through the check of its items
 ([labels](labels.md#per-item-entries)): `item_check.check` checks the items' lists through
@@ -416,11 +416,12 @@ apart each admitted item whose collection sets a limit that refuses the caller
 (`source_access.refused_collections`). A row that carries such an item is left out of the
 read unless the caller wrote it: its set is read on the reader's own rows alone
 (`LabelScope.own_only`), on the reads whose statement names the memory table's writer
-column, `memory.get`, `memory.bulk_get` and `memory.list` with its count. A search leg
-reads embeddings or chunks, which name no writer, so it serves no such row, the caller's
-own neither. Nothing counts such a row in `left_out` or names the limit for it. A failed
-read of the limits admits no item and marks the answer the server's, as an unverified item
-check does.
+column, `memory.get`, `memory.bulk_get`, `memory.list` with its count, and `memory.keys`.
+A search leg reads embeddings or chunks, which name no writer, so it serves no such row,
+the caller's own neither. Nothing counts such a row in `left_out` or names the limit for
+it, so a call that reads under a scope holding such a set answers `left_out: null`
+(`namespace_labels._note_taken`). A failed read of the limits admits no item and marks the
+answer the server's, as an unverified item check does.
 
 ## The fleet gate
 

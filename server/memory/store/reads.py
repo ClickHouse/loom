@@ -3105,7 +3105,7 @@ async def live_keys(
     params: dict[str, Any] = {"org": org, "limit": int(limit) + 1}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         # list_by_namespace's predicates: an exporter reads a key outside its listing as
         # a row its pages skipped.
         "status != 'rejected'",

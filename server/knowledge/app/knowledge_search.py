@@ -2428,7 +2428,7 @@ def _namespaces_search(
         if left_out is None and checked is None:
             return _grouped(hits, namespaces)
         legs = captured[0]
-        # The count and the served pass take the same heads, read apart once.
+        # The count and the served pass share one read of the serving heads.
         serving, fallback = await legs.serving(hits)
         if left_out is not None:
             # A served pass is shadowed only by the ordinary heads it reads beside the copies.

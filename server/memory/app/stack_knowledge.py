@@ -119,7 +119,7 @@ async def collect(
     if not (plan.left_out_sources or plan.marked):
         return await unmarked()
     legs = captured[0]
-    # The count and the first served pass take the same heads, read apart once.
+    # The count and the first served pass share one read of the serving heads.
     served = await legs.serving(first)
     if plan.left_out_sources:
         # A served pass is shadowed only by the ordinary heads it reads beside the copies.

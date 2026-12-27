@@ -326,9 +326,9 @@ def note_clamped(limit: str) -> None:
 
 
 def note_uncounted() -> None:
-    """Record that a count of what this request's scope leaves out failed: the answer's
-    entry then names no count, since a partial one would read as exact. Nothing when the
-    scope does not count."""
+    """Record that a count of what this request's scope leaves out failed, or that a read
+    left per-item content out without counting it: the answer's entry then names no count,
+    since a partial one would read as exact. Nothing when the scope does not count."""
     held = _bound.get()
     if held is not None and held.scope.counts:
         held.uncounted = True

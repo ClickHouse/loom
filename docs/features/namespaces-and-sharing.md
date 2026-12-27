@@ -355,11 +355,11 @@ delegated token or an impersonation; or `off`, no caller. Empty, the default, ap
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
 A value this build does not know reads as `off`. Neither limit binds a caller's own rows
-read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`), a question or
-keyed read an agent calls without the automatic mark, a person's own reads on the
-dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard asks
-for per-item content on the bulk and recall reads and on the reads an earlier release's
-clients make on their own, so a person sees there what their access admits.
+read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`), a
+question or keyed read an agent calls without the automatic mark, a person's own reads on
+the dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard
+asks for per-item content on the bulk and recall reads and on the reads an earlier
+release's clients make on their own, so a person sees there what their access admits.
 
 A read that a limit refuses leaves the collection's per-item content out: its documents
 and the memories derived from them, except the memories the caller wrote, on the reads
@@ -370,9 +370,10 @@ document searches (`knowledge.search`, `search.query`) and the knowledge of
 envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
 `knowledge.list`, leaves the collection's documents out and answers no entry. The entry
 names the limit whether or not any of the collection's documents matched, and counts in
-`left_out` only the documents the caller's own access admits, never a memory. A failed
-read of the limits serves no per-item content, notes `mirror_unread` in `degraded` and
-answers `left_out: null`.
+`left_out` only the documents the caller's own access admits, never a memory, so when a
+limit leaves out memories the caller's access admits, the entry answers `left_out: null`.
+A failed read of the limits serves no per-item content, notes `mirror_unread` in
+`degraded` and answers `left_out: null`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes

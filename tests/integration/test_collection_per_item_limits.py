@@ -8,12 +8,12 @@ entry; '' takes the deployment default again.
 
 A row whose label carries a copy's item, served in this process (`per_item_writes`), is
 read by the readers the copy's list admits under `any`. Under `off` a reader's
-`memory.list`, `memory.bulk_get` and automatic `memory.get` leave it out, except for the
-person who wrote it and for a dashboard session, a bulk read that does not ask for
-per-item content serves it to no one, and an agent's pack leaves the copy out, while the
-agent's own `memory.get` and `knowledge.get` still serve both; `people` serves them to a
-person again, and to a token that reads as its person. A pack the limit refuses records
-no read of what it left out: the caller's next write stays in its own namespace.
+`memory.list`, `memory.keys`, `memory.bulk_get` and automatic `memory.get` leave it out,
+except for the person who wrote it and for a dashboard session, a bulk read that does not
+ask for per-item content serves it to no one, and an agent's pack leaves the copy out,
+while the agent's own `memory.get` and `knowledge.get` still serve both; `people` serves
+them to a person again, and to a token that reads as its person. A pack the limit refuses
+records no read of what it left out: the caller's next write stays in its own namespace.
 
 A defect these fail on: a limit a read does not apply, one that binds a dashboard session,
 a caller's own rows or a read an agent calls itself, a bulk read that serves the rows by
@@ -259,6 +259,12 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
         entries = (await w.ok(who, "memory.list", body))["entries"]
         return {e["memory_key"] for e in entries} & set(ROWS)
 
+    async def keyed(who: str) -> set[str]:
+        """The rows of `ROWS` `who`'s `memory.keys` names, asking for per-item content:
+        the set an exporter checks the pages of `listed` against."""
+        body = {"namespace": ENG, "include_per_item": True}
+        return {k["memory_key"] for k in (await w.ok(who, "memory.keys", body))["keys"]} & set(ROWS)
+
     async def bulk(who: str, *, asked: bool = True) -> set[str]:
         """The rows of `ROWS` `who`'s `memory.bulk_get` serves, one call for the keys of
         each user they are stored under, asking as `listed` does."""
@@ -287,13 +293,16 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     assert await got("xw") == {"labelled-note", "kept-note"}
     assert "pricing" not in await listed("xw")
     assert "labelled-note" in await listed("xw")
+    assert await keyed("xw") == {"labelled-note", "kept-note"}
     assert await bulk("xw") == {"labelled-note", "kept-note"}
     assert await got("l") == set()
     assert not await listed("l")
+    assert await keyed("l") == set()
     assert await bulk("l") == set()
     # x's agent token wrote none of them, and its pack leaves `P` out.
     assert await got("x-agent") == set()
     assert not await listed("x-agent")
+    assert await keyed("x-agent") == set()
     assert await bulk("x-agent") == set()
     # A bulk read that does not ask admits no item, so it serves none of them either.
     for who in ("l", "x-agent"):

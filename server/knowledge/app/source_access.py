@@ -511,9 +511,13 @@ class ReadPlan:
         """Count as `acl_stale` the copies among a bounded batch, read from the mirrors of
         `stale_sources`, that `stale_counted` counts. None is served. A failed read
         invalidates the whole plan, as one of `check` does."""
-        items = await self._counted(
-            candidates, "stale_sources", "knowledge.mirror.count_stale", chunks=chunks
-        )
+        try:
+            items = await self._counted(
+                candidates, "stale_sources", "knowledge.mirror.count_stale", chunks=chunks
+            )
+        except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial count
+            self.failed = True
+            return
         coverage_tally.add_withheld(
             "acl_stale", [_address(i) for i in items if self.stale_counted(i)]
         )
@@ -524,7 +528,8 @@ class ReadPlan:
         """`check` for a count of what the request's per-item scope leaves out: the copies
         among a bounded batch, read from the mirrors of `left_out_sources`, whose access
         admits the reader now (`current`), with the evidence a served copy is checked on.
-        None is served. A failed read invalidates the whole plan, as one of `check` does."""
+        None is served. A failed read raises and leaves the plan as it was: the count it
+        feeds decides what the failure costs (`source_search.count_left_out`)."""
         items = await self._counted(
             candidates, "left_out_sources", "knowledge.mirror.count_left_out", chunks=chunks
         )
@@ -540,20 +545,16 @@ class ReadPlan:
     ) -> list[Admitted]:
         """The items among a bounded batch of candidates of the sources the plan's `held`
         mapping names once the scope is refreshed, for a count that serves none of them;
-        none when the plan failed or holds no such source. A failed read fails the whole
-        plan and counts nothing."""
+        none when the plan failed or holds no such source. A failed read raises, so no
+        partial count is taken from it."""
         async with self._checking:
             if self.failed or self.unread or not getattr(self, held) or not candidates:
                 return []
-            try:
-                # Decision statements: a wrong read discloses a copy in a count.
-                with query_tag(tag), sequential_reads(), private_work(), decision_reads():
-                    await self._refresh_scope()
-                    # Read by name: the refresh replaces the mapping.
-                    return await self._items(candidates, getattr(self, held), chunks=chunks)
-            except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial count
-                self.failed = True
-                return []
+            # Decision statements: a wrong read discloses a copy in a count.
+            with query_tag(tag), sequential_reads(), private_work(), decision_reads():
+                await self._refresh_scope()
+                # Read by name: the refresh replaces the mapping.
+                return await self._items(candidates, getattr(self, held), chunks=chunks)
 
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request:

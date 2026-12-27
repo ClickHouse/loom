@@ -773,6 +773,18 @@ async def test_a_copy_search_would_not_show_is_never_counted_stale(world, access
     assert tally.counts() == counted
 
 
+async def test_a_failed_stale_count_fails_the_plan_and_counts_nothing(world):
+    """Fails when a failed read of a stale listing's copies leaves a partial count or a
+    plan that serves on."""
+    world["reader"].return_value = DOMAIN_READER
+    world["listings"].return_value[0]["started_at"] = NOW - timedelta(hours=2)
+    with coverage_tally.collect() as tally:
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True)
+        world["metadata"].side_effect = RuntimeError("private row")
+        await plan.count_stale([candidate()], chunks=True)
+    assert plan.failed and tally.counts() == {}
+
+
 def _scope(items: per_item_scope.Items, *, counts: bool) -> per_item_scope.PerItemScope:
     return per_item_scope.PerItemScope(items, per_item_scope.Rows.NONE, counts=counts)
 
@@ -819,14 +831,16 @@ async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
     assert not plan.failed
 
 
-async def test_a_failed_left_out_check_fails_the_plan_and_leaves_no_mirror_unread(world):
-    """The count it fed names no number (`source_search.count_left_out`)."""
+async def test_a_failed_left_out_check_raises_and_leaves_the_plan_as_it_was(world):
+    """The count it fed names no number and decides what the plan loses
+    (`source_search.count_left_out`); a failed stale count still fails the plan."""
     with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
         plan = await app.prepare("acme", ["docs"], counts_left_out=True)
         assert len(await plan.check_left_out([candidate(chunk_idx=0)], chunks=True)) == 1
         world["metadata"].side_effect = RuntimeError("private row")
-        assert await plan.check_left_out([candidate(chunk_idx=1)], chunks=True) == []
-    assert plan.failed and not plan.unread and not world["bag"].mirror_marked
+        with pytest.raises(RuntimeError):
+            await plan.check_left_out([candidate(chunk_idx=1)], chunks=True)
+    assert not (plan.failed or plan.unread or world["bag"].mirror_marked)
 
 
 async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(world):

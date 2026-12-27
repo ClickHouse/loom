@@ -5,12 +5,13 @@ no gate asked; the check runs once per distinct item per request, also by tasks 
 build scopes at once, a read with no request memo keeps none past itself, and the check
 never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
 a set whose lists admit the request and an item of which a collection limit refuses it is
-read on the reader's own rows alone, bound to the request's writer; an unverified answer (marked the server's), a failed check, no check and a set past the
-request's item bound admit nothing, and a set past the bound is not loaded. The bound
-counts the item rows a request loaded, once a load succeeds, and a set that does not fit
-refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
-items, and the item sets load in parts that each fit a form field, or as bigints from
-Postgres."""
+read on the reader's own rows alone, bound to the request's writer, and a read that takes
+such a scope names no per-item count; an unverified answer (marked the server's), a failed
+check, no check and a set past the request's item bound admit nothing, and a set past the
+bound is not loaded. The bound counts the item rows a request loaded, once a load
+succeeds, and a set that does not fit refuses itself alone; a shadow lets in at most
+`SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load in parts that each
+fit a form field, or as bigints from Postgres."""
 
 from __future__ import annotations
 
@@ -197,6 +198,23 @@ async def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone(world
     # The item the limit refuses is refused to any other row.
     assert await namespace_labels.items_admitted(ORG, [B, C]) == frozenset({B})
     assert world.counted == [("admitted", 2), ("refused", 1)]
+
+
+def test_a_read_of_a_set_read_on_the_readers_own_rows_names_no_count() -> None:
+    """Fails when the per-item entry answers an exact count beside a set whose other rows
+    a limit leaves out, which no read counts; a scope without one leaves the count whole."""
+    plain = LabelScope(targets=("c",))
+    clamped = LabelScope(
+        targets=("c",), own_only={SHADOW: frozenset({22})}, own_actor="process:sa:w"
+    )
+    with per_item_scope.bound(_recall("process:sa:w")):
+        per_item_scope.note_left_out()
+        namespace_labels._note_taken(plain)
+        entry = per_item_scope.applied_entry()
+        assert entry is not None and entry.left_out == 0
+        namespace_labels._note_taken(clamped)
+        entry = per_item_scope.applied_entry()
+        assert entry is not None and entry.left_out is None
 
 
 async def test_a_set_an_item_list_refuses_is_read_on_no_row(world: Any) -> None:
