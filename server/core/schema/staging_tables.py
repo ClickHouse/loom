@@ -36,7 +36,7 @@ def staging_engine_ddl(create_query: str, staging: str) -> str | None:
     replicated table, which replicates them."""
     if not REPLICATED.search(create_query):
         return None
-    head, n = CREATE_HEAD.subn(f"CREATE TABLE {staging} ", create_query, 1)
+    head, n = CREATE_HEAD.subn(f"CREATE TABLE IF NOT EXISTS {staging} ", create_query, 1)
     if n != 1:
         return None
     return REPLICATED.sub(lambda m: f"{m.group(1)}(", head, 1)
@@ -90,9 +90,11 @@ def staging_statement(
     """The statement that creates the staging copy of `table` (`database_engine` and
     `create_query` its database's engine and its own CREATE), and its settings (an `AS`
     copy carries the source's codecs). A Replicated database names each table's Keeper
-    path itself, so a copy there is safe as it is."""
+    path itself, so a copy there is safe as it is. Either form leaves a table of that name
+    as it is, so a CREATE resent after its answer was lost passes."""
     if database_engine != "Replicated":
         local = staging_engine_ddl(create_query, staging)
         if local is not None:
             return create_statement(local, codec)
-    return f"CREATE TABLE {staging} AS {table}", create_statement(create_query, codec)[1]
+    settings = create_statement(create_query, codec)[1]
+    return f"CREATE TABLE IF NOT EXISTS {staging} AS {table}", settings

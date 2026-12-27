@@ -1,10 +1,5 @@
 """The directory's record of a move against a real Postgres (server/router/moves.py,
-schemas/router_migrations/013_org_moves.sql): opening counts the org on the target and
-refuses what the target cannot take, one move per cell at a time, a takeover by the
-current owner only, an abort that gives the count back, the release of both cells, the
-check a move's runs read, which names what an open would refuse, the list newest first,
-each change audited, and a placement that changes only under a `flipping` move whose
-owner the transaction names.
+schemas/router_migrations/013_org_moves.sql).
 
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 

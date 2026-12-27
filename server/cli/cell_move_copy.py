@@ -442,10 +442,17 @@ async def ch_units(source: Any, table: ChTable, org: str, *, threads: int) -> li
     return [str(r[_PARTITION]) for r in rows]
 
 
-async def _fingerprint(client: Any, sql: str, params: dict[str, Any]) -> str:
+class Fingerprint(NamedTuple):
+    """A ClickHouse unit's rows of the org: their count and the sum of their hashes."""
+
+    rows: int
+    hash: str
+
+
+async def _fingerprint(client: Any, sql: str, params: dict[str, Any]) -> Fingerprint:
     row = await client.query_one(sql, params)
     assert row is not None  # an aggregate over no rows answers its one row
-    return f"{int(row[_ROWS])}:{row[_HASH]}"
+    return Fingerprint(int(row[_ROWS]), str(row[_HASH]))
 
 
 async def _read(source: Any, table: ChTable, params: dict[str, Any], into: Any) -> None:
@@ -488,16 +495,17 @@ async def copy_ch_unit(
         landed = await _fingerprint(target, at_target, params)
         # The count first: C2 holding other rows than the insert sent is a difference
         # whatever C1 did during the read.
-        if int(landed.split(":", 1)[0]) != written:
+        if landed.rows != written:
             continue
         if after != before:
             return None  # a write landed at C1 during the read, which fails nothing
         if landed != before:
             continue
+        fingerprint = f"{FORM}:{before.rows}:{before.hash}"
         async with target_pg.transaction():
             await as_move(target_pg, move)
-            await record(target_pg, move, table.name, "", p, f"{FORM}:{before}")
-        return f"{FORM}:{before}"
+            await record(target_pg, move, table.name, "", p, fingerprint)
+        return fingerprint
     raise CopyFailed(
         f"{table.name}: partition {p} did not verify at the target in {ATTEMPTS} attempts"
     )
@@ -520,12 +528,6 @@ async def create_staging(target: Any, table: ChTable, staging: str) -> None:
     """Create the run's staging table of `table` at C2 unless it exists, as
     `staging_statement` builds one: with the codec settings a coded table needs."""
     database, name = (part.strip("`") for part in table.target.split(".", 1))
-    exists = await target.query_one(
-        "SELECT count() AS n FROM system.tables WHERE database = {db:String} AND name = {t:String}",
-        {"db": database, "t": staging.split(".", 1)[1].strip("`")},
-    )
-    if exists is not None and int(exists["n"]):
-        return
     row = await target.query_one(SOURCE_SQL, {"db": database, "t": name})
     if row is None:
         raise NotCopyable(f"{table.name}: the target lacks the table")
@@ -541,18 +543,21 @@ async def create_staging(target: Any, table: ChTable, staging: str) -> None:
 
 async def copy_ch_table(
     source: Any, target: Any, target_pg: Any, move: Move, table: ChTable, *, threads: int
-) -> int:
+) -> tuple[int, int]:
     """Copy every unit of `table` C1 lists, delete each unit C2 records that C1 no longer
-    lists, and drop the run's staging table; returns the units copied."""
+    lists, and drop the run's staging table; returns the units copied and, of them, the
+    ones left unrecorded for the next pass or the delta after the hold."""
     listed = await ch_units(source, table, move.org, threads=threads)
+    unrecorded = 0
     for p in listed:
-        await copy_ch_unit(source, target, target_pg, move, table, p, threads=threads)
+        if await copy_ch_unit(source, target, target_pg, move, table, p, threads=threads) is None:
+            unrecorded += 1
     gone = await recorded(target_pg, move, table.name) - {("", p) for p in listed}
     for _, p in sorted(gone):
         await drop_ch_unit(target, target_pg, move, table.name, table.at_target, p)
     if table.staged:
         await drop_staging(target, table.staging(move.owner))
-    return len(listed)
+    return len(listed), unrecorded
 
 
 async def drop_ch_unit(

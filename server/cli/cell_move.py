@@ -494,8 +494,9 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
 async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int) -> dict[str, Any]:
     """Open the move or take it over, mark both tenancy rows, clear X at C2 on the move's
     first pass and copy every table, each recorded unit C1 no longer lists deleted at C2;
-    a ClickHouse unit's reads take `threads`. `cmd_precopy` refuses before it
-    (`RECEIPT_HOLD`)."""
+    a ClickHouse unit's reads take `threads`. Answers the units copied and, of them, the
+    ones left unrecorded for the next pass or the delta after the hold, as `status` counts
+    them. `cmd_precopy` refuses before it (`RECEIPT_HOLD`)."""
     planned = await plan(cells, directory, org)
     owner = new_owner("run")
     if planned.move is None:
@@ -513,16 +514,23 @@ async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int)
     await _drop_staging(cells)
     if not await _recorded(cells.target_pg, move):
         await clear(cells, move)
-    units = 0
+    units = unrecorded = 0
     for pt in planned.pg_tables:
         units += await cell_move_copy.copy_pg_table(
             cells.source_pg, cells.target_pg, move, pt, fmt=planned.pg_format
         )
     for ct in planned.ch_tables:
-        units += await cell_move_copy.copy_ch_table(
+        copied, left = await cell_move_copy.copy_ch_table(
             cells.source_ch, cells.target_ch, cells.target_pg, move, ct, threads=threads
         )
-    return {**planned.answer(org, str(cells.source.cell)), "move_id": move.move_id, "units": units}
+        units += copied
+        unrecorded += left
+    return {
+        **planned.answer(org, str(cells.source.cell)),
+        "move_id": move.move_id,
+        "units": units,
+        "unrecorded": unrecorded,
+    }
 
 
 async def _recorded(conn: Any, move: cell_move_copy.Move) -> bool:

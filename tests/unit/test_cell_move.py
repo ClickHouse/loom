@@ -1,15 +1,5 @@
-"""`loom cell move` without stores (server/cli/cell_move.py, server/cli/cell_move_copy.py,
-server/auth/tenancy.py): a ClickHouse unit's steps in order, with a fresh token per attempt
-sent with deduplication on, the rows streamed whole and C2's count judged before anything
-else; a unit whose source changes during the read left unrecorded without failing, and one
-C2 keeps differing on failing after its attempts; a staged unit's staging table built as
-`staging_tables` builds one; a unit C1 no longer lists deleted at C2 with its record; a
-delete sent only where a read finds the org; the statements a copy builds; the directory's
-and the stores' refusals, and the router's answers a step tells apart; a security mirror
-read in its head; the router's check route; a replaced run's statements ended, a KILL that
-finds none passing; an abort that reads C2 until nothing of X is left; a store that does
-not open; the source settings a move refuses; the command tree; and a cell's answer to the
-router's refusals of a moving org."""
+"""`loom cell move` against fakes of both cells' stores and the router
+(server/cli/cell_move.py, server/cli/cell_move_copy.py, server/auth/tenancy.py)."""
 
 from __future__ import annotations
 
@@ -57,20 +47,18 @@ class _CH:
         found: Any = (),
         partitions: Any = (),
         ddl: str = "CREATE TABLE dst.t (org String) ENGINE = MergeTree ORDER BY org",
+        database_engine: str = "Atomic",
         codec: Any = (),
     ) -> None:
         self.log, self.fps, self.written = log, iter(fps), iter(written)
         self.found, self.partitions = iter(found), list(partitions)
-        self.ddl, self.codec = ddl, list(codec)
+        self.ddl, self.database_engine, self.codec = ddl, database_engine, list(codec)
         self.blocks: list[bytes] = []
-        self.tables: set[str] = set()
         self.sent: dict[str, Any] = {}
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
         if sql == SOURCE_SQL:
-            return {"database_engine": "Atomic", "create_query": self.ddl}
-        if "FROM system.tables WHERE" in sql:
-            return {"n": int(params["t"] in self.tables)}
+            return {"database_engine": self.database_engine, "create_query": self.ddl}
         if sql.startswith("SELECT count() AS n "):
             self.log.append(("probe", sql.split(" FROM ")[2].split()[0]))
             return {"n": next(self.found, 1)}
@@ -96,7 +84,6 @@ class _CH:
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
         self.log.append(("execute", sql.split(" WHERE ")[0]))
         if sql.startswith("CREATE TABLE "):
-            self.tables.add(sql.split()[2].split(".", 1)[1])
             self.sent[sql] = settings
         return 0
 
@@ -219,20 +206,40 @@ async def test_a_staged_unit_goes_through_its_owners_staging_table_built_from_c2
     for p in ("202601", "202602"):
         await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, staged, p, threads=1)
     executed = [sql for kind, sql in log if kind == "execute"]
+    create = f"CREATE TABLE IF NOT EXISTS {STAGING} AS dst.t"
     assert executed == [
         "ALTER TABLE dst.t DELETE",
-        f"CREATE TABLE {STAGING} AS dst.t",
+        create,
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202601'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202601' TO TABLE dst.t",
-        # The run's staging table serves its next unit as it stands.
+        # The next unit's CREATE leaves the run's staging table as it stands.
         "ALTER TABLE dst.t DELETE",
+        create,
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202602'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202602' TO TABLE dst.t",
     ]
-    assert target.sent == {f"CREATE TABLE {STAGING} AS dst.t": {"enable_quantized_codec": 1}}
+    assert target.sent == {create: {"enable_quantized_codec": 1}}
     assert [table for kind, table in log if kind == "fingerprint"].count("dst.t") == 2
     # Another run of the move stages elsewhere.
     assert staged.staging("p" * 32) != STAGING
+
+
+@pytest.mark.asyncio
+async def test_a_replicated_cells_unit_is_staged_in_a_copy_of_its_engine() -> None:
+    # A replicated cell's databases are Replicated, which give the copy a Keeper path of its
+    # own; a partition moves only between tables of one engine family.
+    log: list[tuple[str, str]] = []
+    staged = dataclasses.replace(TABLE, staged=True)
+    replicated = "CREATE TABLE dst.t (org String) ENGINE = ReplicatedMergeTree ORDER BY org"
+    source = _CH(log, ["1:1", "1:1"])
+    target = _CH(log, ["1:1"], [1], ddl=replicated, database_engine="Replicated")
+    await cell_move_copy.copy_ch_unit(source, target, _PG(log), MOVE, staged, "all", threads=1)
+    assert [sql for kind, sql in log if kind == "execute"] == [
+        "DELETE FROM dst.t",
+        f"CREATE TABLE IF NOT EXISTS {STAGING} AS dst.t",
+        f"ALTER TABLE {STAGING} DROP PARTITION ID 'all'",
+        f"ALTER TABLE {STAGING} MOVE PARTITION ID 'all' TO TABLE dst.t",
+    ]
 
 
 @pytest.mark.asyncio
@@ -243,7 +250,7 @@ async def test_a_clickhouse_unit_the_source_no_longer_lists_is_deleted_with_its_
     copied = await cell_move_copy.copy_ch_table(
         _CH(log), _CH(log), target_pg, MOVE, staged, threads=1
     )
-    assert copied == 0
+    assert copied == (0, 0)
     # Unrecorded before the rows go, so a stop between the two leaves no record of them.
     assert log == [
         ("record", "forgotten"),
@@ -252,6 +259,17 @@ async def test_a_clickhouse_unit_the_source_no_longer_lists_is_deleted_with_its_
         ("unrecord", "202512"),
         ("execute", f"DROP TABLE IF EXISTS {STAGING} SYNC"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_counts_the_units_it_left_unrecorded() -> None:
+    # The second unit's source changes during its read: copied, and left for the delta.
+    log: list[tuple[str, str]] = []
+    source = _CH(log, ["1:1", "1:1", "1:1", "2:2"], partitions=["202601", "202602"])
+    target = _CH(log, ["1:1", "2:2"], [1, 2], found=[0, 0])
+    copied = await cell_move_copy.copy_ch_table(source, target, _PG(log), MOVE, TABLE, threads=1)
+    assert copied == (2, 1)
+    assert [fp for kind, fp in log if kind == "record"] == ["forgotten", "f1:1:1", "forgotten"]
 
 
 @pytest.mark.asyncio

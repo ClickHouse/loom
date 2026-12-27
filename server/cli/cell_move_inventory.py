@@ -187,6 +187,10 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
+    # The content directory: an org whose documents live in content shards, which a move
+    # does not carry.
+    **_all("refused", "content_namespaces content_orgs content_shards"),
+    "content_warehouses": Table("cell", finder=_CELL),
 }
 
 # ---- ClickHouse --------------------------------------------------------------------------
@@ -213,6 +217,7 @@ _CH_FENCED = (
     "code_edges",
     "code_files",
     "code_gh_items",
+    "code_hnsw",
     "code_hook_events",
     "code_index_state",
     "code_paths_batches",
@@ -234,12 +239,16 @@ _CH_FENCED = (
     "code_test_map",
     "code_unit_risk",
     "code_unit_signal",
+    "code_vector_state",
     "collections",
     "compliance_exports",
     "conflict_allowlist",
+    "content_screen_terms",
     "conversation_embeddings",
     "conversation_states",
     "conversation_threads",
+    "conversations_hnsw",
+    "conversations_vector_state",
     "corrections",
     "dataset_rows",
     "datasets",
@@ -259,6 +268,8 @@ _CH_FENCED = (
     "document_removals",
     "document_rules",
     "documents",
+    "entities_hnsw",
+    "entities_vector_state",
     "entity_canonical_map",
     "entity_communities",
     "entity_decisions",
@@ -317,6 +328,7 @@ _CH_FENCED = (
     "memory_belief_sources",
     "memory_categories",
     "memory_change_requests",
+    "memory_chunk_vectors",
     "memory_chunks",
     "memory_code_links",
     "memory_copy_rule_runs",
@@ -354,6 +366,7 @@ _CH_FENCED = (
     "namespace_visits",
     "namespace_write_marks",
     "ontology_code_refs",
+    "ontology_files",
     "operator_edges",
     "org_admins",
     "org_deletions",
@@ -361,6 +374,8 @@ _CH_FENCED = (
     "org_identity_people",
     "org_model_calls",
     "org_retention",
+    "other_hnsw",
+    "other_vector_state",
     "person_address_history",
     "person_aliases",
     "policy_decisions",
@@ -396,6 +411,8 @@ _CH_FENCED = (
     "task_poster_policies",
     "task_webhook_cursor",
     "tasks",
+    "tracker_hnsw",
+    "tracker_vector_state",
     "user_state",
     "vector_centroids",
     "working_memory",
@@ -452,7 +469,14 @@ CLICKHOUSE: Mapping[str, Table] = {
     "loom_telemetry.sli_minute": Table("refresh", rule="refresh"),
     "loom.code_term_df": Table("rebuilt"),
     # A graph index build's staging tables, which C2's own builds fill from its copied rows.
-    **_all("rebuilt", "loom.chunk_vectors_staging loom.memory_vectors_staging"),
+    **{
+        f"loom.{n}": Table("rebuilt")
+        for n in (
+            "chunk_vectors_staging memory_vectors_staging memory_chunk_vectors_staging "
+            "code_hnsw_staging conversations_hnsw_staging entities_hnsw_staging "
+            "other_hnsw_staging tracker_hnsw_staging"
+        ).split()
+    },
     **{
         f"loom.{n}": Table("fenced", rule="reseal")
         for n in ("connected_accounts", "query_history_sources", "qa_sources")
@@ -466,6 +490,8 @@ CLICKHOUSE: Mapping[str, Table] = {
     "loom.memory_webhook_outbox": Table("drained"),
     "loom.memory_webhook_attempts": Table("drained", finder="the ids of X's memory_webhooks"),
     **{f"loom.{n}": Table("cache") for n in ("llm_response_cache", "embedding_cache")},
+    # context.pack's stored advice, which a process that finds no row computes.
+    "loom.stored_advice": Table("cache"),
     **{
         f"loom.{n}": Table("coord")
         for n in (

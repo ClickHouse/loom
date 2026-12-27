@@ -2045,8 +2045,14 @@ in `tests/unit/test_cell_move_copy_rules_model.py`.
   staging table of the run's owner and moved into place by partition, so C2's views do not
   fire on the copy and a replaced run's statements never reach the current run's staging
   table. The staging table is built as a restore's or a deployment move's is
-  (`server/core/schema/staging_tables.py`): a copy of C2's table, created with the codec
-  settings a coded vector table needs.
+  (`server/core/schema/staging_tables.py`): a copy of C2's table, created unless one of its
+  name exists and with the codec settings a coded vector table needs. In a replicated
+  cell's `Replicated` databases it is a copy of the table's engine, under a Keeper path the
+  database gives it, since a partition moves only between tables of one engine family. An
+  attach (`ATTACH PARTITION ... FROM`) is no substitute: a replicated table drops a part it
+  attached before as a duplicate, even after its rows were deleted, so the re-copy of an
+  unchanged unit would land nothing. A pass answers the units it copied and, of them, the
+  ones left unrecorded.
 - **Refreshable views.** An `APPEND` refresh folds only source rows past the high-water mark
   its target keeps, and the copied sources' rows, written at C1 earlier, fall below it: its
   target waits on the clock rule (`refresh`), so `plan` refuses an org with rows there, and

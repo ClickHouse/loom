@@ -1,12 +1,6 @@
-"""`loom cell move abort` end to end (server/cli/cell_move.py): two migrated Postgres
-databases and two ClickHouse databases of one server stand for the source and the target
-cell, and the router's move routes answer over HTTP from a database of their own. A run
-opened the move, marked both tenancy rows (`mark_source`, `mark_target`) and left rows of
-the org, unit records and a staging table at the target, and a session of its process is
-still open there. The abort takes the move over, ends that session, aborts the move,
-deletes the org's rows at the target through the move's fence and leaves another org's,
-writes the target's row `moved` naming the source, clears the source's mark and releases
-both cells, each change audited; a second abort is refused.
+"""`loom cell move abort` end to end (server/cli/cell_move.py): two databases of each store
+stand for the source and the target cell, and the router's move routes answer over HTTP
+from a database of their own.
 
 Needs LOOM_CH_HOST, LOOM_PG_DSN and LOOM_ROUTER_PG_DSN."""
 

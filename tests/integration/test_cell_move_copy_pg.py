@@ -1,15 +1,8 @@
 """The Postgres copy engine of `loom cell move precopy` (server/cli/cell_move_copy.py)
-between two migrated databases: a unit's rows land at the target as the source holds them,
-in the binary format and in the text format a newer major reads, through the target's
-fence while the org's row there reads `incoming`; a cascading child goes with its parent's
-unit; a later pass replaces the unit, and deletes at the target with its record a unit
-the source no longer holds the org's rows of; a target that writes a value back
-differently fails the unit closed after its attempts, with nothing committed; two cells of
-different default collations stream a unit with a text key in one order; and the first
-pass's clear deletes the org's rows in batches. With LOOM_MOVE_OLDER_PG_DSN naming an
-older major's server, the source database is made there, so the copy crosses majors.
+between two migrated databases standing for two cells.
 
-Needs LOOM_PG_DSN."""
+Needs LOOM_PG_DSN. With LOOM_MOVE_OLDER_PG_DSN naming an older major's server, the source
+database is made there, so the copy crosses majors."""
 
 from __future__ import annotations
 

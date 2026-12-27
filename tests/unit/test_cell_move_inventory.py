@@ -1,8 +1,5 @@
-"""`loom cell move`'s inventory (server/cli/cell_move_inventory.py) against both stores'
-schemas: every table classed, an org-less table with a stated finder, a kept Postgres table
-holding no memory content, no KeeperMap or fire-and-forget target constrained as `fenced`,
-every view target classed with its view, no copied Postgres table drawing from a sequence,
-every cascading child carried in its parent's unit, and `loom.orgs` never copied."""
+"""`loom cell move`'s inventory (server/cli/cell_move_inventory.py) held to both stores'
+schemas."""
 
 from __future__ import annotations
 

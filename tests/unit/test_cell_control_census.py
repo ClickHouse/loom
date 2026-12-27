@@ -329,8 +329,8 @@ GENERIC_SQL_EXCLUSIONS = {
     # A restore's, a deployment move's, an absorb's and a cell move's staging table, built
     # from the target table's own DDL.
     "server/core/schema/staging_tables.py": {
-        ("staging_engine_ddl", "CREATE TABLE", "{staging}"): 1,
-        ("staging_statement", "CREATE TABLE", "{staging}"): 1,
+        ("staging_engine_ddl", "CREATE TABLE IF NOT EXISTS", "{staging}"): 1,
+        ("staging_statement", "CREATE TABLE IF NOT EXISTS", "{staging}"): 1,
     },
     # The vector index's ALTER over a fixed list of index tables, and the state rows of
     # an index spec's state table.

@@ -1,18 +1,7 @@
 """The ClickHouse copy engine of `loom cell move precopy` (server/cli/cell_move_copy.py)
-between two databases of one server, standing for two cells: the first pass's clear
-empties the org at the target and leaves other orgs; each partition's unit lands as the
-source holds it, read with FINAL on an engine that merges rows, with aggregate states and
-computed columns; a table with a projection is deleted by mutation; a view's source and
-target are staged, so the target's view does not fire on the copy, and so is a coded
-vector table, whose staging copy is created with the codec setting; every unit is recorded
-with its fingerprint; a second pass under the same owner, whose first attempt's token the
-target already holds, still lands each unit once; a partition the source no longer holds
-the org in is deleted at the target with its record by the next pass; a block sent twice
-under one token lands once through a client whose session turns deduplication off, as the
-deployment's does; and a takeover ends the statements another process's tag still runs,
-and passes when the tag runs none.
+between two databases of one server, standing for two cells.
 
-Needs LOOM_CH_HOST and LOOM_PG_DSN."""
+Needs LOOM_CH_HOST, whose server runs a Keeper, and LOOM_PG_DSN."""
 
 from __future__ import annotations
 
@@ -102,19 +91,21 @@ def _client(database: str, cls: type[ExternalCHClient] = ExternalCHClient) -> Ex
 
 
 @contextlib.asynccontextmanager
-async def _cells() -> AsyncIterator[tuple[Any, Any, dict[str, str], dict[str, str]]]:
-    """Two databases with the probe tables, the source's holding rows of `x` and `y`,
-    and a client on each."""
+async def _cells(
+    tables: tuple[str, ...] = _TABLES, rows: tuple[str, ...] = _ROWS, engine: str = ""
+) -> AsyncIterator[tuple[Any, Any, dict[str, str], dict[str, str]]]:
+    """Two databases of `engine` with `tables`, the source's holding `rows` (of `x` and
+    `y`), and a client on each."""
     suffix = uuid.uuid4().hex[:10]
     names = {"source": f"move_src_{suffix}", "target": f"move_dst_{suffix}"}
     admin = _client("default")
     await admin.connect()
     try:
         for db in names.values():
-            await admin.execute(f"CREATE DATABASE {db}")
-            for sql in _TABLES:
+            await admin.execute(f"CREATE DATABASE {db} {engine}".replace("{db}", db))
+            for sql in tables:
                 await admin.execute(sql.replace("{db}", db), settings=_CODEC)
-        for sql in _ROWS:
+        for sql in rows:
             await admin.execute(sql.replace("{db}", names["source"]))
         source, target = _client(names["source"]), _client(names["target"])
         await source.connect()
@@ -136,10 +127,15 @@ async def _rows(client: Any, db: str, table: str, org: str) -> list[tuple[Any, .
 
 
 async def _copy(source: Any, target: Any, pg_conn: Any, dbs: Any, name: str) -> int:
+    """The units of `name` a pass copied, each one recorded."""
     table = await cell_move_copy.ch_table(
         source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
     )
-    return await cell_move_copy.copy_ch_table(source, target, pg_conn, MOVE, table, threads=2)
+    copied, unrecorded = await cell_move_copy.copy_ch_table(
+        source, target, pg_conn, MOVE, table, threads=2
+    )
+    assert unrecorded == 0, name
+    return copied
 
 
 async def _units(pg_conn: Any) -> dict[str, int]:
@@ -213,6 +209,36 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
             )
             assert len(await _rows(target, dst["loom"], "probe", "y")) == 2
             assert (await _units(pg_conn))["loom.probe"] == 5
+        finally:
+            await pg_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_replicated_cells_unit_lands_again_on_the_next_pass() -> None:
+    # A replicated cell's databases are Replicated (`preflight.require_replicated_databases`):
+    # its staging table is a copy of the table's engine, whose partitions move into the
+    # table. The next pass copies the unchanged rows again after their delete, which an
+    # attach would drop as a duplicate of the parts it attached before.
+    import asyncpg
+
+    tables = (
+        "CREATE TABLE {db}.probe_source (org String, id UInt64) ENGINE = ReplicatedMergeTree "
+        "PARTITION BY id % 2 ORDER BY (org, id)",
+    )
+    rows = (
+        "INSERT INTO {db}.probe_source SELECT o, number FROM numbers(4) ARRAY JOIN ['x', 'y'] AS o",
+    )
+    engine = "ENGINE = Replicated('/clickhouse/databases/{db}', 's1', 'r1')"
+    async with own_database() as dsn, _cells(tables, rows, engine) as (source, target, src, dst):
+        pg_conn = await asyncpg.connect(dsn)
+        try:
+            dbs = cell_move_copy.Databases(src, dst)
+            for _ in range(2):
+                assert await _copy(source, target, pg_conn, dbs, "probe_source") == 2
+                assert await _rows(target, dst["loom"], "probe_source", "x") == await _rows(
+                    source, src["loom"], "probe_source", "x"
+                )
+            assert await _units(pg_conn) == {"loom.probe_source": 2}
         finally:
             await pg_conn.close()
 
