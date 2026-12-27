@@ -2250,6 +2250,10 @@ async def test_an_earlier_meeting_time_does_not_name_a_second_site(
         ("14 degrees", "12 Degrees", False),
         ("12 ms per MB", "14 ms per Mb", None),
         ("12rpm", "14gpm", None),
+        ("2 per 100 clients", "3 per 1000 clients", None),
+        ("2 per pool_2", "3 per pool_9", None),
+        ("2 per 1,000 clients", "3 per 1000 Clients", True),
+        ("2 per 100 MB", "3 per 100 Mb", None),
     ],
 )
 def test_compact_bounds_use_the_same_scale(low: str, high: str, compatible: bool | None) -> None:
@@ -3179,6 +3183,49 @@ async def test_a_service_on_both_readings_names_one_target(
     await _check_one_reading(
         row_env, reverse, amount, f"The retry delay is {amount}ms for billing.", changed
     )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("amount", [1, 2])
+@pytest.mark.parametrize(
+    "site",
+    [
+        "in production",
+        "in production for billing",
+        "for billing in production",
+        "at station 1",
+        "on node 2",
+        "for billing",
+    ],
+)
+@pytest.mark.parametrize("day", ["March 12", "March 12, 2025", "2025-03-12"])
+async def test_a_date_on_a_repeated_site_qualifies_the_current_amount(
+    row_env: NS, reverse: bool, amount: int, site: str, day: str
+) -> None:
+    await _check_one_reading(
+        row_env,
+        reverse,
+        amount,
+        f"The retry delay is {amount}ms {site} on {day}.",
+        f"The retry delay changed from 2ms {site} to 1ms {site} on {day}.",
+    )
+
+
+@pytest.mark.parametrize("other", ["in staging", "on node 2", "in production for billing"])
+def test_a_date_on_the_new_reading_keeps_distinct_sites(other: str) -> None:
+    from server.memory.domain.conflicts import multiple_targets
+
+    first = "in production for shipping" if "billing" in other else "in production"
+    assert multiple_targets(f"The retry delay changed from 2ms {first} to 1ms {other} on March 12.")
+
+
+def test_a_date_on_a_repeated_site_stays_with_the_claim() -> None:
+    from server.memory.domain.conflicts import current_claims, same_content_words
+
+    changed = "The retry delay changed from 2ms in production to 1ms in production on March 12."
+    peer = "The retry delay is 1ms in production on March 13."
+    assert "March 12" in current_claims(changed, peer)[0]
+    assert not same_content_words(changed, peer)
 
 
 async def _check_one_reading(

@@ -308,10 +308,13 @@ _CHANGE_FROM = re.compile(
     _CHANGE_PREFIX + rf"(?P<old>{_CALENDAR_DAY}|{_OLD_VALUE})\s+to\s+(?=\S)",
     re.IGNORECASE,
 )
+_NOW = re.compile(
+    r"[,;.]\s*(?:but\s+)?(?:(?:it\s+|they\s+)?(?P<verb>is|are)\s+)?now\s+"
+    r"(?P<subject>it\s+is\s+|they\s+are\s+)?",
+    re.I,
+)
 _WAS_NOW = re.compile(
-    rf"\b(?P<past>was|were|used to be)\s+(?P<old>{_OLD_VALUE})[,;.]\s*"
-    r"(?:but\s+)?(?:(?:it\s+|they\s+)?(?P<verb>is|are)\s+)?now\s+"
-    r"(?P<subject>it\s+is\s+|they\s+are\s+)?(?=\S)",
+    rf"\b(?P<past>was|were|used to be)\s+(?P<old>{_OLD_VALUE}){_NOW.pattern}(?=\S)",
     re.IGNORECASE,
 )
 _STATES = (
@@ -365,8 +368,9 @@ _MEASURE_VERB = (
     rf"|(?:was|were|used\s+to\s+be)\s+at\s+(?={_CLOCK}\b))"
 )
 _MEASURE = re.compile(rf"{_MEASURE_VERB}(?P<value>{_RATE})$", re.I)
+_ON_DATE = re.compile(rf"\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$", re.I)
 _CHANGE_DATE = re.compile(
-    rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$)", re.I
+    rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>{_ON_DATE.pattern})", re.I
 )
 _CURRENT = re.compile(r"\b(?:is|are)\s+(?:now|currently)\s+(?P<where>[^.!?]+)$", re.I)
 _PLACE = re.compile(r"\b(?:office|headquarters|address|location|region|site|city|country)\b", re.I)
@@ -801,7 +805,11 @@ def _shared_place(text: str) -> str:
     qualify either amount, in either order. Two sites or services stay separate."""
     if not _CHANGE_WORD.search(text) or not _QUALIFIER.search(text):
         return text
-    amounts = _LOCATED_AMOUNT.finditer(text.rstrip(".!? "))
+    # A final calendar date can qualify the change at a single site.
+    # Keep it on the claim, outside both site names.
+    dated = _ON_DATE.search(text)
+    readings = text[: dated.start()] if dated else text.rstrip(".!? ")
+    amounts = _LOCATED_AMOUNT.finditer(readings)
     first, last = next(amounts, None), next(amounts, None)
     if not first or not last or next(amounts, None):
         return text
@@ -816,19 +824,23 @@ def _shared_place(text: str) -> str:
             sites[_service_name(place)] = place
         if scope:
             services[_service_name(scope)] = scope
-    if len(sites) != 1 or len(services) > 1:
+    if len(sites) > 1 or len(services) > 1:
         return text
-    if not services and not (first["site"] and last["site"]):
-        return text
-    target = next(iter(sites.values()))
-    if services:
-        target += " for " + next(iter(services.values()))
+    if dated and (sites or services) and _place_and_service(first) == _place_and_service(last):
+        # Keep the current service and site in the order the writer gave them.
+        target = readings[last.end("value") : last.end()]
+    else:
+        if not sites or (not services and not (first["site"] and last["site"])):
+            return text
+        target = next(iter(sites.values()))
+        if services:
+            target += " for " + next(iter(services.values()))
     end = first.end("value")
     gap = text[first.end() : last.start()]
     body = text[:end] + gap + last["value"]
-    suffix = text[last.end() :]
-    if suffix.strip(".!? "):
+    if last.end() != len(readings):
         return text
+    suffix = text[last.end() :]
     change = _WAS_NOW.search(body) or _CHANGE_FROM.search(body)
     if change and change.start("old") == first.start() and change.end() == end + len(gap):
         return body + target + suffix if _same_attribute(change) else text
@@ -1239,7 +1251,7 @@ def compatible_bounds(a: str, b: str) -> bool | None:
         not right
         or left["bound"].lower() == right["bound"].lower()
         or _symbol_case(left["property"], prose=True) != _symbol_case(right["property"], prose=True)
-        or _unit(left["unit"].lstrip()) != _unit(right["unit"].lstrip())
+        or _unit(left["unit"]) != _unit(right["unit"])
     ):
         return None
     low, high = (left, right) if left["bound"].lower() == "minimum" else (right, left)
@@ -1384,7 +1396,8 @@ def _compound_site(text: str) -> bool:
                 current = current[: service.start()]
         if len(_READING_FIELD.findall(current)) > 1:
             return True
-        amounts = len(_VALUE_RE.findall(current))
+        # The calendar day at the same station is not another reading.
+        amounts = len(_VALUE_RE.findall(_ON_DATE.sub("", current)))
         # Keep both units for review without inventing a second station.
         if amounts > 1 and not (count == 1 and amounts == 2 and _mixed_units(current)):
             return True
@@ -2131,7 +2144,6 @@ _QUALIFIED_MEASURE = re.compile(
 _FROM = re.compile(_CHANGE_PREFIX, re.I)
 _TO = re.compile(r"\s+to\s+", re.I)
 _WAS = re.compile(r"\b(?:was|were|used to be)\s+", re.I)
-_NOW = re.compile(r"[,;]\s*(?:but\s+)?(?:(?:it\s+|they\s+)?(?:is|are)\s+)?now\s+", re.I)
 _NAMED_VALUE = re.compile(r"\b(?:is|are)\s+(?:(?:now|currently)\s+)?", re.I)
 
 
@@ -2160,7 +2172,10 @@ def _value_context(text: str) -> str:
     if change := _FROM.search(claim):
         values = _TO.split(claim[change.end() :], maxsplit=1)
     elif prior := _WAS.search(claim):
-        values = _NOW.split(claim[prior.end() :], maxsplit=1)
+        now = _NOW.search(claim, prior.end())
+        if not now:
+            return ""
+        values = [claim[prior.end() : now.start()], claim[now.end() :]]
     elif (current := _NAMED_VALUE.search(claim)) and _NAMED_ATTRIBUTE.search(
         claim[: current.start()]
     ):

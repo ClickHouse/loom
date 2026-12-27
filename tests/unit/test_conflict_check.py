@@ -1178,6 +1178,9 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
     "change",
     [
         "was 2ms {when}, now 1ms for billing",
+        "was 2ms {when}. It is now 1ms for billing",
+        "was 2ms {when}, now it is 1ms for billing",
+        "was 2ms {when}; but now it is 1ms for billing",
         "changed from 2ms {when} to 1ms for billing",
         "was 2ms {when} for billing, now 1ms",
         "was 2ms for billing {when}, now 1ms",
