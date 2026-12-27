@@ -159,6 +159,26 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
+def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_covers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bound the check compares a target with is missing from `RELEASES`, or
+    a release is missing from the target line or the upgrade guide's rollback section."""
+    source = Path(doctor_rollback.__file__).read_text()
+    bounds = {*re.findall(r"target_schema < (\w+_MIGRATION)", source)}
+    bounds.add("LINK_CHECK_LABELS_MIGRATION")  # at or above it, the target line alone
+    covered = {migration for migration, _what in doctor_rollback.RELEASES}
+    assert {getattr(doctor_rollback, name) for name in bounds} == covered
+    monkeypatch.setattr(instances, "schema_version", lambda: LINK_CHECK_LABELS_MIGRATION)
+    detail = doctor_rollback._target_line(BELOW)[2]
+    guide = Path(__file__).parents[2] / "docs" / "operations" / "upgrades.md"
+    section = guide.read_text().split("### Rolling back below the label releases\n", 1)[1]
+    intro = section.split("```", 1)[0]
+    for migration in covered:
+        assert f"from migration {migration}" in detail
+        assert f"(migration {migration})" in intro
+
+
 def test_a_target_that_leaves_kept_versions_beside_checks_nothing_more() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
@@ -421,10 +441,12 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     assert ch.sent == []  # the ClickHouse copy is never read
 
 
-def test_below_the_question_release_a_question_line_fails() -> None:
+@pytest.mark.parametrize("target", [LINE_PER_ITEM_MIGRATION, QUESTION_READERS_MIGRATION - 1])
+def test_below_the_question_release_a_question_line_fails(target: int) -> None:
     """A build that reads task lines but not a question's serves a kept or labelled
     question to every reader of its inbox; it checks nothing else but the kept versions and
-    the link target checks."""
+    the link target checks. The last schema version below the question release is checked
+    too."""
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -433,7 +455,7 @@ def test_below_the_question_release_a_question_line_fails() -> None:
         line_table="loom.tasks",
         question_lines=1,
     )
-    lines = _lines(LINE_PER_ITEM_MIGRATION, ch)
+    lines = _lines(target, ch)
     assert list(lines) == [
         "rollback_target",
         "rollback_kept_sides",
@@ -442,9 +464,9 @@ def test_below_the_question_release_a_question_line_fails() -> None:
     ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
-    assert _lines(LINE_PER_ITEM_MIGRATION, FakeCH())["rollback_question_lines"][0] == PASS
+    assert _lines(target, FakeCH())["rollback_question_lines"][0] == PASS
     broken = FakeCH(broken="FROM loom.task_events")
-    unread = _lines(LINE_PER_ITEM_MIGRATION, broken)["rollback_question_lines"]
+    unread = _lines(target, broken)["rollback_question_lines"]
     assert unread[0] == FAIL and unread[1].startswith("could not read")
 
 

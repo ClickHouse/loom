@@ -659,6 +659,7 @@ type AssistantAskOutput struct {
 	Charts                *[]AssistantChart             `json:"charts,omitempty"`
 	ChartsDropped         *[]ChartDropped               `json:"charts_dropped,omitempty"`
 	Clarification         Optional[Clarification]       `json:"clarification,omitempty"`
+	DecisionHistory       *[]DecisionHistory            `json:"decision_history,omitempty"`
 	Completion            Optional[AssistantCompletion] `json:"completion,omitempty"`
 	NamespacesRead        Optional[[]string]            `json:"namespaces_read,omitempty"`
 	NamespacesUnreadCount Optional[int64]               `json:"namespaces_unread_count,omitempty"`
@@ -8244,6 +8245,11 @@ type DecisionChangeOut struct {
 	Readable  bool            `json:"readable"`
 }
 
+// DecisionHistory is a model used by Loom operations.
+type DecisionHistory struct {
+	Versions *[]HistoryVersion `json:"versions,omitempty"`
+}
+
 // DecisionLabelInput is a model used by Loom operations.
 type DecisionLabelInput struct {
 	Org       string            `json:"org"`
@@ -11405,6 +11411,17 @@ type HiddenTextTotals struct {
 	NotCheckedListed     *[]string            `json:"not_checked_listed,omitempty"`
 	NoOriginalListed     *[]string            `json:"no_original_listed,omitempty"`
 	ExtractorsWithout    *[]string            `json:"extractors_without,omitempty"`
+}
+
+// HistoryVersion is a model used by Loom operations.
+type HistoryVersion struct {
+	Citation  int64   `json:"citation"`
+	MemoryKey string  `json:"memory_key"`
+	Namespace *string `json:"namespace,omitempty"`
+	Version   *string `json:"version,omitempty"`
+	SaidAt    *string `json:"said_at,omitempty"`
+	State     *string `json:"state,omitempty"`
+	Line      *string `json:"line,omitempty"`
 }
 
 // Hold is a model used by Loom operations.

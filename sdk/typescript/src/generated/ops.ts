@@ -254,7 +254,7 @@ export interface CitationDecision {
   owner_resolved?: boolean;
   /** The memory version the citation names, as a decimal string. */
   version?: string;
-  /** current for the decision version the decision serves now, superseded for one a later version replaced; '' when no `memory.history` read listed the version. */
+  /** Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says. */
   state?: "current" | "superseded" | "";
   /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line?: string;
@@ -426,6 +426,28 @@ export interface ClarificationChoice {
   value: string;
 }
 
+export interface DecisionHistory {
+  /** The versions in the order they were said, one with no said time last, at most 50. */
+  versions?: HistoryVersion[];
+}
+
+export interface HistoryVersion {
+  /** The 1-based number of the citation it rests on in `citations`. */
+  citation: number;
+  /** The decision's memory key. */
+  memory_key: string;
+  /** The namespace the version was read in. */
+  namespace?: string;
+  /** The memory version cited, as a decimal string. */
+  version?: string;
+  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  said_at?: string;
+  /** current or superseded, as its read gave it; '' when it did not. */
+  state?: "current" | "superseded" | "";
+  /** The line every client shows: `Version <n>[, <state>]: <decision line>`. */
+  line?: string;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -497,6 +519,8 @@ export interface AssistantAskOutput {
   charts_dropped?: ChartDropped[];
   /** What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. */
   clarification?: Clarification | null;
+  /** The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. */
+  decision_history?: DecisionHistory[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
   namespaces_read?: string[] | null;

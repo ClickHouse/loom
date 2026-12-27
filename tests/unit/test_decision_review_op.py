@@ -365,6 +365,26 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     assert out.changed and out.namespace == shadow and [w["actor"] for w in op.writes] == [BEN]
 
 
+async def test_the_answer_notes_its_row_with_the_label_columns_the_fetch_selected(
+    op: _Op,
+) -> None:
+    """The answer serves the decision's row read again, so the run's record takes that
+    row's label set in its shadow and its removals, not every set the request may read
+    there (`request_work.note_served_row`). Fails when the answer notes the namespace
+    alone, which records the shadow's fallback."""
+    from server.core import naming
+
+    shadow = naming.shadow_of("ns")
+    mined = _decision(namespace=shadow, label_set_id=21, reach_removed=[])
+    op.world.heads[MID] = mined
+    _as(BEN)
+    with request_work.collect_served() as served:
+        out = await dr._answer(mined, [], None, changed=False, sha=SHA, action="reject")
+    assert out.namespace == shadow
+    assert served.namespaces == {"ns"} and served.label_sets == {(shadow, 21)}
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
+
+
 def test_the_four_review_actions_are_taken_and_other_fields_are_named_ignored() -> None:
     for action in ("confirm", "correct", "reject", "withdraw"):
         DecisionReviewInput(org="o", namespace="ns", memory_id=MID, action=action)  # type: ignore[arg-type]

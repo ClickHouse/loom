@@ -1052,6 +1052,49 @@ def test_a_decision_citation_carries_the_decision_the_server_sends_and_stays_has
     assert {decided, decided} == {decided}
 
 
+HISTORY = {
+    "versions": [
+        {
+            "citation": 2,
+            "memory_key": "decision:0a1b",
+            "namespace": "handbook",
+            "version": "6",
+            "said_at": "2026-03-02T09:00:00+00:00",
+            "state": "superseded",
+            "line": 'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+        },
+        {
+            "citation": 1,
+            "memory_key": "decision:0a1b",
+            "namespace": "handbook",
+            "version": "7",
+            "said_at": DECISION["said_at"],
+            "state": "current",
+            "line": f"Version 2, current: {DECISION['line']}",
+        },
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("sent", "read"),
+    [
+        ({"decision_history": [HISTORY, "a history"]}, (HISTORY,)),
+        ({"decision_history": "a history"}, ()),
+        # An older server sends none.
+        ({}, ()),
+    ],
+)
+def test_an_answer_carries_the_decision_histories_the_server_sends(
+    sent: dict[str, Any], read: tuple[dict[str, Any], ...]
+) -> None:
+    reading = _Reading()
+    _read({"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **sent}, reading)
+    answer = reading.answer()
+    assert answer.decision_history == read
+    assert {answer, answer} == {answer}
+
+
 def _over_set(**echo: Any) -> bytes:
     """An answer whose last event echoes `echo`, what it read."""
     event = {"object": "loom.citations", "id": "chatcmpl-1", "citations": [], **echo}

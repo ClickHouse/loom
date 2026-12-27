@@ -45,6 +45,7 @@ from server.knowledge.domain.item_links import LINK_STORE_MIGRATION
 from server.memory.api.models_temporal import DecisionVersionOut, LineageOut
 from server.memory.app import decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs, cited_documents
+from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
 from server.memory.domain.decision_schema import DECISION_TAG
 from server.memory.domain.decision_versions import (
     EdgeRead,
@@ -251,10 +252,6 @@ def _address(source_uri: str) -> str:
 
 # --- The chain's decision links ----------------------------------------------------------
 
-# The decision links a chain follows, each from the decision or version said later to the
-# one said earlier: `restates` and `revises` between the decisions of two scopes,
-# `supersedes` between two versions of one decision.
-CHAIN_RELATIONS: Final = ("restates", "revises", "supersedes")
 Side = Literal["why", "impact"]
 # The side of the seed a chain's start was reached on; `seed` for the seed, followed on each.
 StartSide = Literal["why", "impact", "seed"]

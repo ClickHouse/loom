@@ -12,9 +12,10 @@ noise, about 0.78 cosine away. A query is the text of one of the first 100 clust
 the server embeds to the centre. Each of those clusters also holds ten near members, the
 first chunks of documents 0 to 999, at a tenth of the noise (0.997 cosine from the centre):
 a query's ten true neighbours, far from any tie with the cluster's other members, so
-recall@10 of an approximate method, read against the exact method's answers, measures the
-index and not how it breaks near-ties. No provider is called: the server runs
-`fake-ngram-3072`.
+recall@10 of an approximate method, read against the exact method's answers, would measure
+the index and not how it breaks near-ties. Until `load` writes copy rows, the copy each
+method leg searches is empty, so those legs' recall and latency measure no index. No
+provider is called: the server runs `fake-ngram-3072`.
 
 Under the Postgres authority each document's head is generated in Postgres by the same
 row-number functions (`INSERT … SELECT FROM generate_series`), in the slim shape a head
@@ -57,19 +58,19 @@ refuses a server whose deletion would wait more than an hour (`check_stop_wait`)
 the deletion leg when the job's record names such a wait. A hosted service runs under a CPU
 quota, which ClickHouse publishes (`service_size`).
 
-The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (whose build
-completes the namespace's coded copy, which the other methods then read), `method-exact`,
-`method-codes-first` and `method-hnsw` (each method set by `knowledge.vector_search_set`, an
-index built and serving first, then one search a second and ten a second for `--seconds`
-each), `ingest` (`knowledge.bulk_add` of `--ingest-docs` new documents), `postgres-bytes`
-again, then `namespace-erasure`, which `postgres-bytes` needs: each point is measured alone
-in the stores. Once every point ran, the largest is loaded again and `org-deletion` deletes
-the org, measured by the time the org_delete job worked on it (`deletion_work`); where the
-deployment has no org directory (the Postgres authority with no router), the leg is
-recorded as not run and nothing is loaded again. The permission-filtered leg over a mirror
-is `documents_scale --leg permissioned`, which measures the ClickHouse authority: it loads
-the mirror's documents into ClickHouse alone, and the Postgres authority serves a document
-from its head.
+The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (the load writes
+no row to the copy, so the `ivf` build leaves it one cluster and each method leg searches
+an empty copy), `method-exact`, `method-codes-first` and `method-hnsw` (each method set by
+`knowledge.vector_search_set`, an index built and serving first, then one search a second
+and ten a second for `--seconds` each), `ingest` (`knowledge.bulk_add` of `--ingest-docs`
+new documents), `postgres-bytes` again, then `namespace-erasure`, which `postgres-bytes`
+needs: each point is measured alone in the stores. Once every point ran, the largest is
+loaded again and `org-deletion` deletes the org, measured by the time the org_delete job
+worked on it (`deletion_work`); where the deployment has no org directory (the Postgres
+authority with no router), the leg is recorded as not run and nothing is loaded again. The
+permission-filtered leg over a mirror is `documents_scale --leg permissioned`, which
+measures the ClickHouse authority: it loads the mirror's documents into ClickHouse alone,
+and the Postgres authority serves a document from its head.
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung smoke --local
 
@@ -157,9 +158,8 @@ INGEST_IN_FLIGHT = 4
 POLL_S = 5.0
 INDEX_WAIT_S = 3 * 3600
 SEARCH = "knowledge.search"
-# The `ivf` build completes the namespace's coded copy, which the server's back-fill
-# reaches only once it reads its order of namespaces again, daily: its leg runs first, so
-# the other methods read the copy a namespace has in steady state.
+# The load writes no copy rows (`loom.chunk_ivf`) and the `ivf` build's `fill` phase copies
+# none (`vector_ivf_build`), so each method leg searches an empty copy.
 METHOD_LEGS = tuple(fits.leg_of(m) for m in ("ivf", "exact", "codes_first", "hnsw"))
 LEGS = ("postgres-bytes", *METHOD_LEGS, "ingest", "namespace-erasure", "org-deletion")
 METHOD_OF = {fits.leg_of(m): m for m in fits.METHODS}

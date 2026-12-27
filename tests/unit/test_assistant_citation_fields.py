@@ -559,50 +559,162 @@ def test_a_decision_read_after_its_search_hit_cites_the_rows_quote(reads: Reads)
         assert (cited.decision.source_title, cited.decision.owner) == (title, "Bo Chen")
 
 
-# GOT's decision as memory.history lists it: its current version, held by memory version
-# 7, said last in the weekly planning meeting.
-HISTORY = decision_reads.history(
-    decision_reads.version(
+# A memory.chain read from the decision: its seed's decision record, and a later decision
+# of another namespace of the answer's set that revises it.
+CHAINED = decision_reads.chain(
+    DECISION_KEY,
+    {
+        "memory_key": DECISION_KEY,
+        "namespace": HOME,
+        "version": 7,
+        "origin": "meeting",
+        "quote": QUOTE,
+        "owner": "Bo Chen",
+        "owner_basis": "stated",
+    },
+    edges=[
         {
-            "origin": "meeting",
-            "source_title": "Weekly planning",
-            "speaker": "Ana Diaz",
-            "said_at": SAID,
-            "link": RECORDING,
-            "offset_ms": 754_000,
-        },
-        version_id="rec-2",
-        said_at=SAID,
-        current=True,
-        memory_versions=["7"],
-    ),
-    version=7,
-    value="Ship the rollout on Monday.",
+            "from_key": "decision:9f8e",
+            "to_key": DECISION_KEY,
+            "relation": "revises",
+            "from_namespace": "acme-ops",
+        }
+    ],
+    linked=[("decision:9f8e", "acme-ops")],
 )
 
 
-def test_a_decision_version_read_in_its_history_cites_its_source_and_state(
+def test_a_decision_chain_verifies_a_citation_of_its_seeds_version(reads: Reads) -> None:
+    receipt = _receipt("memory.chain", CHAINED, memory_key=DECISION_KEY, direction="both")
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [receipt])
+    assert cited.verified and cited.decision is not None
+    assert (cited.namespace, cited.link) == (HOME, f"{RECORDING}#t=754")
+    assert (cited.decision.owner, cited.decision.version) == ("Bo Chen", "7")
+
+
+def test_a_decision_chain_verifies_nothing_but_its_seeds_version(reads: Reads) -> None:
+    receipt = _receipt("memory.chain", CHAINED, memory_key=DECISION_KEY, direction="both")
+    # A linked node names a key and no version; another version of the seed was not read.
+    for text in ("[memory:decision:9f8e@v1]", f"[memory:{DECISION_KEY}@v6]"):
+        (cited,), _ = _checked(text, [receipt])
+        assert (cited.verified, cited.reason) == (False, "this answer did not read this source")
+        assert cited.decision is None
+    # A seed that is no decision has no record to match.
+    plain = _receipt("memory.chain", decision_reads.chain("note:1"), memory_key="note:1")
+    (cited,), _ = _checked("[memory:note:1@v1]", [plain])
+    assert not cited.verified
+
+
+# A memory.history read of the decision: version 6 said in a meeting, superseded by
+# version 7. Each row's value is its decision's statement, as a decision row holds it.
+HISTORY = decision_reads.history(
+    [
+        decision_reads.history_row(7, "Ship the rollout on Tuesday."),
+        decision_reads.history_row(6, "Ship the rollout on Monday."),
+    ],
+    [
+        decision_reads.decision_version(
+            version_id="r6",
+            said_at="2026-03-02T09:00:00Z",
+            superseded=True,
+            lineage=[
+                decision_reads.lineage(
+                    origin="meeting",
+                    source_title="Weekly planning",
+                    speaker="Ana Diaz",
+                    said_at="2026-03-02T09:00:00Z",
+                    link=RECORDING,
+                    offset_ms=754_000,
+                )
+            ],
+            memory_versions=["6"],
+        ),
+        decision_reads.decision_version(
+            version_id="r7", said_at=SAID, current=True, memory_versions=["7"]
+        ),
+    ],
+)
+
+
+def test_a_decision_history_version_cites_its_quote_and_state(reads: Reads) -> None:
+    receipt = _receipt("memory.history", HISTORY, memory_key=DECISION_KEY)
+    old, new = _checked(f"[memory:{DECISION_KEY}@v6] [memory:{DECISION_KEY}@v7]", [receipt])[0]
+    assert old.verified and old.decision is not None
+    assert (old.title, old.link, old.date) == (
+        "Weekly planning",
+        RECORDING,
+        "2026-03-02T09:00:00+00:00",
+    )
+    # A history version names no one: its row's value is the decision's statement.
+    assert (old.decision.state, old.decision.owner, old.decision.decision_maker) == (
+        "superseded",
+        "",
+        "",
+    )
+    assert old.decision.line == (
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 2 Mar 2026 (at 12:34)'
+    )
+    # A version no source names is recorded, dated when the version was said.
+    assert new.verified and new.decision is not None
+    assert (new.decision.origin, new.decision.state, new.date) == ("recorded", "current", SAID)
+    # A history that lists no decision versions is no decision's.
+    bare = _receipt("memory.history", {**HISTORY, "decision_versions": []}, memory_key=DECISION_KEY)
+    (plain,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [bare])
+    assert plain.verified and plain.decision is None
+
+
+def _history_of_7(*lineage: dict[str, Any]) -> Receipt:
+    """A memory.history read of GOT's version, current, with `lineage` as its sources."""
+    history = decision_reads.history(
+        [decision_reads.history_row(7, "Ship the rollout on Monday.")],
+        [
+            decision_reads.decision_version(
+                version_id="r7",
+                said_at=SAID,
+                current=True,
+                lineage=list(lineage),
+                memory_versions=["7"],
+            )
+        ],
+    )
+    return _receipt("memory.history", history, memory_key=DECISION_KEY)
+
+
+def test_a_version_read_by_key_and_by_history_takes_its_title_from_its_quotes_source(
     reads: Reads,
 ) -> None:
-    history = _receipt("memory.history", HISTORY, memory_key=DECISION_KEY)
-    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [history])
-    assert cited.verified and cited.decision is not None
-    # The source states no link kind, so its recording link opens at the start.
-    assert (cited.title, cited.link, cited.date) == ("Weekly planning", RECORDING, SAID)
-    assert (cited.decision.origin, cited.decision.state, cited.decision.offset_ms) == (
-        "meeting",
-        "current",
-        754_000,
+    """memory.get and memory.history match one version: memory.get's quote gives the
+    fields, and the title is that of the document it is from, never another's the history
+    lists."""
+    stated = decision_reads.lineage(
+        origin="meeting",
+        source_title="Weekly planning",
+        speaker="Ana Diaz",
+        said_at=SAID,
+        link=RECORDING,
+        offset_ms=754_000,
+        stance="states",
     )
-    assert cited.decision.line == (
-        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    restated = decision_reads.lineage(
+        origin="chat",
+        source_title="Release room",
+        speaker="Sam",
+        said_at="2026-03-06T09:00:00Z",
+        link="https://chat.example.com/m/9",
+        stance="restates",
     )
-    # Read after the row, which verifies the citation first, the history still gives the
-    # version's source and state, and the row its people.
     got = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
-    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [got, history])
-    assert cited.decision is not None and cited.title == "Weekly planning"
-    assert (cited.decision.state, cited.decision.owner) == ("current", "Bo Chen")
+    # Stated in the meeting and said again in a chat; then the chat alone, as when the
+    # meeting's source is gone.
+    for lineage, title in (((stated, restated), "Weekly planning"), ((restated,), "")):
+        history = _history_of_7(*lineage)
+        for receipts in ([got, history], [history, got]):
+            (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", receipts)
+            assert cited.verified and cited.decision is not None
+            assert (cited.title, cited.decision.source_title) == (title, title)
+            assert (cited.link, cited.date) == (f"{RECORDING}#t=754", SAID)
+            assert (cited.decision.speaker, cited.decision.state) == ("Ana Diaz", "current")
+            assert cited.decision.owner == "Bo Chen"
 
 
 def test_a_help_citation_carries_no_item_field(reads: Reads) -> None:

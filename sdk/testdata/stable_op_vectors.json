@@ -380,6 +380,21 @@
           "question": "Which deploys do you mean?",
           "recommended": 0
         },
+        "decision_history": [
+          {
+            "versions": [
+              {
+                "citation": 1,
+                "memory_key": "x",
+                "namespace": "x",
+                "version": "x",
+                "said_at": "x",
+                "state": "current",
+                "line": "x"
+              }
+            ]
+          }
+        ],
         "completion": {
           "cost_usd": 1.0,
           "cost_status": "reported",

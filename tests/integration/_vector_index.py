@@ -223,10 +223,14 @@ async def memory_ivf_audited(org: str, namespace: str) -> str:
 
 async def _memory_ivf_turn(org: str, namespace: str, kind: memory_ivf_build.Kind) -> str:
     """One turn of the memory `ivf` build of the namespace's copy of `kind`, in a pass of
-    its own that holds no other build's slot."""
+    its own that holds no other build's slot and reads the copy's bands, as a pass does."""
     embedder = get_embedder()
     env = memory_ivf_build.Pass(
-        kind, model=embedder.model_name, dim=int(embedder.dim), flights=budget.Flights()
+        kind,
+        model=embedder.model_name,
+        dim=int(embedder.dim),
+        flights=budget.Flights(),
+        bands=await memory_ivf_build.read_bands(kind),
     )
     state = await index_state.build_state(kind.spec, org, namespace)
     return await memory_ivf_build.turn(state, env)

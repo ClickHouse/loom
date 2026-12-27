@@ -10861,6 +10861,7 @@ class AssistantAskOutput(TypedDict, total=False):
     charts: NotRequired[list["AssistantChart"]]
     charts_dropped: NotRequired[list["ChartDropped"]]
     clarification: NotRequired[Optional["Clarification"]]
+    decision_history: NotRequired[list["DecisionHistory"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
@@ -11193,6 +11194,24 @@ class ClarificationChoice(TypedDict, total=False):
 
     label: Required[str]
     value: Required[str]
+
+
+class DecisionHistory(TypedDict, total=False):
+    "One decision's cited versions, in the order they were said."
+
+    versions: NotRequired[list["HistoryVersion"]]
+
+
+class HistoryVersion(TypedDict, total=False):
+    "One cited version of a decision in its change history."
+
+    citation: Required[int]
+    memory_key: Required[str]
+    namespace: NotRequired[str]
+    version: NotRequired[str]
+    said_at: NotRequired[str]
+    state: NotRequired[Literal["current", "superseded", ""]]
+    line: NotRequired[str]
 
 
 class AssistantCompletion(TypedDict, total=False):

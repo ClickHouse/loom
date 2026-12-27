@@ -1778,7 +1778,7 @@ def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
 
 
 async def test_the_copy_lives_on_its_class_ready_with_the_namespaces_rows(world: World) -> None:
-    """Every chunk vector of the namespace is in its copy: the block says `ready` and
+    """The namespace's copy is complete (`vector_copy`): the block says `ready` and
     counts the live chunk rows, with the times its row of the serving model records."""
     world.generation = [
         _copy_row(

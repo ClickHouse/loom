@@ -1727,6 +1727,80 @@
       "integer"
      ]
     },
+    "decision_history": {
+     "maxItems": 20,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "decision_history[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "decision_history[].versions": {
+     "maxItems": 50,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "decision_history[].versions[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "decision_history[].versions[].citation": {
+     "minimum": 1,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "decision_history[].versions[].line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].memory_key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].namespace": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].state": {
+     "enum": [
+      "current",
+      "superseded",
+      ""
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "history_used": {
      "required": false,
      "type": [
@@ -39897,6 +39971,80 @@
       "integer"
      ]
     },
+    "decision_history": {
+     "maxItems": 20,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "decision_history[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "decision_history[].versions": {
+     "maxItems": 50,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "decision_history[].versions[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "decision_history[].versions[].citation": {
+     "minimum": 1,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "decision_history[].versions[].line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].memory_key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].namespace": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].state": {
+     "enum": [
+      "current",
+      "superseded",
+      ""
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "history_used": {
      "required": true,
      "type": [
@@ -42239,6 +42387,80 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "decision_history": {
+     "maxItems": 20,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "decision_history[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "decision_history[].versions": {
+     "maxItems": 50,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "decision_history[].versions[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "decision_history[].versions[].citation": {
+     "minimum": 1,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "decision_history[].versions[].line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].memory_key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].namespace": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].state": {
+     "enum": [
+      "current",
+      "superseded",
+      ""
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "decision_history[].versions[].version": {
+     "required": false,
+     "type": [
+      "string"
      ]
     },
     "history_used": {
