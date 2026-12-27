@@ -511,7 +511,12 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
 
 def _root(word: str) -> str:
     """Match a plural or gerund to the spelling in a declaration."""
-    word = word.lower().removesuffix("s")
+    word = word.lower()
+    # A final double s belongs to the name. Its plural adds the whole "es".
+    if word.endswith("sses"):
+        word = word[:-2]
+    elif not word.endswith("ss"):
+        word = word.removesuffix("s")
     if len(word) > 6 and word.endswith("ing"):
         return word[:-3]
     return word.removesuffix("e") if len(word) > 4 else word

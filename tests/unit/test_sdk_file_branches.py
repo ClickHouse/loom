@@ -302,3 +302,121 @@ def test_an_indexed_competing_definition_can_be_in_a_nested_scope(scope):
 def test_a_jump_inside_the_loop_can_prevent_the_copy(jump):
     local, _ = _catalog(_IMPL.replace("        selected =", f"        {jump}\n        selected ="))
     assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does the code copy extra keys from the input to the result? I'm using mode=PASS.",
+        "I've set mode=PASS. An unexpected entry shows up in the output unchanged. Where is it copied?",
+        "With mode=PASS, my extra keys come back unchanged. Which method copies them to the returned dict?",
+        "Where's the unrecognized input value copied into the result when I set mode=PASS?",
+        "Where is a key copied from my input to the result when mode=PASS?",
+        "Where do unknown items get carried over to the returned mapping? I use mode=PASS.",
+        "An extra key appears unchanged in the output. With mode=PASS, where does the code copy it?",
+        "Which function passes the input values through to the result? I’ve set mode = PASS.",
+        "Where are those extra entries copied into the output? They come through unchanged with mode=PASS.",
+        "With mode=PASS, an additional key isn’t changed. Where does it get copied to the result?",
+        "Could you show me where the code passes unexpected keys through to the output with mode=PASS?",
+        "With `mode=PASS`, an unknown key appears unchanged in the mapping. Where is it copied to the result?",
+        "When I load with mode=PASS, a key I didn't declare appears intact. Where does it get copied into the output?",
+    ],
+)
+def test_option_and_copy_can_be_reported_in_either_order(question):
+    source = _IMPL.replace("policy", "mode").replace("KEEP", "PASS")
+    local, texts = _catalog(source)
+    expected = ("src/transform.py",)
+    assert local.catalog.source_paths_for(question, expected_commit=_REV) == tuple(texts)
+    assert local.shortlist(question, expected_commit=_REV) == expected
+    lazy = local.catalog.defer_sources(lambda *_: texts, expected_commit=_REV)
+    assert lazy and lazy.shortlist(question, expected_commit=_REV) == expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does the code copy extra keys from the result to the input? I'm using policy=KEEP.",
+        "With policy=KEEP, a value appears unchanged. Where are the keys copied to the output?",
+        "With policy=KEEP, extra keys come back unchanged. Where is it copied to the result?",
+        "Where is it copied to the result? I've set policy=KEEP.",
+        "Where's an input value copied to the result? I haven't set policy=KEEP.",
+        "Where are entries copied to the result? I'm using policy=KEEP for encrypted fields.",
+        "Where does the code copy the input key? I've set policy=KEEP.",
+        "I use policy=KEEP. An unexpected entry shows up in the database unchanged. Where is it copied?",
+        "With policy=KEEP the item isn't copied. Where is it copied to the output?",
+        "With policy=KEEP, a key in the input appears unchanged. Where are values copied into the result?",
+        "With policy=KEEP, a key shows up unchanged. Where is it copied into the result and logged?",
+        "Where's the extra key copied to the result? I've set Policy=KEEP.",
+        "Where's the extra key copied to the result? I've set policy=Keep.",
+        "Where are the input keys copied to the output? I use policy=KEEP. Please include tests.",
+        "With policy=KEEP, a key I didn't encrypt arrives intact. Where is it copied to the result?",
+        "Where is an input key copied into the result with policy='KEEP'?",
+        "Where does the code copy an input key over through to the result with policy=KEEP?",
+        "Where is an input key copied from the result with policy=KEEP?",
+        "Where is an entry copied from the output into the input with policy=KEEP?",
+        "Where is a value copied from the backup to the output for policy=KEEP?",
+    ],
+)
+def test_a_copy_requires_a_consistent_entry_option_and_destination(question):
+    local, _ = _catalog()
+    assert not local.catalog.source_paths_for(question, expected_commit=_REV)
+    assert not local.shortlist(question, expected_commit=_REV)
+
+
+def test_the_report_keeps_its_unknown_key_qualifier_when_it_supplies_the_destination():
+    source = _IMPL.replace("in values:", "in allowed:")
+    local, _ = _catalog(source)
+    report = "I've set policy=KEEP. A key appears unchanged in the result. Where is it copied?"
+    assert local.shortlist(report, expected_commit=_REV) == ("src/transform.py",)
+    extra = report.replace("A key", "An unexpected key")
+    assert not local.shortlist(extra, expected_commit=_REV)
+    undeclared = report.replace("A key", "A key I didn't declare")
+    assert not local.shortlist(undeclared, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "With strategy=RETAIN, where does loading copy an unrecognized incoming property as is into the resulting object?",
+        "Where does importing copy an extra input key verbatim into the output with strategy=RETAIN?",
+        "When I use strategy=RETAIN, where does deserialization pass an unexpected field from the input through to the returned data?",
+        "Where does conversion copy an additional incoming entry straight into the result? I use strategy=RETAIN.",
+    ],
+)
+def test_an_input_operation_can_be_the_actor_of_a_mapping_copy(query):
+    source = _IMPL.replace("policy", "strategy").replace("KEEP", "RETAIN")
+    local, texts = _catalog(source)
+    assert local.catalog.source_paths_for(query, expected_commit=_REV) == tuple(texts)
+    lazy = local.catalog.defer_sources(lambda *_: texts, expected_commit=_REV)
+    assert lazy
+    for reader in (local, lazy):
+        assert reader.shortlist(query, expected_commit=_REV) == ("src/transform.py",)
+    for rival in (
+        source.replace("in values:", "in permitted:"),
+        source.replace(" = selected", " = clean(selected)"),
+    ):
+        other, _ = _catalog(rival)
+        assert not other.shortlist(query, expected_commit=_REV)
+    exporter, _ = _catalog(source.replace("convert", "export"), fn="export")
+    assert not exporter.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("parsing", "saving"),
+        ("parsing", "parsing a header"),
+        ("incoming", "outgoing"),
+        ("unexpected", "encrypted"),
+        ("unexpected incoming property", "a class property"),
+        ("unchanged", "in reverse"),
+        ("the result", "the input"),
+        ("copy", "remove"),
+    ],
+)
+def test_a_process_does_not_authorize_a_different_copy(old, new):
+    local, _ = _catalog()
+    query = "With policy=KEEP, where does parsing copy an unexpected incoming property unchanged into the result?"
+    other = query.replace(old, new)
+    assert not local.catalog.source_paths_for(other, expected_commit=_REV)
+    assert not local.shortlist(other, expected_commit=_REV)
