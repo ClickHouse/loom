@@ -378,11 +378,11 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
 async def test_under_postgres_a_head_is_judged_by_its_writers_row(
     monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> None:
-    """Fails when the Postgres write judges the head it folds onto by the head alone, which
-    holds no label column: over a head whose writer's row carries a removal (a mined
-    decision's), the write records conflict rows quoting the head's values, which every
-    viewer of the namespace reads; and a writer the removal leaves out is answered those
-    values in its fold, keeps them in its record and learns the head's version."""
+    """Fails when the Postgres write judges the head it folds onto by the head alone, whose
+    stored label no read judges it by: over a head whose writer's row carries a removal (a
+    mined decision's), the write records conflict rows quoting the head's values, which
+    every viewer of the namespace reads; and a writer the removal leaves out is answered
+    those values in its fold, keeps them in its record and learns the head's version."""
     import json
 
     from server.core import label_scope

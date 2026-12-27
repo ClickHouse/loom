@@ -38,15 +38,33 @@ _INDEPENDENT = (
     r"(?:keeps|leaves) the other (?:alive|valid|unchanged|intact))?"
 )
 _CLONE = (
-    r"(?:cloning|a clone of) (?:an? |the )?(?:(long|large|heap-allocated) )?"
-    r"([a-zA-Z]+(?: [a-z]+)?)"
+    r"(?:[Cc]loning|[Aa] clone of) (?:an? |the )?(?:(long|large|heap-allocated) )?"
+    r"([A-Z]\w*|[a-z]+(?: [a-z]+)?)(?: value)?"
 )
 _LOCATION = re.compile(
     rf"[Ww]here does {_CLONE} allocate {_BUFFER} and copy {_CONTENT}{_INDEPENDENT}"
 )
-_METHOD = re.compile(
-    rf"(?:[Ww]hich|[Ww]hat) (?:method|function|code) allocates {_BUFFER} "
-    rf"and copies {_CONTENT} (?:when|for) {_CLONE}{_INDEPENDENT}"
+_OPERATIONS = (
+    r"(?:[Ww]hich|[Ww]hat) (?:method|function|code|file) "
+    rf"(?:allocates {_BUFFER} and copies {_CONTENT}|"
+    r"(?:handles|performs|does) (?:the )?allocation and (?:the )?"
+    rf"(?:byte copy|copy(?:ing)? of {_CONTENT}))"
+)
+_METHOD = re.compile(rf"{_OPERATIONS} (?:when|for) {_CLONE}{_INDEPENDENT}")
+_REPORT = re.compile(
+    r"(?:(?:[Ww]hen|[Ww]hile|[Ff]or) |"
+    r"(?:[Ii](?:'m| am)|[Ww]e(?:'re| are)) (?:profiling|checking|measuring|investigating) "
+    r"(?:the (?:cost|overhead) of )?)?"
+    rf"{_CLONE}"
+)
+_SIZE = (
+    r"(?:(?:that(?:'s| is) |is )?too (?:long|large|big) (?:to fit inline|for inline storage)|"
+    r"(?:that )?(?:cannot|can't|doesn't|does not) fit inline)"
+)
+_REPORTED_ACTION = re.compile(
+    rf"{_OPERATIONS}{_INDEPENDENT}"
+    r"(?: (?:for|when) (?:the )?(?:non-inline (text|data|string|value)|"
+    rf"(text|data|string|value) {_SIZE}))?"
 )
 
 
@@ -63,16 +81,21 @@ def needs_copy(query: str, catalog: FileCatalog) -> bool:
 
 
 def _subject(query: str, catalog: FileCatalog) -> tuple[str, bool, bool] | None:
-    ask = location_request(query)
-    if (
-        not ask
-        or ask.report
-        or not (match := _LOCATION.fullmatch(ask.action) or _METHOD.fullmatch(ask.action))
-    ):
+    ask = location_request(query.replace("’", "'"))
+    if not ask:
+        return None
+    condition = ""
+    if ask.report:
+        match = _REPORT.fullmatch(ask.report)
+        action = _REPORTED_ACTION.fullmatch(ask.action)
+        if not match or not action:
+            return None
+        condition = action[1] or action[2] or ""
+    elif not (match := _LOCATION.fullmatch(ask.action) or _METHOD.fullmatch(ask.action)):
         return None
     words = match[2].split()
     name = "".join(w.capitalize() for w in words) if match[2].islower() else match[2]
-    text = False
+    text = condition in ("text", "string")
     if name not in catalog._owners and len(words) == 2 and words[1] in ("label", "tag", "string"):
         # A textual description may name one constituent of a compound type.
         candidates = [
@@ -85,9 +108,9 @@ def _subject(query: str, catalog: FileCatalog) -> tuple[str, bool, bool] | None:
             return None
         name, text = candidates[0], True
     rows = catalog._owners.get(name, ())
-    if len(rows) != 1 or rows[0].kind != "struct":
+    if len(rows) != 1 or rows[0].kind != "struct" or rows[0].tier != "treesitter":
         return None
-    return name, text, bool(match[1])
+    return name, text, bool(match[1] or condition)
 
 
 def _receiver(catalog: FileCatalog) -> tuple[str, str] | None:
@@ -103,9 +126,22 @@ def _receiver(catalog: FileCatalog) -> tuple[str, str] | None:
 
 
 def can_copy(query: str, catalog: FileCatalog) -> bool:
-    return bool(
-        rust_package(catalog) and _receiver(catalog) and _subject(query, catalog) and _parser()
-    )
+    if (
+        not rust_package(catalog)
+        or not (receiver := _receiver(catalog))
+        or not (subject := _subject(query, catalog))
+    ):
+        return False
+    module, owner = receiver
+    name, text, conditional = subject
+    # Only the receiver or a wrapper at the crate root can own this allocation.
+    if name != owner and catalog._owners[name][0].qualified != "crate::" + name:
+        return False
+    if text and not catalog._matches(f"crate.{name}.as_str"):
+        return False
+    if conditional and not catalog._matches(f"crate.{module}.{owner}.is_inline"):
+        return False
+    return _parser() is not None
 
 
 def copy_paths(query: str, catalog: FileCatalog, site: CopySite | None) -> tuple[str, ...]:
@@ -298,16 +334,63 @@ def _fields(mod: _Module, row: _Declaration) -> dict[str, str]:
     }
 
 
-def _inline(mod: _Module, owner: str, condition: str) -> bool:
-    guard = re.fullmatch(r"self\.(is_(?:\w+_)?inline)\(\)", condition)
+def _operand(node: Node | None) -> Node | None:
+    while node and node.type == "parenthesized_expression":
+        children = _steps(node)
+        node = children[0] if len(children) == 1 else None
+    return node
+
+
+def _tag_test(left: Node, right: Node) -> bool:
+    """A nonzero bit field can identify inline data. A nonzero length cannot."""
+    if _text(left.child_by_field_name("operator")) != "&" or _code(right) != "0":
+        return False
+    data = _operand(left.child_by_field_name("left"))
+    mask = _operand(left.child_by_field_name("right"))
+    if not data or data.type != "field_expression" or not mask:
+        return False
+    if mask.type in ("identifier", "scoped_identifier"):
+        return True
+    if mask.type != "integer_literal":
+        return False
+    digits = re.sub(r"u(?:8|16|32|64|128|size)$", "", _code(mask)).replace("_", "")
+    digits = re.sub("^0[box]", "", digits)
+    return bool(digits.strip("0"))
+
+
+def _inline(mod: _Module, owner: str, condition: str, fields: dict[str, str]) -> bool:
+    guard = re.fullmatch(r"self\.(is_(?:(\w+)_or_)?inline)\(\)", condition)
     if not guard or not (method := mod.functions.get(owner + "::" + guard[1])):
         return False
     steps = _steps(method.child_by_field_name("body"))
-    return bool(
-        _text(method.child_by_field_name("return_type")) == "bool"
-        and len(steps) == 1
-        and _code(steps[0]).startswith("self.")
-    )
+    if (
+        _code(method.child_by_field_name("parameters")) != "(&self)"
+        or _text(method.child_by_field_name("return_type")) != "bool"
+        or len(steps) != 1
+    ):
+        return False
+    if guard[2]:
+        return (
+            f"{owner}::is_{guard[2]}" in mod.functions
+            and _code(steps[0]) == f"self.is_{guard[2]}()||self.is_inline()"
+            and _inline(mod, owner, "self.is_inline()", fields)
+        )
+    test = _operand(steps[0])
+    if not test:
+        return False
+    left = _operand(test.child_by_field_name("left"))
+    right = _operand(test.child_by_field_name("right"))
+    field = re.match(r"self\.(\w+)", _code(left or test))
+    if not field or field[1] not in fields:
+        return False
+    if test.type == "field_expression":
+        return fields[field[1]] == "bool"
+    if not left or not right or _code(left) == _code(right):
+        return False
+    op = _text(test.child_by_field_name("operator"))
+    if op == "!=":
+        return _tag_test(left, right)
+    return op in ("<", "<=", "==")
 
 
 def copy_site(catalog: FileCatalog, load: ModuleLoader | None) -> CopySite | None:
@@ -342,7 +425,7 @@ def copy_site(catalog: FileCatalog, load: ModuleLoader | None) -> CopySite | Non
         condition = _code(copy[0].child_by_field_name("condition"))
         alt = _steps(copy[0].child_by_field_name("alternative"))
         if (
-            not _inline(mod, owner, condition)
+            not _inline(mod, owner, condition, fields)
             or len(alt) != 1
             or not drop
             or _code(drop.pop(0)) != f"if{condition}{{return;}}"

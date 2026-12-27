@@ -644,7 +644,13 @@ async def test_served_lives_lists_a_key_where_the_history_lists_it(
 
 
 def _head(
-    namespace: str, key: str, text: str, *, mined: bool = True, at: datetime = _AT
+    namespace: str,
+    key: str,
+    text: str,
+    *,
+    mined: bool = True,
+    at: datetime = _AT,
+    source_class: str = "derived",
 ) -> KindHead:
     agent, user_id, session_id = EXTRACTOR_WRITER if mined else ("writer", "-", "-")
     return KindHead(
@@ -661,13 +667,15 @@ def _head(
         version=1,
         sensitivity="low",
         text=text,
-        source_class="derived",
+        source_class=source_class,
     )
 
 
-def _end(namespace: str, version: str, hop: int, title: str, said: int) -> ChainEnd:
+def _end(
+    namespace: str, version: str, hop: int, title: str, said: int, source_class: str = "derived"
+) -> ChainEnd:
     stamp = VersionStamp(version or "c", _day(said), _day(said))
-    return ChainEnd(namespace, KEY, version, hop, "why", title, "derived", stamp)
+    return ChainEnd(namespace, KEY, version, hop, "why", title, source_class, stamp)
 
 
 class _Chain:
@@ -815,6 +823,51 @@ async def test_the_chain_keys_each_node_by_namespace_key_and_version(
         "sides": ["why"],
     }
     assert COMPANY in served
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "named", "quoted"),
+    [
+        ("imported", "derived", "imported", False),
+        ("external", "derived", "external", False),
+        ("external", "imported", "imported", False),
+        ("derived", "external", "external", False),
+        ("derived", "derived", "", True),
+        ("asserted", "derived", "", True),
+    ],
+    ids=[
+        "imported row",
+        "external row",
+        "external row, imported record",
+        "external record",
+        "an inference",
+        "a row written in loom",
+    ],
+)
+async def test_a_version_names_the_copied_class_its_decision_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, row: str, record: str, named: str, quoted: bool
+) -> None:
+    """Fails when a version of a decision names the class of its own record alone: a
+    version stored as an inference, of a decision whose mined row a copy wrote, would
+    serve its outcome as written in Loom and a sentence would quote it. A version whose
+    row and record were both written in Loom names no class and is quoted."""
+    decided = DecisionChain(
+        [
+            _end(TEAM, "v3", 1, "Use the table", 3, source_class=record),
+            _end(TEAM, "v1", 2, "Use cron", 9, source_class=record),
+        ],
+        [ChainLink((TEAM, KEY, "v3"), (TEAM, KEY, "v1"), "supersedes", _AT)],
+        False,
+    )
+    _Chain([_head(TEAM, KEY, "Use the table", source_class=row)], [], decided).install(monkeypatch)
+
+    out, _ = await _answer()
+
+    versions = [n for n in out.nodes if n.version_id]
+    assert [n.version_id for n in versions] == ["v3", "v1"]
+    assert [r.source_class for n in versions for r in n.rows] == [named, named]
+    (edge,) = out.edges
+    assert ('"Use the table"' in edge.sentence) is quoted
 
 
 async def test_a_link_sentence_quotes_a_decision_end_by_its_mined_row(

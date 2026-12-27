@@ -23,6 +23,11 @@ _QUERY = (
     "How does the Relay signature keep the exact message type? "
     "Trace its default type argument to the declaration that allows extra fields of type number."
 )
+_INTRO = (
+    "Walk me through the generic call signature of Relay with its defaults. "
+    "How does it retain the exact message type? "
+    "Follow the default type argument to the declaration permitting additional properties of type number."
+)
 _PRECISE = (
     "Why does the generic call signature for Relay preserve the precise type of the message "
     "I provide? Follow its default type argument to the definition which permits additional "
@@ -536,3 +541,43 @@ def test_an_explicit_receiver_is_not_a_returned_argument(params, description):
         assert view.shortlist(
             "Trace Relay's default type argument to its definition.", expected_commit=_SHA
         ) == (_FIRST, _SECOND)
+
+
+def _intro(query: str, expected: tuple[str, ...] = ()) -> None:
+    texts = {_FIRST: _GATE, _SECOND: _PACKET}
+    catalog = _listing(_rows())
+    for view in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert view
+        assert not view.shortlist(query, expected_commit="b" * 40)
+        assert view.shortlist(query, expected_commit=_SHA) == expected
+
+
+def test_a_signature_can_supply_the_owner_of_the_next_two_requests():
+    _intro(_INTRO, (_FIRST, _SECOND))
+    _intro(
+        _INTRO.replace("Walk me through", "Explain").replace("it retain", "Relay preserve"),
+        (_FIRST, _SECOND),
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("of Relay", "of Packet"),
+        ("of Relay", "of Relay and Packet"),
+        ("it retain", "Packet retain"),
+        ("exact message", "exact reply"),
+        ("retain", "replace"),
+        ("with its defaults", "without defaults"),
+        ("the default type argument", "Packet's default type argument"),
+        ("properties", "keys"),
+        ("permitting", "excluding"),
+        ("type number", "type unknown"),
+        ("type number.", "type number. Show me the runtime too."),
+    ],
+)
+def test_a_parameter_and_the_following_trace_have_the_same_subject(before, after):
+    _intro(_INTRO.replace(before, after))

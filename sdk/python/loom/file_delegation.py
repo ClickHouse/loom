@@ -25,8 +25,9 @@ if TYPE_CHECKING:
 _NAME = r"([a-z_]\w*(?:\.[a-z_]\w*)*)"
 _BAD = r"(?:bad|invalid|malformed|missing|corrupt|unsupported|empty)"
 _INPUT = rf"(?:(?:an?|the) )?(?:{_BAD} )?([a-z]{{4,}})"
+_BAD_INPUT = rf"(?:(?:an?|the) )?{_BAD} ([a-z]{{4,}})"
 _STATE = r"(?:an error|a failed|a failure) state"
-_RESULT = rf"(?:leaves|puts|can leave|can put) (?:the|my|a) ([a-z]+) in {_STATE}"
+_RESULT = rf"(?:leaves|puts|can leave|can put) (?:the|my|a) ([a-z]+) in(?:to)? {_STATE}"
 _PAST = r"(?:passed|sent|given|supplied|provided|fed)"
 _SEND = r"(?:I|we) (?:give|send|pass|supply|provide|feed)"
 _REPORT = re.compile(
@@ -37,6 +38,7 @@ _DELIVERY = re.compile(
     rf"(?:passing|sending|giving|feeding|supplying|providing) {_INPUT} to {_NAME} {_RESULT}",
     re.I,
 )
+_INCIDENT = re.compile(rf"(?:(?:when|if) )?{_BAD_INPUT} in {_NAME} {_RESULT}", re.I)
 _FAILURE = re.compile(
     rf"(?:the|my|a) ([a-z]+) (?:fails|(?:enters|goes into|ends up in|is left in) {_STATE})",
     re.I,
@@ -49,6 +51,7 @@ _FIND = r"(?:find|show|identify|locate)"
 _HANDOFF = re.compile(r" (?:delegates?|hands? off) ", re.I)
 _BY = re.compile(r" (?:is )?(?:delegated|handed off) by ", re.I)
 _TASK = re.compile(r"(?:(?:an?|the) )?([a-z]{4,}) ((?:of|for) (?:(?:an?|the) )?)?([a-z]{4,})")
+_WORK = re.compile(r"(?:the (?:work|task) of )?([a-z]{4,}ing) (?:this|that|the) ([a-z]{4,})")
 _HELPER = re.compile(
     rf"(?:(?:{_FIND} )?(?:which|what)|{_FIND} (?:the|a)) (?:helper|function|method) ", re.I
 )
@@ -128,7 +131,11 @@ def _delivered(event: str, name: str) -> str:
 
 def _reported_receiver(report: str, name: str, topic: str) -> str | None:
     """A delivery can omit the receiver. A failure must identify it."""
-    if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]) or _DELIVERY.fullmatch(report):
+    if direct := (
+        _REPORT.fullmatch(report[:1].lower() + report[1:])
+        or _DELIVERY.fullmatch(report)
+        or _INCIDENT.fullmatch(report)
+    ):
         if direct[1] != topic or direct[2] != name:
             return None
         return (direct[3] or "").lower()
@@ -147,7 +154,7 @@ def _reported_receiver(report: str, name: str, topic: str) -> str | None:
     return failure[1].lower()
 
 
-def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
+def _handoff(clause: str, name: str, event: str, has_report: bool) -> tuple[str, str, str] | None:
     """Active and passive clauses must name the sender, never the recipient."""
     clause = re.sub(rf"^(?:{_FIND}|show (?:me|us)) (?=where )", "", clause, flags=re.I)
     if not (lead := re.match(r"where(?:'s| is| does)? ", clause, re.I)):
@@ -165,6 +172,8 @@ def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
         return None
     if not re.fullmatch(_NAME, subject, re.I):
         return None
+    if has_report and (work := _WORK.fullmatch(task)):
+        return subject, work[2], work[1]
     if event:
         # "for" may name the caller or the input. Only a verified input
         # in the reported failure can supply a missing object.
@@ -188,17 +197,16 @@ def _consequence(text: str, name: str) -> tuple[str, str] | None:
     if not (result := re.match(rf" (?:that|which) {_RESULT} ", text)):
         return None
     relation, _, condition = text[result.end() :].partition(" ")
-    bad_input = rf"(?:(?:an?|the) )?{_BAD} ([a-z]{{4,}})"
     if relation in ("when", "if"):
         if delivered := _delivered(condition, name):
             return result[1], delivered
         arg = (
             re.fullmatch(rf"(?:(?:an?|the) )?([a-z]{{4,}}) is {_BAD}", condition)
-            or re.fullmatch(rf"(?:{_SEND}|{_PAST}) {bad_input}", condition)
-            or re.fullmatch(rf"{bad_input} is {_PAST}(?: in)?", condition)
+            or re.fullmatch(rf"(?:{_SEND}|{_PAST}) {_BAD_INPUT}", condition)
+            or re.fullmatch(rf"{_BAD_INPUT} is {_PAST}(?: in)?", condition)
         )
     elif relation in ("for", "on"):
-        arg = re.fullmatch(bad_input, condition)
+        arg = re.fullmatch(_BAD_INPUT, condition)
     else:
         return None
     return (result[1], arg[1]) if arg else None
@@ -233,6 +241,7 @@ def _questions(text: str, name: str) -> _Request | None:
     helper_first = _HELPER.match(asks[0])
     if helper_first:
         asks.reverse()
+        asks[0] = asks[0].removesuffix(", too")
     helper = _HELPER.match(asks[1])
     if not helper or not (verb := _RETURN.match(asks[1], helper.end())):
         return None
@@ -244,10 +253,15 @@ def _questions(text: str, name: str) -> _Request | None:
         return None
     receiver = event = ""
     if tail := asks[1][failure.end() :]:
-        if report or helper_first or not (consequence := _consequence(tail, name)):
+        if report:
             return None
-        receiver, event = consequence
-    sender = _handoff(asks[0], name, event)
+        if tail.startswith((" when ", " if ")):
+            report = tail[1:]
+        elif not helper_first and (consequence := _consequence(tail, name)):
+            receiver, event = consequence
+        else:
+            return None
+    sender = _handoff(asks[0], name, event, bool(report))
     if not sender or (helper_first and sender[0] == "it"):
         return None
     return _Request(report, receiver, *sender, operation, bool(failure[3]))

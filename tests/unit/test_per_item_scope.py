@@ -269,6 +269,20 @@ def test_a_read_that_checks_its_rows_items_checks_rows_alone_where_none_is_serve
     assert per_item_scope.current() == scope
 
 
+def test_a_listings_rows_count_beside_the_items_left_out(unbound: None) -> None:
+    """Fails when the rows a listing's total leaves out are not counted beside the items
+    the request's other reads left out, or are dropped with the block that counted them."""
+    per_item_scope.bind(resolve(BULK, "own", LIST))
+    per_item_scope.note_left_out([("acl-1", "doc://a")])
+    with per_item_scope.bound(resolve(BULK, "own", LIST)):
+        per_item_scope.note_left_out(rows=2)
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.served, entry.left_out) == (
+        {"items": "none", "rows": "own"},
+        3,
+    )
+
+
 def test_a_failed_count_names_no_number(unbound: None) -> None:
     """A partial count would read as exact; the next request counts afresh."""
     per_item_scope.bind(resolve(RECALL, None, MCP))

@@ -65,6 +65,7 @@ from server.knowledge.app.knowledge_search import (
     compile_links,
     docset_of,
     dressed_hits,
+    follow_link_plans,
     link_filtered,
     query_words,
     resolve_scope,
@@ -396,6 +397,7 @@ async def written_since(
     input = request.input
     if request.selects_nothing() or not request.namespaces:
         return False
+    follow_link_plans(input, plan)
     words = query_words(input)
     query = scoped_query(
         input,

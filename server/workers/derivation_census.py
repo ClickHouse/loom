@@ -276,8 +276,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "decision_mining": (
             "union",
             "mines decisions from a source's documents, each labelled with the label derived "
-            "from its document's served row (labels.derive_label); a mirrored source is never "
-            "mined",
+            "from its document's served row and the decisions its placement read "
+            "(labels.derive_label); a mirrored source is never mined",
         ),
         "decision_cascade": (
             "carries",
@@ -398,7 +398,8 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "_mine_one",
         "labels",
         "mines one document through `decision_extract.extract_document`, which labels each "
-        "decision it writes from the document's served row (`labels.derive_label`)",
+        "decision it writes from the document's served row and the decisions its placement "
+        "showed the model (`labels.derive_label`)",
     ),
     DerivationLeg(
         "copy_rule_runs",

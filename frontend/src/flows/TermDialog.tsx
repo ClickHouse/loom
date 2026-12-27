@@ -6,6 +6,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   RELATION_DEFAULTS,
+  type AppliedFile,
   listOntologyNames,
   ontologyVerbs,
   registerOntologyTerm,
@@ -48,6 +49,7 @@ import { CodeRefField, type RefRepo, refRepos } from "../views/structure/CodeRef
 import { LinePreview, type PreviewAsk, useLinePreview, whyWords } from "../views/structure/LinePreview";
 import { MovedNotice } from "../views/structure/MovedNotice";
 import { NOTE_MAX, NoteCount } from "../views/structure/NoteCount";
+import { fileManages, sourceLine } from "../views/structure/sourceLine";
 import { liveChildren } from "../views/structure/SubtypesDialog";
 import { subtreeOf, treeOrder } from "../views/structure/treeOrder";
 
@@ -58,22 +60,23 @@ export const kindLabel = (kind: OntologyKind) => t(`ui.structure.kind.${kind}`);
 const kindWord = (kind: OntologyKind) => kindLabel(kind).toLowerCase();
 
 /** The term dialog's line on a term the org layer bears on, in a namespace: a former copy
- *  of a term the org retired, a term off at the org, pending at the org, a copy of an org
- *  term, or a followed one. Null otherwise, and at the org scope. */
+ *  of a term the org retired, a term off at the org (an org term it retired, a seed relation
+ *  it hides), pending at the org, a copy of an org term, or a followed one. Null otherwise,
+ *  and at the org scope. */
 export function orgLineOf(e: OntologyEntry, scope: { org: string; namespace: string }): string | null {
   if (isOrgScope(scope)) return null;
   const words = { name: e.name, org: scope.org, namespace: scope.namespace };
   if (e.origin === "namespace" && e.copy_of === "org") return t("ui.structure.former_copy_line", words);
-  if (e.origin !== "org") return null;
   if (e.off_at_org) return t(`ui.structure.org_off_line.${e.off_at_org}`, words);
+  if (e.origin !== "org") return null;
   if (e.copy_of === "org") return t("ui.structure.org_copy_line", words);
   return t(e.status === "pending" ? "ui.structure.org_pending_line" : "ui.structure.org_follows_line", words);
 }
 
-/** The status a term's badge and messages name: a hidden seed term reads Hidden, a
- *  tombstoned term never accepted Rejected, any other Retired. */
-export function statusWord(e: Pick<OntologyEntry, "status" | "rejected" | "hidden">): string {
-  if (e.hidden) return t("ui.structure.status.hidden");
+/** The status a term's badge and messages name: a seed term hidden here or at the org
+ *  reads Hidden, a tombstoned term never accepted Rejected, any other Retired. */
+export function statusWord(e: Pick<OntologyEntry, "status" | "rejected" | "hidden" | "off_at_org">): string {
+  if (e.hidden || e.off_at_org === "hidden") return t("ui.structure.status.hidden");
   if (e.status !== "tombstoned") return t(`ui.structure.status.${e.status}`);
   return t(e.rejected ? "ui.structure.status.rejected" : "ui.structure.status.retired");
 }
@@ -376,6 +379,7 @@ export function TermDialog({
   entry,
   entries,
   delivery = null,
+  files = [],
   verb = null,
   onClose,
   onSaved,
@@ -391,6 +395,8 @@ export function TermDialog({
   /** The list's delivery, null from a server that does not deliver terms: a save's toast
    *  tells from it whether the term is past the delivery limit (`pastCap`). */
   delivery?: VocabularyDelivery | null;
+  /** The list's applied files: a term one of them manages carries the file note. */
+  files?: readonly AppliedFile[];
   /** Adding a relation for a verb facts store outside the vocabulary, as they store it. */
   verb?: string | null;
   onClose: () => void;
@@ -455,12 +461,13 @@ export function TermDialog({
   // A seed term: register keeps its status (it is hidden or shown from its row), except a
   // pending copy's, which it accepts; a copy follows the seed again through its own action.
   // An org term in a namespace takes its status from the org, so the dialog says where it
-  // comes from instead; one pending or off at the org is shown read-only.
+  // comes from instead; one pending at the org is shown read-only, as is a term off at the
+  // org (an org term it retired, a seed relation it hides).
   const seed = entry?.origin === "seed";
   const fromOrg = entry?.origin === "org" && !orgScope;
   const statusShown = !fromOrg && (!seed || entry.status === "pending");
   const orgLine = entry ? orgLineOf(entry, scope) : null;
-  const readOnly = fromOrg && (!!entry.off_at_org || (!entry.copy_of && entry.status === "pending")) ? orgLine : null;
+  const readOnly = entry?.off_at_org || (fromOrg && !entry.copy_of && entry.status === "pending") ? orgLine : null;
   // Follow the seed, or the org on a copy of an org term; a copy of a seed relation the org
   // hides keeps applying, with nothing to follow.
   const followsLayer =
@@ -468,6 +475,9 @@ export function TermDialog({
     !entry.org_hidden &&
     ((seed && entry.copy_of === "seed") || (fromOrg && entry.copy_of === "org"));
   const followKey = fromOrg ? "ui.structure.inherited.follow_org" : "ui.structure.relation_follow_seed";
+  // A term a labelled file manages: an edit here comes back as a conflict once the file
+  // changes the same field. `file:` alone records no file, so no apply compares with it.
+  const fileManaged = !creating && !readOnly && fileManages(entry.source, files);
   const edit = (patch: Partial<TermForm>) => setForm((f) => ({ ...f, ...patch }));
   const editAttribute = (i: number, patch: Partial<RelationAttribute>) =>
     edit({ attributes: form.attributes.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
@@ -536,17 +546,23 @@ export function TermDialog({
   const notOwn = (e: OntologyEntry) => termKey(e) !== ownKey;
   const exact = creating ? entries.find((e) => e.kind === kind && e.name === name && notOwn(e)) : undefined;
   // A register refuses a new relation with a relation field set when another relation with
-  // fields, a seed relation the namespace never stored included, has its name as a name, an
-  // inverse or an alias (`relations._alias_conflict`); the page's list holds every relation,
-  // the seed ones too. Without a relation field it is a memory verb, which that check skips.
+  // fields, at any status, a seed relation the namespace never stored included, has its name
+  // as a name, an inverse or an alias (`relations._alias_conflict`); the page's list holds
+  // every relation, the seed ones too. Without a relation field it is a memory verb, which
+  // that check skips.
   const spelledBy =
     creating && kind === "relation_verb" && hasRelationFields(relationFields())
-      ? entries.find(
-          (e) => e.kind === "relation_verb" && e.name !== name && !e.hidden && hasRelationFields(e) && spells(e, name),
-        )
+      ? entries.find((e) => e.kind === "relation_verb" && e.name !== name && hasRelationFields(e) && spells(e, name))
       : undefined;
-  // A seed term hidden here applies nowhere here, so it holds no name.
-  const foldedOther = folded?.name === name ? (folded.found.find((e) => notOwn(e) && !e.hidden) ?? null) : null;
+  // A term hidden here, one the org retired or hides (`off_at_org`), and in a namespace an org
+  // term still pending at the org apply nowhere here, so they hold no folded name: the
+  // register counts only terms that apply. At the org scope the org's own pending term keeps
+  // its name, as the namespace's own pending term does.
+  const pendingAtOrg = (e: OntologyEntry) => !orgScope && e.origin === "org" && !e.copy_of && e.status === "pending";
+  const foldedOther =
+    folded?.name === name
+      ? (folded.found.find((e) => notOwn(e) && !e.hidden && !e.off_at_org && !pendingAtOrg(e)) ?? null)
+      : null;
   const taken = !creating
     ? null
     : exact
@@ -571,11 +587,15 @@ export function TermDialog({
       ? t("ui.structure.name_needed")
       : taken
         ? t(
-            // A decision relation is never hidden, so only another name frees it.
+            // A decision relation is never hidden, so only another name frees it. A hide here
+            // frees a folded name or alias, but no relation's spelling, which the register
+            // counts at any status: only an edit of that relation frees one.
             taken.other.origin === "seed" && taken.other !== exact
               ? taken.other.reserved
                 ? "ui.structure.taken_reason_reserved"
-                : "ui.structure.taken_reason_inherited"
+                : taken.other === foldedOther
+                  ? "ui.structure.taken_reason_inherited"
+                  : "ui.structure.taken_reason"
               : "ui.structure.taken_reason",
             {
               other: taken.other.name,
@@ -713,9 +733,9 @@ export function TermDialog({
     typing,
   );
   // What a save does to a seed relation, while the line answers the form as it stands and
-  // counts every changed field.
+  // counts every changed field. A read-only dialog saves nothing, so it says nothing.
   const layerWords =
-    seed && preview.layerEffect && !(tryOld && form.cardinality !== loaded.cardinality)
+    seed && !readOnly && preview.layerEffect && !(tryOld && form.cardinality !== loaded.cardinality)
       ? t(preview.layerEffect === "follows" ? "ui.structure.layer_follows" : "ui.structure.layer_copies", {
           namespace: where,
         })
@@ -926,7 +946,8 @@ export function TermDialog({
   return (
     <Modal
       open
-      onOpenChange={(open) => !open && !busy && onClose()}
+      onOpenChange={(open) => !open && onClose()}
+      closeDisabled={busy}
       title={
         creating
           ? t("ui.structure.title_add")
@@ -995,6 +1016,12 @@ export function TermDialog({
                 </p>
               )}
             </>
+          )}
+          {fileManaged && (
+            <div className="text-sm text-text-muted">
+              <p className="m-0 break-words">{sourceLine(entry.source, files)}</p>
+              <p className="m-0">{t("ui.structure.file_edit_note")}</p>
+            </div>
           )}
           <section className="space-y-4">
             <SectionHeading label={t("ui.structure.agents_see")} level={3} />
@@ -1357,7 +1384,7 @@ export function TermDialog({
                   {t("ui.structure.relation_attribute_add")}
                 </Button>
               </fieldset>
-              {seed && (
+              {seed && !readOnly && (
                 <p className="text-sm text-text-muted">
                   {orgScope
                     ? t("ui.structure.relation_seed_copy_org", { org: scope.org })

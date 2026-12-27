@@ -18,9 +18,10 @@ from the outcome's key, and `ended_at` is `updated_at` for an ended task. A page
 out, and the chunk's cursor counts:
 
 - a task in the scope of an erasure the ledger has not completed: of its namespace or org,
-  or a reminder or question that names its user under a spelling the directory ties to them,
-  as the saga's `pg_tasks.delete` matches it. The directory reads the registry head, so a
-  page raises `mode_steps.StepOpen` until the head's copy has passed;
+  or a reminder or question that names its user under a spelling the directory ties to them
+  (`saga_steps.names_the_users`), which covers every task the saga's `pg_tasks.delete`
+  matches. The directory reads the registry head, so a page raises `mode_steps.StepOpen`
+  until the head's copy has passed;
 - with `retention_ended_tasks_days` above 0, an ended task past it;
 - a task whose namespace Postgres cannot store.
 

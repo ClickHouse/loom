@@ -459,6 +459,8 @@ class SearchHit:
     chunk: ChunkRef | None = None
     # A record hit's memory as the record names it; None on every other plane. Not on the wire.
     record_parent: RecordParent | None = None
+    # A chunk can show a different type from the memory that supplied it.
+    chunk_parent_type: str = ""
 
 
 def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:

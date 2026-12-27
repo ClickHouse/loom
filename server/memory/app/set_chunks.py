@@ -13,8 +13,8 @@ content_sha256)`; a key's chunks share the deterministic session id
 unchanged chunks collapse under ReplacingMergeTree, chunks that no longer
 exist are tombstoned (a replacing row with `tombstoned_at` set), new ones are
 inserted. A re-set too short to chunk, or filed `duplicate`, writes none and
-leaves the earlier chunks; search under private scope serves a chunk only for a
-row whose current value cuts it, and shared scope folds a chunk by its key.
+leaves the earlier chunks. Search serves a chunk only when the current value
+contains it. A shared search checks the promoted copy under that key.
 `memory.delete` tombstones the key's whole set.
 
 Imports only the chunker and leaf services; `server.memory.app.handlers` imports
@@ -325,7 +325,7 @@ def set_chunk_identities(
 def passage_identities(value: Any, memory_type: str) -> frozenset[tuple[int, str]]:
     """The identities of every chunk row `value`'s passages can hold, whether or not the
     excerpt rule chunks it now: a delete of the value retires the chunks a build with
-    another rule wrote for it, which shared-scope search would otherwise still serve."""
+    another rule wrote for it, even if that rule no longer applies."""
     from server.memory.domain.memory_types import is_searchable_type
 
     if not is_searchable_type(memory_type):
