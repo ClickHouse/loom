@@ -3203,6 +3203,30 @@ async def test_a_ranked_page_checks_the_whole_value_that_supplied_a_chunk(
     assert [h.content_excerpt for h in after.results] == ([] if changed else [body])
 
 
+async def test_a_passage_read_keeps_the_search_within_its_sessions(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,))
+    search = _asked(session_ids=["first", "second"])
+    rows = (await handler.handle_memory_search_op(search)).results
+    assert rows
+
+    async def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "memory_belief_sources" in sql:
+            return [
+                {"evidence_id": "source", "name": payload.memory_name(rows[0], search.namespace)}
+            ]
+        assert "memory_evidence" in sql and "session_id IN {sessions:Array(String)}" in sql
+        assert params["sessions"] == ["first", "second"]
+        return [{"eid": "source", "body": "within the session", "source_class": "external"}]
+
+    monkeypatch.setattr(payload, "get_client", lambda: SimpleNamespace(query_all=read))
+    found = await payload._source_passages(rows, search)
+    assert len(found) == 1
+
+
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("sentinel", ["-", "", "capture"])
 async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
@@ -3222,7 +3246,7 @@ async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
     requests = []
 
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
-        requests.append((input.user_id, input.session_id, input.run_id))
+        requests.append((input.user_id, input.session_id, input.run_id, set(input.session_ids)))
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
                 h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
@@ -3231,7 +3255,11 @@ async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
         }
 
     monkeypatch.setattr(payload, "_source_passages", passages)
-    fields = {"run_id": sentinel, "user_id": sentinel, "session_id": sentinel}
+    fields: dict[str, Any] = {"run_id": sentinel, "user_id": sentinel, "session_id": sentinel}
+    sessions = {"s-writer", "s-other"}
+    if sentinel == "capture":
+        sessions.add(sentinel)
+    fields["session_ids"] = sorted(sessions)
     first = await handler.handle_memory_search_op(
         _asked(top_k=1, paging=True, bodies="source", **fields)
     )
@@ -3242,7 +3270,61 @@ async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
     assert _keys(page) == ["second"]
     assert page.results[0].content_excerpt == "passage second"
     value = "capture" if sentinel == "capture" else None
-    assert requests == [(value, value, value)] * 2
+    continued = await handler.handle_memory_search_op(_asked(page=first.next_page, bodies="source"))
+    assert continued.results[0].content_excerpt == "passage second"
+    assert requests == [(value, value, value, sessions)] * 3
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("field", ["run_id", "user_id", "session_id", "session_ids"])
+async def test_a_ranked_page_cannot_substitute_another_source_filter(
+    world: SimpleNamespace, field: str
+) -> None:
+    from server.core.errors import ValidationError
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    first = await handler.handle_memory_search_op(
+        _asked(
+            top_k=1,
+            paging=True,
+            bodies="full",
+            run_id="capture",
+            user_id="reader",
+            session_id="s-writer",
+            session_ids=["s-writer", "second"],
+        )
+    )
+    assert _keys(first) == ["guide"] and first.next_page
+    other = ["different"] if field == "session_ids" else "different"
+    with pytest.raises(ValidationError, match=field):
+        await handler.handle_memory_search_op(
+            _asked(page=first.next_page, bodies="source", **{field: other})
+        )
+
+
+@pytest.mark.usefixtures("pages")
+async def test_a_ranked_page_without_the_source_filter_keeps_the_fact(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    first = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, bodies="full", run_id="capture")
+    )
+    held = await search_pages.read_parked(search_pages.get_client(), "o", "ns", first.next_page)
+    assert held is not None
+    held[2].pop("source_filter", None)
+    asked = _asked(page=first.next_page, bodies="source")
+    asked._parked = held
+
+    async def no_sources(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("the page cannot identify which sources to read")
+
+    monkeypatch.setattr(payload, "_source_passages", no_sources)
+    page = await handler.handle_memory_search_op(asked)
+    assert _keys(page) == ["second"]
+    assert page.results[0].content_excerpt == "fact about second"
 
 
 @pytest.mark.usefixtures("pages")
@@ -3421,6 +3503,13 @@ async def test_a_cut_checks_the_fact_behind_the_served_passage(
     assert not shown.verified
     cut = await search_pages.memory_search_parker(out, None, asked)([shown.model_dump()], 1)
     assert cut
+
+    from server.memory.app.search import guidance
+
+    async def changed(org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["changed" if row.get("content_sha256") == "a" * 64 else "fresh" for row in rows]
+
+    monkeypatch.setattr(guidance, "guidance_code_states", changed)
     if edit != "none":
         changes = {
             "type": {"memory_type": "reflection"},
@@ -3433,8 +3522,9 @@ async def test_a_cut_checks_the_fact_behind_the_served_passage(
     assert _keys(page) == (["second"] if edit == "none" else [])
     if edit == "none":
         [kept] = page.results
+        assert kept.use_guidance is not None
+        assert kept.code_state == kept.use_guidance.freshness.code == "changed"
         if verified:
-            assert kept.use_guidance is not None
             assert kept.use_guidance.review == "unknown"
         assert (kept.content_excerpt, kept.source_class, kept.verified) == (
             shown.content_excerpt,

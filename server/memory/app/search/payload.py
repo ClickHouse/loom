@@ -781,6 +781,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     if getattr(input, "session_id", None) is not None:
         scope_sql += " AND session_id = {sid:String}"
         params["sid"] = str(input.session_id)
+    if sessions := getattr(input, "session_ids", None):
+        scope_sql += " AND session_id IN {sessions:Array(String)}"
+        params["sessions"] = list(sessions)
     rows = await ch.query_all(
         f"""
         SELECT toString(evidence_id) AS eid,

@@ -800,10 +800,16 @@ page check governed definitions again. A review of the memory does not verify
 an excerpt from another source.
 
 Every page of a search made with `reviewed_only` checks its rows again, even if
-the page call omits the field. Loom drops a row whose review was revoked since
-the first page, counts it in `stale_dropped` and fills its place from the
+the page call omits the field or sends `false`. Request `bodies: "full"` to read
+the reviewed text. Loom refuses `"unit"` and `"source"` on every page because
+the review does not cover other text. Loom drops a row whose review was revoked
+since the first page, counts it in `stale_dropped` and fills its place from the
 following rows. A request with `reviewed_only: true` on a page searched without
 that option returns 422.
+
+When you request `bodies: "source"` on a later ranked page, Loom keeps the first
+search's user, session and run filters on the source passage. You can omit the
+filters or repeat them. To change a filter, start another search.
 
 When the unified search includes [replaced facts](../unified-search.md#replaced-facts), a weak older result can
 follow a stronger result from an earlier page. A result the reader did not see cannot qualify it. The continuation

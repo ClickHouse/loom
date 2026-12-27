@@ -28,6 +28,7 @@ from server.memory.app.search import (
     date_window,
     pg_validation,
     private,
+    review_filter,
     settled_first,
     taken_up,
     term_leg,
@@ -56,7 +57,6 @@ from server.memory.app.search.payload import (
     _resolve_relative_words,
 )
 from server.memory.app.search.request import apply_explain_default
-from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -331,6 +331,35 @@ async def _page_successors(
     return _earlier_successors(payload, offset, readable, denied)
 
 
+def _source_filters(input: MemorySearchInput) -> dict[str, Any]:
+    """The first search's limits on the evidence that can supply a passage."""
+    return {
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "session_ids": sorted(set(input.session_ids)),
+        "run_id": input.run_id,
+    }
+
+
+def _page_source_input(input: MemorySearchInput, payload: dict[str, Any]) -> MemorySearchInput:
+    """Keep the evidence within both the original search and the caller's current scope."""
+    if input.bodies != "source" or payload.get("reply_cut"):
+        return input
+    saved = payload.get("source_filter")
+    if saved is None:
+        # A page written by N-1 cannot identify the source run.
+        # Serve the checked memory or definition within the same budget.
+        return input.model_copy(update={"bodies": "unit"})
+    filters = _source_filters(input)
+    for field, asked in filters.items():
+        prior = saved.get(field)
+        if prior and asked and asked != prior:
+            raise ValidationError(f"{field} cannot change when reading sources on a later page")
+        if prior:
+            filters[field] = prior
+    return input.model_copy(update=filters)
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -351,6 +380,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "reviewed_only cannot be combined with page: this page was searched without it"
         )
+    if payload.get("reviewed_only") and not input.reviewed_only:
+        # A page can change the body it asks for. The first page's review
+        # filter also limits what can replace the text a person reviewed.
+        input = input.model_copy(update={"reviewed_only": True})
+        review_filter.refuse_combinations(input)
     if date_window.asked(input) and date_window.parked_window(input) != payload.get("date_window"):
         # The parked tail holds the rows dated inside the first page's window alone.
         raise ValidationError(
@@ -390,7 +424,9 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
-    unit_counts = await _shape_page_hits(hits, input, ranked=not payload.get("reply_cut"))
+    unit_counts = await _shape_page_hits(
+        hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
+    )
     verdict = _page_verdict(hits, nxt, offset)
     checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
@@ -766,7 +802,7 @@ async def _review_window(
     """Under `reviewed_only`, stamp the rows of a parked window that pass the review
     check now. A governed definition is judged by its source (`term_leg.refresh_parked`)."""
     if reviewed_only:
-        await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
+        await review_filter.enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
 def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
@@ -1333,7 +1369,7 @@ async def _finish_search_output(
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
                     tier_stopped=ctx.looked.tier_stopped,
-                    extra=history,
+                    extra={**history, "source_filter": _source_filters(input)},
                 )
                 _blob_key = await _pages.store_page(
                     get_client(), **_pages.page_owner(input), content=_content

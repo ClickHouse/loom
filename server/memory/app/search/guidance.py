@@ -677,7 +677,7 @@ async def _guidance_states(
     code_rows: dict[int, dict[str, Any]],
     timeout_s: float,
 ) -> tuple[dict[int, str], dict[int, str], dict[int, EventFlag | None], dict[int, Mark]]:
-    """Look up code state for the named passages too. Only a hit showing
+    """Look up code state for saved passages too. Only a hit showing
     the fact itself can use that fact's review, events and procedure fields."""
     if code_rows:
         eligible = list(usable.values())
@@ -791,7 +791,7 @@ async def attach_search_guidance(
         for i, row in evidence.items()
         if not hits[i]._chunk_typed
         and hits[i]._row_chunk is None
-        # A saved source passage names its fact for the head check alone.
+        # The fact's review covers its own text.
         and hits[i]._row_fact is None
         and (not parked or hits[i]._guidance_content_sha256)
         # Review is the head's: it applies only to the body this hit served.
@@ -811,12 +811,13 @@ async def attach_search_guidance(
     )
     code_rows = dict(usable)
     if parked:
-        # A named passage can lose its priority on a code change. Check
-        # the fact's code links without lending the passage its review.
+        # Keep the fact's code warning on a saved passage. A named
+        # match may also lose priority when the code changes.
         code_rows.update(
             (i, row)
             for i, row in evidence.items()
-            if i not in denied and hits[i].score_components.get("named_match")
+            if i not in denied
+            and (hits[i]._row_fact is not None or hits[i].score_components.get("named_match"))
         )
     code_states, source_states, event_flags, marks = await _guidance_states(
         input, hits, keys, usable, marking, code_rows=code_rows, timeout_s=timeout_s
