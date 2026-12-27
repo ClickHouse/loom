@@ -23723,6 +23723,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+NNN. **A stored procedure graph of more nodes or edges than a build can have written is
+     read by its default and refused by a write** (no migration; no field added). N
+     reads a procedure row's `graph` of more than 256 nodes or more than 66,560 edges as
+     rule 939's graph its model refuses: `procedure.match` serves no `graph`,
+     `procedure.locate` matches no node and lists no entry, and `procedure.evolve`,
+     `procedure.revise` and `procedure.fork` answer that rule's 422 `VALIDATION_FAILED`,
+     `reason` `procedure_unreadable`, with `graph` in `fields`, and write nothing. N
+     reads the two lengths before the graph's model reads a node or an edge. The `graph`
+     of a `pending_revision` has the same bound, and a write over a row that holds one
+     past it names `pending_revision`, as rule 955 says of that record in another shape.
+     A row with no `graph` is walked in the linear graph of its `steps` by
+     `procedure.locate` and by those writes: where the steps are more than 256 strings
+     N's locate lists no entry and N's write names `steps`, and a match serves the steps
+     on both builds. The check of a correction plan's `procedure` item refuses each such
+     row the same way on N, and an accept and a read of a plan read a `graph` past the
+     bound as rule 939 says of one its model refuses. N-1 walks such a graph whole: its
+     match serves it, its locate lists entry ids and transitions of it, and its evolve,
+     revise and fork write a version made of it; its evolve and its fork of a row with
+     no `graph` store the linear graph of the steps, which N reads as a `graph` past the
+     bound where they are more than 256. The bound is what a build can have written.
+     `procedure.add` and `procedure.revise` accept 256 nodes and 1,024 edges on every
+     build, and no write adds a node. A fold that keeps rule 939's bound adds no edge
+     past 1,024; a fold without it adds one for each transition between two nodes that
+     the graph lacks, so at most one for each ordered pair of 256 nodes, 65,536 more. A
+     write of either build over a row within the bound stores a graph within it, a graph
+     such a fold grew past 1,024 edges included, and the two builds answer every call
+     over such a row alike. So N refuses no row either build wrote that way, both builds
+     store the same rows, and a rollback needs no step.
+     `tests/unit/test_procedure_stored_shape.py`, `tests/unit/test_procedure_graph.py`
+     and `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

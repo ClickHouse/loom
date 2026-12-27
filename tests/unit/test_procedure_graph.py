@@ -687,6 +687,20 @@ def test_node_cap_admits_a_tool_catalog_sized_graph():
     assert len(g.nodes) == 131
 
 
+def test_a_stored_graph_is_within_its_bound_up_to_each_count_and_not_one_past_it():
+    """A stored graph holds at most the nodes a write accepts and, in edges, what a write
+    accepts beside one for each ordered pair of those nodes, which covers every edge a
+    fold with no bound adds: one for each transition between two nodes that the graph
+    lacks. One node or one edge more is no graph a build wrote."""
+    from server.memory.domain.procedure_graph import MAX_STORED_EDGES, within_stored_bound
+
+    assert MAX_STORED_EDGES == MAX_NODES * MAX_NODES + MAX_EDGES
+    assert within_stored_bound(0, 0) and within_stored_bound(MAX_NODES, MAX_EDGES)
+    assert within_stored_bound(MAX_NODES, MAX_STORED_EDGES)
+    assert not within_stored_bound(MAX_NODES + 1, 0)
+    assert not within_stored_bound(MAX_NODES, MAX_STORED_EDGES + 1)
+
+
 # --- localize / render --------------------------------------
 
 
@@ -819,7 +833,7 @@ def test_localize_unmatched_returns_entry_nodes():
 
 
 def test_localize_lists_no_more_entry_ids_than_a_graph_a_write_accepts_holds_nodes():
-    """A stored graph of more nodes than a write accepts, none with an incoming edge: an
+    """A graph of more nodes than a write accepts, none with an incoming edge: an
     unmatched `at` is answered the first `MAX_NODES` entry ids."""
     from server.memory.domain.procedure_graph import localize
 
@@ -850,9 +864,9 @@ def test_localize_lists_no_more_transitions_than_a_graph_a_write_accepts_holds_e
 
 
 def test_localize_names_no_more_of_the_proven_path_than_a_graph_a_write_accepts_holds_nodes():
-    """A stored chain of more nodes than a write accepts, every edge taken by a run: the
-    proven path from its first node names the next `MAX_NODES` ids, in `dominant_next`
-    and in the rendered text alike."""
+    """A chain of more nodes than a write accepts, every edge taken by a run: the proven
+    path from its first node names the next `MAX_NODES` ids, in `dominant_next` and in
+    the rendered text alike."""
     from server.memory.domain.procedure_graph import localize, render_local_context
 
     length = MAX_NODES + 40

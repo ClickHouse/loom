@@ -134,11 +134,13 @@ condition, guidance, pitfalls and how often earlier runs took it and succeeded, 
 prompt-ready `rendered` text. With `recent_path` it marks visited transitions, sets
 `looping` with the untaken `exits` on a revisit, and attaches other runs'
 `failure_notes`. When `at` matches nothing, `matched=false` and `entry_nodes` say where
-to start: at most 256 ids, the first of a stored graph that holds more. The transitions
-ahead are at most 1,024 over all hops and the proven path (`dominant_next`) at most 256
-ids, cut the same way: the caps of a graph `procedure.add` and `procedure.revise`
-accept, so a graph they wrote is listed whole, and one an earlier build's runs grew past
-1,024 edges is cut there.
+to start: at most 256 ids. The transitions ahead are at most 1,024 over all hops, the
+first of a stored graph that holds more, and the proven path (`dominant_next`) at most
+256 ids: the caps of a graph `procedure.add` and `procedure.revise` accept, so a graph
+they wrote is listed whole, and one an earlier build's runs grew past 1,024 edges is cut
+there. A stored graph of more than 256 nodes, or of more edges than a build can have
+written, is [in another shape](#a-stored-procedure-in-another-shape): `procedure.locate`
+matches no node of it and lists no entry.
 
 ### Learning from runs
 
@@ -200,15 +202,27 @@ its default and the rest of the row as it is:
   object, so a never-run row that names it there stays a `candidate`;
 - `metadata` that is no object reads as empty;
 - a run count (`total`, `ok`) that is no integer from 0 to 9223372036854775807 reads as 0;
-- a `graph` its model refuses, or one that holds a node's run count or an edge's weight
-  that is no finite number from -9223372036854775807 to 9223372036854775807, is not
-  served on a match, and `procedure.locate` matches no node of it and lists no entry.
+- a `graph` its model refuses, one that holds a node's run count or an edge's weight that
+  is no finite number from -9223372036854775807 to 9223372036854775807, or one of more
+  nodes or edges than a build can have written, is not served on a match, and
+  `procedure.locate` matches no node of it and lists no entry.
 
 `procedure.evolve`, `procedure.revise` and `procedure.fork` over such a row are refused,
 whichever of the five fields it is (`revision`, `steps`, `tags`, `metadata`, `graph`), so
 no version is written over a row the reads serve by a default: each answers 422
 `VALIDATION_FAILED`, reason `procedure_unreadable`, names the `fields` at fault and writes
 nothing. A run count read as 0 refuses no write.
+
+A build can have written a graph of at most 256 nodes and 66,560 edges. No write adds a
+node to the 256 that `procedure.add` and `procedure.revise` accept. They accept 1,024
+edges, and an earlier build's fold adds an edge for each transition a run took that the
+graph lacks, with no bound: at most one for each ordered pair of the 256 nodes, 65,536
+more. A graph an earlier build's runs grew past 1,024 edges is therefore read and written
+as any other, and a `graph` of more than 256 nodes or 66,560 edges is in another shape. A
+row with no `graph` is walked in the linear graph of its `steps` by `procedure.locate` and
+by the three writes, and more than 256 steps make no graph a build wrote:
+`procedure.locate` lists no entry for such a row and the writes refuse it with `steps` in
+`fields`, while a match serves the steps as the row holds them.
 
 The row also holds the bookkeeping records its writes keep. An evolve and a revise read
 them, and a fork copies no row they refuse, so the three ops refuse a row that holds one

@@ -57,6 +57,7 @@ from server.memory.domain.procedure_graph import (
     render_local_context,
     steps_to_graph,
     utility_from_stats,
+    within_stored_bound,
 )
 from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
@@ -149,6 +150,11 @@ def _mapping(held: Any) -> dict[str, Any]:
     return dict(held) if isinstance(held, dict) else {}
 
 
+def _length(held: Any) -> int:
+    """The length of the list `held` is, and 0 for anything that is no list."""
+    return len(held) if isinstance(held, list) else 0
+
+
 def _run_counts(stats: Any) -> dict[str, int]:
     """The `{total, ok}` counts a procedure's value holds at `stats`, and nothing else of
     it: an answer serves no other key a row holds there, and a count that is no integer
@@ -239,10 +245,16 @@ def rejected_revisions(value: dict[str, Any]) -> list[dict[str, Any]]:
 
 def served_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph a procedure's `value` holds, read through the graph's model, or none for
-    a value that holds no graph, one the model refuses, or one with a number no answer
-    serves, which a write refuses in a caller's graph too (`check_counts`)."""
+    a value that holds no graph, one the model refuses, one with a number no answer
+    serves, which a write refuses in a caller's graph too (`check_counts`), or one of
+    more nodes or edges than a build can have written (`within_stored_bound`). The two
+    lengths are read first, so the model reads no node or edge of a graph past them."""
+    held = value.get("graph")
+    listed = _mapping(held)
+    if not within_stored_bound(_length(listed.get("nodes")), _length(listed.get("edges"))):
+        return None
     try:
-        graph = ProcedureGraph.model_validate(value.get("graph"))
+        graph = ProcedureGraph.model_validate(held)
         check_counts(graph)
     except (pydantic.ValidationError, GraphValidationError):
         return None
@@ -252,12 +264,17 @@ def served_graph(value: dict[str, Any]) -> ProcedureGraph | None:
 def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
     """The graph `procedure.locate` and a write over the row walk: the one a procedure's
     `value` holds (`served_graph`) and, for a value that holds none, the linear graph of
-    its steps. None where the graph it holds cannot be read, or where the graph's model
-    refuses its steps (one longer than a node's text)."""
+    its steps. None where the graph it holds cannot be read, where its steps are more
+    than a stored graph holds nodes (`within_stored_bound`), which no build wrote, or
+    where the graph's model refuses its steps (one longer than a node's text)."""
     if value.get("graph") is not None:
         return served_graph(value)
+    steps = served_strings(value.get("steps"))
+    # The linear graph of the steps holds a node for each and one edge fewer.
+    if not within_stored_bound(len(steps), len(steps) - 1):
+        return None
     try:
-        return steps_to_graph(served_strings(value.get("steps")))
+        return steps_to_graph(steps)
     except pydantic.ValidationError:
         return None
 
@@ -282,8 +299,8 @@ def _under_test_as_written(held: Any) -> bool:
     record without it counts as none, `procedure_evolve.pending_revision`), one that
     holds a revision number there, revision numbers in `same_graph_revisions`
     (`_are_revision_numbers`), strings in `steps` and, in `graph`, a graph the reads
-    serve (`served_graph`, so its counts are checked as a stored graph's are). Each of
-    the last three holds nothing where it is null."""
+    serve (`served_graph`, so its counts and its size are checked as a stored graph's
+    are). Each of the last three holds nothing where it is null."""
     if not isinstance(held, dict):
         return False
     if "prior_revision" not in held:
