@@ -141,7 +141,9 @@ completed records when it ended (`first_full_at`), each once, in the sync state.
 that lists in full over many turns, a Slack source walking its channels or a `recording`
 source read by scope walking its users, dates the start from the first turn that began a
 walk and the end from the first turn whose walks recorded a full listing
-(`full_listed_at`).
+(`full_listed_at`). A GitHub source dates the start from its first turn and the end from
+the first complete turn that ends a repository's full listing once every repository has
+had one.
 
 **A pass a dependency outage holds.** While the process holds the embedder or a store
 ([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
@@ -271,23 +273,29 @@ team or workspace source's first issue streams and a registration's read of ever
 resource it selects, and a worker turn whose claim handed out no checkpoint, or that is
 full. A full turn of a Linear team or workspace source lists ids alone, and one of a
 worker source whose owner's copy the sync keeps reads only the resources that are due,
-so neither begins one. A turn that starts a team's own issue stream once the source
-gained the team (`TurnResult.item_began`) goes on with the listing that ended, which
-then runs until that team is read whole. Any other turn lists only what changed since,
-from the source's stamp or the worker's checkpoint: it leaves its pass record and counts
-toward the write rate, and the listing keeps its own count, so a source past its
-backfill shows what its last complete listing read rather than what its last turn
-changed, and a source synced before the build that keeps listings shows none until a
-turn lists it from its start. A native turn that listed nothing and did not end `ok`
-leaves the listing as it was. A native turn adds only the documents it read where the
-last turn stopped (`source_passes.documents_carried`): every one of a source whose turns
-go on from there, a worker source whose owner's copy the sync keeps, a Linear team or
-workspace source, whose streams read on from the page each was reading, a GitHub
-source, each repository's listing from its stamp, and a recording source read by
+so neither begins one, and a GitHub turn is never full: each repository is listed whole
+at its own times, so a full sync begins none either. A turn that starts a team's own
+issue stream once the source gained the team, or reads a repository the source gained
+from its first issue (`TurnResult.item_began`), goes on with the listing that ended,
+which then runs until that team or repository is read whole. Any other turn lists only
+what changed since, from the source's stamp or the worker's checkpoint: it leaves its
+pass record and counts toward the write rate, and the listing keeps its own count, so a
+source past its backfill shows what its last complete listing read rather than what its
+last turn changed, and a source synced before the build that keeps listings shows none
+until a turn lists it from its start, which a GitHub source or a Linear team or
+workspace source does only at its first turn. A native turn that listed nothing and did
+not end `ok` leaves the listing as it was. A native turn adds only the documents it read
+where the last turn stopped (`source_passes.documents_carried`): every one of a source
+whose turns go on from there, a worker source whose owner's copy the sync keeps, a
+Linear team or workspace source, whose streams read on from the page each was reading, a
+GitHub source, each repository's listing from its stamp, and a recording source read by
 scope, whose walk goes on from the last user it wrote; a stream cut inside a page, or
-whose run failed and starts over, reads those issues again, and they count again. A
-Notion workspace adds the pages its traversal handled the first time in their
-generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
+whose run failed and starts over, reads those issues again, and they count again, and so
+do the changes a Linear source's shared stream or a GitHub repository's listing reads in
+a team or repository the listing already read, and a repository whose next full listing
+comes due within it, so the documents can pass the source's size by what changed during
+the backfill. A Notion workspace adds the pages its traversal handled the first time in
+their generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
 channels' walks counted, each channel's newest walk once (`walk_documents` in the
 channel's entry, counted afresh when its walk starts again,
 `source_passes.walked_documents`), and never less than it held: a full request, or a
@@ -1809,7 +1817,9 @@ registration change makes an incremental session's turn full
 ([documents an owner's service pushes](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)).
 The source that waited longest is claimed first; a claim that names a source (`name` and
 `namespace`, the name read as `sync_now` reads it) is offered that source alone. `claim`
-answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due.
+answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due,
+and 15 seconds to a claim that names a source another turn holds, since that turn may end
+at any moment.
 
 | How the turn ended                                                         | `status`            | `reason` | Next turn                                                                                  |
 | -------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
@@ -4903,10 +4913,12 @@ channel's walk is its own and resumes across turns. It writes `full_listed_at` a
 oldest finished walk's start of the channels its walks read (`slack.walks_read`: a
 channel item or one the follow item reads, whose last check read it `ok`), and the turn
 that moves it dates the source's last complete listing (`last_full_at`) at its own end,
-as a full turn that completes dates it for any other kind. `complete` says whether it
-served the request: a plain request once leg 1 ran, a full one (`sync_now(full=true)`)
-once every readable channel's walk started after it. A generic `complete` would never
-settle while one channel lacks the app.
+as a full turn that completes dates it for most other kinds, and a complete turn that
+ends a repository's full listing once every repository has had one dates it for a
+[GitHub source](#a-github-source). `complete` says whether it served the request: a
+plain request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable
+channel's walk started after it. A generic `complete` would never settle while one
+channel lacks the app.
 
 ### Governance on a Slack turn
 
@@ -5836,10 +5848,11 @@ deployment's operator creates and installs:
   try (`retry_granted_for`), so a failure that passed is not left in place until the
   issue changes. A listing from no stamp, as a repository's first, is a full one once it
   reaches its end, from its start (`first_listing_at`), however many turns it takes; a
-  full sync asked for after that start lists the repository whole after it. A complete,
-  `ok` turn that ends a repository's full listing, once every repository has had one,
-  reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
-  listing of another kind does.
+  full sync asked for after that start lists the repository whole after it. A complete
+  turn that ends a repository's full listing, once every repository has had one
+  (`TurnResult.listed_whole`), ends the source's full listing, as a complete full turn of
+  another kind does: it dates `last_full_at`, and `first_full_at` the first time, and an
+  `ok` one reads the copies' fields for the card's examples.
 - **A page that fails.** A page of issues, of an issue's or a pull request's comments
   (its detail query included) or of the installation's list that GitHub answers with a
   500, 502, 503 or 504, or does not answer (no connection, a cut body, the request's

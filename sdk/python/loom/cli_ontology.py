@@ -1909,8 +1909,10 @@ def _inherited_refusal(
 
 def _retire_note(args: argparse.Namespace, agent: Any, detail: Mapping[str, Any]) -> str:
     """The retire of the namespace's own relation that holds the spelling a
-    `relation_spelling_taken` refusal names, the way out its text gives; '' for another
-    refusal, and for a seed relation holding it, which is never retired."""
+    `relation_spelling_taken` refusal names, which frees the spelling: the way out the text
+    gives for a `set_inherited` refusal and for an inverse or alias taken from the seed, and
+    a second one beside the text's "choose another spelling" for a spelling the save sent;
+    '' for another refusal, and for a seed relation holding it, which is never retired."""
     other = str(detail.get("other") or "")
     if detail.get("reason") != "relation_spelling_taken" or not other:
         return ""
@@ -2733,9 +2735,10 @@ def _plan_refused(e: ValidationError, then: str = _REFUSAL_TEXT["plan_refused"])
     return _Stop(1, f"{said}; nothing was written: {then}")
 
 
-# A starter's terms have no usage notes, so they change extraction alone.
+# A starter's terms have no usage notes, so they change extraction alone. {them} is "it"
+# for one term written.
 _STARTER_REACH = (
-    "Extraction uses them within a minute; agents are told nothing new until a term has "
+    "Extraction uses {them} within a minute; agents are told nothing new until a term has "
     "usage notes."
 )
 # What --starter refuses beside it: a starter only adds terms the namespace does not hold.
@@ -2778,7 +2781,7 @@ def _starter_sentence(args: argparse.Namespace, agent: Any, answer: Mapping[str,
         else:
             which = f"{pending} of them are pending; accept them"
         return f"{said} {which} with `{command}`."
-    return f"{said} {_STARTER_REACH}"
+    return f"{said} {_STARTER_REACH.format(them='it' if written == 1 else 'them')}"
 
 
 def _apply_body(args: argparse.Namespace, namespace: str) -> dict[str, Any]:

@@ -2918,7 +2918,7 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
     (`snapshot_rows.restore_rows`). So `memory.history` fences both reasons on the
     restored version; a version written in Loom serves them as stored."""
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     payload = _SnapshotMemoryRow(
         memory_id="55555555-5555-5555-5555-555555555555",
@@ -2938,7 +2938,7 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
         lock_reason=_SAID,
     )
     (row,) = restore_rows(
-        [payload],
+        [RestoredRow.as_sent(payload)],
         org="o",
         target_namespace="n",
         rebind_agent=None,
@@ -8120,7 +8120,7 @@ def test_a_mark_s_lines_fence_the_decision_text_its_note_quotes_and_name_a_copie
 
 
 async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, every_row_read: None
 ) -> None:
     """`memory.export_evidence`: a chunk linked to a memory that was ever copied names
     `imported`, one linked only to memories of Loom's own class names none unless its

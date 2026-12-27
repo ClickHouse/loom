@@ -630,6 +630,8 @@ async def test_stage_one_ranks_the_graphs_chunks_by_their_distance_without_the_v
     assert "{g_sess:Array(String)}" in stage1.split("FROM loom.memory FINAL", 1)[1]
     for term in ("c.org = {org:String}", "c.tombstoned_at IS NULL", "c.agent = {agent:String}"):
         assert term in stage1
+    # the writer the read beside stage 2 keys a set chunk's rows by (`pool.set_chunk_keys`)
+    assert "c.agent AS agent" in stage1 and "c.user_id AS user_id" in stage1
     assert (p1["g_sess"], p1["g_idx"], p1["g_sha"]) == (["s1", "s2"], [0, 3], [NEW, OLD])
     assert p1["g_ident"] == [f"s1\x1f0\x1f{NEW}", f"s2\x1f3\x1f{OLD}"]
     assert p1["g_dist"] == [0.1, 0.2]

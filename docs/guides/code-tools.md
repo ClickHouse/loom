@@ -285,8 +285,11 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. When a pair of files needs a live
-preview, the client waits for the preview before it reads the checkout.
+The catalog checks declarations first. In TypeScript, local `shortlist`
+can follow an exported interface's default type argument through a
+named import and suggest both the interface file and the sibling file
+that declares the type. For pairs inferred from search, the client
+waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
@@ -306,7 +309,7 @@ question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
-source index can suggest one file for a question of up to 256 ASCII
+source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
@@ -336,6 +339,41 @@ return. The caller must assign the helper's error. The helper must check
 the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
+
+When the SDK has its `scip` extra, a Java source catalog can answer
+“Where does the encoder escape Unicode em dash and copyright sign?”
+by looking up both character names. The client checks the Java syntax
+for a comparison, the matching escape string and a write of the same
+value. Both characters must occur in one branch chain. A mode in the
+question must select the lookup table in that chain. Without the Java
+parser this check supplies no suggestion.
+
+For Python classes with the same name, `include_links=True` lets the
+source index check a constructor call across files. For example, “Where
+does `GroupCode` insert its default check before custom rules, and why
+can the suffix `~pilot` skip the regular expression?” asks for two
+locations. The client checks the import, insertion at index zero, literal
+exception and guarded pattern match. Inspect both files to confirm how
+the application uses the check.
+
+For a Java trace, the input and result types can describe a call
+without naming either file to inspect. With the Python SDK's `scip`
+extra, the source catalog can suggest a caller and a static helper.
+It checks the imports, declaration spans and parameter types. The
+caller must return the call with its argument unchanged. The helper
+must return a constant of the named class under a matching condition.
+A question about restoring a setting needs a matching getter and a
+setter in `finally`. Inspect both files to check the runtime behavior.
+Missing syntax support or ambiguous calls leave the choice to live search.
+
+For a Rust library, the Python SDK's `scip` extra can help trace two
+operations past public methods in `src/lib.rs`. For example, “How does
+the writer store the checksum and how does the reader check the offset?”
+can point to the modules that receive the calls. The client checks
+arguments and imports, then follows up to two calls inside each module.
+Both modules must mention both details in code. If matching types lead
+to different file pairs, use live search. Inspect the files to confirm
+how the code runs.
 
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.

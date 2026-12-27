@@ -317,7 +317,9 @@ process.
   for a read no model or person chose, such as a recall before each turn: it fills the
   identity as `call` does, sends `include_per_item` with the client's
   `automatic_per_item` and the header `X-Loom-Read: automatic`, and returns the response
-  dict. The framework adapters' recall callbacks and knowledge readers read through it
+  dict. The framework adapters' recall callbacks and knowledge readers read through it,
+  and so do the stores, sessions, `Session.resume` and `Session.history` when they read
+  back their own rows
   ([per-item content in automatic
   reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
   `loom.per_item.left_out(answer)` is what an answer's `include_per_item` entry counts as
@@ -1027,6 +1029,18 @@ through `agent.automatic_read`; a knowledge reader whose answer left out per-ite
 documents the caller may read warns once per process with `loom.LoomPerItemWarning`
 ([per-item content in automatic
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
+store and `Session`) read back their own rows through it too, but for Haystack's get of
+a document by its URI, and warn with `loom.LoomKeptWriteWarning` of a save the answer
+kept in another namespace, or under another user, than they read. The warning names the
+first line outside the SDK that led to the save, which a `SyncAgent` raises in the thread
+that made the call once it returns, and the default `warnings` filter shows it once for
+each message and line
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with
+`loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each
+row the answer kept outside that scope, and warns as the stores do with
+`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

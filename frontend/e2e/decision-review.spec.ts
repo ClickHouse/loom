@@ -192,9 +192,7 @@ test("a writer marks a meeting decision wrong, and Undo reopens it", async ({ pa
   await expect(drawer.getByRole("button", { name: "Mark as wrong…" })).toBeVisible();
 });
 
-test("the Meetings and chat tab lists a waiting decision with its marks, and Confirm takes it off", async ({
-  page,
-}) => {
+test("the Decisions tab lists a waiting decision with its marks, and Confirm takes it off", async ({ page }) => {
   await installApi(page);
   const reads: Record<string, unknown>[] = [];
   const reviews: Record<string, unknown>[] = [];
@@ -208,14 +206,20 @@ test("the Meetings and chat tab lists a waiting decision with its marks, and Con
     reviews.push(call);
     return r.fulfill({ json: decisionReviewed(row, call) });
   });
-  // The Review queue's counts: the tab counts what namespace.worklist counts.
+  // The Review queue's counts: the tab counts what namespace.worklist counts, a departed
+  // owner of open decisions among them.
   await page.route("**/v1/namespace.worklist", (r) =>
     r.fulfill({
-      json: { kinds: [{ kind: "discussion_decision", total: reviews.length ? 0 : 1, settle_role: "writer" }] },
+      json: {
+        kinds: [
+          { kind: "discussion_decision", total: reviews.length ? 0 : 1, settle_role: "writer" },
+          { kind: "decision_owner_inactive", total: 0, settle_role: "writer" },
+        ],
+      },
     }),
   );
   await page.goto("/admin/review_queue?tab=meetings_chat");
-  const tab = page.getByRole("tab", { name: /Meetings and chat/ });
+  const tab = page.getByRole("tab", { name: /Decisions/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(tab).toContainText("1");
   const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });

@@ -232,9 +232,11 @@ every figure with its counts (`hits` of `n`), its value, its Wilson 95% interval
 Precision comes from the precision sample alone: the mined decisions of a labelled
 document are not a random sample of mined decisions. A review stands on the decision, not
 on the document it was first said in, so decision precision counts every decision
-`precision_reviewed` counts, one whose document is gone included. A people field counts
-only once `decision.review` can correct it; until then its figure counts nothing and reads
-`not_measured`. Recall counts the documents with settled gold, live and not drifted; the
+`precision_reviewed` counts, one whose document is gone included. A people figure counts
+each kept decision whose mined version stated the field, and counts it as a miss when a
+standing correction (`decision.review`) changed that field on the way to the decision's
+current content. A field a correction set that the mined version did not state counts
+nothing. Recall counts the documents with settled gold, live and not drifted; the
 lineage figures count only the sets whose every document, counted or not, has it. A
 document whose pinned revision holds a passage reads leave out
 ([hidden text](../knowledge.md#hidden-text)) counts in no figure either, even once a
@@ -264,13 +266,11 @@ precision sample. A person a gold span marks, such as the owner
 `owner_recall` compares, is read from the item's text as two labels' names are, so none
 is read from a hidden passage.
 
-A figure is `pass`, `fail` (below the gate), `too_few` or `not_measured`. A figure over
-fewer than 30 items, none included, reads `too_few` and never fails, so a fresh task, or
-an origin with no reviews or settled labels, is below nothing. A people figure that no
-review can correct reads `not_measured` whatever the number of reviews, and never fails
-either. `below_gate` lists the origins with a figure that fails, and `by_source` gives
-decision precision and recall per source, gated the same way. A per-item document counts
-in the figures and is never named.
+A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
+items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
+no reviews or settled labels, is below nothing. `below_gate` lists the origins with a
+figure that fails, and `by_source` gives decision precision and recall per source, gated
+the same way. A per-item document counts in the figures and is never named.
 
 The latest report is stored with the task, and `get` answers it as it was computed, with
 `reported_at`; before the first report the figures are empty and `reported_at` is null.
@@ -351,9 +351,9 @@ server does not have decision labelling yet." and exits 1.
 
 ## In the dashboard
 
-Two places act on the same task: **Sample** mode of the Review queue's Meetings and chat
-tab (its **Queue** and **Sample** switch), and the **Decision labelling** tab of the
-Regression suites page. Each reads the picked namespace, or the shared collection its
+Two places act on the same task: **Sample** mode of the Review queue's Decisions tab (its
+**Queue** and **Sample** switch), and the **Decision labelling** tab of the Regression
+suites page. Each reads the picked namespace, or the shared collection its
 address names. Every control a role cannot use stays visible, unavailable with the role
 it needs.
 

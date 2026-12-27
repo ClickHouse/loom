@@ -12,10 +12,10 @@ of it (`sent_name_refusal`, which bounds an org too).
 The shape: 1–128 chars of lowercase `[a-z0-9-]`, starting with a letter
 or digit (a trailing hyphen is legal). Callers with *extra* rules (e.g.
 the settings validator reserving `personal-*` for per-subject
-auto-provisioning) layer them on top. Four forms are each kept for one writer
+auto-provisioning) layer them on top. Five forms are each kept for one writer
 here: single sign-on's `u-…` names where it creates them, a mirror's `acl-` and
-24 hex digits, a code store's `crs-` and 24 hex digits, and a derived shadow's
-`<namespace>~derived`.
+24 hex digits, a code store's `crs-` and 24 hex digits, a derived shadow's
+`<namespace>~derived`, and the org layer's `_org`.
 """
 
 from __future__ import annotations
@@ -204,8 +204,8 @@ def reserved_name_sql(column: str = "namespace") -> str:
 
 
 def not_reserved_sql(column: str = "namespace") -> str:
-    """A WHERE term that leaves mirrors, code stores and derived shadows out of a read over
-    `column`."""
+    """A WHERE term that leaves mirrors, code stores, derived shadows and the org layer out
+    of a read over `column`."""
     return f"NOT {reserved_name_sql(column)}"
 
 

@@ -1,7 +1,8 @@
 """`loom compliance declassify`: the dry run's print ending with the command that applies
 it, which parses back to the dry run's request, a stale confirm refused on standard error,
 a confirm that names the rows it left, the answer's notes on standard error, an item by
-the id a dry run shows, a review of one run, and usage errors."""
+the id a dry run shows, a review of one run, an answer without a field the command sent
+exiting 1, and usage errors."""
 
 from __future__ import annotations
 
@@ -201,3 +202,88 @@ def test_the_mode_is_required() -> None:
     with pytest.raises(SystemExit) as e:
         _args("--namespace", "team", "--run", "r1")
     assert e.value.code == 2
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, ignored: list[str], declassified: int = 0) -> None:
+    """Answer each call as a server that did not apply `ignored` and names it, with
+    `declassified` rows rewritten on a confirm."""
+
+    async def call(args: argparse.Namespace, base_url: str | None, request: dict[str, Any]) -> Any:
+        done = 0 if request["dry_run"] else declassified
+        return {
+            **ANSWER,
+            "dry_run": request["dry_run"],
+            "declassified": done,
+            "ignored_args": ignored,
+        }
+
+    monkeypatch.setattr(cli_declassify, "_call", call)
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_dry_run_the_server_answered_without_a_sent_field_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    """A preview made without a field the command sent is no preview of the request: no
+    preview and no apply command are printed, and nothing was stored, so the line asks
+    for the same call after the upgrade."""
+    _answering(monkeypatch, ["reviewed"])
+    argv = ["--namespace", "team", "--run", "r1", "--reviewed", "--dry-run"]
+    assert cli_compliance.run(_args(*argv, *(["--json"] if as_json else [])), None) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == "not applied by this server: reviewed; try again after the upgrade\n"
+
+
+_DROP = ("--run", "r1", "--drop", "legal", "--reason", "why")
+_REVIEW = ("--run", "r1", "--reviewed", "--reason", "why")
+_STORED_IT = "not applied by this server: reason; the server stored the call without it"
+
+
+@pytest.mark.parametrize(
+    ("selector", "declassified", "ignored", "line"),
+    [
+        (_DROP, 2, ["reason"], _STORED_IT),
+        (
+            _DROP,
+            2,
+            ["reason", "drop_namespaces", "limit"],
+            "not applied by this server: drop_namespaces, reason; the server stored the call "
+            "without them",
+        ),
+        # No row rewritten: no audit row or journal record was written, so the same confirm
+        # is asked for after the upgrade.
+        (_DROP, 0, ["reason"], "not applied by this server: reason; try again after the upgrade"),
+        # A review rewrites no row and writes its audit row: it stands.
+        (_REVIEW, 0, ["reason"], _STORED_IT),
+        # A server that did not read `reviewed` recorded no review: nothing stands.
+        (
+            _REVIEW,
+            0,
+            ["reviewed"],
+            "not applied by this server: reviewed; try again after the upgrade",
+        ),
+    ],
+    ids=["one-field", "two-fields", "no-row-rewritten", "review", "review-ignored"],
+)
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_confirm_the_server_answered_without_a_sent_field_exits_1(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    selector: tuple[str, ...],
+    declassified: int,
+    ignored: list[str],
+    line: str,
+    as_json: bool,
+) -> None:
+    """A confirm that stood without a field it sent, one that rewrote rows or marked a run
+    reviewed, says the server stored it and never asks for the write again; one that
+    rewrote no row, a review whose `reviewed` the server ignored included, stored nothing
+    and is asked for after the upgrade. A field the command did not send (`limit`) is not
+    named."""
+    _answering(monkeypatch, ignored, declassified)
+    argv = ["--namespace", "team", *selector, "--confirm", HASH]
+    assert cli_compliance.run(_args(*argv, *(["--json"] if as_json else [])), None) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == f"{line}\n"

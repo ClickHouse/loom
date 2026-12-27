@@ -217,8 +217,11 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   has, and how many other rows are refused. A call refused under one of the two codes can
   be refused under the other once its listed rows are taken out: a pattern is checked
   before a deleted text. No entry holds a value, and `pattern_id`, `scope` and
-  `reason` are those of the first listed row. The `loom` command line prints each listed
-  row on its own line under the refusal, as `'<memory_key>' (agent '<agent>')`, with
+  `reason` are those of the first listed row. A row of a rollback's derived shadow that the
+  caller does not read is counted and not listed, and nothing of the pattern that refuses
+  it is served: when every refused row is such a row, the refusal carries no `pattern_id`,
+  `scope` or `reason`. The `loom` command line prints each listed row on its own line
+  under the refusal, as `'<memory_key>' (agent '<agent>')`, with
   `, user '<user_id>'` and `, session '<session_id>'` after the agent for a row that has
   one, and then `and <n> more not listed` when the count is higher than the rows listed;
   a client command of the server package and the dashboard show the message. The Python,

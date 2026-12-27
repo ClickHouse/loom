@@ -1330,7 +1330,16 @@ first when it resumes. No other request but `loom reconcile`'s restore reset (ab
 written over a drop that is to come: the others leave the namespace out, since the
 erasure's second `reset` is later than any they would have written. A namespace erasure
 waits what is left of 120 s since the last fill start of its own namespaces, drops their
-partitions and then deletes the namespace's state rows. A write, a move or a restore
+partitions and then deletes the namespace's state rows. A legal hold's release reads its
+documents' rows in the staging table and then the index table before its steps, and asks
+for the rebuild, which drops both, when either holds one. A fill statement that read
+their chunks before the steps can commit after that read, and the swap would move its
+staging rows into the index. So when that read finds none, the release reads both tables
+again after its steps. Its step `chunk_ivf.recentre` runs after `chunks.supersede` and,
+before it deletes anything, waits what is left of 120 s since the last fill start of the
+namespace, or of the org for a user's release: such a statement has committed by then,
+its rows in the staging table or, past a swap, the index table
+([legal holds](legal-holds.md#erasures-and-legal-holds)). A write, a move or a restore
 that an erasure overtook deletes or retires its chunks and then reads the state again,
 not from its cache, because its index rows went in first. Where the namespace's method
 is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure

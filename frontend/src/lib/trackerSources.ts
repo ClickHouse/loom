@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState, joinsThroughCreator, type JoinPolicy, type JoinState } from "./joinActions";
-import { adminEverywhere, rowRole, tokenRolesUnread, wieldedRoles } from "./role";
+import { adminOn, rowRole, tokenRolesUnread, wieldedRoles } from "./role";
 
 /**
  * tracker sources on the Repositories page.
@@ -417,23 +417,24 @@ export function advancedText(filled: TrackerStoreSpec | null | undefined, field:
 }
 
 /** The namespaces a tracker on Loom's store may read, as the dialogs offer them: those the
- *  caller administers by the role the server's gate gives its token there (`adminEverywhere`,
- *  else the row's own `rowRole`), every one while list_mine could not read the token's roles
- *  (`tokenRolesUnread`, and the server decides), never a pending or a tracker namespace, and
- *  those it reads now. */
+ *  caller administers by the role the server's gate gives its token there (an admin claim
+ *  that reaches the namespace, `adminOn`, else the row's own `rowRole`), every one while
+ *  list_mine did not read the token's roles (`tokenRolesUnread`, and the server decides),
+ *  never a pending or a tracker namespace, and those it reads now. */
 export function readNamespaceChoices(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   read: readonly string[],
 ): string[] {
-  const everywhere = adminEverywhere(whoami) || (whoami !== null && mine !== null && tokenRolesUnread(whoami, mine));
-  const admin = (mine ?? [])
+  const rows = mine ?? [];
+  const unread = !!whoami && tokenRolesUnread(whoami, rows);
+  const admin = rows
     .filter(
       (n) =>
         n.status !== "pending" &&
         n.kind !== "qa" &&
         n.kind !== "tracker" &&
-        (everywhere || (whoami !== null && rowRole(whoami, n) === "admin")),
+        (unread || adminOn(whoami, n.namespace) || (!!whoami && rowRole(whoami, n, rows) === "admin")),
     )
     .map((n) => n.namespace);
   return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));

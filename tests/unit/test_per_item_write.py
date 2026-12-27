@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from annotated_types import Le
 
+from server.auth import context as auth_context
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
@@ -23,6 +24,7 @@ from server.core.errors import (
     PER_ITEM_OVER_KEPT_LIMIT_NEXT,
     PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     DerivationPendingError,
+    DerivationRequiredError,
     DerivedFromMirrorError,
     OverloadedError,
     PerItemLabelOverLimitError,
@@ -630,6 +632,82 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
     assert got.entries == ("r1#0",) and got.items == (_item(1),)
     with pytest.raises(DerivedFromMirrorError):
         await _write(BOT, op="memory.copy_to")
+
+
+async def test_a_restore_labels_a_row_it_writes_as_content_as_a_write_of_its_text(
+    world: World,
+) -> None:
+    """Fails when the rows a restore writes as its caller's content, which Loom could not
+    verify, take the caller's per-item reads alone: the namespaces the caller's run read
+    label them as they label `memory.set` of the same text, beside each row's own entries,
+    and its item reads settle them."""
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, _entry(1, "wid:bot:sa:helper", ""), entries=("r1", MIRROR))
+    written = await _write(BOT)
+    ctx = _ctx(BOT, op="namespace.restore")
+    with labels.one_call():
+        read, found = await labels.restore_reads(ctx)
+        got = await labels.restored_label(ctx, (("ops#5",), ()), read, found)
+    assert read.entries == written.entries == ("r1#0",)
+    assert got.entries == ("ops#5", "r1#0") and got.items == written.items == (_item(1),)
+
+
+async def test_a_restore_by_a_bot_that_read_nothing_is_not_refused(world: World) -> None:
+    """A bot's `memory.set` that declares nothing after reading nothing is refused; the
+    rows a restore writes as that bot's content carry what the payload names, as an
+    ingest write's implicit `labels: []` does."""
+    with pytest.raises(DerivationRequiredError):
+        await _write(BOT)
+    read, _ = await labels.restore_reads(_ctx(BOT, op="namespace.restore"))
+    assert (read.entries, read.declaration) == ((), "implicit")
+
+
+async def test_a_person_entry_is_its_writers_by_person_or_writer_identity_in_any_case(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a restore keeps a row whose person entry, plain or kept, names someone
+    other than its writer, which would file the row in that person's scope, or refuses the
+    writer's own: a kept entry lower-cases the writer identity. A line keeps that identity
+    as spelled, so its writes and its reads hold it at that spelling alone, and agree."""
+    other = "p2@example.com"
+    mine = (f"user:{P1}", f"user:{P1.upper()}/helper", label_scope.kept_entry(P1))
+    theirs = (f"user:{other}", f"user:{other}/helper", label_scope.kept_entry(other))
+    assert all(labels.held_by_writer(_ctx(PERSON), e) for e in mine)
+    assert not any(labels.held_by_writer(_ctx(PERSON), e) for e in theirs)
+    bot = _auth("sa:Helper", "jti-h", is_service_account=True, bot_flags=BotFlags())
+    assert label_scope.kept_entry("bot:sa:Helper") == "user:bot:sa:helper#kept"
+    assert labels.held_by_writer(_ctx(bot), label_scope.kept_entry("bot:sa:Helper"))
+    assert not labels.held_by_writer(_ctx(bot), label_scope.kept_entry("bot:sa:other"))
+    monkeypatch.setattr(auth_context, "current_auth", lambda: bot)
+    ctx = _ctx(bot, "task.complete")
+    for holder, held in (("bot:sa:Helper", True), ("bot:sa:helper", False)):
+        assert labels.holds_line(holder) is held, holder
+        # A write that read no item over the line describes it as its own or another's.
+        left = (await labels.line_label(ctx, stored=labels.Line(5, holder))).left
+        assert left is not None and (left.message != labels.LINE_HELD_MESSAGE) is held, holder
+
+
+async def test_a_calls_rows_kept_for_one_person_read_the_directory_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each row of one call that is kept for the same person reads the directory
+    for that person's login handle again, as a restore's rows written as its caller's
+    content would, one read after another before the first write."""
+    asked: list[str] = []
+
+    async def account_handle(org: str, person: str) -> str:
+        asked.append(person)
+        return "Ana"
+
+    monkeypatch.setattr(labels.aliases, "account_handle", account_handle)
+    label = LabelSet((label_scope.kept_entry("ana"),), (), "person", "person")
+    ctx = _ctx(PERSON)
+    with labels.one_call():
+        assert [await labels.person_user(ctx, label, "-") for _ in range(3)] == ["Ana"] * 3
+    assert asked == ["ana"]
+    # Outside a call, each read stands alone.
+    await labels.person_user(ctx, label, "-")
+    assert asked == ["ana", "ana"]
 
 
 async def test_a_mirror_read_waits_for_the_rollout_while_items_are_not_recorded(
