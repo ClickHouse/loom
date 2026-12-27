@@ -340,6 +340,14 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
+When the SDK has its `scip` extra, a Java source catalog can answer
+“Where does the encoder escape Unicode em dash and copyright sign?”
+by looking up both character names. The client checks the Java syntax
+for a comparison, the matching escape string and a write of the same
+value. Both characters must occur in one branch chain. A mode in the
+question must select the lookup table in that chain. Without the Java
+parser this check supplies no suggestion.
+
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided

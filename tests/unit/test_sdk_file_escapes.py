@@ -1,0 +1,236 @@
+"""Name Unicode characters in questions about source branches."""
+
+from __future__ import annotations
+
+import pytest
+from loom.file_catalog import from_files
+
+_REV = "8" * 40
+_PATH = "src/PageEncoder.java"
+_QUERY = (
+    "With JSON escaping enabled, the encoder escapes Unicode leftwards and rightwards arrows. "
+    "Which branch handles them?"
+)
+_BODY = r"""  private void emit(String text) {
+    String[] table = jsonMode ? JSON_TABLE : BASIC;
+    for (int i = 0; i < text.length(); i++) {
+      char ch = text.charAt(i);
+      String out;
+      if (ch < 128) {
+        out = table[ch];
+      } else if (ch == '\u2190') {
+        out = "\\u2190";
+      } else if (ch == '\u2192') {
+        out = "\\u2192";
+      } else {
+        continue;
+      }
+      sink.append(out);
+    }
+  }"""
+
+
+def _local(body=_BODY, *, other="  public void emit() {\n  }", **metadata):
+    sources = {}
+    files = []
+    for name, method in (("PageEncoder", body), ("OtherEncoder", other)):
+        path = "src/" + name + ".java"
+        sources[path] = text = "class " + name + " {\n" + method + "\n}\n"
+        decl = dict(
+            name="emit",
+            qualified_name=f"src.{name}::{name}.emit",
+            kind="function",
+            tier="treesitter",
+            start_line=2,
+            end_line=2 + method.count("\n"),
+        )
+        if path == _PATH:
+            decl.update(metadata)
+        files.append(
+            dict(
+                path=path,
+                size_bytes=len(text.encode()),
+                loc=text.count("\n") + 1,
+                indexed_commit=_REV,
+                declarations=[decl],
+            )
+        )
+    catalog = from_files(
+        "org",
+        "code-test",
+        dict(files=files, total=2, truncated=False, as_of=dict(status="fresh", commit=_REV)),
+    )
+    assert catalog
+    local = catalog.with_sources(sources, expected_commit=_REV)
+    assert local
+    return local, sources
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        _QUERY.replace("With JSON escaping enabled", "Even with JSON escaping disabled").replace(
+            "them", "those two characters"
+        ),
+        "Where does the encoder escape Unicode rightwards arrow and leftwards arrow?",
+        "Which branch escapes the Unicode leftwards and rightwards arrows?",
+        "Where does PageEncoder escape the Unicode leftwards arrow?",
+    ],
+)
+def test_unicode_names_identify_the_writing_branch_in_eager_and_deferred_catalogs(query):
+    local, sources = _local()
+    assert not local.catalog.shortlist(query, expected_commit=_REV)
+    assert local.shortlist(query, expected_commit=_REV) == (_PATH,)
+    assert not local.shortlist(query, expected_commit="a" * 40)
+    assert "jsonMode" not in repr(local)
+    assert "2190" not in repr(local)
+    calls = []
+
+    def loader(revision, paths):
+        calls.append((revision, paths))
+        return sources
+
+    lazy = local.catalog.defer_sources(loader, expected_commit=_REV)
+    assert lazy
+    assert not lazy.shortlist(query, expected_commit="e" * 40)
+    assert not calls
+    assert lazy.shortlist(query, expected_commit=_REV) == (_PATH,)
+    assert calls == [(_REV, tuple(sources))]
+
+
+def test_full_character_names_also_work_without_a_shared_suffix():
+    body = _BODY.replace("2190", "2014").replace("2192", "00a9")
+    local, _ = _local(body)
+    assert local.shortlist(
+        "Where does the encoder escape Unicode em dash and copyright sign?", expected_commit=_REV
+    ) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("encoder", "decoder"),
+        _QUERY.replace("JSON", "Markdown"),
+        _QUERY.replace("rightwards", "downwards"),
+        _QUERY.replace("rightwards", "other"),
+        _QUERY.replace("leftwards", "rightwards"),
+        _QUERY.replace("escapes", "does not escape"),
+        _QUERY.replace("them", "them in tests"),
+        _QUERY.replace("enabled", "enabled and folded"),
+        _QUERY.replace("them", "them and logs the result"),
+        _QUERY + " What about the input?",
+        "Where does the encoder decode Unicode leftwards and rightwards arrows?",
+        "Which branches escape Unicode leftwards and rightwards arrows in different files?",
+        "Where does the encoder escape the Unicode leftwards arrow in examples?",
+    ],
+)
+def test_unproved_targets_and_extra_requests_do_not_use_the_escape_branch(query):
+    local, _ = _local()
+    assert not local.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(body=_BODY.replace("jsonMode", "webMode")),
+        dict(body=_BODY.replace(r'"\\u2190"', r'"\\u2192"')),
+        dict(body=_BODY.replace(r"== '\u2190'", r"!= '\u2190'")),
+        dict(body=_BODY.replace("out = ", "word = ", 1)),
+        dict(body=_BODY.replace("append(out)", "append(ch)")),
+        dict(body=_BODY.replace("else if (ch == ", "else if (another == ", 1)),
+        dict(body=_BODY.replace("      sink", '      out = "X";\n      sink')),
+        dict(body=_BODY.replace("      sink", "      continue;\n      sink")),
+        dict(body=_BODY.replace("    for (", "    if (jsonMode) return;\n    for (")),
+        dict(body=_BODY.replace("    for (", "    /*\n    for (").replace("  }", "  }\n    */", 1)),
+        dict(body='  String sample = """\n' + _BODY + '\n  """;'),
+        dict(body=_BODY.replace("  private void emit(", "  private void send(")),
+        dict(tier="scip"),
+        dict(start_line=3),
+        dict(end_line=9),
+        dict(qualified_name="src.Other::Other.emit"),
+        dict(other=_BODY),
+    ],
+)
+def test_ambiguous_or_incomplete_escape_mappings_do_not_choose_a_file(changes):
+    local, _ = _local(**changes)
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _BODY.replace("ch < 128", "ch < 50000"),
+        _BODY.replace("table[ch]", "table[x]"),
+        _BODY.replace("table[ch]", "another[ch]"),
+        _BODY.replace("table[ch]", "table[ch];\n        throw new Error()"),
+        _BODY.replace("char ch =", "char ignored ="),
+        _BODY.replace("char ch = text.charAt(i);", "char ch = '1';"),
+        _BODY.replace("      sink", "      if (unrelated) { out = null; }\n      sink"),
+        _BODY.replace("ch < 128", "ch == ch"),
+        _BODY.replace("    for (", "    table = BASIC;\n    for ("),
+        _BODY.replace("jsonMode ? JSON_TABLE : BASIC", "jsonMode ? BASIC : BASIC"),
+        _BODY.replace("for (int i = 0; i < text.length(); i++)", "for (int i = 0; !jsonMode; i++)"),
+    ],
+)
+def test_the_mode_must_select_the_table_for_the_same_character(body):
+    local, _ = _local(body)
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_an_unavailable_optional_parser_leaves_the_normal_catalog_usable(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tree_sitter_java", None)
+    local, _ = _local()
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+    assert local.catalog.source_paths
+
+
+@pytest.mark.parametrize(
+    ("code", "label"),
+    [
+        ("00A0", "no-break space"),
+        ("2042", "asterism"),
+        ("2122", "trade mark sign"),
+        ("03BB", "Greek small letter lamda"),
+        ("0627", "Arabic letter alef"),
+        ("2642", "male sign"),
+        ("02DA", "ring above"),
+        ("3002", "ideographic full stop"),
+        ("20AC", "euro sign"),
+        ("2602", "umbrella"),
+    ],
+)
+def test_a_single_escape_needs_no_table_when_no_mode_was_requested(code, label):
+    # These characters have unrelated scripts and names. No table is supplied.
+    method = r"""  void emit(String input) {
+    for (int j = 0; j < input.length(); ++j) {
+      char scalar = input.charAt(j);
+      String token;
+      if (scalar == '\uXXXX') {
+        token = "\\uXXXX";
+      } else {
+        continue;
+      }
+      output.write(token);
+    }
+  }""".replace("XXXX", code)
+    local, _ = _local(method)
+    assert local.shortlist(f"Which branch escapes Unicode {label}?", expected_commit=_REV) == (
+        _PATH,
+    )
+    assert not local.shortlist(
+        f"With custom mode enabled, which branch escapes Unicode {label}?", expected_commit=_REV
+    )
+
+
+def test_genuine_escapes_in_an_unsupported_rival_are_not_unique():
+    local, _ = _local(other=_BODY.replace("void emit", "void write"))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_second_class_cannot_supply_half_a_character_pair():
+    first = _BODY.replace("2190", "2014")
+    local, _ = _local(first, other=_BODY.replace("2192", "2013"))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
