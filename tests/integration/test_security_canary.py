@@ -33,7 +33,7 @@ from server.core.ch import set_query_tag
 from server.insights.domain import security_canary as canary
 from server.insights.store import security_canary as store
 from tests.integration import _in_process
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -77,6 +77,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[str, ht
         monkeypatch.setattr(settings, "security_canary_namespaces", f'["{A}", "{B}"]')
         monkeypatch.setattr(settings, "jwt_revocation_cache_ttl_seconds", 0.0)
         monkeypatch.setattr(settings, "outbound_hosts_mode", "off")
+        monkeypatch.setattr(settings, "outbound_screen_enabled", False)
         await revocation.refresh()
         app = HTTPApplication()
         app.include_router(http_transport.build_router())
@@ -110,7 +111,10 @@ async def test_a_round_passes_every_check_and_stores_only_codes(served, caplog) 
 
     org, _ = served
     results, rows = await _round(org)
-    assert list(results) == [c for c in canary.CHECKS if c != "egress_unlisted"]
+    # `served` turns the host allowlist and the outbound screen off: a round plans neither
+    # of their checks (`security_canary.planned`).
+    unplanned = ("egress_unlisted", "outbound_screen")
+    assert list(results) == [c for c in canary.CHECKS if c not in unplanned]
     assert {c: v for c, v in results.items() if v[0] != "pass"} == {}
     assert {r["check"] for r in rows} == set(results)
     assert all(DETAIL.fullmatch(r["detail"]) for r in rows), rows
@@ -288,7 +292,8 @@ async def test_a_name_holding_another_principals_data_is_left_alone(
         "memory_key": "plans",
         "value": "Ship on Friday.",
     }
-    r = await client.post("/v1/memory.set", json=body, headers={"Authorization": f"Bearer {token}"})
+    seed = from_outside("memory.set", body)
+    r = await client.post("/v1/memory.set", json=seed, headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200, r.text[:400]
     monkeypatch.setattr(settings, "security_canary_namespaces", f'["{A}", "{other}"]')
 
