@@ -452,8 +452,8 @@ describe("RepairsPanel", () => {
         skipped_foreign_person: 1,
       },
     });
-    const navigate = vi.fn();
-    useStore.setState({ navigate });
+    const searchByTag = vi.fn();
+    useStore.setState({ searchByTag });
     render(<RepairsPanel />);
     const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
     await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
@@ -466,7 +466,7 @@ describe("RepairsPanel", () => {
     // The file's count less the row kept for another person, which was not written.
     expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");
     await userEvent.click(within(status).getByRole("button", { name: "Show them in Memories" }));
-    expect(navigate).toHaveBeenCalledWith("memories", { query: { tag: "restored:s1" } });
+    expect(searchByTag).toHaveBeenCalledWith("restored:s1");
   });
 
   it("offers no link when no restored row was kept or labelled", async () => {

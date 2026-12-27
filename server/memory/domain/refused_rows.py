@@ -4,6 +4,7 @@ many rows before they write one, and their refusal says which rows to take out."
 from __future__ import annotations
 
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,7 +34,7 @@ class RefusedRows:
 
     listed: list[dict[str, str]] = field(default_factory=list)
     total: int = 0
-    unread: set[tuple[str, ...]] = field(default_factory=set)
+    unread: AbstractSet[tuple[str, ...]] = frozenset()
 
     def add(self, row: Mapping[str, Any]) -> bool:
         """Count `row`, and list it where an answer may name it. Returns whether its caller

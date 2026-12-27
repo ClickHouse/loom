@@ -213,24 +213,27 @@ def _reinstate_row(
 @dataclass(frozen=True, slots=True)
 class Checked:
     """What `refuse_before_writes` answered: the policy it captured
-    (`blacklist_guard.capture_policy`), which the apply pass commits under, and the
-    request's regex work before the check (`spent`), which charged every reinstated row."""
+    (`blacklist_guard.capture_policy`), which the apply pass commits under, the request's
+    regex work before the check (`spent`), which charged every reinstated row, and the
+    identities of the derived shadow's rows the caller's label scope leaves out (`unread`),
+    which a refusal counts and does not name."""
 
     policy: Mapping[tuple[str, str], int]
     spent: int
+    unread: frozenset[tuple[str, ...]] = frozenset()
 
 
 async def _refuse_swept(batch: Sequence[_Planned], checked: Checked) -> None:
     """Check again the rows a rollback writes over a head a blacklist sweep deleted: the
     sweep's pattern can be newer than the check before the first write, or than the patterns
     this process holds. The regex work goes back to before that check, which charged these
-    rows already."""
+    rows already, and a row that check found unread is counted, not named, as it was."""
     from server.memory.app import blacklist_guard
 
     if swept := [p.row for p in batch if is_sweep_tombstone(p.head)]:
         blacklist_guard.read_again()
         blacklist_guard.rewind_regex_work(checked.spent)
-        refused = blacklist_guard.Blacklisted()
+        refused = blacklist_guard.Blacklisted(RefusedRows(unread=checked.unread))
         await blacklist_guard.enforce_rows(swept, policy=checked.policy, refused=refused)
         refused.refuse()
 
@@ -248,26 +251,30 @@ async def refuse_before_writes(
     rollback when a blacklist entry or a forget refuses one: a refused row of the shadow
     the caller may not read is counted and not named (`RefusedRows.unread`). Returns the
     policy it captured, which the apply pass commits under while it reads current heads
-    afresh, with the regex work before the check (`Checked`)."""
+    afresh, with the regex work before the check and those unread identities (`Checked`)."""
     from server.memory.app import blacklist_guard
 
     spent = blacklist_guard.regex_work_spent()
     reinstating = any(plan.reinstate for _, plan in plans)
     policy = await blacklist_guard.capture_policy(org) if reinstating else {}
-    blacklisted, forgotten = blacklist_guard.Blacklisted(), RefusedRows()
+    # The identities a refusal counts and does not name, which both refusals read.
+    unread: set[tuple[str, ...]] = set()
+    blacklisted = blacklist_guard.Blacklisted(RefusedRows(unread=unread))
+    forgotten = RefusedRows(unread=unread)
     for namespace, plan in plans:
-        shadow = naming.is_shadow(namespace) and bool(plan.reinstate)
-        scope = await label_scope.scope(org, [naming.target_of(namespace)]) if shadow else None
+        scope = (
+            await label_scope.scope(org, [naming.target_of(namespace)])
+            if naming.is_shadow(namespace) and plan.reinstate
+            else None
+        )
         for start in range(0, len(plan.reinstate), _INSERT_BATCH):
             pairs = await _reinstated_in_plan_order(
                 org, namespace, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
             )
             if scope is not None:
-                unread = {
+                unread |= {
                     store.identity_key(h) for h, head in pairs if not _admitted(scope, h, head)
                 }
-                blacklisted.rows.unread |= unread
-                forgotten.unread |= unread
             # The rows the apply writes, so the refusal ledger reads what its fence reads,
             # in the plan's order, which the refusal lists them in.
             rows = [_reinstate_row(historical, head, applied_at) for historical, head in pairs]
@@ -278,7 +285,7 @@ async def refuse_before_writes(
     blacklisted.refuse()
     if forgotten.total:
         raise forgotten.forgotten()
-    return Checked(policy, spent)
+    return Checked(policy, spent, frozenset(unread))
 
 
 async def apply_rollback(

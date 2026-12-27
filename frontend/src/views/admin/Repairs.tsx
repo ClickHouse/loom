@@ -47,7 +47,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   // person's own content: both stay on the page, as the file holds neither.
   const [leftOut, setLeftOut] = useState<SnapshotLeftOut | null>(null);
   const [restored, setRestored] = useState<{ counts: RestoreCounts; tag: string } | null>(null);
-  const navigate = useStore((s) => s.navigate);
+  const searchByTag = useStore((s) => s.searchByTag);
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -336,11 +336,7 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
           <div role="status" className="mt-3 space-y-1 text-sm">
             <p className="m-0">{restoredText(restored.counts)}</p>
             {(restored.counts.kept ?? 0) + (restored.counts.labelled ?? 0) > 0 && (
-              <Button
-                type="secondary"
-                htmlType="button"
-                onClick={() => navigate("memories", { query: { tag: restored.tag } })}
-              >
+              <Button type="secondary" htmlType="button" onClick={() => searchByTag(restored.tag)}>
                 Show them in Memories
               </Button>
             )}

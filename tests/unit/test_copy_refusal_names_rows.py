@@ -25,6 +25,7 @@ from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotO
 from server.identity.app import namespace_snapshot as namespaces
 from server.memory import store
 from server.memory.app import blacklist_guard, namespace_rollback, snapshot_rows
+from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import pg_memory, refusals
@@ -408,17 +409,22 @@ SHADOW, MINE, THEIRS = shadow_of("n"), 7, 8
 HIDDEN = "the hidden secret"
 
 
-async def _refused_in_shadow(
-    monkeypatch: pytest.MonkeyPatch, plans: dict[str, dict[str, str]]
-) -> dict[str, Any]:
-    """The detail of the refusal of a rollback whose plan reinstates, by name, the value
-    of each key: in the shadow, a key starting `mine` is the caller's kept row and any
-    other key another person's. `HIDDEN` is refused by an org pattern `q` of its own."""
+def _hidden_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard holds, beside the `guarded` pattern, an org pattern `q` that refuses
+    `HIDDEN`."""
     patterns = [
         *blacklist_guard._entry("o").patterns,
         blacklist_guard.BlacklistPattern("q", "o", "n", "hidden", "substring", "org", "private"),
     ]
     monkeypatch.setattr(blacklist_guard, "_cache", blacklist_guard._by_org(patterns))
+
+
+def _shadow_rollback(
+    monkeypatch: pytest.MonkeyPatch, plans: dict[str, dict[str, str]], **head: Any
+) -> None:
+    """A rollback whose plan reinstates, by name, the value of each key: in the shadow, a
+    key starting `mine` is the caller's kept row and any other key another person's. Each
+    key's head now holds the text "head" and the columns of `head`."""
 
     def version(name: str, key: str, value: str) -> store.MemoryRow:
         found = keyed(key, value)
@@ -436,11 +442,20 @@ async def _refused_in_shadow(
 
     async def reinstated(org: str, namespace: str, actions: Any, **_: Any) -> list[Any]:
         found = [version(namespace, a.memory_key, plans[namespace][a.memory_key]) for a in actions]
-        return [(r, r.model_copy(update={"value": "head"})) for r in found]
+        return [(r, r.model_copy(update={"value": "head", **head})) for r in found]
 
     readable = label_scope.LabelScope(targets=("n",), shadows={SHADOW: (MINE,)})
     monkeypatch.setattr(namespace_rollback, "_reinstated", reinstated)
     monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=readable))
+
+
+async def _refused_in_shadow(
+    monkeypatch: pytest.MonkeyPatch, plans: dict[str, dict[str, str]]
+) -> dict[str, Any]:
+    """The detail of the refusal of `_shadow_rollback`'s check before the first write, with
+    `HIDDEN` refused by an org pattern `q` of its own."""
+    _hidden_refused(monkeypatch)
+    _shadow_rollback(monkeypatch, plans)
     with pytest.raises(HTTPException) as error:
         await namespace_rollback.refuse_before_writes(
             "o",
@@ -506,6 +521,54 @@ async def test_a_rollback_names_no_pattern_of_a_shadow_row_its_caller_does_not_r
     refused row the caller reads, the refusal counts the rows and names no pattern, and
     with one, it names that row's pattern, not the pattern of an unread row before it."""
     assert await _refused_in_shadow(monkeypatch, {SHADOW: shadow}) == refusal
+
+
+async def test_a_swept_shadow_row_its_caller_does_not_read_is_counted_at_the_apply(
+    monkeypatch: pytest.MonkeyPatch, guarded: Any
+) -> None:
+    """Fails when the apply's second check of a row whose head a blacklist sweep deleted
+    names a shadow row its caller does not read, or the pattern that refuses it: that
+    pattern was swept for on another replica, so the check before the first write did not
+    hold it. The row is counted, and nothing of the rollback is written."""
+    plans = {SHADOW: {"theirs": HIDDEN}}
+    swept = {"tombstoned_at": NOW, "expire_reason": f"{SWEEP_REASON_PREFIX}q"}
+    _shadow_rollback(monkeypatch, plans, **swept)
+    plan = _plan("theirs")
+    checked = await namespace_rollback.refuse_before_writes(
+        "o", [(SHADOW, plan)], applied_at=NOW, ch=object()
+    )
+
+    async def unjudged(write: Any, *_a: Any, **_k: Any) -> Any:
+        return await write(lambda _head: False)
+
+    written = AsyncMock()
+    monkeypatch.setattr(namespace_rollback, "_write", written)
+    monkeypatch.setattr(namespace_rollback.protection_gate, "rejudged_apart", unjudged)
+    monkeypatch.setattr(
+        namespace_rollback.protection_gate, "skipper", AsyncMock(return_value=lambda _h: False)
+    )
+    monkeypatch.setattr(store, "conflict_marks", AsyncMock(return_value={}))
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="fake"))
+    # `read_again` stamps the guard's next read; the stamp goes with the test.
+    monkeypatch.setattr(blacklist_guard, "_read_again_at", blacklist_guard._read_again_at)
+    _hidden_refused(monkeypatch)
+    with pytest.raises(HTTPException) as error:
+        await namespace_rollback.apply_rollback(
+            "o",
+            SHADOW,
+            plan,
+            applied_at=NOW,
+            ch=object(),
+            applied=namespace_rollback.Applied(),
+            checked=checked,
+        )
+    assert error.value.detail == {
+        "code": "BLACKLISTED",
+        "message": "1 row is refused: the value matches a blacklist pattern",
+        "refused_rows": [],
+        "refused_rows_total": 1,
+    }
+    written.assert_not_awaited()
 
 
 def _planned(rows: list[dict[str, Any]]) -> Any:

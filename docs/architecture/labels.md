@@ -1431,8 +1431,10 @@ for every live build to store labelled rows, and a removal for every build to ap
 under the other name (the shadow for a row restored into the target, the target for one
 restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
 key has one current version. The restore writes no incarnation. The payload of a build that
-does not run migration 420 has no label fields, and its rows restore plain. Such a build
-ignores the label fields and restores every row into the target unlabelled. So a snapshot
+does not run migration 420 has no label fields: a row of it takes the label of the stored
+version it matches, and any other row is written as the caller's content, as for any row
+no version or seal verifies (below). Such a build ignores the label fields and restores
+every row into the target unlabelled. So a snapshot
 holds labelled rows only once every live build runs the migration, and one taken since is
 restored only by a build that runs it, after a rollback too: no check sees a payload its
 client keeps ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
@@ -1480,8 +1482,10 @@ wrote it), with `include_per_item: true` every one read, less another writer's r
 carries an item of a collection whose `bulk_per_item` refuses the caller, and with
 `false` none (`snapshot_rows.read_namespace`). Each such row carries its items. Every
 row read and not served is counted in the answer's `applied` entry, and `kept_left_out`
-counts the shadow's live kept rows the payload does not hold. The item memo of a request
-is keyed by the per-item scope a check runs under (`namespace_labels.item_view`), so the
+counts the shadow's live kept rows the payload does not hold. The snapshot leaves rows out
+after a read with no clamp, rather than passing the scope's `rows` as the read's
+`per_item` mode, because it counts each row it leaves out, and a read in that mode never
+sees them. The item memo of a request is keyed by the per-item scope a check runs under (`namespace_labels.item_view`), so the
 snapshot's unclamped read neither takes nor leaves an answer for the request's own
 reads. The audit tail drops the `knowledge:` references of the subjects it serves
 (`audit_label.without_items`).

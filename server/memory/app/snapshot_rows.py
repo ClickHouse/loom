@@ -54,9 +54,8 @@ from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.label_scope import ItemRef
 from server.core.nesting import MAX_NESTING, nests_past, repeats_a_path
 from server.core.per_item_scope import Items, Rows
-from server.identity.app import per_item_limits
 from server.identity.app.request_scope import request_narrowed
-from server.knowledge.app import item_check
+from server.knowledge.app import item_check, source_access
 from server.memory.app import labels, suite_holds
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
@@ -193,13 +192,15 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
         found, label, kept = await _namespace_rows(ch, org=org, namespace=namespace, kept=True)
     shadow = naming.shadow_of(namespace)
     per_item = label.per_item.get(shadow, frozenset())
-    rows = [r for r in found if not _per_item_row(r, per_item)]
-    held = [r for r in found if _per_item_row(r, per_item)]
+    rows: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for r in found:
+        (held if _per_item_row(r, per_item) else rows).append(r)
     sets = {*per_item, *(int(r.get("label_set_id") or 0) for r in held)} - {0}
     carried = await labels.items_of_sets(org, [(shadow, s) for s in sorted(sets)])
     items = {s: found_items for (_, s), (_, found_items) in carried.items()}
     # Decided by the label sets the caller reads, not by the rows found.
-    refused = await _refused_mirrors(org, scope, {i for s in per_item for i in items.get(s, ())})
+    refused = await _refused_mirrors(org, {i.mirror for s in per_item for i in items.get(s, ())})
     served: list[tuple[dict[str, Any], tuple[ItemRef, ...]]] = []
     left: list[str] = []
     for r in held:
@@ -227,19 +228,16 @@ def _kept(row: Mapping[str, Any]) -> bool:
     return any(label_scope.is_kept_entry(str(e)) for e in row.get("input_namespaces") or ())
 
 
-async def _refused_mirrors(
-    org: str, scope: per_item_scope.PerItemScope, items: Iterable[ItemRef]
-) -> dict[str, str]:
-    """The mirror of each of `items` whose collection sets a limit of the scope's clamp that
-    refuses the caller, with that limit's name; none for a scope no limit clamps. A failed
-    read raises: the snapshot is not answered."""
-    mirrors = {i.mirror for i in items}
-    if not scope.clamp or not mirrors:
+async def _refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
+    """Each of `mirrors` whose collection's limit the request's clamp refuses the caller,
+    with that limit's name (`source_access.refused_collections`). Reads no mirror's
+    collection under a scope no limit clamps. A failed read raises: the snapshot is not
+    answered."""
+    if not per_item_scope.current().clamp or not mirrors:
         return {}
     owners = await item_check.collections_of(org, mirrors)
-    limits = await per_item_limits.limits_for(org, sorted(set(owners.values())))
-    refused = {m: per_item_scope.refusing(scope, limits[ns]) for m, ns in owners.items()}
-    return {m: limit for m, limit in refused.items() if limit is not None}
+    refused = await source_access.refused_collections(org, sorted(set(owners.values())))
+    return {m: refused[ns] for m, ns in owners.items() if ns in refused}
 
 
 class _Read(NamedTuple):

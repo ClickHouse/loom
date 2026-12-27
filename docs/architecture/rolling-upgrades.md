@@ -20534,9 +20534,11 @@ in ClickHouse as before.
      reads; before, a memory with a
      label, a removal or a cited run refuses the snapshot with 409 `labels_not_in_release`,
      as on N-1, since N-1 ignores both fields and restores every row into the target
-     unlabelled. N restores a payload N-1 wrote as plain rows, and answers a restore of a
-     labelled row 503 `OVERLOADED`, reason `rollout_incomplete`, until every live process
-     stores labelled rows. The instance bundle moves to version 4:
+     unlabelled. N restores a row of a payload N-1 wrote with the label of the stored
+     version it matches, and any other row as the restoring caller's content (rule 937),
+     and answers a restore of a labelled row 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until every live process stores labelled rows. The instance
+     bundle moves to version 4:
      N-1 refuses N's bundles, and N refuses N-1's, so no build lands a labelled row without
      its label; export with the target's build. N's export carries the labelled memories
      N-1's refused, and leaves a labelled document behind where N-1 refused it; a shadow's
@@ -20566,7 +20568,8 @@ in ClickHouse as before.
      `tests/unit/test_derived_tables.py`, `tests/unit/test_label_derivation.py`,
      `tests/unit/test_snapshot_labels.py`, `tests/unit/test_instance_label_map.py`,
      `tests/unit/test_label_reached_erase.py` and `tests/unit/test_doctor_rollback.py` check
-     N's side; the mixed-version gate does not check this rule.
+     N's side, and the mixed-version gate checks that a snapshot one build takes restores
+     on the other with a labelled row's entries (`snapshot_restore_across`).
 
 848. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
      `_idempotency_key`; no migration, no stored form, no wire field): a stored answer
@@ -23095,6 +23098,30 @@ in ClickHouse as before.
        `tests/integration/test_org_ontology.py` checks N's side. The mixed-version gate
        checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
        term N stores once N-1 stops, and that N-1 then lists no org term.
+
+937. **A snapshot holds its per-item rows apart and seals each row, and a restore and a
+     rollback reinstate each version with its label** (no migration; no stored form
+     changes; `labelled_memories`, `seal`, `version_text` and the restore's `counts` on
+     the wire). N's `namespace.snapshot` holds each row whose label set carries items, or
+     whose label holds a person's kept entry, in `labelled_memories`, and gives every row
+     a `seal` and a `version_text`. The payload models do not forbid an unknown field, so
+     N-1's restore ignores the three: it restores `memories` alone, answers
+     `counts.memories` for them, and records the snapshot as restored, so a second restore
+     of the file into that namespace answers `restored: false` and its per-item rows stay
+     out; restore it into a new namespace on N. N-1 never writes a per-item row without
+     its entries, since it reads none. N restores an N-1 file, which carries no seal and
+     no `version_text`, by the stored version each row matches in a namespace the caller
+     administers. A row that matches none (a file of another org or deployment, or one
+     whose source namespace was deleted) is written as the caller's content, settled by
+     the caller's per-item reads and counted in `counts.written_as_content`, where N-1
+     writes it as the file names it. N plans and applies `namespace.rollback` over the
+     namespace and its derived shadow; N-1 rolls back the namespace alone, so a rollback
+     an N-1 replica answers leaves the shadow's keys as they are. A rollback needs no
+     step: nothing is stored in another form. `tests/unit/test_snapshot_per_item.py`,
+     `tests/unit/test_rollback_plan.py` and `tests/unit/test_copy_refusal_names_rows.py`
+     check N's side, and the mixed-version gate checks that each build restores a
+     snapshot the other took by the versions its rows hold in the source, writing none as
+     the caller's content (`snapshot_restore_across`).
 
 ## What checks them
 
