@@ -42415,6 +42415,16 @@
       "boolean"
      ]
     },
+    "client_kind": {
+     "enum": [
+      "public",
+      "confidential"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "consent_expires_at": {
      "required": false,
      "type": [

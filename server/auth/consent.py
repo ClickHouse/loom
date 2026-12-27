@@ -2160,9 +2160,7 @@ async def refresh_public(
         if consent is None or consent.revoked or consent.expires_at <= _now():
             raise _sign_in_again("the person's consent for this client lapsed or was revoked")
         ns_roles, working_roles = await _checked_roles(m, consent, issued_at)
-        return await _mint(
-            m, consent, ns_roles, since, session=session, working=working_roles
-        )
+        return await _mint(m, consent, ns_roles, since, session=session, working=working_roles)
 
 
 def _sign_in_again(what: str) -> machines.Refused:
