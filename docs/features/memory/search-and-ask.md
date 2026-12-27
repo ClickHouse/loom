@@ -564,7 +564,9 @@ within the limit.
 Loom selects snippets after ranking, without a model call. For a clipped fact it can
 read past the first 1,200 characters when the stored revision still matches. The search
 examines up to 128,000 characters of whole values across the hits and uses the stored
-excerpts for the rest. A snippet can show a late match in a retrieved note. It does
+excerpts for the rest. Private notes and hits from taken-up namespaces use their
+returned excerpts so those reads stay within their deadlines.
+A snippet can show a late match in a retrieved note. It does
 not add words to the search index. Omit the field to keep the usual prefix.
 With `bodies: "excerpt"`, the configured excerpt limit still applies.
 With `short_summaries`, a summary cut to a snippet keeps `body_truncated: true` and

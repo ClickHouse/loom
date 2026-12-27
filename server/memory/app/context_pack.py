@@ -2310,12 +2310,14 @@ def _standing_only(hits: list[Any]) -> list[Any]:
     return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
-async def _pack_snippets(hits: list[Any], search: MemorySearchInput, chars: int | None) -> None:
+async def _pack_snippets(
+    hits: list[Any], search: MemorySearchInput, chars: int | None, *, read_clipped: bool
+) -> None:
     """Find the matching part of a summary before applying its shorter body limit."""
     if chars is None or not hits:
         return
     request = search.model_copy(update={"snippet_chars": chars, "short_summaries": True})
-    await _apply_snippets(hits, request)
+    await _apply_snippets(hits, request, read_clipped=read_clipped)
     _apply_bodies(hits, request)
 
 
@@ -2402,7 +2404,13 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
-    await _pack_snippets(out.private_results, search_input, input.snippet_chars)
+    # Reading another body after the side searches finish would bypass their deadline.
+    await _pack_snippets(
+        [*out.private_results, *out.taken_up_results],
+        search_input,
+        input.snippet_chars,
+        read_clipped=False,
+    )
     _put_private_hits(st, out)
     if not memories:
         return
@@ -2447,7 +2455,7 @@ async def _pack_memories(st: _PackState) -> None:
             await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Read past the clip only for the rows the section kept. Decisions need their
     # stored statement intact until the pack has matched it to its record.
-    await _pack_snippets([*hits, *taken_up_found], search_input, input.snippet_chars)
+    await _pack_snippets(hits, search_input, input.snippet_chars, read_clipped=True)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.

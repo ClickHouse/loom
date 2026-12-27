@@ -38,12 +38,12 @@ from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of_hit
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
+from server.memory.domain import recall
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.recall import query_tokens
-from server.memory.domain.search_types import hit_row, is_shared_row
+from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.memory.store import pg_memory
@@ -577,14 +577,16 @@ def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> in
     return ground_hits(hits) if _ground_relative_excerpts_enabled(input) else 0
 
 
-async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int | None:
+async def _apply_snippets(
+    hits: list[_MemorySearchHit], input: MemorySearchInput, *, read_clipped: bool = True
+) -> int | None:
     """Fit the served revision, returning the grounded count or None for ordinary bodies."""
     chars = input.snippet_chars
     if chars is None or input.bodies not in ("full", "excerpt"):
         return None
     if input._merged_into_parent:
         return 0  # Keep the clip intact until the parent scores it under its own query.
-    terms = query_tokens(input.query)
+    terms = recall.query_tokens(input.query)
     clipped = [
         h
         for h in hits
@@ -595,7 +597,9 @@ async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput
         and (h.version or h._row_version)
     ]
     values: dict[int, str] = {}
-    if terms and clipped:
+    if read_clipped and terms and clipped:
+        from server.memory.domain.search_types import hit_row
+
         # Bound the work on stored text, including the sensitivity scan of shared copies.
         left = SNIPPET_SCAN_CHARS
         for h, text, _, row in await _read_bodies(clipped, input):
@@ -983,7 +987,7 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
         elif bodies == "excerpt" or summary:
             # The excerpt limit can be smaller than the window the caller requested.
             if getattr(input, "snippet_chars", None) is not None:
-                new = query_snippet(body, query_tokens(input.query), limit)
+                new = query_snippet(body, recall.query_tokens(input.query), limit)
             else:
                 new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:

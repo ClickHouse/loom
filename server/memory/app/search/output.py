@@ -889,7 +889,10 @@ async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
     answers apart from its results: the taken-up ones and the caller's private notes."""
     await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
     if ctx.input.snippet_chars is not None:
-        await _apply_snippets([*output.taken_up_results, *output.private_results], ctx.input)
+        # The side reads have spent their deadline. Score only what they returned.
+        await _apply_snippets(
+            [*output.taken_up_results, *output.private_results], ctx.input, read_clipped=False
+        )
     private.name_home(output)
 
 
