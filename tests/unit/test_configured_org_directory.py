@@ -122,9 +122,10 @@ async def test_starts_together_write_one_config_row_with_no_claim_and_keep_an_ex
     found = await local_orgs.claimable("acme")
     assert found is not None and found.claim_hash is None
     assert not found.admits("") and not found.admits(org_admins.secret("acme", b"", 0))
-    assert [(e, kw["subject"]) for e, kw in tables.audited] == [
-        ("org.create", {"origin": "admin"}),
-        ("org.create", {"origin": "config"}),
+    # The start's audit row is the deployment's, which no absorb copies or deletes.
+    assert [(e, kw["org"], kw["actor"], kw["subject"]) for e, kw in tables.audited] == [
+        ("org.create", "beta", "root", {"origin": "admin"}),
+        ("org.create", "-", "-", {"org": "acme", "origin": "config"}),
     ]
     # A later start reads the row, and takes no lease for it and reads no absorb.
     taken, absorb_reads = len(tables.leases_taken), tables.absorb_reads
@@ -136,8 +137,9 @@ async def test_starts_together_write_one_config_row_with_no_claim_and_keep_an_ex
 async def test_a_start_gives_no_row_to_a_configured_org_an_absorb_not_landed_brings(
     tables: _Tables,
 ) -> None:
-    """Each pass of that absorb deletes the org's rows here as its own copies, and its
-    directory row lands last. Once the absorb is gone, the next start writes the row."""
+    """That absorb deleted the start's row once it claimed the org, so nothing here changes
+    the org before its own row lands. Once the absorb is gone, the next start writes the
+    row."""
     tables.absorbing["absorb:d2:acme"] = ["acme"]
     assert await local_orgs.configure({"acme", "beta"}) == ["beta"]
     assert [r["org"] for r in tables.inserts[local_orgs.TABLE]] == ["beta"]
@@ -336,8 +338,9 @@ def test_the_hosts_claim_gives_an_org_in_use_or_configured_its_row_first(
 def test_the_host_gives_no_row_to_an_org_an_absorb_not_landed_brings(
     host: _Tables, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Each pass of that absorb deletes the org's rows here as its own copies, and its
-    directory row lands last: both forms refuse, as org.create does, and write nothing."""
+    """acme has no row here, as none was written or the absorb deleted the one a start gave
+    it once it claimed acme (`consolidate_ch.drop_started`; the integration case runs that
+    one): both forms refuse, as org.create does, and write nothing."""
     host.absorbing["absorb:d2:acme"] = ["acme"]
     for how in (("--subject", "ann"), ("--claim",)):
         assert org_cli._cmd_admin_add(_parsed("--org", "acme", *how)) == 2

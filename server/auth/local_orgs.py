@@ -213,9 +213,17 @@ async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
         yield await _read(org)
 
 
-async def _write(row: dict[str, Any], actor: str, action: str, **detail: Any) -> dict[str, Any]:
+async def _write(
+    row: dict[str, Any], actor: str, action: str, *, started: bool = False, **detail: Any
+) -> dict[str, Any]:
+    """Write `row`, and its audit row in the org. A start's (`started`) audit row is the
+    deployment's, org '-' with the org in its subject, as the org deletion's last one is:
+    the configuration made the row, and no absorb copies or deletes the audit row
+    (`consolidate_ch.STARTED`)."""
     await get_client().insert(TABLE, [{c: row[c] for c in COLUMNS}])
     org = row["org"]
+    if started:
+        org, detail = "-", {"org": org, **detail}
     await audit.emit(f"org.{action}", org=org, namespace="-", actor=actor, subject=detail)
     return answer(row)
 
@@ -311,14 +319,17 @@ def _first_row(
     }
 
 
-async def _give_row(org: str, origin: org_names.OrgOrigin, actor: str) -> bool:
+async def _give_row(
+    org: str, origin: org_names.OrgOrigin, actor: str, *, started: bool = False
+) -> bool:
     """Write `org` a row with no owner claim unless it has one, under the org's lease, so
-    concurrent calls write one. Whether this call wrote it."""
+    concurrent calls write one; `started` for a start's (`_write`). Whether this call wrote
+    it."""
     async with _changing(org) as row:
         if row is not None:
             return False
         new = _first_row(org, org_names.display_for(org), origin)
-        await _write(new, actor, "create", origin=origin)
+        await _write(new, actor, "create", started=started, origin=origin)
     return True
 
 
@@ -326,14 +337,15 @@ async def configure(orgs: Iterable[str]) -> list[str]:
     """Give each of `orgs`, the orgs this deployment's configuration names, a row if it has
     none: origin `config`, active, with no owner claim, so no redeem matches it before a
     claim is issued. An existing row is kept, and an org an absorb begun here and not landed
-    brings gets none: the absorb's next pass would delete it, and its own row lands last.
-    The orgs written, in name order."""
+    brings gets none: the absorb deleted the start's row once it claimed the org, so that
+    nothing here changes the org before its own row lands. The orgs written, in name
+    order."""
     # A read first: once the row exists, a start takes no lease for it and reads no absorb.
     missing = [o for o in sorted(set(orgs) - cell.ORG_FREE) if await _read(o) is None]
     absorbed = await absorbs_here.unlanded(get_client(), missing)
     written = []
     for org in missing:
-        if org not in absorbed and await _give_row(org, "config", "-"):
+        if org not in absorbed and await _give_row(org, "config", "-", started=True):
             written.append(org)
     return written
 

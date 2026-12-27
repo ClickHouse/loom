@@ -4,7 +4,8 @@ a redeem spends its claim once under the org's lease and makes the owner's accou
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
 removing an org admin ends only that org's org_admin tokens of the subject, and an absorb
-counts an org that holds only the row a start gave it as new here. Needs LOOM_CH_HOST."""
+counts an org that holds only the row a start gave it as new here, deleting that row once it
+claims the org. Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
 from server.core import ch_names, org_admins
 from server.core.ch import get_client
-from server.core.errors import OrgExistsError
+from server.core.errors import NotFoundError, OrgExistsError
 from server.core.principals import USER, end_user_revocation_subject
 from server.identity.api.models_org import (
     OrgCreateInput,
@@ -310,8 +311,9 @@ async def test_the_hosts_claim_makes_a_first_admin_where_no_account_exists_yet(
         params={"org": org},
     )
     actors = [(str(r["event_type"]), str(r["actor"]).split(":", 1)[0]) for r in written]
-    creator = "operator" if origin == "backfill" else "-"
-    assert actors[:2] == [("org.create", creator), ("org.update", "operator")]
+    # The start's audit row is the deployment's (org '-'): only the command's are the org's.
+    created = [("org.create", "operator")] if origin == "backfill" else []
+    assert actors[: len(created) + 1] == [*created, ("org.update", "operator")]
 
 
 @pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
@@ -329,19 +331,18 @@ async def test_the_hosts_claim_refuses_an_org_in_no_use(ch: Any) -> None:
 async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here(
     ch_client: Any,
 ) -> None:
-    """A start gives each configured org a directory row with no claim and its audit row,
-    which show no use of the org: an absorb's checks let the org in as new here. An org
-    admin row or a reissued claim is the org's own, and the checks refuse the org."""
+    """A start gives each configured org a directory row with no claim, which shows no use
+    of the org, and writes its audit row as the deployment's: an absorb's checks let the org
+    in as new here. An org admin row or a reissued claim is the org's own, and the checks
+    refuse the org."""
     from server.cli import consolidate_ch as cc
     from server.cli import instance_absorb as ia
 
     with_admin, reissued = unique_org("started"), unique_org("started")
     await local_orgs.configure({with_admin, reissued})
     for org in (with_admin, reissued):
-        assert cc.held_rows(ch_client, "loom", [org]) == {
-            "audit_log": {org: 1},
-            "org_directory": {org: 1},
-        }
+        assert cc.held_rows(ch_client, "loom", [org]) == {"org_directory": {org: 1}}
+        assert cc.held_rows(ch_client, "loom", [org], but_started=True) == {}
     assert cc.held_orgs(ch_client, "loom", [with_admin, reissued]) == {}
     ia._target_checks(ch_client, "loom", None, [with_admin, reissued])
     await org_admins.grant(with_admin, "ann")
@@ -353,6 +354,58 @@ async def test_an_absorb_counts_an_org_that_holds_only_its_start_row_as_new_here
         )
     with pytest.raises(ia.AbsorbRefused, match=f"this deployment already holds {reissued}:"):
         ia._target_checks(ch_client, "loom", None, [reissued])
+
+
+@pytest.mark.usefixtures("ch_target_required")  # the CLI reads LOOM_CH_* itself
+async def test_once_an_absorb_claims_an_org_holding_its_start_row_nothing_here_changes_it(
+    ch: Any, ch_client: Any
+) -> None:
+    """The pass deletes the start's directory row once its claim names the org and its
+    checks passed (`consolidate_ch.drop_started`). Until the absorb lands, the host's
+    command in both forms, org.update, org.admin.add, a reissue and a start find no row and
+    refuse or write nothing, so the landing replaces nothing done here meanwhile. The
+    start's audit row, the deployment's, stays."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import instance_absorb as ia
+
+    org = unique_org("claimed")
+    key = f"absorb:d2:{org}"
+    await local_orgs.configure({org})
+    ia._target_checks(ch_client, "loom", None, [org])
+    cc.claim_orgs(ch_client, "loom", key, [org])
+    try:
+        assert cc.drop_started(ch_client, "loom", [org]) == 1
+        assert cc.drop_started(ch_client, "loom", [org]) == 0
+        # An account a sign-up wrote meanwhile, so `--subject` reaches the org's row.
+        await self_signup.provision_account(
+            org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
+        )
+        for how in (("--claim",), ("--subject", "ann")):
+            refused = _host("org", "admin", "add", "--org", org, *how)
+            assert refused.returncode == 2, refused.stderr
+            assert "brings it here and has not landed" in refused.stderr
+        with pytest.raises(OrgExistsError):
+            await local_orgs.register(org, "operator:test")
+        with pytest.raises(NotFoundError):
+            await org_claims.reissue_random(org, "operator:test")
+        with acting_as(ADMIN), pytest.raises(NotFoundError):
+            await handlers.handle_update(OrgUpdateInput(name=org, version=1, display_name="X"))
+        with acting_as(ADMIN), pytest.raises(NotFoundError):
+            await org_admin_changes.handle_add(OrgAdminChangeInput(org=org, subject="ann"))
+        assert await local_orgs.configure({org}) == []
+        assert not await local_orgs.recorded(org)
+        assert not await org_admins.is_admin(org, "ann")
+    finally:
+        cc.forget_claim(ch_client, "loom", key)
+    started = await ch.query_all(
+        "SELECT actor, JSONExtractString(subject, 'origin') AS origin FROM loom.audit_log "
+        "WHERE org = '-' AND event_type = 'org.create' "
+        "AND JSONExtractString(subject, 'org') = {org:String}",
+        params={"org": org},
+    )
+    assert [(str(r["actor"]), str(r["origin"])) for r in started] == [("-", "config")]
+    # Once the absorb no longer claims it, the next start writes the row again.
+    assert await local_orgs.configure({org}) == [org]
 
 
 async def test_a_bots_revocations_follow_the_org_of_its_registry_row() -> None:

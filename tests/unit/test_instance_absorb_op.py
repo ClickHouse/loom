@@ -1481,7 +1481,7 @@ def _resumed_preflight(
         return {o: 1 for o in orgs if o in held_here}
 
     monkeypatch.setattr(cc, "held_orgs", held_orgs)
-    monkeypatch.setattr(cc, "held_rows", lambda client, database, orgs, started=True: {})
+    monkeypatch.setattr(cc, "held_rows", lambda client, database, orgs, but_started=False: {})
     monkeypatch.setattr(
         cc,
         "begun_absorbs",
@@ -1643,11 +1643,14 @@ def test_under_the_postgres_authority_the_refusal_merges_every_org_of_the_source
 class _Records:
     """This deployment's absorb records, key -> orgs, as the absorb writes, deletes and
     reads them: the orgs each claims (`claims`), which other absorbs read, and those whose
-    checks passed (`orgs`); every absorb not landed."""
+    checks passed (`orgs`); every absorb not landed. `dropped` lists the orgs of each
+    deletion of a start's directory rows."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.orgs: dict[str, list[str]] = {}
         self.claims: dict[str, list[str]] = {}
+        self.dropped: list[list[str]] = []
+        monkeypatch.setattr(cc, "drop_started", self.drop_started)
         monkeypatch.setattr(cc, "record_orgs", self.record)
         monkeypatch.setattr(cc, "claim_orgs", self.claim)
         monkeypatch.setattr(cc, "forget_claim", lambda dst, database, key: self.claims.pop(key))
@@ -1672,6 +1675,11 @@ class _Records:
     def begin(self, key: str, orgs: list[str]) -> None:
         """An absorb whose checks of `orgs` passed: its claim and its record."""
         self.claims[key] = self.orgs[key] = sorted(orgs)
+
+    def drop_started(self, dst: Any, database: str, orgs: list[str]) -> int:
+        assert not set(orgs) & {o for named in self.orgs.values() for o in named}
+        self.dropped.append(list(orgs))
+        return 0
 
     def record(self, dst: Any, database: str, key: str, orgs: Any) -> None:
         self.orgs[key] = sorted(set(orgs))
@@ -1724,7 +1732,7 @@ class _Here:
         monkeypatch.setattr(object_store, "delete_locations", delete)
 
     def held_rows(
-        self, client: Any, db: str, orgs: Any, *, started: bool = True
+        self, client: Any, db: str, orgs: Any, *, but_started: bool = False
     ) -> dict[str, dict[str, int]]:
         held = {o: n for o, n in self.rows[db].items() if o in orgs}
         return {"memory": held} if held else {}
@@ -2051,7 +2059,7 @@ def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
         records.begin("absorb:d:sandbox", ["sandbox"])
     held = {"sandbox"} if since == "rows this deployment's ClickHouse holds" else set()
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {o: 1 for o in orgs if o in held})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, started=True: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
     side = _HeldSide({"sandbox"}) if "Postgres" in since else None
     checked = _checked(side, held=("acme", "sandbox"))
     landing = ia._Landing(checked, ["acme", "sandbox"], own, None, None)  # type: ignore[arg-type]
@@ -2060,7 +2068,7 @@ def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
     before = dict(records.orgs), dict(records.claims)
     with pytest.raises(ia.AbsorbRefused, match=_WINDOW[since]) as refused:
         landing._track_orgs(records.recorded(None, "loom", own), False, lambda line: None)
-    assert (records.orgs, records.claims) == before
+    assert (records.orgs, records.claims, records.dropped) == (*before, [])
     if since == "an absorb from another deployment":
         # A resumed pass's new orgs joined the source since its first: they leave it.
         assert ("took these on since" in str(refused.value)) is resuming
@@ -2075,6 +2083,28 @@ def test_a_pass_checks_its_new_orgs_again_once_claimed_and_puts_its_claim_back(
     landing.checked = _checked(None, held=("acme", "sandbox"))
     landing._track_orgs(records.recorded(None, "loom", own), False, lambda line: None)
     assert records.orgs == records.claims == {own: ["acme", "sandbox"]}
+    # Checked once claimed, before the record names them: a start's rows of them go.
+    assert records.dropped == [["sandbox"] if resuming else ["acme", "sandbox"]]
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_a_pass_deletes_a_starts_rows_of_its_new_orgs_under_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """A start writes an org a directory row under the ClickHouse authority alone
+    (`local_orgs.configure`): a pass under the Postgres authority deletes none, and reads
+    nothing for it."""
+    own = "absorb:d:*"
+    records = _Records(monkeypatch)
+    monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
+    side = _HeldSide(set()) if postgres else None
+    landing = ia._Landing(  # type: ignore[arg-type]
+        _checked(side, held=("acme",)), ["acme"], own, None, None
+    )
+    landing._track_orgs({}, False, lambda line: None)
+    assert records.orgs == {own: ["acme"]}
+    assert records.dropped == ([] if postgres else [["acme"]])
 
 
 @pytest.mark.parametrize("resuming", [False, True])
@@ -2116,7 +2146,7 @@ def test_a_claim_left_naming_unchecked_orgs_lets_no_pass_take_them_unchecked(
         records.begin(own, ["acme"])
     held = {"sandbox"}
     monkeypatch.setattr(cc, "held_orgs", lambda c, db, orgs: {o: 1 for o in orgs if o in held})
-    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, started=True: {})
+    monkeypatch.setattr(cc, "held_rows", lambda c, db, orgs, but_started=False: {})
     landing = ia._Landing(  # type: ignore[arg-type]
         _checked(None, held=("acme", "sandbox")), ["acme", "sandbox"], own, None, None
     )

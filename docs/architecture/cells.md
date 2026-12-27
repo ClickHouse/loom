@@ -2281,18 +2281,20 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   none (`local_orgs.configure`): origin `config`, active, with no claim, under the org's
   lease, keeping a row that exists, so replicas starting together write one, and writing
   none for an org that an absorb begun here and not landed brings, whose own row lands last;
-  an absorb counts an org that holds only this row as new here ([deployment
-  moves](deployment-moves.md)). Such an org's claim comes from a reissue or the host's step
-  below, which also writes rows with no claim (origin `backfill`); `org.create` of an org
-  whose row no request made answers `ORG_EXISTS`, naming the reissue. `org.create` of
-  another org already in use (a table the first attach would scan holds a row of it,
-  registered or not) registers it, which is how such an org gets its owner claim; a sign-up
-  answers `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing
-  holds no row, so a sign-up can take its name: a platform admin's `org.create` registers it
-  first. `org.list` lists the rows. Its first page with no filter also names, in
-  `unregistered`, up to 500 orgs that hold a `loom.namespaces` row, live or not, and have no
-  directory row, so the **Orgs** page can list every org in use and offer to register it.
-  With a router the field is empty: its backfill registers every org a cell held.
+  an absorb counts an org that holds only this row as new here, and deletes the row once it
+  claims the org ([deployment moves](deployment-moves.md)). The start's audit row is the
+  deployment's, org `-` with the org in its subject. Such an org's claim comes from a
+  reissue or the host's step below, which also writes rows with no claim (origin
+  `backfill`); `org.create` of an org whose row no request made answers `ORG_EXISTS`, naming
+  the reissue. `org.create` of another org already in use (a table the first attach would
+  scan holds a row of it, registered or not) registers it, which is how such an org gets its
+  owner claim; a sign-up answers `ORG_EXISTS` for it. An org named only in minted tokens
+  that have written nothing holds no row, so a sign-up can take its name: a platform admin's
+  `org.create` registers it first. `org.list` lists the rows. Its first page with no filter
+  also names, in `unregistered`, up to 500 orgs that hold a `loom.namespaces` row, live or
+  not, and have no directory row, so the **Orgs** page can list every org in use and offer
+  to register it. With a router the field is empty: its backfill registers every org a cell
+  held.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a

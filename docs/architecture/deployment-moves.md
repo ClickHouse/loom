@@ -323,18 +323,25 @@ instead of replacing:
   account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
   here for it), as the Postgres side refuses its rows (`consolidate_pg.held`), but for the
-  directory row a start gives each org its configuration names, at version 1 with no claim,
-  and its audit row (`consolidate_ch.STARTED`): they show no use of the org, and a pass
-  deletes them with the org's rows in the units it copies. A later pass refuses the same of
-  each org new to the absorb's record, one the source took on since, before the claim names
-  it, and one another absorb of the source began here (`_refuse_beside_named`): each pass
-  deletes the orgs' rows in the units it copies as its own (`instance_absorb._preflight`).
-  Every pass also refuses an org new to its record that an absorb from another deployment
-  claims here and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org
-  before its first rows land, and until it lands each of its passes deletes the org's rows
-  here, those of an org of the same name another absorb landed meanwhile included. Once it
-  landed, the org's rows are held here, refused as above. The refusal names that absorb's
-  source. Under the ClickHouse authority it offers
+  directory row a start gives each org its configuration names, at version 1 with no claim
+  (`consolidate_ch.STARTED`), which shows no use of the org. Once the claim names the org
+  and its checks passed, the pass deletes that row (`consolidate_ch.drop_started`), so until
+  the absorb lands the org has no directory row here and the writes that read one refuse it,
+  as before the start wrote it: `org.update`, `org.admin.add`, a claim's redeem and the
+  host's `loom org admin add`, and no start writes it again. An org whose source holds no
+  directory row of it, as on a deployment with auth off, lands with none, as an org the
+  absorb no longer brings is left with none: a server's next start writes a configured one
+  its row, and the host's command any one in use. The start's audit row is the deployment's
+  (org `-`), so no absorb copies or deletes it. A later pass refuses the same of each org
+  new to the absorb's record, one the source took on since, before the claim names it, and
+  one another absorb of the source began here (`_refuse_beside_named`): each pass deletes
+  the orgs' rows in the units it copies as its own (`instance_absorb._preflight`). Every
+  pass also refuses an org new to its record that an absorb from another deployment claims
+  here and has not landed (`_refuse_begun_elsewhere`): that absorb claims an org before its
+  first rows land, and until it lands each of its passes deletes the org's rows here, those
+  of an org of the same name another absorb landed meanwhile included. Once it landed, the
+  org's rows are held here, refused as above. The refusal names that absorb's source. Under
+  the ClickHouse authority it offers
   `loom instance merge --from-env <source settings file> --org <org>=<another name>`,
   which keeps two teams' orgs of one name apart, with the source's other orgs by `--org`;
   an org the source took on after a `*` absorb began is merged so and deleted on the

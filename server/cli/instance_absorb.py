@@ -1391,14 +1391,15 @@ class _Landing:
 
     def _track_orgs(self, done: Mapping[Any, Any], committed: bool, say: Say) -> None:
         """Claim the absorb's orgs (`ORGS_CLAIM`), check those new to its record again,
-        record them once checked (`ORGS_RECORD`), and delete what earlier passes copied of an
-        org the source no longer holds, which a pass of every org it holds left behind
-        otherwise: the org never landed here, so those rows, the objects they name in this
-        deployment's bucket and the state this deployment's workers derived from them are
-        the absorb's alone. The claim holds every org the record names, so it is written
-        before the record grows and after it shrinks. Once the Postgres copy committed, the
-        orgs are served here and any change of them refuses, an org taken on included,
-        before a unit copies a row of it."""
+        delete the directory row a start gave each here under the ClickHouse authority
+        (`consolidate_ch.drop_started`), record them (`ORGS_RECORD`), and delete what
+        earlier passes copied of an org the source no longer holds, which a pass of every
+        org it holds left behind otherwise: the org never landed here, so those rows, the
+        objects they name in this deployment's bucket and the state this deployment's
+        workers derived from them are the absorb's alone. The claim holds every org the
+        record names, so it is written before the record grows and after it shrinks. Once
+        the Postgres copy committed, the orgs are served here and any change of them
+        refuses, an org taken on included, before a unit copies a row of it."""
         from server.cli import consolidate_ch as cc
         from server.core import object_store as objects
 
@@ -1421,6 +1422,8 @@ class _Landing:
                 else:
                     cc.forget_claim(dst, database, self.absorb_id)
                 raise
+            if self.side is None:  # a start writes the row under ClickHouse alone
+                cc.drop_started(dst, database, new)
             cc.record_orgs(dst, database, self.absorb_id, [*before, *orgs])
         if not left:
             return
@@ -1963,11 +1966,12 @@ def _target_checks(
     dst: Any, database: str, sli: str | None, orgs: list[str], *, stuck: str = ""
 ) -> None:
     """Refuse orgs new to the absorb that this deployment's ClickHouse holds rows of, in
-    its database or in the SLI roll-up's beside it (`sli`), but those a start writes
-    (`consolidate_ch.STARTED`): every pass, the first included, deletes the orgs' rows in
-    each unit it copies as its own copies. The refusal advises a merge, or says `stuck`: a
-    resumed pass under the Postgres authority, whose absorb still brings the orgs, which a
-    merge leaves held here (`_postgres_stuck`)."""
+    its database or in the SLI roll-up's beside it (`sli`), but the directory row a start
+    writes (`consolidate_ch.STARTED`), which the pass deletes once its claim names the org:
+    every pass, the first included, deletes the orgs' rows in each unit it copies as its own
+    copies. The refusal advises a merge, or says `stuck`: a resumed pass under the Postgres
+    authority, whose absorb still brings the orgs, which a merge leaves held here
+    (`_postgres_stuck`)."""
     from server.cli import consolidate_ch as cc
 
     if not orgs:
@@ -1986,7 +1990,7 @@ def _target_checks(
     rows = {
         (name if db == database else f"{db}.{name}"): by_org
         for db in filter(None, (database, sli))
-        for name, by_org in cc.held_rows(dst, db, orgs, started=False).items()
+        for name, by_org in cc.held_rows(dst, db, orgs, but_started=True).items()
     }
     if rows:
         named = sorted({org for by_org in rows.values() for org in by_org})
@@ -2203,11 +2207,12 @@ class _Fence:
         with auth on.
         An org left counts unless it is suspended there and held here, given by an earlier
         absorb: one suspended for another reason keeps its rows where they are served from,
-        and an active one in its directory with no namespace yet counts too; under the
-        Postgres authority the source has no directory, and every org it holds is absorbed.
-        A rerun after a crash between the target's record and this finishes it. A rerun
-        after the source was recorded `copied` judges the absorbed orgs as well, so one
-        reactivated there (once deleted here, one deployment serving each org) keeps it
+        and an active one in its directory with no namespace yet counts too, unless its row
+        is the one a start writes (`consolidate_ch.started`), which shows no use of it;
+        under the Postgres authority the source has no directory, and every org it holds is
+        absorbed. A rerun after a crash between the target's record and this finishes it. A
+        rerun after the source was recorded `copied` judges the absorbed orgs as well, so
+        one reactivated there (once deleted here, one deployment serving each org) keeps it
         serving, and fences it whole once no org is left, unless it was released since; a
         source this absorb fenced whole, or released since, stays as it is. Every deployment
         keys an absorb of a source alike. Another deployment's row under the key that reads
@@ -2247,7 +2252,9 @@ class _Fence:
         ):
             return
         states = _directory_states(src, database) if self.directory else {}
-        active = [o for o, row in states.items() if row["state"] == "active"]
+        active = [
+            o for o, row in states.items() if row["state"] == "active" and not cc.started(row)
+        ]
         judged = [
             o
             for o in dict.fromkeys([*self.held_there, *active])
