@@ -117,13 +117,16 @@ _SOURCE = f"loom.memory_embeddings FINAL WHERE {_OF_SOURCE}"
 # Where a batch that starts after `after` ends: the cursor of the last of the next `n`
 # source rows of the model, and how many there were, of the scope a build unit walks, or
 # of both scopes of the namespace, which the memory copy's back-fill walks (`batch_end`).
-_BATCH_END = (
+BATCH_END = (
     f"SELECT max(c) AS upto, count() AS n FROM (SELECT {_CURSOR} AS c "
-    "FROM loom.memory_embeddings WHERE <of> AND c > {after:<type>} ORDER BY c LIMIT {n:UInt32})"
-).replace("<type>", _CURSOR_TYPE)
-BATCH_END = _BATCH_END.replace("<of>", _OF_INDEX)
-NAMESPACE_BATCH_END = _BATCH_END.replace(
-    "<of>", "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
+    f"FROM loom.memory_embeddings WHERE {_OF_INDEX} AND c > {{after:{_CURSOR_TYPE}}} "
+    "ORDER BY c LIMIT {n:UInt32})"
+)
+NAMESPACE_BATCH_END = (
+    f"SELECT max(c) AS upto, count() AS n FROM (SELECT {_CURSOR} AS c "
+    "FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String} "
+    f"AND embedding_model = {{model:String}} AND c > {{after:{_CURSOR_TYPE}}} "
+    "ORDER BY c LIMIT {n:UInt32})"
 )
 
 
