@@ -22759,16 +22759,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      its namespace waits with it. A candidate whose shown decisions pass on a removal the
      document does not is deferred before the model reads them. A candidate compared with
      a link scope's decisions, which pass on their namespace's removal, is written with its
-     scope link left unsent. The run reports the same wait for either: `loom decisions
-     extract` exits 2. For every such wait the mining worker counts no try and mines the
-     document again only once the mark holds. A document whose decisions carry no removal,
-     in a namespace with no link scope, is mined as before. **Rollback**: below the
-     migration the rows and records N wrote stay, and N-1 reads them by their label
-     columns; N-1's rewrite of such a decision writes the new record version without the
-     removals. `tests/unit/test_decision_gates.py` checks the gate and ties the constant to
-     the file, `tests/unit/test_decision_extract.py` checks that the miner waits for it,
-     and `tests/unit/test_decision_mining_pass.py` that the worker mines a waiting document
-     again only once it holds; the mixed-version gate does not check this rule.
+     scope link left unsent. The run reports the same wait for either:
+     `loom decisions extract` exits 2. For every such wait the mining worker counts no try
+     and mines the document again only once the mark holds. A document whose decisions
+     carry no removal, in a namespace with no link scope, is mined as before.
+     **Rollback**: below the migration the rows and records N wrote stay, and N-1 reads
+     them by their label columns; N-1's rewrite of such a decision writes the new record
+     version without the removals. `tests/unit/test_decision_gates.py` checks the gate and
+     ties the constant to the file, `tests/unit/test_decision_extract.py` checks that the
+     miner waits for it, and `tests/unit/test_decision_mining_pass.py` that the worker
+     mines a waiting document again only once it holds; the mixed-version gate does not
+     check this rule.
 
 931. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
@@ -24159,7 +24160,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_procedure_graph.py` and `tests/unit/test_correction_plan.py` check
      N's side; the mixed-version gate does not check this rule.
 
-978. **The ledger digest of `knowledge.move` and `governance.declassify` covers no
+978. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
+     verdict** (no migration; no wire change). N stores such a write's row, then a stub of
+     its search document, with no vector, at the row's version and with a retry time past
+     the step, and answers `conflict_verdict` `pending`. The step after the answer embeds
+     the row, stores its document over the stub, judges it and runs the restate probe of the
+     value it replaced, and the revision's graph work runs beside the answer. N-1 embeds and
+     judges the write before its insert and answers its verdict. While both serve, a near
+     duplicate or a close write against a pinned row is stored and flagged when it reaches
+     N, and answered or refused when it reaches N-1. Either build's search ranks no document
+     without a vector, so until the step's document is in neither serves the key, the
+     replaced value included. Either build's embedding worker leaves the stub until its
+     retry time, a failed or cancelled step's included, then fills it from the row's value
+     as it fills any stub, with no verdict. N-1's `namespace.validate` ages its `unembedded`
+     check from a row's first write, so while both serve it reports a key whose stub is held
+     as an error; N ages it from the row's `updated_at`, which the revision sets. No stored
+     row changes shape, so a rollback needs no step.
+     `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+979. **The ledger digest of `knowledge.move` and `governance.declassify` covers no
      namespace the row leaves out, the export blanks a copy row's digest beside a blank
      source, and a user's export matches the subject its caller is answered** (no
      migration; the `args` of a `knowledge.move` and a `governance.declassify` ledger
