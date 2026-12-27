@@ -1069,6 +1069,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The absent share's base: the source's documents, an email thread once.
+    await sources.count_assigned_documents(ORG, NS, item.source_id, ch=ch)
     # The source list's count of withheld copies: several sources' copies in one
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(

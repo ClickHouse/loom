@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -278,14 +279,21 @@ def released_final(tag: str) -> bool:
     return bool(FINAL.fullmatch(_version_of(tag))) and tag not in UNRELEASED
 
 
+def highest_final(tags: Iterable[str], below: str | None = None) -> str | None:
+    """The highest of `tags` that is a final release that published (`released_final`),
+    below the version `below` when one is given; None where none is."""
+    finals = [t for t in tags if released_final(t)]
+    if below is not None:
+        finals = [t for t in finals if parse(_version_of(t)) < parse(below)]
+    return max(finals, key=lambda t: parse(_version_of(t)), default=None)
+
+
 def previous_release(version: str, root: Path = ROOT) -> str:
     """The highest final v* tag below `version` that was released (not UNRELEASED)."""
-    listed = _git(root, "tag", "--list", "v*")
-    finals = [t for t in listed.stdout.split() if released_final(t)]
-    older = [t for t in finals if parse(_version_of(t)) < parse(version)]
-    if not older:
+    found = highest_final(_git(root, "tag", "--list", "v*").stdout.split(), below=version)
+    if found is None:
         raise ValueError(f"no final release tag below {version} (are the tags fetched?)")
-    return max(older, key=lambda t: parse(_version_of(t)))
+    return found
 
 
 def _candidate_number(tag: str) -> int:

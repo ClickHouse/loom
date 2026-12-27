@@ -1387,8 +1387,9 @@ that names the function the leg enters at and how its rows are labelled:
   and the head's closed version the label of the head's writer's row, so the record
   history and the record query leave a version out as on ClickHouse. A decision the
   document still states is revised, the next time the document is mined, when its row
-  lacks one of those removals. The source sync does not mine a document again for this
-  alone: on a document unchanged since, `loom decisions extract` revises its decisions. A
+  lacks one of those removals. The decision mining worker does not mine a document again
+  for this alone: on a document unchanged since, `loom decisions extract` revises its
+  decisions. A
   row the run leaves as it is (pinned, attested, edited or restored by a person, or with
   a recorded outcome) keeps the label columns it has. A candidate is placed only onto a
   decision whose row carries every removal of its label, and is compared with no decision
@@ -1405,12 +1406,12 @@ that names the function the leg enters at and how its rows are labelled:
   statement): an older build's rewrite of the decision would write its record without
   them. So does a document written again between the read of its row, which its label
   comes from, and the read of its chunks (`document_revised`): its newer text would take
-  the older label. The run's error names the reason and what it waits for. The source
-  sync counts no failed try for a wait and tries the document again on a later pass. A
-  document that carries no label of its own takes the label its namespace gives every
-  document, so its label's wait holds for the source's other documents too and stops the
-  source's turn. The turn goes on past the wait of a document that carries its own
-  label, or of one written again (`ExtractReport.label_wait_own`).
+  the older label. The run's error names the reason and what it waits for. The decision
+  mining worker counts no failed try for a wait and tries the document again on a later
+  pass. A document that carries no label of its own takes the label its namespace gives
+  every document, so its label's wait holds for the source's other documents too and
+  stops the source's mining in that pass. The pass goes on past the wait of a document
+  that carries its own label, or of one written again (`ExtractReport.label_wait_own`).
 - `carries`: the rows carry the label columns of the rows they were built from
   (`labels.removals_of`, `labels.joined`).
 - `skips_shadow`: the leg leaves out every shadow row and every row that carries removals
@@ -2051,8 +2052,9 @@ unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and checks only the items it loaded: in
 order, a set it has not loaded counts its `item_count` once its load succeeds and one it
 loaded counts nothing, and a set that does not fit is refused and
-`loom.labels.per_item_check_capped` counts its label sets; no reply says so. The tasks of
-one request share that bound and the memo, which is bound with the principal
+`loom.labels.per_item_check_capped` counts its label sets, and the reply's per-item count
+names no number (`left_out: null`), since the rows it left out were checked by no one. The
+tasks of one request share that bound and the memo, which is bound with the principal
 (`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
 load and check each item once, and a principal bound another way, as a probe binds its
 viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
@@ -2064,6 +2066,17 @@ A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it 
 wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as `none`).
 `label_scope.per_item_ceiling` bounds every read inside a block, and under a `none` ceiling
 the loader loads and checks no item, so its scope is kept apart from the request's others.
+The rows the request's per-item scope serves (`PerItemScope.rows`,
+`per_item_scope.rows_served`) bound every read of the request the same way, and a cached
+answer keyed by a scope that holds sets that carry items, the only rows the bound decides,
+keys on that bound too (`LabelScope.cache_key`). It keys on the request's writer only
+where the own term binds it, under `own` or beside `own_only` sets, so readers who hold the
+same sets under `admitted` share a cached answer. A request that serves none of those rows
+checks no item, and neither does one whose items are `none`, whose check admits none. One
+that serves the caller's own rows of the items its check admits, an earlier release's
+client's keyed read, holds those items in its scope, since it leaves out the other
+writers' rows of their sets, and each read that takes the scope counts them
+(`LabelScope.left_out`).
 A write's own-writer clause is no read: under any ceiling it lets in every shadow row of
 its writer, so the writer may revise or delete it.
 Past `SHADOW_IDS_BOUND_MAX`, and on a capped shadow, the subquery reads only the sets that
@@ -2079,11 +2092,16 @@ A person entry has a kept form, `user:<p>#kept`, held as `user:<p>` is held.
 
 Some surfaces cannot run the check for whoever reads them, and each decides by the row's own
 namespace, never by the label state: every labelled row lives in a shadow, and a shadow's
-name is reserved. The SQL surface's views serve no row of a reserved name
-([SQL surface](../reference/sql-surface.md)). No webhook is registered on a reserved name,
-and `webhooks.announce` drops a change in a shadow before it reads the registry, so it
-raises no event and reads nothing for one. The pull request block (`decision.pr_block`) and
-the instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
+name is reserved. The SQL surface's views serve no row of a reserved name, and the
+memory history view leaves out every version of a key whose newest version in its
+namespace is a deletion while the namespace's shadow holds the key live: the tombstone a
+revision stored in the shadow leaves on the namespace's version
+([SQL surface](../reference/sql-surface.md#rows-drawn-from-documents-with-their-own-access-lists)).
+No webhook is registered on a reserved name, and `webhooks.announce` drops a change in a
+shadow before it reads the registry, so it raises no event and reads nothing for one; that
+tombstone is written unannounced. A disclosure that moves the row to its target announces
+it there ([disclosure](#disclosure)). The pull request block (`decision.pr_block`) and the
+instructions plan (`memory.instructions_plan`) read under `per_item_ceiling(Rows.NONE)`:
 their text is published to readers no check ran for.
 
 ## Per-item reads and attribution
@@ -3257,7 +3275,9 @@ The confirm then writes:
 
 - a labelled row: rewritten in place through the declassify writer
   (`declassify.drop_items`), its namespace entries and removals kept, its item set
-  dropped; once the label names nothing, it moves from the shadow to the target;
+  dropped; once the label names nothing, it moves from the shadow to the target, and the
+  target's webhooks are sent `memory.revised` when the key's version there is live or is
+  the deletion the row's revision left unannounced, else `memory.written`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor its
   kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own
@@ -3304,7 +3324,9 @@ write's widening record is (`widening_after_write`). Labelled outputs → Disclo
 declassify-role holders, reading each row's items through the copy: each item by id and
 title only to a viewer every item's list admits while the set is whole, else the items'
 sources by name, each with a count, and under '' the items whose source cannot be named
-(erased, no longer served, or from a source no longer registered). A page stops before the
+(erased, no longer served, or from a source no longer registered). A page whose items'
+sources cannot be read lists a whole set's items untitled and counts every other row's
+under '', and says so in `degraded` (`disclosure_sources_unread`). A page stops before the
 row that would take its items past 4,096, the most one disclosure names, so it reads a
 bounded number of items' lists, documents and sources.
 

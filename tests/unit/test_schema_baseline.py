@@ -24,6 +24,7 @@ from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
+from server.knowledge.domain.mining import DECISION_MINING_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
@@ -594,7 +595,11 @@ def test_the_journal_files() -> None:
         "482_chunk_vector_tables.sql",
         "483_source_disclosure.sql",
         "484_relink_window_indexes.sql",
-        "485_graph_link_formats.sql",
+        "485_group_members_by_member.sql",
+        "486_sql_history_shadowed_keys.sql",
+        "487_email_thread_shape_gate.sql",
+        "488_decision_mining.sql",
+        "489_graph_link_formats.sql",
     ]
 
 
@@ -630,6 +635,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

@@ -43,7 +43,7 @@ from tests.unit.test_sync_now_qualify import _ask
 
 CANARY = ["qualify_canary"]
 # The real retirement, which the `probe` fixture replaces with a record of its calls.
-_RETIRE_URIS = turns._retire_uris
+_RETIRE_URIS = turns.retire_uris
 _PERMISSIONS = source_contract.WORDS.index("document_permissions")
 
 
@@ -70,7 +70,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> _Probe:
         return 0
 
     monkeypatch.setattr(turns.leak_probe, "probe", run)
-    monkeypatch.setattr(turns, "_retire_uris", retire)
+    monkeypatch.setattr(turns, "retire_uris", retire)
     return fake
 
 
@@ -475,13 +475,13 @@ def test_a_probe_retirement_that_fails_leaves_the_last_commit_standing(
             raise OSError("copies unreadable")
         return 0
 
-    retire = turns._retire_uris
-    monkeypatch.setattr(turns, "_retire_uris", unreadable)
+    retire = turns.retire_uris
+    monkeypatch.setattr(turns, "retire_uris", unreadable)
     done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
     assert done.qualification == "stored" and _permissions(world) == ("proven", "")
     assert world.leases == {}
     # The commit's write keeps the copy named: the next claim retires it and drops it.
-    monkeypatch.setattr(turns, "_retire_uris", retire)
+    monkeypatch.setattr(turns, "retire_uris", retire)
     world.tick(ops.INTERVAL)
     assert ops._claim().status == "claimed"
     assert probe.retired == [[copy_uri(world.rows[src.name], canary.document_id)]]
@@ -526,7 +526,7 @@ def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
     meet it first and no other source of the worker would start a turn. The last commit
     stands with the copy named, the claim skips that source alone and names it blocked,
     and the claim after the holds let the delete through retires the copy."""
-    monkeypatch.setattr(turns, "_retire_uris", _RETIRE_URIS)
+    monkeypatch.setattr(turns, "retire_uris", _RETIRE_URIS)
     src = _mirrored(world)
     mirror.live = MIRROR
     answer = ops._claim(features=CANARY)

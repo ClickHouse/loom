@@ -208,6 +208,71 @@ def _ordering_roles(action: str, report: str, owner: str) -> tuple[str, ...] | N
     return compared if not observed or observed == compared else None
 
 
+def _bind(text: str, sites: tuple[OrderSite, ...]) -> tuple[OrderSite, str] | None:
+    matches = []
+    for site in sites:
+        words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", site.name).lower()
+        spellings = (site.name, words) if " " in words else (site.name,)
+        bound, count = re.subn(r"\b(?:" + "|".join(spellings) + r")\b", "@", text)
+        if count == 1:
+            matches.append((site, bound))
+    return matches[0] if len(matches) == 1 else None
+
+
+_SEGMENT = r"(?:numeric|decimal) (?:parts|fields|components|segments)"
+_PADDING = r"(?:(?:different|varying|unequal) (?:amounts of )?)?(?:zero padding|leading zeroe?s)"
+_SUBJECT = rf"(?: (?:between|among|for) {_SEGMENT}(?: with {_PADDING})?)?"
+_TIE = re.compile(
+    rf"(?:which|what) (?:comparison|method|rule|code) (?:breaks|resolves) (?:the )?ties?{_SUBJECT}"
+    rf"|where (?:is|are) (?:the )?ties?{_SUBJECT} (?:broken|resolved)"
+)
+_SEQUENCE = re.compile(
+    r"(?:(?:our|my|the) )?@(?: values)? (?:sorts?|(?:is|are) sorted) (?:as|like) (.+)", re.I
+)
+
+
+def reports_tie(query: str, owners: Mapping[str, tuple[_Declaration, ...]]) -> bool:
+    """Only the comparison can explain the sequence, even if several methods compete."""
+    methods = owners.get("cmp") or owners.get("partial_cmp")
+    return bool(
+        methods
+        and re.search(
+            r"\bsort(?:s|ed)?\b.*\b\w+[.-]\d+(?:, (?:then |and )?| (?:then|and) )"
+            r"\w+[.-]\d+\b.*\bties?\b",
+            query,
+            re.I,
+        )
+        and any(row.path.endswith(".rs") for row in methods)
+    )
+
+
+def observed_tie(
+    query: str, sites: tuple[OrderSite, ...]
+) -> tuple[OrderSite, tuple[str, ...]] | None:
+    """Use a sorted sequence only when it demonstrates an equal numeric key."""
+    parts = sentences(query)
+    if (
+        len(parts) != 2
+        or parts[0].asked
+        or not _TIE.fullmatch(parts[1].action.lower())
+        or not (bound := _bind(parts[0].action, sites))
+        or not (sequence := _SEQUENCE.fullmatch(bound[1]))
+    ):
+        return None
+    entries = re.split(r", (?:then |and )?| (?:then|and) ", sequence[1])
+    first = re.fullmatch(r"([a-zA-Z0-9]+)([.-])\d+", entries[0])
+    if not first:
+        return None
+    prefix = first[1] + first[2]
+    values = [s.removeprefix(prefix) for s in entries]
+    if not all(s.startswith(prefix) for s in entries) or not all(s.isdigit() for s in values):
+        return None
+    keys = [(int(s), len(s)) for s in values]
+    if any(a >= b for a, b in pairwise(keys)) or not any(a[0] == b[0] for a, b in pairwise(keys)):
+        return None
+    return bound[0], ("width:" + first[2],)
+
+
 def order_request(
     query: str, sites: tuple[OrderSite, ...]
 ) -> tuple[OrderSite, tuple[str, ...]] | None:
@@ -220,16 +285,9 @@ def order_request(
     ):
         return None
     text = ". ".join(p.action for p in parts)
-    matches = []
-    for site in sites:
-        words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", site.name).lower()
-        spellings = (site.name, words) if " " in words else (site.name,)
-        bound, count = re.subn(r"\b(?:" + "|".join(spellings) + r")\b", "@", text)
-        if count == 1:
-            matches.append((site, bound))
-    if len(matches) != 1:
+    if not (binding := _bind(text, sites)):
         return None
-    site, bound = matches[0]
+    site, bound = binding
     clauses = re.sub(r"\bOrd\b", "!", bound).lower().split(". ")
     if len(clauses) == 2 and _ASK.match(clauses[0]):
         clauses.reverse()
@@ -271,16 +329,20 @@ def _bounded_body(body: str) -> bool:
 _ARM = r"\((true,false|false,true)\)=>Ordering::(Less|Greater),"
 
 
+def _after_identity(compact: str, other: str) -> str:
+    guard = re.match(rf"ifself\.(\w+)\.ptr_eq\(&{other}\.\1\)\{{returnOrdering::Equal;\}}", compact)
+    return compact[guard.end() :] if guard else compact
+
+
 def _direction(body: str, other: str) -> str:
     """Only complementary boolean arms establish which operand sorts first."""
     compact = re.sub(r"\s+", "", body)
     # An identity shortcut may precede the comparison. Both distinct cases
     # must return immediately, before any further ordering of equal flags.
-    guard = re.match(rf"ifself\.(\w+)\.ptr_eq\(&{other}\.\1\)\{{returnOrdering::Equal;\}}", compact)
     if direct := re.match(
         rf"matchself\.(\w+(?:\(\))?)\{{true=>returnOrdering::(Less|Greater),"
         rf"falseif{other}\.\1=>returnOrdering::(Less|Greater),false=>\{{\}},?\}}",
-        compact[guard.end() if guard else 0 :],
+        _after_identity(compact, other),
     ):
         if direct[2] == direct[3]:
             return ""
@@ -295,6 +357,72 @@ def _direction(body: str, other: str) -> str:
     first = (match[2] == "true,false") == (match[3] == "Less")
     field = match[1].removesuffix("()").removeprefix("is_")
     return ("first:" if first else "last:") + field
+
+
+def _width_chain(arm: str, left: str, right: str) -> bool:
+    """Compare significant digits first. Only their original widths can settle a tie."""
+    trimmed = re.match(
+        rf"let(\w+)={left}\.trim_start_matches\('0'\);let(\w+)={right}\.trim_start_matches\('0'\);",
+        arm,
+    )
+    if not trimmed or len({left, right, *trimmed.groups()}) != 4:
+        return False
+    a, b = trimmed.groups()
+    # Accept both the associated function and the equivalent method call.
+    chain = re.sub(
+        r"Ord::cmp\(&(\w+\.len\(\)),&(\w+\.len\(\))\)", r"\1.cmp(&\2)", arm[trimmed.end() :]
+    )
+    chain = re.sub(r"Ord::cmp\((\w+),(\w+)\)", r"\1.cmp(\2)", chain)
+    return chain == (
+        f"{a}.len().cmp(&{b}.len()).then_with(||{a}.cmp({b}))"
+        f".then_with(||{left}.len().cmp(&{right}.len()))"
+    )
+
+
+def _width_tie(body: str, other: str) -> str:
+    """Trace the two split inputs into the numeric arm and its returned comparison."""
+    if len(body) > 8192:
+        return ""
+    code = _after_identity(re.sub(r"\s+", "", body), other)
+    streams = re.match(
+        rf"let(\w+)=self\.as_str\(\)\.split\('([.-])'\);"
+        rf"let(mut)?(\w+)={other}\.as_str\(\)\.split\('\2'\);",
+        code,
+    )
+    if not streams or streams[1] == streams[4] or streams[1] == other:
+        return ""
+    first, separator, mutable, second = streams.groups()
+    loop = rf"for\((\w+),(\w+)\)in{first}\.zip\({second}\)\{{"
+    if mutable:
+        loop = (
+            rf"for(\w+)in{first}\{{letSome\((\w+)\)={second}\.next\(\)else"
+            r"\{returnOrdering::Greater;\};"
+        )
+    if not (pair := re.match(loop, code[streams.end() :])):
+        return ""
+    left, right = pair.groups()
+    if left == right or (mutable and left == second):
+        return ""
+    block = code[streams.end() + pair.end() :]
+    digits = re.match(
+        rf"let(\w+)=\|(\w+):u8\|\2\.is_ascii_digit\(\);let(\w+)=match\("
+        rf"{left}\.bytes\(\)\.all\(\1\),{right}\.bytes\(\)\.all\(\1\),?\)\{{"
+        r"\(true,true\)=>\{",
+        block,
+    )
+    if not digits or digits[1] in (left, right):
+        return ""
+    arm, _, rest = block[digits.end() :].partition("}")
+    result = digits[3]
+    branches, end, _ = rest.partition(f"}};if{result}!=Ordering::Equal{{return{result};}}}}")
+    # Equal nonnumeric prefixes must advance to the next pair as well.
+    fallback = (
+        r",?(?:\((?:true,false|false,true)\)=>(?:return)?Ordering::(?:Less|Greater),){0,2}"
+        rf"(?:_|\(false,false\))=>(?:Ord::cmp\({left},{right}\)|{left}\.cmp\({right}\)),?"
+    )
+    if not end or not re.fullmatch(fallback, branches) or not _width_chain(arm, left, right):
+        return ""
+    return "width:" + separator
 
 
 def order_operands(source: str, sites: list[OrderSite]) -> Iterator[tuple[OrderSite, set[str]]]:
@@ -345,6 +473,8 @@ def order_operands(source: str, sites: list[OrderSite]) -> Iterator[tuple[OrderS
             operands = {word.removeprefix("is_") for word in re.findall(r"\.(\w+)", body)}
             if "len" in operands:
                 operands.add("length")
+            if "trim_start_matches" in operands and (tie := _width_tie(body, comparison[1])):
+                operands.add(tie)
             if direction := _direction(body, comparison[1]):
                 operands.add(direction)
                 if predicate := re.search(r"\bself\.is_(\w+)\(\)", body):

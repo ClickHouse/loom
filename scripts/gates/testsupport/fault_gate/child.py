@@ -12,11 +12,14 @@ snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgre
           `keys` are read by key, and the scan reads only the erasures' scopes
 plant     the self-check's defects planted in the stores
 directory a content directory case on the run's shards (directory_cases.py)
+access    an access groups case on the run's shards (access_cases.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
-authority). Only `plant`, `meetings` and `directory` write. `directory` works on orgs of its
-own, never the gate's (`fg-dir-*`): it registers the run's shards and their warehouses,
-places namespaces, rewinds the content id sequences and inserts `placement` rows. Every
+authority). Only `plant`, `meetings`, `directory` and `access` write. `directory` and
+`access` work on orgs of their own, never the gate's (`fg-dir-*`, `fg-access`): `directory`
+registers the run's shards and their warehouses, places namespaces, rewinds the content id
+sequences and inserts `placement` rows; `access` registers the same shards, places a mirror
+and writes a source with its listing and group memberships, access groups and heads. Every
 other command reads the gate's orgs alone.
 """
 
@@ -29,13 +32,16 @@ import sys
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import clickhouse_connect
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
+
+if TYPE_CHECKING:
+    from scripts.gates.testsupport.fault_gate.directory_cases import ShardCases
 
 # A row's time column, for a find written after an erasure completed.
 _TIME_COLUMNS = ("committed_at", "created_at", "updated_at", "written_at")
@@ -944,10 +950,35 @@ async def plant(payload: Mapping[str, Any]) -> None:
         client.close()
 
 
+async def _shard_case(payload: Mapping[str, Any], cases: ShardCases) -> dict[str, Any]:
+    """The case `payload["case"]` of `cases` (case -> its invariant and its run) on the
+    shards `payload["shards"]` names (container name -> port), registered once, with the
+    cell's ClickHouse connected for the rows a case writes there."""
+    from scripts.gates.testsupport.fault_gate.directory_cases import register_shards
+    from server.core import ch, pg
+
+    invariant, case = cases[str(payload["case"])]
+    client = ch.get_client()
+    await client.connect()
+    try:
+        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
+        return {"invariant": invariant, "problems": await case(shards)}
+    finally:
+        await ch.disconnect_content_shard_clients()
+        await client.disconnect()
+        await pg.close_pool()
+
+
 async def directory(payload: Mapping[str, Any]) -> dict[str, Any]:
     from scripts.gates.testsupport.fault_gate import directory_cases
 
-    return await directory_cases.run(payload)
+    return await _shard_case(payload, directory_cases.CASES)
+
+
+async def access(payload: Mapping[str, Any]) -> dict[str, Any]:
+    from scripts.gates.testsupport.fault_gate import access_cases
+
+    return await _shard_case(payload, access_cases.CASES)
 
 
 COMMANDS = {
@@ -956,6 +987,7 @@ COMMANDS = {
     "snapshot": snapshot,
     "plant": plant,
     "directory": directory,
+    "access": access,
 }
 
 

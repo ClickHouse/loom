@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Collection, Container, Iterable, Mapping, Sequence
+from collections.abc import Collection, Container, Hashable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -56,7 +56,7 @@ from server.core.label_scope import ItemRef
 from server.core.nesting import MAX_NESTING, nests_past, repeats_a_path
 from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
-from server.knowledge.app import item_check, source_access
+from server.knowledge.app import item_check
 from server.memory.app import labels, suite_holds
 from server.memory.domain import labels as label_rules
 from server.memory.domain import protection
@@ -178,15 +178,20 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     refuses the snapshot, as an older build's snapshot refuses it: that build would restore
     the row without its label, readable by every reader of the target.
 
-    The per-item rows are read under the caller's own per-item check with no collection
-    limit, then served as the request's per-item scope says (`per_item_scope.current`):
-    none, the caller's own (those its writer actor wrote), or every one, less the others'
-    rows carrying an item of a collection whose limit refuses the caller
-    (`per_item_scope.refusing`, named in `applied`). Every per-item row read and not
-    served is counted as left out. The label sets of the per-item rows served are noted
-    for the run's record of its reads, which a read that checks rows alone leaves to it
-    (`per_item_scope.checking_rows`). A call with no scope bound (a worker, a test) reads
-    no per-item row, a kept one included, checks no item and counts nothing."""
+    The per-item rows are read under the caller's own per-item check, every one it admits
+    with no collection limit (`per_item_scope.checking_rows`), then served as the request's
+    per-item scope says (`per_item_scope.current`): none, the caller's own (those its
+    writer actor wrote), or every one, less the others' rows carrying an item of a
+    collection whose limit refuses the caller (`per_item_scope.refusing`, named in
+    `applied`). What it leaves out is counted by the documents of the caller's label sets,
+    each once, under the key a left-out document is counted by
+    (`per_item_scope.left_out_key`, as `namespace_labels._note_taken` counts it),
+    whichever rows carry it: those a limit refuses, and under a rows mode that leaves rows
+    of them out, every one; a row kept for a person that carries no document counts by its
+    memory id. The label sets of the per-item rows served are noted for the run's record
+    of its reads, which a read that checks rows alone leaves to it. A call with no scope
+    bound (a worker, a test) reads no per-item row, a kept one included, checks no item and
+    counts nothing."""
     scope = per_item_scope.current()
     if scope.rows is Rows.NONE and not scope.counts:
         with label_scope.per_item_ceiling(Rows.NONE):
@@ -204,17 +209,26 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     carried = await labels.items_of_sets(org, [(shadow, s) for s in sorted(sets)])
     items = {s: found_items for (_, s), (_, found_items) in carried.items()}
     # Decided by the label sets the caller reads, not by the rows found.
-    refused = await _refused_mirrors(org, {i.mirror for s in per_item for i in items.get(s, ())})
+    refused = await item_check.refused_mirrors(
+        org, {i.mirror for s in per_item for i in items.get(s, ())}
+    )
+    # A rows mode narrower than `admitted` leaves rows of every set out.
+    withheld = scope.rows is not Rows.ADMITTED
+    left: set[Hashable] = {
+        per_item_scope.left_out_key(i.mirror, i.source_uri)
+        for s in per_item
+        for i in items.get(s, ())
+        if withheld or i.mirror in refused
+    }
     served: list[tuple[dict[str, Any], tuple[ItemRef, ...]]] = []
-    left: list[str] = []
     for r in held:
         its = items.get(int(r.get("label_set_id") or 0), ())
         own = bool(scope.own_actor) and str(r.get("actor") or "") == scope.own_actor
         clamped = any(i.mirror in refused for i in its)
         if (own and scope.rows is not Rows.NONE) or (scope.rows is Rows.ADMITTED and not clamped):
             served.append((r, its))
-        else:
-            left.append(str(r["memory_id"]))
+        elif not its:
+            left.add(str(r["memory_id"]))
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
     per_item_scope.note_left_out(left)
@@ -232,18 +246,6 @@ def _per_item_row(row: Mapping[str, Any], per_item: Container[int]) -> bool:
 
 def _kept(row: Mapping[str, Any]) -> bool:
     return any(label_scope.is_kept_entry(str(e)) for e in row.get("input_namespaces") or ())
-
-
-async def _refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
-    """Each of `mirrors` whose collection's limit the request's clamp refuses the caller,
-    with that limit's name (`source_access.refused_collections`). Reads no mirror's
-    collection under a scope no limit clamps. A failed read raises: the snapshot is not
-    answered."""
-    if not per_item_scope.current().clamp or not mirrors:
-        return {}
-    owners = await item_check.collections_of(org, mirrors)
-    refused = await source_access.refused_collections(org, sorted(set(owners.values())))
-    return {m: refused[ns] for m, ns in owners.items() if ns in refused}
 
 
 class _Read(NamedTuple):

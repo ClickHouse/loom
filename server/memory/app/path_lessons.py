@@ -23,7 +23,7 @@ from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
 from server.code.domain.lesson import copied_class
-from server.core import cut_deadline
+from server.core import cut_deadline, label_scope
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, fit_dependencies, lesson_tokens
@@ -391,7 +391,8 @@ async def lessons_for_paths(
         else set()
     )
     for path, hit in _ordered_candidates(candidates, query):
-        key = (str(hit["namespace"]), str(hit["memory_key"]))
+        # A derived shadow's row is its target's (`label_scope.present`), as a reader names it.
+        key = (label_scope.present(str(hit["namespace"])), str(hit["memory_key"]))
         if key in seen:
             continue
         if (path, str(hit.get("memory_id") or "")) in omitted:
