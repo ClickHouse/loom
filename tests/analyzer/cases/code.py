@@ -381,6 +381,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
+    await repo.live_chunk_index_for_paths(ORG, NS, ["src/a.py", "src/b.rs"], MODEL)
     # code.branch.diff's capture of the rows the definitions of some paths are read from
     await repo.definition_capture(ORG, NS, ["src/a.py"], MODEL, "treesitter")
     # A SQL test's live facet rows, the ingest key-diff's read;
