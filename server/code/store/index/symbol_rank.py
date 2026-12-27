@@ -81,7 +81,7 @@ ScipSite = tuple[str, str, str, str, int]
 
 def scip_site(row: dict[str, Any]) -> ScipSite:
     """The key `prefer_scip_edges` pairs a parser row with a compiler row on. The commit's
-    risk refresh reads it too (`unit_risk.site_moved_targets`), so both change together."""
+    risk refresh reads it too (`unit_risk.amp_moved_targets`), so both change together."""
     return (
         str(row.get("edge_kind", "")),
         _bare_name(str(row["from_qualified_name"])),

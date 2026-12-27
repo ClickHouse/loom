@@ -44,6 +44,7 @@ from server.code.app.index.ingest_reconcile import (
     _reconcile_facets,
     _reconcile_registrations,
     _reconcile_symbols,
+    note_amp_moves,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
 from server.code.app.index.ingest_stats import (
@@ -908,6 +909,7 @@ async def tombstone_file(
     edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_edges", [CodeRepo.tombstone_of("code_edges", r) for r in edges])
     stats.edges_tombstoned = len(edges)
+    note_amp_moves(stats, edges, [], edges)
     # Caller-guard rows of a deleted file go with its edges (a namespace the writer
     # never ran on has none; one keyed probe)
     try:

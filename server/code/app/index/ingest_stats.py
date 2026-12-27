@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.errors import caller_text, stored_caller_text
 
 if TYPE_CHECKING:
-    from server.code.store.index import ScipSite
+    from server.code.app.unit_risk import CallerMove
 
 
 @dataclass
@@ -66,11 +66,10 @@ class FileIngestStats:
     # database (the rest hit the pass cache).
     header_paths: tuple[str, ...] = ()
     headers_read: int = 0
-    # For the commit's risk refresh (`ingest_reconcile._note_amp_moves`): the targets whose
-    # callers in this file the edge stage changed, and the site and target of each caller
-    # row it wrote or replaced, which count when a compiler row holds the site.
-    callee_symbol_ids: list[str] = field(default_factory=list)
-    moved_callers: list[tuple[ScipSite, str]] = field(default_factory=list)
+    # What the commit's risk refresh reads from the edge stage
+    # (`ingest_reconcile.note_amp_moves`).
+    caller_moves: list[CallerMove] = field(default_factory=list)
+    call_sources: list[str] = field(default_factory=list)
 
 
 @dataclass

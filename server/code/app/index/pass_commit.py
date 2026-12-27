@@ -527,21 +527,18 @@ async def _refresh_unit_risk(
     file_stats: list[Any],
     result: CodeIngestResult,
 ) -> None:
-    """After a commit's files and their dependents are
-    durable, rewrite the precomputed risk rows of the changed files and of
-    the files whose amp their edge diffs moved. Never fatal to the
-    commit — a unit without a fresh row is annotated live."""
+    """After a commit's files and their dependents are durable, rewrite the precomputed risk
+    rows of the changed files and of the files whose amp or callees their edge diffs moved.
+    Never fatal to the commit — a unit without a fresh row is annotated live."""
     from server.code.app import unit_risk as code_unit_risk
 
     if not changed_paths:
         return
-    callee_ids = sorted(
-        {sid for fs in file_stats for sid in (getattr(fs, "callee_symbol_ids", None) or [])}
-    )
-    moved = sorted({m for fs in file_stats for m in (getattr(fs, "moved_callers", None) or [])})
+    moves = [m for fs in file_stats for m in (getattr(fs, "caller_moves", None) or [])]
+    sources = sorted({s for fs in file_stats for s in (getattr(fs, "call_sources", None) or [])})
     try:
         result.unit_risk_rows += await code_unit_risk.refresh_for_commit(
-            repo, org, ns, model, changed_paths, callee_ids, moved
+            repo, org, ns, model, changed_paths, moves, sources
         )
     except Exception as e:  # noqa: BLE001 — the live reads serve until the weekly pass
         result.unit_risk_failed += 1

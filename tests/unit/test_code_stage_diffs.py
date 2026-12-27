@@ -13,6 +13,7 @@ from server.code.app.index import ingest_reconcile as reconcile
 from server.code.app.index import pass_commit
 from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunks, rewritten_chunks
 from server.code.app.index.ingest_stats import FileIngestStats
+from server.code.app.unit_risk import CallerMove
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.store.index import build_row
 from server.core.numbers import float32
@@ -140,21 +141,21 @@ async def test_write_edge_diff_inserts_new_keys_and_tombstones_gone_ones() -> No
     assert tombstone["tombstoned_at"] is not None
     assert _columns(tombstone) == _columns(was_gone)
     assert (stats.edges_new, stats.edges_tombstoned) == (1, 1)
-    # the risk refresh's inputs: the targets of the caller pairs that came and went, and the
-    # site and target of each row written or retired
-    assert stats.callee_symbol_ids == ["id-gone", "id-new"]
-    assert stats.moved_callers == [
-        (("calls", "caller", "gone", PATH, 3), "id-gone"),
-        (("calls", "caller", "new", PATH, 4), "id-new"),
+    # the risk refresh's inputs: per caller and target the diff touched, the sites of its
+    # rows before and after (the kept call is not touched), and the callers whose calls moved
+    assert stats.caller_moves == [
+        CallerMove("id-gone", (("calls", "caller", "gone", PATH, 3),), ()),
+        CallerMove("id-new", (), (("calls", "caller", "new", PATH, 4),)),
     ]
+    assert stats.call_sources == ["id-caller"]
 
 
 @pytest.mark.asyncio
 async def test_a_call_moved_down_keeps_its_caller_pair() -> None:
     """An edit above a call moves its row to another line: the row is written again and the
     old one retired, but no target gained or lost a caller name. Both sites go to the risk
-    refresh, which counts the target only when a compiler row holds one of them. A row of
-    another kind than a caller's moves no amp."""
+    refresh, which counts the target only when the compiler rows pair one side and not the
+    other. A row of another kind than a caller's moves no amp."""
     read, used = _edge("read", 2), _edge("Type", 3)
     used.edge_kind = "uses_type"
     first = _Repo()
@@ -163,11 +164,14 @@ async def test_a_call_moved_down_keeps_its_caller_pair() -> None:
     read.line, used.line = 5, 6
     await reconcile.write_edge_diff(repo, *FILE, [read, used], _NEW, stats)
     assert (stats.edges_new, stats.edges_tombstoned) == (2, 2)
-    assert stats.callee_symbol_ids == []
-    assert stats.moved_callers == [
-        (("calls", "caller", "read", PATH, 2), "id-read"),
-        (("calls", "caller", "read", PATH, 5), "id-read"),
+    assert stats.caller_moves == [
+        CallerMove(
+            "id-read",
+            (("calls", "caller", "read", PATH, 2),),
+            (("calls", "caller", "read", PATH, 5),),
+        )
     ]
+    assert stats.call_sources == ["id-caller"]
 
 
 @pytest.mark.asyncio
@@ -200,9 +204,10 @@ async def test_edge_confidence_changes_at_the_same_site(
         assert updated["tombstoned_at"] is None
         assert _columns(updated) == _columns(live | change)
         assert (stats.edges_new, stats.edges_tombstoned) == (1, 0)
-        # the same caller pair at the same site: no target's caller names moved
-        assert stats.callee_symbol_ids == []
-        assert stats.moved_callers == [(("calls", "caller", "read", PATH, 2), "id-read")]
+        # the same caller pair at the same site: its sites match on both sides
+        site = ("calls", "caller", "read", PATH, 2)
+        assert stats.caller_moves == [CallerMove("id-read", (site,), (site,))]
+        assert stats.call_sources == ["id-caller"]
         live = updated | {"confidence": float32(confidence)}
 
 

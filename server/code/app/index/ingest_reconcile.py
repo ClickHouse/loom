@@ -12,6 +12,7 @@ from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.ingest_edges import _derive_edges, _with_deep_recursion
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.risk import CALLER_KINDS
+from server.code.app.unit_risk import CallerMove
 from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG
@@ -26,7 +27,7 @@ from server.code.domain.extract.registrations import (
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo, build_row, scip_site
+from server.code.store.index import CodeRepo, ScipSite, build_row, scip_site
 from server.core.numbers import float32
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -471,40 +472,47 @@ async def write_edge_diff(
     stats.edges_tombstoned = len(edge_tombstones)
     replaced = [row for ekey, row in existing_edge_keys.items() if ekey not in kept]
     stored = edge_rows + [existing_edge_keys[ekey] for ekey in kept]
-    _note_amp_moves(stats, existing_edges, stored, edge_rows + replaced)
+    note_amp_moves(stats, existing_edges, stored, edge_rows + replaced)
     await repo.insert_rows("code_edges", edge_rows + edge_tombstones)
 
 
-def _caller_pairs(rows: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
-    return {
-        (str(r["edge_kind"]), str(r["from_qualified_name"]), str(r["to_symbol_id"]))
-        for r in rows
-        if str(r["edge_kind"]) in CALLER_KINDS
-    }
+def _caller_group(r: dict[str, Any]) -> tuple[str, str, str]:
+    return (str(r["edge_kind"]), str(r["from_qualified_name"]), str(r["to_symbol_id"]))
 
 
-def _note_amp_moves(
+def note_amp_moves(
     stats: FileIngestStats,
     before: list[dict[str, Any]],
     after: list[dict[str, Any]],
     moved: list[dict[str, Any]],
 ) -> None:
-    """What the commit's risk refresh needs from this file's edge diff. A target's amp
-    counts the distinct names that call it, so it moves when a caller-kind (edge kind,
-    caller name, target) pair appears or goes: `callee_symbol_ids` are those pairs' targets.
-    A row that moves onto or off a compiler row's site moves it too with no pair changing,
-    since `prefer_scip_edges` drops a parser row that shares a compiler row's site:
-    `moved_callers` holds the site and target of each caller-kind row written or replaced,
-    which the refresh checks against the file's compiler rows
-    (`unit_risk.site_moved_targets`). `before` and `after` are the file's stored rows on
-    either side of the write."""
-    changed = _caller_pairs(before) ^ _caller_pairs(after)
-    stats.callee_symbol_ids = sorted({target for _, _, target in changed if target})
-    stats.moved_callers = sorted(
+    """What the commit's risk refresh needs from this file's edge diff. `caller_moves`
+    (`CallerMove`): for each caller-kind (edge kind, caller name, target) whose rows the
+    diff wrote or replaced, the sites of its rows before the write and after it.
+    `call_sources`: the callers of the `calls` rows it wrote or replaced, whose callee lists
+    those rows feed in every file that holds the caller's id (a header holding its source's
+    ids). `before` and `after` are the file's stored rows on either side of the write; a
+    group with no moved row has the same rows on both sides and cannot move its target's
+    amp. A deleted file passes its rows as `before` and `moved`."""
+    touched = {
+        _caller_group(r) for r in moved if str(r["edge_kind"]) in CALLER_KINDS and r["to_symbol_id"]
+    }
+    sites: dict[tuple[str, str, str], tuple[set[ScipSite], set[ScipSite]]] = {
+        group: (set(), set()) for group in touched
+    }
+    for side, rows in enumerate((before, after)):
+        for r in rows:
+            if (group := _caller_group(r)) in sites:
+                sites[group][side].add(scip_site(r))
+    stats.caller_moves = sorted(
+        CallerMove(group[2], tuple(sorted(was)), tuple(sorted(now)))
+        for group, (was, now) in sites.items()
+    )
+    stats.call_sources = sorted(
         {
-            (scip_site(r), str(r["to_symbol_id"]))
+            str(r["from_symbol_id"])
             for r in moved
-            if str(r["edge_kind"]) in CALLER_KINDS and r["to_symbol_id"]
+            if r["edge_kind"] == "calls" and r["from_symbol_id"]
         }
     )
 
