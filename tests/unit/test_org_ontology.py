@@ -566,7 +566,8 @@ def test_the_org_register_reference_says_it_refuses_a_namespace_field(field: str
 @pytest.mark.parametrize("name", ORG_OPS)
 def test_no_org_field_meaning_speaks_of_the_namespace(name: str) -> None:
     """Fails when the org reference describes a field as acting on the namespace, as the
-    meaning copied from a namespace op does, where the org op acts on the org."""
+    meaning copied from a namespace op does, where the org op acts on the org, or names a
+    vocabulary op without its plane (list_ontology), which reads as the namespace's op."""
     from scripts.codegen import docs_reference
 
     op = OPERATIONS_BY_NAME[name]
@@ -574,7 +575,12 @@ def test_no_org_field_meaning_speaks_of_the_namespace(name: str) -> None:
         *docs_reference._field_rows(op.input_model, True),
         *docs_reference._field_rows(op.output_model, False),
     ]
-    assert [r for r in rows if re.search(r"\bthe namespace(?!s)\b", r, re.IGNORECASE)] == []
+    assert [
+        r
+        for r in rows
+        if re.search(r"\bthe namespace(?!s)\b", r, re.IGNORECASE)
+        or re.search(r"(?<![\w.])[a-z_]+_ontology\b", r)
+    ] == []
 
 
 @pytest.mark.parametrize("name", ORG_OPS)

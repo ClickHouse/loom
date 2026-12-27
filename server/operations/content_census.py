@@ -675,6 +675,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_org_ontology:LostParent.types": "config",
     "server.identity.api.models_org_ontology:OrgListOntologyOutput.type_counts": "count",
     "server.identity.api.models_org_ontology:OrgPlanRow.reach_lines": "server_text",
+    "server.identity.api.models_org_ontology:OrgRegisterOntologyOutput.sha256": "hash",
     "server.identity.api.models_org_ontology:Reach.lines": "server_text",
     "server.identity.api.models_org_ontology:ShadowedSpelling.spelling": "config",
     "server.identity.api.models_org_ontology:_OrgPlanEcho.first_types": "server_text",

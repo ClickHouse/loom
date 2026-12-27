@@ -259,16 +259,21 @@ class OrgRegisterOntologyOutput(_OrgLayerEcho, NamespaceRegisterOntologyOutput):
     # The entry as org.list_ontology now serves it, for a decision relation's name the org's
     # own row (listed with origin `org`).
     entry: _OntologyEntry | None = None
+    # Digest of the entry now stored, as org.list_ontology serves it.
+    sha256: str = "absent"
     # On a seed relation: whether the saved row follows the seed's relation fields or
     # keeps a copy of them; null on the org's own terms.
     layer_effect: Literal["follows", "copies"] | None = None
-    # True when nothing was saved.
+    # True when nothing was saved: entry, sha256 and layer_effect then answer what the save
+    # would store, and written is false.
     dry_run: bool = False
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
 
 
 class OrgSetInheritedOntologyOutput(_OrgLayerEcho, NamespaceSetInheritedOntologyOutput):
+    # The term as org.list_ontology serves it after the change (with dry_run, as it would).
+    entry: _OntologyEntry
     # With dry_run, where the change reaches; null otherwise.
     reach: Reach | None = None
 

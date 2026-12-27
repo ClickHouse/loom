@@ -77,6 +77,13 @@ def test_an_org_term_reaches_every_namespace_which_follows_copies_or_hides_it(
         usage_notes="Use for issued bills.",
     )
     assert saved["entry"]["origin"] == "org" and saved["namespace"] == "_org"
+    # The dry run answered the term the save stored, and that it wrote nothing.
+    assert (tried["sha256"], tried["layer_effect"], tried["written"]) == (
+        saved["sha256"],
+        saved["layer_effect"],
+        False,
+    )
+    assert saved["written"] is True
     listed = org.org_terms()
     assert listed["invoice"]["origin"] == "org"
 

@@ -512,10 +512,10 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `status` | `str` | The status stored (echoes the request). |
 | `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
 | `entry` | `_OntologyEntry \| None` | The entry as org.list_ontology now serves it, for a decision relation's name the org's own row (listed with origin `org`). |
-| `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
+| `sha256` | `str` | Digest of the entry now stored, as org.list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the org's own terms. |
-| `dry_run` | `bool` | True when nothing was saved. |
+| `dry_run` | `bool` | True when nothing was saved: entry, sha256 and layer_effect then answer what the save would store, and written is false. |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.retention`
@@ -613,7 +613,7 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | `kind` | `str` | Kind of the term (echoes the request). |
 | `name` | `str` | Name of the term (echoes the request). |
 | `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | The action asked (echoes the request). |
-| `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
+| `entry` | `_OntologyEntry` | The term as org.list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
 | `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
