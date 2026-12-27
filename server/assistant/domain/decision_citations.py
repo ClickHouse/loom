@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
-from server.assistant.domain.read_values import as_iso, as_mapping, as_text
+from server.assistant.domain.read_values import as_count, as_iso, as_mapping, as_text
 from server.core.evidence import clean_datetime
 from server.core.invisible_chars import INVISIBLE
 from server.knowledge.domain.discussion import clock_text
@@ -70,10 +70,8 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     in the order the answer read them; None when none names a known `origin`. Its quote's
     fields and link come from the decision whose quote is fullest (`_quote_rank`, the
     first of equals), its source title from the first quote that names one, which only a
-    `search.query` hit serves, and each person from the first read that names them with
-    the reader's address of them, which only a `memory.get` row serves, else from the
-    first that names them, a search hit among them. A field of the wrong shape reads as
-    absent."""
+    `search.query` hit serves, and each person from the read that names them most fully
+    (`_named`). A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     if not decisions:
         return None
@@ -119,12 +117,13 @@ def said_date(iso: str) -> str:
 
 def citation_line(d: Mapping[str, Any]) -> str:
     """The one line every client shows for a decision citation, built from its fields:
-    `Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34);
+    `Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34);
     decided by Ana Diaz; owner "Bo Chen" (unconfirmed)`. A part with no value is left out
     with its words. The source title and each name show as `_unquoted` gives them. The
-    speaker shows as the source labels them, in double quotes, since no read says which
-    person a speaker is; a decision maker or owner shows in double quotes unless it
-    resolved to a person, marked unconfirmed when its basis is a lead (`LEAD_BASES`)."""
+    source title and the speaker show as the source wrote them, in double quotes, so no
+    word of a title reads as a part of the line and no read is taken to say which person
+    a speaker is; a decision maker or owner shows in double quotes unless it resolved to
+    a person, marked unconfirmed when its basis is a lead (`LEAD_BASES`)."""
     title, speaker = _unquoted(d["source_title"]), _unquoted(d["speaker"])
     day = said_date(d["said_at"])
     said = " ".join(
@@ -136,7 +135,7 @@ def citation_line(d: Mapping[str, Any]) -> str:
         )
         if part
     )
-    head = f"Decision, {d['origin']}: {title}" if title else f"Decision, {d['origin']}"
+    head = f'Decision, {d["origin"]}: "{title}"' if title else f"Decision, {d['origin']}"
     line = f"{head}, {said}" if said else head
     return line + "".join(_person(d, role, words) for role, words in _PEOPLE)
 
@@ -169,20 +168,18 @@ def _recording_file(quote: Mapping[str, Any]) -> int:
     recorded in several files; 0 for one file or none, and for the first file of a quote
     that names no file count, as a `search.query` hit's does: file 1 alone does not say
     the meeting had several."""
-    file, files = _count(quote.get("recording_file")), _count(quote.get("recording_files"))
+    file, files = as_count(quote.get("recording_file")), as_count(quote.get("recording_files"))
     return file if file >= 2 or (file and files >= 2) else 0
 
 
 def _people(decisions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The decision maker and owner, each as the first of `decisions` that names them with
-    an address gives them, else the first that names them, with its basis and whether it
-    resolved to a person the reader can read (the read names its `*_address`); '', None
-    and False for one none names."""
+    """The decision maker and owner, each as the read of `decisions` that names them most
+    fully gives them (`_named`), with its basis and whether it resolved to a person the
+    reader can read (the read names its `*_address`); '', None and False for one none
+    names."""
     fields: dict[str, Any] = {}
     for role, _ in _PEOPLE:
-        named = [(n, r) for r in decisions if (n := _one_line(r.get(role)))]
-        resolved = (p for p in named if as_text(p[1].get(f"{role}_address")))
-        name, row = next(resolved, named[0] if named else ("", {}))
+        name, row = _named(decisions, role)
         basis = row.get(f"{role}_basis")
         fields |= {
             role: name,
@@ -190,6 +187,21 @@ def _people(decisions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             f"{role}_resolved": bool(as_text(row.get(f"{role}_address"))),
         }
     return fields
+
+
+def _named(decisions: Sequence[Mapping[str, Any]], role: str) -> tuple[str, Mapping[str, Any]]:
+    """The person `role` names and the read that names them most fully: of the reads that
+    name them, the first with the reader's address of them, which only a `memory.get` row
+    serves, else the first with their basis, which a `memory.get` projected to some fields
+    leaves out, else the first; ('', {}) when none names one."""
+    named = [(n, r) for r in decisions if (n := _one_line(r.get(role)))]
+
+    def served(person: tuple[str, Mapping[str, Any]]) -> tuple[bool, bool]:
+        row = person[1]
+        return bool(as_text(row.get(f"{role}_address"))), row.get(f"{role}_basis") in BASES
+
+    nobody: tuple[str, Mapping[str, Any]] = ("", {})
+    return max(named, key=served, default=nobody)
 
 
 def _person(d: Mapping[str, Any], role: str, words: str) -> str:
@@ -221,12 +233,12 @@ def _one_line(value: object) -> str:
 
 def _unquoted(text: str) -> str:
     """`text`, a name or a source title, as the line shows it, so it cannot close the
-    quotes around a name, open its own or open a part of the line: folded to NFKC, which
-    makes a full width `"` ASCII; without the marks and the characters drawn as nothing
-    that follow a single mark (`_bare_singles`); each semicolon (`_SEMICOLONS`) and each
-    look-alike of a double quote (`_DOUBLE_QUOTES`) a space, then each blank and each
-    combining mark on no character a space (`_unmarked`); white space collapsed; and cut
-    (`_shown`)."""
+    quotes around it, open its own or open a part of the line with a semicolon: folded to
+    NFKC, which makes a full width `"` ASCII; without the marks and the characters drawn
+    as nothing that follow a single mark (`_bare_singles`); each semicolon (`_SEMICOLONS`)
+    and each look-alike of a double quote (`_DOUBLE_QUOTES`) a space, then each blank and
+    each combining mark on no character a space (`_unmarked`); white space collapsed; and
+    cut (`_shown`)."""
     folded = _bare_singles(unicodedata.normalize("NFKC", text)).translate(_SEMICOLONS)
     return _shown(" ".join(_unmarked(_DOUBLE_QUOTES.sub(" ", folded)).split()))
 
@@ -283,10 +295,6 @@ def _version(row: Mapping[str, Any]) -> str:
 
 def _ms(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
-
-
-def _count(value: object) -> int:
-    return value if type(value) is int and value > 0 else 0
 
 
 __all__ = [

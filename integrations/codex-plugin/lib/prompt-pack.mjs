@@ -994,7 +994,9 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
     accept(res, minConfidence, picked) && word !== "low"
       ? places(res, { query: body.query, text: prompt, cap, picked })
       : [];
-  const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  // A server that ignores the request option can still return a sentence.
+  const said =
+    !body?.omit_pick_cause && word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
   const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }

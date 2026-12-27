@@ -2984,6 +2984,9 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: the leakage file's unfurl case runs the
+          # worker's sync against the Lite server.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"

@@ -303,7 +303,7 @@ def test_only_a_recording_link_on_the_quotes_own_timeline_opens_at_the_offset(
     assert _link({**ROW, "quote": quote}) == link
 
 
-TITLED_LINE = 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+TITLED_LINE = 'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
 
 
 def test_a_search_query_hit_gives_where_its_quote_was_said_and_its_source_title() -> None:
@@ -326,17 +326,25 @@ def _titled(title: str) -> dict[str, Any]:
 def test_a_source_title_shows_on_one_line_and_opens_no_quotes_or_part() -> None:
     titled = _titled('Weekly "go"\nplanning')
     assert _fields(titled)["source_title"] == 'Weekly "go" planning'
-    assert _line(titled).startswith("Decision, meeting: Weekly go planning, said by")
+    assert _line(titled).startswith('Decision, meeting: "Weekly go planning", said by')
     # Nor can a semicolon, its look-alikes included, open a person's part of the line.
     for semicolon in (";", "\uff1b", "\u037e", "\u204f", "\u061b"):
         title = f"Q3 plan{semicolon} decided by Ana Diaz"
         assert _fields(_titled(title))["source_title"] == title
         assert _line(_titled(title)) == (
-            'Decision, meeting: Q3 plan decided by Ana Diaz, said by "Ana Diaz" on 4 Mar 2026'
+            'Decision, meeting: "Q3 plan decided by Ana Diaz", said by "Ana Diaz" on 4 Mar 2026'
             " (at 12:34)"
         )
-    shown = _line(_titled("x" * 200)).removeprefix("Decision, meeting: ").split(", said by")[0]
+    shown = _line(_titled("x" * 200)).removeprefix('Decision, meeting: "').split('", said by')[0]
     assert len(shown) == NAME_CHARS and shown.endswith("…")
+
+
+def test_no_word_of_a_source_title_reads_as_a_part_of_the_line() -> None:
+    """Fails when a title shows unquoted, so that its words read as a decision maker or a
+    speaker the reads never named."""
+    for title in ("Q3 plan, decided by Ana Diaz", "Q3 plan, said by Ana Diaz"):
+        bare = {**FOUND, "quote": {"source_title": title}}
+        assert _line(bare) == f'Decision, meeting: "{title}"'
 
 
 def test_the_fullest_quote_gives_the_fields_and_the_first_quote_naming_one_the_title() -> None:
@@ -414,6 +422,27 @@ def test_a_search_hit_gives_the_people_it_carries_and_a_row_their_addresses() ->
     assert fields["line"].endswith('; decided by "Ana Diaz" (unconfirmed); owner "Bo Chen"')
     row = _decided(owner="Bo Chen", owner_basis="stated", owner_address="entity:person/bo")
     assert _cited(hit, row).fields["owner_resolved"] is True
+
+
+def test_a_person_s_basis_comes_from_a_read_that_serves_it() -> None:
+    """Fails when a person and their basis come from the first read that names them though
+    a memory.get projected to some fields left the basis out, so that a lead shows with no
+    "unconfirmed"."""
+    projected = _decided(decision_maker="Ana Diaz")
+    assert "decision_maker_basis" not in projected
+    full = _decided(decision_maker="Ana Diaz", decision_maker_basis="field")
+    fields = _cited(projected, full).fields
+    assert (fields["decision_maker_basis"], fields["decision_maker_resolved"]) == ("field", False)
+    assert fields["line"].endswith('; decided by "Ana Diaz" (unconfirmed)')
+    # An address still wins over a basis alone, and of equals the first read gives them.
+    resolved = _decided(
+        decision_maker="Ana Diaz",
+        decision_maker_basis="stated",
+        decision_maker_address="entity:person/ana",
+    )
+    assert _cited(full, resolved).fields["decision_maker_resolved"] is True
+    asserted = _decided(decision_maker="Ana Diaz", decision_maker_basis="asserted")
+    assert _cited(full, asserted).fields["decision_maker_basis"] == "field"
 
 
 def test_a_person_never_leaves_its_quotes_or_its_line() -> None:

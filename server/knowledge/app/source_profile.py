@@ -1773,7 +1773,7 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     read (`item_links_read.visible`) over the heads it selects
     (`item_links_read.head_rows`), an ordinary item by the caller's reach and labels, a
     mirrored copy by its access list and, since the sample draws copies the caller did
-    not name, only where search and listing show it to them (`ReadPlan.discoverable`).
+    not name, only where search and listing show it to them, which that check decides.
     The sample is drawn among the copies the caller's label scope admits
     (`sample_source_uris`). The answer may rest on every item returned, listed or not
     (with an extractor a range check reads them all), so it retains the proof of each
@@ -1795,14 +1795,7 @@ async def _readable(src: KnowledgeSource, namespace: str) -> dict[str, int]:
     scope = await item_links_read.scope_for(src.org, src.namespace)
     heads = await item_links_read.head_rows(src.org, [(namespace, u) for u in uris])
     seen = await item_links_read.visible(src.org, scope, heads.values())
-    # A sample is a listing: a copy search and listing leave out for the caller is no
-    # item of it.
-    readable = [
-        u
-        for u in uris
-        if (namespace, u) in seen
-        and ((a := seen[namespace, u]) is None or scope.plan.discoverable(a))
-    ]
+    readable = [u for u in uris if (namespace, u) in seen]
     admitted = tuple(a for u in readable if (a := seen[namespace, u]) is not None)
     source_publication.retain(Proofs(scope.plan, admitted))
     checked = {}
