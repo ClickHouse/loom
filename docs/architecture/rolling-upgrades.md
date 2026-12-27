@@ -24308,7 +24308,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      without the entry. `tests/unit/test_ledger_row_unchecked_namespace.py` checks N's
      side; the mixed-version gate does not check this rule.
 
-974. **A label settings audit row names the admins who lose the namespace only to its
+984. **A label settings audit row names the admins who lose the namespace only to its
      admin** (no migration; the subject `audit.list`, `erasure.export` and a snapshot's
      audit tail answer for a `namespace.label_settings` audit row): both builds store the
      same row, whose counts name the admins who lose the namespace (`admins_losing`). N's
@@ -24322,7 +24322,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_label_settings_audit.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-975. **A standing check takes a directory read that may be short as unread on N only**
+985. **A standing check takes a directory read that may be short as unread on N only**
      (no migration, no stored form, no statement): N's copy rule standing and N's
      connected account standing read the owner's spellings inside `aliases.whole_ties`,
      so a read that returns eight accounts, the most one read takes, answers `unverified`
