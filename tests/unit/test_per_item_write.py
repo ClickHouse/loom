@@ -1104,6 +1104,37 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
     assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
 
 
+async def test_every_write_filed_under_its_person_notes_the_user_the_request_named(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bulk or import entry written alone is filed under its person by
+    `labels.file_under_person` itself, outside memory.set's own label step: the user the
+    request named is noted there, once, so its kept row also names the shared version
+    under that user (`shared_unchanged`)."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    _serve(monkeypatch, lambda user: revising if user == "-" else None)
+    person_read(1)
+    world.admitted = frozenset()
+    ctx = _ctx(PERSON, "memory.import")
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: ctx))
+    body = MemorySetInput(org=ORG, namespace="team", agent="a", memory_key="k", value="v")
+    label = await labels.label_for_write(ctx, labels.Declared())
+    body._label = await labels.file_under_person(ctx, label, body)
+    assert (body.user_id, body._asked_user) == (P1, "-")
+    await labels.file_under_person(ctx, label, body)
+    assert body._asked_user == "-"
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == [P1, "-"]
+    assert reads.label is not None and reads.label.resolved is not None
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
+
+
 @pytest.mark.parametrize("sent", ["shared", "absent"])
 async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served(
     world: World,

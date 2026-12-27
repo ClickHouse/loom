@@ -1051,10 +1051,17 @@ class ShadowSet(NamedTuple):
 class ShadowSets:
     """One shadow's live label sets in id order, as a read loaded them; `capped` when the
     read stopped at `SETS_READ_MAX` before it had them all, so a statement reads the rest in
-    SQL (`label_scope.LabelScope.capped`)."""
+    SQL (`label_scope.LabelScope.capped`). `kept` holds the ids of those whose entries hold
+    a kept entry (`label_scope.holds_kept`), found once as the sets are loaded, so a
+    request's scope reads them from the cached copy (`LabelScope.kept`)."""
 
     sets: tuple[ShadowSet, ...] = ()
     capped: bool = False
+    kept: frozenset[int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        kept = frozenset(s.label_set_id for s in self.sets if label_scope.holds_kept(s.entries))
+        object.__setattr__(self, "kept", kept)
 
 
 # Each shadow's label sets as `shadow_sets` read them, keyed by the org's mark of `SETS`:
@@ -1377,7 +1384,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         scope,
         shadows=shadows,
         capped=frozenset(s for s, held in sets.items() if held.capped),
-        kept=_kept_sets(sets),
+        kept={shadow: held.kept for shadow, held in sets.items() if held.kept},
         allowed=scope.allowed | admit.allowed,
         org=org,
         admit=None if pg.enabled() else admit,
@@ -1392,18 +1399,6 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
 
 # Each shadow's label sets, by id.
 _SetsByShadow = dict[str, frozenset[int]]
-
-
-def _kept_sets(sets: Mapping[str, ShadowSets]) -> dict[str, frozenset[int]]:
-    """Each shadow's loaded label sets whose entries hold a kept entry, whoever reads them
-    (`LabelScope.kept`): from the entries `shadow_sets` already holds, with no statement."""
-    return {
-        shadow: ids
-        for shadow, held in sets.items()
-        if (
-            ids := frozenset(s.label_set_id for s in held.sets if label_scope.holds_kept(s.entries))
-        )
-    }
 
 
 async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:

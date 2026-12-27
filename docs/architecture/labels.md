@@ -2739,16 +2739,20 @@ never by `user_id`, so a shared row stored under the person's own `user_id` stay
 `LabelScope.kept` holds, for each shadow, every loaded label set whose entries hold a kept
 entry, whether the request reads it or not, so a writer whose scope does not admit a
 person's kept entry (a service token writing under that person's identity, or a request
-sent with `include_per_item: false`) still finds the kept version on the kept side.
+sent with `include_per_item: false`) still finds the kept version on the kept side. The
+kept sets are found once when a shadow's sets are loaded (`ShadowSets.kept`), and each
+request's scope reads them from that copy.
 
 A shadow past `SETS_READ_MAX` sets is loaded only in part (`LabelScope.capped`), and a
 shadow whose sets could not be read is loaded not at all, so its scope can miss a kept
 set. `labels.with_capped_kept` closes that gap before any pair is split: it reads the
 entries of the heads' set ids the scope neither loaded nor knows kept, in one primary-key
-statement (`namespace_labels.sets_by_id`), and adds each kept one to the pair's scope. A
-failed read refuses the call 503 `label_state_unavailable` (`retry_after_s` 5) with
-nothing changed: a version no read proved unkept is neither removed in passing nor
-refused as kept. A shadow loaded whole takes no statement, and a call over many keys
+statement (`namespace_labels.sets_by_id`) in the org its caller names, since a
+working-memory or document head carries no org and a scope whose sets went unread names
+none, and adds each kept one to the pair's scope. A failed read, or a call that names no
+org, refuses the call 503 `label_state_unavailable` (`retry_after_s` 5) with nothing
+changed: a version no read proved unkept is neither removed in passing nor refused as
+kept. A shadow loaded whole takes no statement, and a call over many keys
 (`key_pairs`, `served_by`: `memory.import`'s key heads, the documents a source claims)
 reads all their heads' unknown sets in one statement. A Postgres working-memory
 transaction, where no statement may run, judges a set it does not know by the entries
@@ -2805,19 +2809,24 @@ leaves the row's label as it is, or `labelled`, and refuses `kept` as a value th
 not act on. A share stores the row as it is. Its checks run in order, and each refusal
 names no item and stores nothing:
 
-1. The call changes nothing the row says: a `value`, or `tags`, `concepts`, `entities`,
-   `relations` or `entity_types` that are not empty, is refused 422 `VALIDATION_FAILED`
+1. The call changes nothing the row says: a `value`, `tags`, `concepts`, `entities`,
+   `relations` or `entity_types` sent, empty or not, is refused 422 `VALIDATION_FAILED`
    with `reason: share_changes` and the field, since the shared row carries the kept
-   row's items, which name no read new content came from. Revise the row, then share it.
-2. The row is kept for the person the request reads as; for any other caller, and a row
-   kept for a writer identity, the call answers as for a missing row (`updated: false`).
+   row's items, which name no read new content came from, and an empty field replaces
+   the row's own (`tags: []` clears its tags). A field sent as null keeps the row's.
+   Revise the row, then share it.
+2. The request is served the row, as a read of its key serves it, and the row is kept for
+   the person the request reads as; for any other caller, a caller under a `none`
+   ceiling, and a row kept for a writer identity, the call answers as for a missing row
+   (`updated: false`). A row shared already is resent only by a caller served it.
 3. The caller writes the row's target: 403 `AUTH_INSUFFICIENT` with reason
    `writer_required` otherwise, a writer grant revoked since the row was kept included.
    This is the one org-wide id refusal that is not answered as for a missing row: only
-   the row's own person, who already reads the row by its id, is told, so it confirms
-   nothing the caller does not hold. A row kept in a personal collection is refused 403
-   `personal_collection` whatever the caller's grants: its target is that collection, so
-   sharing it would be a move, which only a disclosure makes.
+   the row's own person, who is served the row by its id, is told, so it confirms nothing
+   the caller does not hold. A row kept in a personal collection is refused 403
+   `personal_collection` whatever the caller's grants, without write access too: its
+   target is that collection, so sharing it would be a move, which only a disclosure
+   makes.
 4. Its items are within `write_label_max_items`: 422 `per_item_label_over_limit` with
    `cause: share_width` and a `next_step` pointing to a disclosure otherwise.
 5. Its label carries no person entry other than its kept entry (`user:<P>` or

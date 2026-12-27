@@ -97,8 +97,8 @@ from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import (
-    Identity,
     identity_key,
+    identity_of,
     json_column,
     row_field,
     serves_unread_text,
@@ -1176,7 +1176,7 @@ async def refuse_hidden_text(
     if suite_gate.served(existing) and served_sha256(row) == served_sha256(existing):
         return
     pair = await labels.key_pair(
-        Identity(**{field: getattr(existing, field) for field in Identity.model_fields}),
+        identity_of(existing),
         existing.memory_key,
         scope=WHOLE_NAMESPACE,
         own_actor=app_provenance.writer_actor() or "",

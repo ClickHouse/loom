@@ -64,6 +64,8 @@ class World:
         self.outside: int | None = 2
         self.judged: list[tuple[tuple[Any, ...], str]] = []
         self.protected = False
+        # Whether the request is served the row (`labels.serves`).
+        self.reads = True
 
 
 @pytest.fixture
@@ -102,7 +104,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         if w.protected and heads:
             raise MemoryProtectedError("k", "pin", action, memory_id="m-shared", version=5)
 
+    async def serves(org: str, row: Any) -> bool:
+        return w.reads
+
     monkeypatch.setattr(labels, "revised_with_set", revised_with_set)
+    monkeypatch.setattr(labels, "serves", serves)
     monkeypatch.setattr(labels, "revised_row", lambda org, row: _first(revised_with_set(org, row)))
     monkeypatch.setattr(labels, "request_person", lambda: w.person)
     monkeypatch.setattr(labels, "key_pair", key_pair)
@@ -177,6 +183,22 @@ async def test_a_share_sent_again_over_a_row_it_shared_replaces_what_the_other_n
     assert parts == {"withheld": None, "withheld_from_readers": 2}
 
 
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "shared_already"])
+async def test_a_share_of_a_row_the_request_is_not_served_answers_as_missing(
+    world: World, kept: bool
+) -> None:
+    """A writer of the target whose label scope does not serve the row, a kept one or one
+    shared already, learns nothing of it: no check runs, nothing is stored or retired, and
+    no answer says the row carries items."""
+    world.reads = False
+    if not kept:
+        world.revised = RevisedRow(items=(ITEM,), kept=False, person="", home=T)
+        world.person = "y@example.com"
+    with pytest.raises(share.NotShared):
+        await share.planned(_input(), _row() if kept else _row(SHADOW, "r1#0"))
+    assert world.judged == [] and world.recorded == [] and world.superseded == []
+
+
 async def test_a_share_over_a_version_a_person_stands_behind_is_refused(world: World) -> None:
     """A shared version a person pinned or verified is never replaced by a share an agent
     reading as the row's person sends, as memory.set would not replace it: nothing is
@@ -194,14 +216,20 @@ async def test_a_share_over_a_version_a_person_stands_behind_is_refused(world: W
         ("value", "Invoices close on the fifth working day."),
         ("value", []),
         ("tags", ["finance"]),
+        ("tags", []),
         ("concepts", ["close_books"]),
+        ("concepts", []),
         ("entities", ["invoices"]),
+        ("entities", []),
+        ("relations", []),
         ("entity_types", {"invoices": "topic"}),
+        ("entity_types", {}),
     ],
 )
 def test_a_share_that_also_changes_what_the_row_says_is_refused(field: str, sent: Any) -> None:
     """The shared row carries the kept row's items, which say nothing of a read the new
-    content came from: a share stores the row as it is."""
+    content came from: a share stores the row as it is. A field sent empty replaces the
+    row's own too (`tags: []` clears its tags), so it is refused as well."""
     body = MemoryUpdateByIdInput(
         org=ORG, memory_id="m-kept", per_item_outcome="labelled", **{field: sent}
     )
@@ -211,9 +239,10 @@ def test_a_share_that_also_changes_what_the_row_says_is_refused(field: str, sent
     assert str(raised.value) == share.SHARE_CHANGES_TEXT.format(field=field)
 
 
-def test_a_share_with_a_field_sent_empty_passes() -> None:
+def test_a_share_with_a_field_sent_as_null_passes() -> None:
+    """A field sent as null keeps the row's own, as one left out does."""
     body = MemoryUpdateByIdInput(
-        org=ORG, memory_id="m-kept", per_item_outcome="labelled", tags=[], entities=[]
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", value=None, tags=None
     )
     share.refuse_changes(body)
 
@@ -279,9 +308,9 @@ async def test_a_row_with_a_person_entry_from_an_audience_read_is_refused(
     assert world.recorded == []
 
 
-async def test_a_person_without_write_access_is_refused_on_their_own_kept_row(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def unwritten(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The row `refuse_unwritten` finds by its id, and the namespace that holds it."""
     import server.memory.store as memory_repo
     from server.memory.app import id_namespace
 
@@ -295,11 +324,40 @@ async def test_a_person_without_write_access_is_refused_on_their_own_kept_row(
 
     monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    return found
+
+
+async def test_a_person_without_write_access_is_refused_on_their_own_kept_row(
+    world: World, unwritten: dict[str, Any]
+) -> None:
     with pytest.raises(AuthInsufficientError) as raised:
         await share.refuse_unwritten(ORG, "m-kept")
     assert raised.value.extra["reason"] == "writer_required"
+    assert "doc://plan" not in str(raised.value)
     # Another person's kept row, and a row the caller cannot read, answer as missing.
     world.person = "y@example.com"
     await share.refuse_unwritten(ORG, "m-kept")
-    world.person, found["namespace"] = X, None
+    world.person, unwritten["namespace"] = X, None
     await share.refuse_unwritten(ORG, "m-kept")
+
+
+async def test_a_person_not_served_their_kept_row_is_answered_as_for_a_missing_row(
+    world: World, unwritten: dict[str, Any]
+) -> None:
+    """Under a `none` ceiling, or a label scope that does not serve the kept row, its
+    person reads no such row by its id now, so no 403 confirms it."""
+    world.reads = False
+    await share.refuse_unwritten(ORG, "m-kept")
+
+
+async def test_a_row_kept_in_a_personal_collection_is_refused_without_write_access_too(
+    world: World, unwritten: dict[str, Any]
+) -> None:
+    """Whatever the caller's grants: a share never moves a row out of a personal
+    collection, so the refusal is the same for a person who cannot write it."""
+    from server.auth.sharing import PERSONAL_PREFIX
+
+    world.revised = RevisedRow(items=(ITEM,), kept=True, person=X, home=f"{PERSONAL_PREFIX}x")
+    with pytest.raises(AuthInsufficientError) as raised:
+        await share.refuse_unwritten(ORG, "m-kept")
+    assert raised.value.extra["reason"] == "personal_collection"

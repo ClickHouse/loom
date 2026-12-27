@@ -807,3 +807,37 @@ async def test_a_declassified_kept_block_leaves_the_shared_one_live(
     assert await wm.relabel_block(block, at=(SHADOW, 12), label=kept_only)
     (row,) = ch.inserted
     assert (row["namespace"], row["content"], row["tombstoned_at"]) == (SHADOW, "my plan", None)
+
+
+async def test_a_write_or_delete_whose_label_state_is_unread_refuses_and_keeps_the_kept_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loader could not read the shadow's sets (`shadows_unread`, a scope that names no
+    org), and the kept block's set cannot be read by id in the block's org either: whether
+    it is kept is unknown, so a shared write that would retire it and a delete that would
+    remove it both answer 503 with nothing written, rather than take it for the shared
+    block."""
+    from server.auth import namespace_labels
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.core.per_item_scope import Rows
+
+    ch = _CH([_row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)])
+    _env(monkeypatch, ch, admitted=True)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows_unread=True)
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        assert (org, shadow, set(ids)) == ("acme", SHADOW, {KEPT_SET})
+        raise RuntimeError("replica down")
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "_reader", lambda: ("y@example.com", Rows.ADMITTED))
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+    with pytest.raises(LabelStateUnavailable):
+        await wm.handle_working_memory_set(
+            WorkingMemorySetInput(**IDENTITY, content="the team's new plan"), label=_label()
+        )
+    with pytest.raises(LabelStateUnavailable):
+        await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+    assert ch.events == []

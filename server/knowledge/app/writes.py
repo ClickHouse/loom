@@ -2548,7 +2548,7 @@ async def _supersede_other_name(org: str, stored_in: str, source_uri: str) -> No
                 if kept is None or head is None or head.version >= kept.version:
                     return
                 scope = await write_labels.with_capped_kept(
-                    await label_scope.scope(org, [target]), [head]
+                    org, await label_scope.scope(org, [target]), [head]
                 )
                 if label_rules.on_kept_side(head, scope):
                     return  # a person's kept document stays beside the shared one

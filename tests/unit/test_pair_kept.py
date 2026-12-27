@@ -152,6 +152,7 @@ class _SetsById:
         self.fail = False
 
     async def __call__(self, org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        assert org == ORG, org
         self.calls.append((shadow, tuple(sorted(ids))))
         if self.fail:
             raise RuntimeError("replica down")
@@ -228,6 +229,53 @@ async def test_a_capped_shadow_whose_sets_cannot_be_read_by_id_refuses_the_call(
     assert str(raised.value) == labels.KEPT_SETS_UNREAD_TEXT
 
 
+async def test_unread_label_state_reads_the_heads_sets_by_id_in_the_callers_org(
+    loaded: Any, by_id: _SetsById, shared: Any, kept: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A loader that cannot read the shadow's sets marks the scope unread, naming no org:
+    each pair reader reads the heads' sets by id in the org its caller names (`_SetsById`
+    holds it to `ORG`), so a kept head is never retired as the shared version, and a
+    failed read refuses the call."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    async def read_sets(org: str, shadows: list[str]) -> list[Any]:
+        raise RuntimeError("replica down")
+
+    monkeypatch.setattr(namespace_labels, "_read_sets", read_sets)
+    scope = await _loaded_scope(monkeypatch, cap=50)
+    assert scope.shadows_unread and scope.org == "" and scope.kept == {}
+    for pair in await _pairs(monkeypatch, shared, kept):
+        assert pair.kept_side == (kept,) and pair.others(T) == ()
+    assert by_id.calls == [(SHADOW, (KEPT_SET,))] * 3
+    by_id.fail = True
+    with pytest.raises(LabelStateUnavailable):
+        await _pairs(monkeypatch, shared, kept)
+
+
+async def test_a_read_by_id_that_names_no_org_refuses_rather_than_read_a_rows_org(
+    by_id: _SetsById, shared: Any, kept: Any
+) -> None:
+    """A working-memory head carries no org, and nor does a scope whose sets went unread:
+    a call that names none refuses (503) and reads nothing, rather than read the sets in
+    no org and find no kept one."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+
+    scope = LabelScope(targets=(T,), shadows_unread=True)
+    with pytest.raises(LabelStateUnavailable):
+        await labels.with_capped_kept("", scope, [shared, kept])
+    assert by_id.calls == []
+
+
+def test_a_shadows_loaded_sets_name_their_kept_ones_once() -> None:
+    """`ShadowSets.kept`, found as the sets are loaded, is what each request's scope reads
+    (`LabelScope.kept`)."""
+    from server.auth.namespace_labels import ShadowSet, ShadowSets
+
+    held = ShadowSets((ShadowSet(SHARED_SET, ("r1#0",)), ShadowSet(KEPT_SET, KEPT_ENTRIES)))
+    assert held.kept == frozenset({KEPT_SET}) and ShadowSets().kept == frozenset()
+    assert held == ShadowSets(held.sets)
+
+
 async def test_many_keys_unknown_sets_take_one_read(
     loaded: Any, by_id: _SetsById, shared: Any, kept: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -236,7 +284,7 @@ async def test_many_keys_unknown_sets_take_one_read(
     unknown sets once for all of them."""
     scope = await _loaded_scope(monkeypatch, cap=1)
     other = _row(SHADOW, 7, set_id=44, entries=("r2#0",))
-    served = await labels.served_by({"k": [shared, kept], "j": [shared, other]}, scope)
+    served = await labels.served_by(ORG, {"k": [shared, kept], "j": [shared, other]}, scope)
     assert served == {"k": shared, "j": shared}
     assert by_id.calls == [(SHADOW, (KEPT_SET, 44))]
 

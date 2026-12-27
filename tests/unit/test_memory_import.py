@@ -1664,11 +1664,18 @@ async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
     """Fails when an import leaves out a derived shadow whose label sets the loader capped,
     or judges a version there without its `input_namespaces`: a read admits that version,
     so a re-run would not find the entry an earlier run stored there and would write it
-    again."""
+    again. The version's set, which the capped loader did not reach, is read by id in the
+    import's org and holds no kept entry (`labels.with_capped_kept`)."""
+    from server.auth import namespace_labels
     from server.core import label_scope
 
     entries = ["r1#0"]
     read: list[str] = []
+    by_id: list[tuple[str, str]] = []
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        by_id.append((org, shadow))
+        return {i: tuple(entries) for i in ids}
 
     async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
         read.append(ns)
@@ -1693,9 +1700,10 @@ async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
 
     monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
     monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
     got = await _import_mod._key_heads(body, ["k"], None)
-    assert read == ["c", "c~derived"]
+    assert read == ["c", "c~derived"] and by_id == [("acme", "c~derived")]
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
 
 

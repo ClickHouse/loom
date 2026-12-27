@@ -175,7 +175,9 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
             versions.setdefault(str(r["memory_key"]), []).append(_labelled_head(ns, r))
     # Every key's live versions at once: a capped shadow's unknown sets take one read.
     served = await labels.served_by(
-        {key: [r for r in rows if not r["deleted"]] for key, rows in versions.items()}, label
+        input.org,
+        {key: [r for r in rows if not r["deleted"]] for key, rows in versions.items()},
+        label,
     )
     heads: list[dict[str, Any]] = []
     for key, rows in versions.items():

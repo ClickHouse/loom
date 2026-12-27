@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from server.auth import namespace_labels, personal_namespace
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import ch, label_scope, request_work
-from server.core.errors import LabelTooWideError
+from server.core.errors import LabelTooWideError, ValidationError
 from server.core.label_scope import TargetGrants
 from server.core.naming import shadow_of
 from server.core.principals import PERSONAL_PREFIX
@@ -320,6 +320,39 @@ async def test_a_kept_copy_and_a_copy_beside_a_kept_version_supersede_nothing(
     assert row["namespace"] == shadow_of("u") and superseded == []
 
     beside = SimpleNamespace(namespace=shadow_of("u"), memory_key="k2", pinned=False)
+
+    async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(beside,), live=(beside,), kept_side=(beside,))
+
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    row, superseded = await copy_ops._shared_row(src, None, "-", **_fields(src))
+    assert row["namespace"] == "u" and superseded == []
+
+
+async def test_a_kept_copy_over_the_shared_version_at_its_row_key_is_refused(
+    stored: dict[str, list[Any]],
+) -> None:
+    """A kept copy is filed under its person in the shadow, where a shared labelled version
+    stored under that person's user holds the same row key: the copy would replace the
+    version every other reader reads, so it is refused 422 `kept_beside_shared` before
+    anything is written."""
+    src = _every_column_row()
+    stored["live"] = [_version(shadow_of("u"), input_namespaces=["k#0"])]
+    kept = LabelSet(("k#0", label_scope.kept_entry("p")), (), "person", "person")
+    with pytest.raises(ValidationError) as refused:
+        await copy_ops._shared_row(src, kept, "p", **_fields(src))
+    assert refused.value.extra == {"reason": "kept_beside_shared"}
+    assert stored["recorded"] == []
+
+
+async def test_a_held_version_a_copy_leaves_as_it_was_refuses_nothing(
+    stored: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's pinned and locked kept version under the other name stays beside a copy,
+    which neither replaces nor supersedes it, so it refuses the copy neither 409 nor
+    423."""
+    src = _every_column_row()
+    beside = _version(shadow_of("u"), pinned=True, lock_mode="read_only")
 
     async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
         return Pair(served=None, hidden=(beside,), live=(beside,), kept_side=(beside,))

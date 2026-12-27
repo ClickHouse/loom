@@ -54,7 +54,7 @@ async def handle_collection_settings_set(
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     limits = {name: getattr(input, name) for name in LIMIT_NAMES}
-    _refuse_unsent(input, patch, grouping, limits)
+    _refuse_unsettable(input, patch, grouping, limits)
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
     await decision_categories.admit(patch, ch)
@@ -129,14 +129,14 @@ async def handle_collection_settings_set(
     return await _answer(input, row, changed, opt_out, labels, verdict)
 
 
-def _refuse_unsent(
+def _refuse_unsettable(
     input: CollectionSettingsSetInput,
     patch: dict[str, Any],
     grouping: Any,
     limits: dict[str, Any],
 ) -> None:
-    """Refuse a call that sends no setting and is no dry run, and one on a namespace that
-    is not a collection or is a personal one."""
+    """Refuse what this op cannot set: a call that sends no setting and is no dry run, and
+    a namespace that is not a collection or is a personal one."""
     sent = (
         attribution_settings.changes(input)
         or bool(label_settings.sent(input))

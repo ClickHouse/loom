@@ -1171,6 +1171,99 @@
       }
     },
     {
+      "name": "kept_beside_shared",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: kept_beside_shared",
+          "reason": "kept_beside_shared",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Write it under another key or `source_uri`, or share your own kept version first with `memory.update_by_id` and `per_item_outcome: labelled`."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "kept_beside_shared",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "share_changes",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: share_changes",
+          "reason": "share_changes",
+          "field": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Revise the row first, then share it with no other field."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "share_changes",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "writer_required",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: writer_required",
+          "reason": "writer_required",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "Ask an admin of the namespace for write access, then retry."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "writer_required",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "personal_collection",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: personal_collection",
+          "reason": "personal_collection",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "Disclose the row from the dashboard instead: a share does not move a row out of a personal collection."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "personal_collection",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "delegation_required_oauth",
       "kind": "oauth",
       "status": 400,

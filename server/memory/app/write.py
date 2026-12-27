@@ -100,6 +100,7 @@ from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
 from server.memory.store.rows import (
     Identity,
     MemoryRow,
+    identity_of,
     json_column,
     next_version,
     served_now,
@@ -183,7 +184,7 @@ def _kept_tags(input: MemorySetInput, existing: Any) -> list[str]:
 
 
 def _writer(input: MemorySetInput) -> Identity:
-    return Identity(**{field: getattr(input, field) for field in Identity.model_fields})
+    return identity_of(input)
 
 
 async def _key_holder(
@@ -343,7 +344,6 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
-    input._asked_user = input.user_id
     return await labels.file_under_person(ctx, label, input)
 
 

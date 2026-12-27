@@ -182,13 +182,15 @@ def _tombstoned(row: dict[str, Any]) -> bool:
     return row.get("tombstoned_at") is not None
 
 
-async def _pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
-    """The block's live rows split by `scope` (`labels.block_pair`): the served one is the
-    newest live row it admits under either name, a person's kept row on the pair's kept
-    side. A tombstone retires the row of its own name alone, as a Postgres delete removes
-    it: a person whose kept block is deleted reads the shared one again, and one whose
-    shared block is deleted reads their kept one."""
-    return await labels.block_pair([r for r in rows if not _tombstoned(r)], scope)
+async def _pair(
+    org: str, rows: Sequence[dict[str, Any]], scope: LabelScope
+) -> Pair[dict[str, Any]]:
+    """The block's live rows of `org` split by `scope` (`labels.block_pair`): the served
+    one is the newest live row it admits under either name, a person's kept row on the
+    pair's kept side. A tombstone retires the row of its own name alone, as a Postgres
+    delete removes it: a person whose kept block is deleted reads the shared one again,
+    and one whose shared block is deleted reads their kept one."""
+    return await labels.block_pair(org, [r for r in rows if not _tombstoned(r)], scope)
 
 
 def _held_pair(rows: Sequence[dict[str, Any]], scope: LabelScope) -> Pair[dict[str, Any]]:
@@ -215,7 +217,7 @@ async def handle_working_memory_get(
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     rows = await _block_rows(input)
-    row = (await _pair(rows, await _scope(input))).served if rows else None
+    row = (await _pair(input.org, rows, await _scope(input))).served if rows else None
     if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     note_served_blocks([row])
@@ -415,7 +417,7 @@ async def _write_block(
     async with _block_lease(input) as uncertain:
         with traced("working_memory.head"):
             rows = await _block_rows(input)
-        pair = await _pair(rows, scope)
+        pair = await _pair(input.org, rows, scope)
         now = _now()
         head = pair.served
         # Before what may refuse over the head: the label's settle, and the change, whose
@@ -449,7 +451,7 @@ async def _delete_block(input: Any) -> bool:
     async with _block_lease(input) as uncertain:
         with traced("working_memory.head"):
             rows = await _block_rows(input)
-        pair = await _pair(rows, scope)
+        pair = await _pair(input.org, rows, scope)
         gone = _deleted(pair)
         if not gone:
             raise _NoBlock

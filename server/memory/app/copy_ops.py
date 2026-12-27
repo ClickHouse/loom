@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -633,11 +633,14 @@ async def _shared_row(
     the caller asked for by `op`, stored in the namespace's derived shadow with its label
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
-    supersedes once the row is in. The versions it replaces or supersedes are judged first
-    (`_refuse_held`, then for a labelled copy the namespace's protection, which judges any
-    other at its commit, then the commit's admission where a version the request is not
-    served has the copy's text), then a labelled label's set and removal entries are written
-    (`labels.record_write`)."""
+    supersedes once the row is in: none for a kept copy, and never a kept version
+    (`Pair.others`). A copy whose row would land on a version of its row key it does not
+    revise, a kept copy over the shared version or a copy over a kept one, is refused
+    (`labels.refuse_over_other_side`). The versions it replaces or supersedes are judged
+    first (`_refuse_held`, then for a labelled copy the namespace's protection, which
+    judges any other at its commit, then the commit's admission where a version the
+    request is not served has the copy's text), then a labelled label's set and removal
+    entries are written (`labels.record_write`)."""
     import server.memory.store as memory_repo
 
     stored, columns = namespace, None
@@ -647,6 +650,9 @@ async def _shared_row(
         org=org, namespace=namespace, agent=agent, user_id=user, session_id="-"
     )
     pair = await labels.key_pair(identity, memory_key, scope=request_scope())
+    under = next((r for r in pair.live if r.namespace == stored), None)
+    labels.refuse_over_other_side(pair, under, label)
+    superseded = list(pair.others(stored, kept=labels.is_kept(label)))
     row = copied_memory_row(
         src,
         org=org,
@@ -658,15 +664,14 @@ async def _shared_row(
         user_id=user,
         **fields,
     )
-    await _refuse_held(row, pair, op, ch=ch)
+    await _refuse_held(row, pair, [r for r in (under, *superseded) if r is not None], op, ch=ch)
     if label is not None:
         if carried := labels.carries_label(label):
             await protection_gate.refuse_row(row, pair.live, ch=ch)
         await early_admission.refuse_hidden_text(row, pair, ch=ch)
         if carried:
             await labels.record_write(org, namespace, label, actor=actor)
-    # A kept copy leaves the key's shared version as it was.
-    return row, list(pair.others(stored, kept=labels.is_kept(label)))
+    return row, superseded
 
 
 def _superseded(label: LabelSet | None, other: MemoryRow | None) -> list[MemoryRow]:
@@ -678,16 +683,19 @@ def _superseded(label: LabelSet | None, other: MemoryRow | None) -> list[MemoryR
     return [] if labels.is_kept(label) or label_rules.holds_kept(other) else [other]
 
 
-async def _refuse_held(row: dict[str, Any], pair: Pair[MemoryRow], op: str, *, ch: Any) -> None:
-    """Refuse the copy `row` where its key is held, as memory.set judges a write: a live
-    version at its identity under either name, which the copy replaces or supersedes,
-    refuses it while locked (423) or pinned (409 PINNED_CONFLICT, with the request that
-    puts the change in front of a person), naming nothing of one the caller is not served;
-    and a pinned row of another identity in the target refuses a new text beside it
-    (`pin_guard.refuse_beside_pin`, over the target as memory.set reads it, whichever name
-    the copy is stored under)."""
+async def _refuse_held(
+    row: dict[str, Any], pair: Pair[MemoryRow], touched: Sequence[MemoryRow], op: str, *, ch: Any
+) -> None:
+    """Refuse the copy `row` where its key is held, as memory.set judges a write: a version
+    of `pair` it `touched`, the live one at its row key it replaces and those under the
+    other name it supersedes, refuses it while locked (423) or pinned (409
+    PINNED_CONFLICT, with the request that puts the change in front of a person), naming
+    nothing of one the caller is not served, while a version it leaves as it was (a kept
+    one beside it) refuses nothing; and a pinned row of another identity in the target
+    refuses a new text beside it (`pin_guard.refuse_beside_pin`, over the target as
+    memory.set reads it, whichever name the copy is stored under)."""
     key = str(row["memory_key"])
-    for held in pair.live:
+    for held in touched:
         hidden = any(held is h for h in pair.hidden)
         lock.assert_unlocked(held, "value", op=op, hidden=hidden)
         if held.pinned:

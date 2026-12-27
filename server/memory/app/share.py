@@ -29,7 +29,7 @@ from server.memory.app import provenance as app_provenance
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import LabelSet, Resolved, RevisedRow
 from server.memory.store import protection_gate
-from server.memory.store.rows import Identity
+from server.memory.store.rows import identity_of
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -49,7 +49,7 @@ SHARE_CHANGES_TEXT: Final = (
     "share it. Nothing was stored."
 )
 # The fields of a revision that change what the row says, which a share's label, the kept
-# row's items, says nothing of.
+# row's items, says nothing of. Each replaces the row's own once sent, empty or not.
 _CHANGES: Final = ("value", "tags", "concepts", "entities", "relations", "entity_types")
 
 
@@ -79,22 +79,23 @@ def asks_share(input: MemoryUpdateByIdInput) -> bool:
 def refuse_changes(input: MemoryUpdateByIdInput) -> None:
     """Refuse a share that also changes what the row says (422 `VALIDATION_FAILED`, reason
     `share_changes`, with `field` naming the first such field sent): the shared row
-    carries the kept row's items, which name no read the new content came from. A field
-    sent empty adds nothing and passes; a value is a change whatever it holds. Nothing is
-    stored."""
+    carries the kept row's items, which name no read the new content came from. A field is
+    a change once sent, empty or not, since it replaces the row's own (`[]` clears its
+    tags); one sent as null keeps the row's and passes. Nothing is stored."""
     for name in _CHANGES:
-        sent = getattr(input, name)
-        if (sent is not None) if name == "value" else bool(sent):
+        if name in input.model_fields_set and getattr(input, name) is not None:
             text = SHARE_CHANGES_TEXT.format(field=name)
             raise ValidationError(text, reason="share_changes", field=name)
 
 
 async def refuse_unwritten(org: str, memory_id: str) -> None:
-    """For a share whose caller writes no namespace holding `memory_id`: 403
-    `writer_required` when the caller reads the row and it is kept for the caller's
-    person (a writer grant revoked since it was kept included), with nothing stored and no
-    item named. Returns for any other caller, whom the share answers as for a missing row
-    (`update._no_live_row`, which files the call under no namespace)."""
+    """For a share whose caller writes no namespace holding `memory_id`, when the request
+    is served the row (`labels.serves`) and it is kept for the caller's person: 403
+    `personal_collection` for a row kept in a personal collection, as a caller who writes
+    it is refused, else 403 `writer_required` (a writer grant revoked since it was kept
+    included), with nothing stored and no item named. Returns for any other caller, whom
+    the share answers as for a missing row (`update._no_live_row`, which files the call
+    under no namespace)."""
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
 
@@ -111,27 +112,37 @@ async def refuse_unwritten(org: str, memory_id: str) -> None:
         scope=WHOLE_NAMESPACE,
         own_actor=own,
     )
-    if row is not None and _callers(await labels.revised_row(org, row)):
-        raise AuthInsufficientError(SHARE_WRITER_TEXT, reason="writer_required")
+    if row is None or not await labels.serves(org, row):
+        return
+    revised = await labels.revised_row(org, row)
+    if not _callers(revised):
+        return
+    if sharing.is_personal(revised.home):
+        raise AuthInsufficientError(SHARE_PERSONAL_TEXT, reason="personal_collection")
+    raise AuthInsufficientError(SHARE_WRITER_TEXT, reason="writer_required")
 
 
 async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | None:
-    """The share of `existing`, read by a caller with write access on its target, as the
-    revision `input` asks it; None for a row that carries no item, which the revision
-    writes as any other. Its checks over a kept row, in order: the row is kept for the
-    caller's person (`NotShared` otherwise); its target is no personal collection (403
-    `personal_collection`); its items are within `write_label_max_items` (422
-    `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
-    from an audience read (422 `audience_person_entry`). Then, over any row, no version it
-    replaces is one a person stands behind, as memory.set refuses (`protection_gate`). The
-    label set the next version of a kept row carries is stored here, before the row. A row
-    that carries items and no kept entry is shared already: the share replaces what the
-    other name still holds of its key, and writes it again under its own label."""
+    """The share of `existing`, fetched for a caller with write access on its target
+    whatever its label, as the revision `input` asks it; None for a row that carries no
+    item, which the revision writes as any other. A row the request is not served
+    (`labels.serves`) is answered as missing (`NotShared`). Its checks over a kept row, in
+    order: the row is kept for the caller's person (`NotShared` otherwise); its target is
+    no personal collection (403 `personal_collection`); its items are within
+    `write_label_max_items` (422 `per_item_label_over_limit`, cause `share_width`); its
+    label carries no person entry from an audience read (422 `audience_person_entry`).
+    Then, over any row, no version it replaces is one a person stands behind, as memory.set
+    refuses (`protection_gate`). The label set the next version of a kept row carries is
+    stored here, before the row. A row that carries items and no kept entry is shared
+    already: the share replaces what the other name still holds of its key, and writes it
+    again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
+    if not revised.kept and not revised.items:
+        return None
+    if not await labels.serves(input.org, existing):
+        raise NotShared()
     if revised.kept:
         _refuse_unshareable(revised, existing)
-    elif not revised.items:
-        return None
     entries, removed = rules.row_label(existing)
     label = LabelSet(
         tuple(sorted(e for e in entries if not label_scope.is_kept_entry(e))),
@@ -144,10 +155,7 @@ async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | 
     )
     own = app_provenance.writer_actor() or ""
     pair = await labels.key_pair(
-        Identity(**{field: getattr(existing, field) for field in Identity.model_fields}),
-        existing.memory_key,
-        scope=WHOLE_NAMESPACE,
-        own_actor=own,
+        identity_of(existing), existing.memory_key, scope=WHOLE_NAMESPACE, own_actor=own
     )
     replaced = pair.others(existing.namespace)
     await protection_gate.refuse_early(replaced, "text")
