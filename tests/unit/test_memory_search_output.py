@@ -1326,6 +1326,58 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size, removed", [(1, False), (1, True), (2, False), (3, False)])
+async def test_a_warning_only_page_can_qualify_history_after_strong_hits(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    size: int,
+    removed: bool,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "live", 2)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.34)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    first, new, spare, old = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        first,
+        spare,
+        replace(new, distance=0.59, rank_score=0.41),
+        replace(old, distance=0.82, rank_score=0.18),
+    ]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=size,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    seen: list[tuple[str, bool]] = []
+    for _ in range(4):
+        section = (await handle_search(asked)).model_dump()["memory"]
+        seen.extend((h["memory_key"], bool(h.get("below_threshold"))) for h in section["results"])
+        if not section.get("cut"):
+            break
+        if removed and ("new", True) in seen:
+            world.heads.setdefault("new", {}).update(status="deleted")
+        asked = SearchInput.model_validate({"org": "o", **section["cut"]["next"]["arguments"]})
+    expected = [("first", False), ("spare", False)]
+    # A mixed page drops the warned decision. Seeing another page
+    # later cannot turn that omission into support for the old one.
+    if size < 3:
+        expected.append(("new", True))
+        if not removed:
+            expected.append(("old", True))
+    assert seen == expected
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("older", [0.48, 0.44, 0.4, 0.32])
 @pytest.mark.parametrize("explain", [False, True])
 @pytest.mark.parametrize("removed", [False, True])
