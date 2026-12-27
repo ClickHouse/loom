@@ -2,8 +2,9 @@
 hits, a credited hit moves and gains the match reason last, a placed hit keeps its slot
 and no hit crosses it, a demoted passage bots or agents wrote stays below the rest, an
 unread credit store and one that answers past the search's deadline keep the order with a
-note, the dumped hits of `search.query` move as the models of `knowledge.search` do, and
-each op refuses the prior where it reads no credit."""
+note, the dumped hits of `search.query` move as the models of `knowledge.search` do, a
+read of mirrored items reads its credits as private work, and each op refuses the prior
+where it reads no credit."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import errors
+from server.core import errors, request_work
+from server.core.diagnostics import codes_only
 from server.core.errors import PastTimeUnsupportedError
 from server.knowledge.api.models_anchors import ReplacedByOut
 from server.knowledge.api.models_knowledge import (
@@ -60,15 +62,17 @@ def _lowered(hit: _SearchHit) -> _SearchHit:
 
 
 class _Credits:
-    """`credit_counts` answering `counts` after `delay_s` seconds, recording each read."""
+    """`credit_counts` answering `counts` after `delay_s` seconds, recording each read and
+    whether it ran as private work."""
 
     def __init__(self, counts: dict[str, int] | BaseException, delay_s: float = 0.0) -> None:
-        self.counts, self.delay_s, self.reads = counts, delay_s, []
+        self.counts, self.delay_s, self.reads, self.private = counts, delay_s, [], []
 
     async def __call__(
         self, org: str, items: Sequence[tuple[str, str, str]], *, days: int, **_: Any
     ) -> dict[tuple[str, str, str], int]:
         self.reads.append((org, list(items), days))
+        self.private.append(codes_only())
         await asyncio.sleep(self.delay_s)
         if isinstance(self.counts, BaseException):
             raise self.counts
@@ -352,6 +356,28 @@ async def test_knowledge_search_reads_credits_within_its_budget(
     assert [h.source_uri for h in out.results] == ["a", "b"]
     assert "citation_prior: order_kept (TimeoutError)" in degradations.current()
     assert asked == ["knowledge.search"]
+
+
+@pytest.mark.parametrize("marked", [False, True])
+async def test_knowledge_search_over_mirrored_items_reads_credits_as_private_work(
+    credits: Any, monkeypatch: pytest.MonkeyPatch, marked: bool
+) -> None:
+    """Fails when a search that read mirrored items reads their credits outside private
+    work, whose statement and span would carry the mirrored hits' names."""
+    hits = [_hit("a", 0.6), _hit("b", 0.6)]
+
+    async def ordinary(_input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        if marked:
+            assert request_work.mark_mirrored()  # as a plan with a mirrored source marks it
+        return KnowledgeSearchOutput(results=list(hits), embedding_model="fake")
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary)
+    read = credits({"b": 1})
+    primed = KnowledgeSearchInput(org=ORG, namespace=NS, query="q", citation_prior=0.5)
+    with request_work.bind(request_work.RequestWork()):
+        out = await knowledge_search.handle_knowledge_search(primed)
+    assert [h.source_uri for h in out.results] == ["b", "a"]
+    assert read.private == [marked]
 
 
 def _stand_ins(monkeypatch: pytest.MonkeyPatch, *, marked: bool) -> list[_SearchHit]:

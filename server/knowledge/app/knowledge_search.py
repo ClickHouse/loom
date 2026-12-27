@@ -1038,10 +1038,15 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         coverage = _covered(input, output, expanded)
     metrics.record_coverage("knowledge.search", coverage)
     if input.citation_prior > 0:
-        # After every step that drops hits: the prior reorders only the served ones.
-        ranked = await citation_prior.apply_to_models(
-            input.org, output.results, input.citation_prior, machine_authored=input.machine_authored
-        )
+        # After every step that drops hits: the prior reorders only the served ones. A
+        # read of mirrored items reads their credits as private work, as the links do.
+        with private_work() if request_work.mirror_marked() else nullcontext():
+            ranked = await citation_prior.apply_to_models(
+                input.org,
+                output.results,
+                input.citation_prior,
+                machine_authored=input.machine_authored,
+            )
         output = output.model_copy(update={"results": ranked})
     # on the reply, not the render: a checked search can render again, and the glossary
     # adds and drops hits

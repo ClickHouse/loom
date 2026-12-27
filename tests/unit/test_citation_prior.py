@@ -1,6 +1,6 @@
 """The citation prior's reorder: only free hits move, within their runs between pinned
-hits and the edges of the parts the served order keeps whole, by a weight of their place that keeps the list's order when
-nothing is cited, and a credit decides a tie."""
+hits and the edges of the parts the served order keeps whole, by a weight of their place
+that keeps the list's order when nothing is cited, and a credit decides a tie."""
 
 from __future__ import annotations
 
