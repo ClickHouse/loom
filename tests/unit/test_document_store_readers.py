@@ -386,6 +386,7 @@ APPLIES = frozenset(
         "knowledge.app.sources._served_documents",
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
+        "knowledge.app.vector_index_read._read_legs",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
         "memory.app.declassify.Reader.admits",
