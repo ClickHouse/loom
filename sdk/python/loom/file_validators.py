@@ -444,20 +444,15 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
     cls, check = validator
     insertion = _insert(init, cls.name)
     guard = _guard(cls, check)
-    if (
-        not insertion
-        or not guard
-        or not _imported(
-            left,
-            owner.name,
-            insertion[0],
-            ("__init__", "__call__", guard[1], guard[2]),
-            site.link.target.path,
-        )
-        or not _imported(right, cls.name, "re", ("__call__", guard[1], guard[2]))
-    ):
+    if not insertion or not guard:
         return None
     part, exceptions, pattern, marker = guard
+    # Either module can modify the same class object before construction.
+    members = ("__init__", "__call__", exceptions, pattern)
+    if not _imported(
+        left, owner.name, insertion[0], members, site.link.target.path
+    ) or not _imported(right, cls.name, "re", members):
+        return None
     bindings = _bindings(cls)
     if (
         bindings[exceptions] != 1
@@ -465,7 +460,7 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
         or bindings["re"]
         or any(
             isinstance(n, ast.Attribute)
-            and n.attr in (exceptions, pattern, "__call__", "__init__")
+            and (n.attr in members or n.attr == cls.name)
             and not isinstance(n.ctx, ast.Load)
             for scope in (owner, cls)
             for n in ast.walk(scope)

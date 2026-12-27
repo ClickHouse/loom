@@ -435,3 +435,17 @@ def test_building_a_diagnostic_must_not_apply_the_pattern_in_advance(pattern):
     catalog, texts = _catalog(validator=target)
     local = catalog.with_sources(texts, expected_commit=_SHA)
     assert local and local.shortlist(_QUERY, expected_commit=_SHA) == (() if pattern else _FILES)
+
+
+@pytest.mark.parametrize("write", ["builtin.GroupCode = str", "del builtin.GroupCode"])
+def test_the_imported_constructor_cannot_be_rebound_in_a_class_body(write):
+    source = _FORM.replace("    def __init__", f"    {write}\n    def __init__")
+    catalog, texts = _catalog(caller=source)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_the_target_module_cannot_replace_the_imported_constructor():
+    catalog, texts = _catalog(validator=_RULE + "\nGroupCode.__init__ = None\n")
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
