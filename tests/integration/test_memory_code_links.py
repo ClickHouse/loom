@@ -29,7 +29,7 @@ import pytest
 from tests.integration._indexed_repo import Repo as _Repo
 from tests.integration._indexed_repo import index_commit, registry_snapshot
 from tests.integration._resources import unique_org
-from tests.integration._session_protection import declared
+from tests.integration._session_protection import declared_request
 
 pytestmark = pytest.mark.asyncio
 
@@ -4940,7 +4940,8 @@ async def test_a_manual_mcp_lesson_links_with_a_repo_tag(env, scoped, tag_kind) 
     )
     scope = set_code_scope(f"{ORG}/{TRUNK}" if scoped else None)
     try:
-        with declared():  # `memory.set` is session content, and no request declares here
+        # `memory.set` is session content, and no request declares here.
+        with declared_request():
             response = await _call_tool(
                 1,
                 {
