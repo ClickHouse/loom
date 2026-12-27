@@ -387,6 +387,22 @@ async def test_a_renamed_entry_derives_from_what_its_remote_states(
     assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: []}
 
 
+async def test_an_unchanged_ledger_is_derived_again_for_another_remote(world: World) -> None:
+    """A complete pass for the repository the entry is named after does not stand for the
+    one its remote names later, nor that one's for a third."""
+    world.rows = {3: ledger_row(3, "Fixes #13")}
+    assert await closing.catch_up(CFG, world, _rereads({3: "Fixes #13"})) == 1
+    assert await closing.catch_up(CFG, world, _rereads({})) == 0
+    for remote, n in (("Fork/Widgets", 33), ("Other/Widgets", 34)):
+        cfg = SimpleNamespace(**{**vars(CFG), "remote_repo": remote})
+        world.repository = remote
+        world.batches.clear()
+        assert await closing.catch_up(cfg, world, _rereads({3: f"Fixes #{n}"})) == 1
+        ((stated,),) = world.batches
+        assert _closes(stated) == [pr_links.issue_address(remote, n)]
+        assert await closing.catch_up(cfg, world, _rereads({})) == 0
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})

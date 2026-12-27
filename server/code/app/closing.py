@@ -49,8 +49,8 @@ _worker_log = logging.getLogger("loom.workers.code_pr_history")
 CATCH_UP_ROWS: Final = 500
 # not a setting: the full descriptions one pass reads again per entry
 REFETCH_PER_PASS: Final = 50
-# The rules digest, whether descriptions could be read again, and the ledger generation
-# the last complete catch-up read.
+# The rules digest, whether descriptions could be read again, the ledger generation the last
+# complete catch-up read, and the remote's repository for an entry with another name.
 STATE_KEY: Final = "pr_links:generation"
 # not a setting: the links one read of an issue's or a change's closure gathers per end
 _LINKS_READ: Final = 64
@@ -265,6 +265,8 @@ async def catch_up(
         # A mark kept with no second read leaves cut changes a second read derives again:
         # those under an older digest or from their excerpt alone.
         mark = f"{pr_links.rules_digest()}:{int(rereadable)}:{generation[0]}:{generation[1]}"
+        if renamed:  # the bare mark is that of the repository the entry's name gives
+            mark = f"{mark}:{cfg.remote_repo}"
         if await repo.get_state(org, ns, STATE_KEY) == mark:
             return 0
         prefix = pr_links.change_prefix(cfg.remote_repo)
