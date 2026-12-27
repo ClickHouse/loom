@@ -26,7 +26,14 @@ record of the issue, its comments and its field changes, which the server compos
 native tracker's issue, a turn per comment and per change (the record's format:
 docs/guides/document-worker-as-a-service.md#shapes). A server that composes none, whose
 claim answer does not list `issue_thread_put`, is sent nothing of it, and it counts
-`refused["withheld_n1"]`.
+`refused["withheld_n1"]`. An email thread (`shape="email_thread"`) is sent so: its
+`thread` names the mailbox it was read from, the conversation id and the messages, which
+the server composes a turn per message, only to a server that lists `email_thread_put`.
+A thread from a mailbox the source's guard does not admit is stored nothing of and counts
+`refused["mailbox_refused"]`. A push asks no directory about a mailbox, so each session's
+last commit reports every mailbox the source names with neither a type nor a credential's
+reach: the guard admits one once a person admin attests its purpose and owner and
+acknowledges the credential, from the session after the first that reported it.
 
 A turn lasts `turn_ends_in_s` seconds, the server's
 `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
@@ -69,14 +76,16 @@ PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dccea
 PUSH_READER = "push"
 #: The word a claim answer's `server_features` lists when the server serves the contract.
 PUSH_CONTRACT = "push_contract"
-#: The word it lists when the server composes an issue thread's record, and the record's
-#: media type.
+#: The words it lists when the server composes an issue or an email thread's record, and
+#: the records' media types.
 ISSUE_THREAD_PUT = "issue_thread_put"
 ISSUE_THREAD_MEDIA_TYPE = "application/vnd.loom.issue-thread+json"
+EMAIL_THREAD_PUT = "email_thread_put"
+EMAIL_THREAD_MEDIA_TYPE = "application/vnd.loom.email-thread+json"
 #: Entries, and characters of payload, one `put_batch` carries at most.
 BATCH_ENTRIES = 500
 BATCH_PAYLOAD_CHARS = 8_000_000
-#: Issue threads one `put_batch` carries at most: the server writes each alone.
+#: Threads, of either shape, one `put_batch` carries at most: the server writes each alone.
 BATCH_THREADS = 20
 #: Ids one `stored` call asks about at most.
 STORED_PAGE = 500
@@ -101,7 +110,17 @@ _ONE_ENTRY = frozenset(
 )
 # Entry statuses the commit's counts name, and a document kept from a server that stores
 # none of its kind; any other refusal counts `failed`.
-_COUNTED = frozenset({"too_large", "over_cap", "over_budget", "access_missing", "withheld_n1"})
+_COUNTED = frozenset(
+    {"too_large", "over_cap", "over_budget", "access_missing", "withheld_n1", "mailbox_refused"}
+)
+# The word of the claim answer that says the server decides a mail source's mailboxes on
+# the evidence a last commit reports.
+_MAIL_SOURCES = "mail_sources"
+# Each shape's media type, and the word of the claim answer that says the server takes it.
+_SHAPES: Mapping[str, tuple[str, str]] = {
+    "issue_thread": (ISSUE_THREAD_MEDIA_TYPE, ISSUE_THREAD_PUT),
+    "email_thread": (EMAIL_THREAD_MEDIA_TYPE, EMAIL_THREAD_PUT),
+}
 # The wait between claims, replaced in tests.
 _sleep = asyncio.sleep
 
@@ -121,14 +140,14 @@ class PushDocument(TypedDict, total=False):
     list or any other field changes: a document stored at its revision is not sent again.
     `access` is required on a source assigned `mirrored`; `labels` or `derived_from_run`
     on a source assigned `derived`. `text` is required, unless the document is an issue
-    thread (`shape="issue_thread"`) whose record is `thread`; a thread's title of '' is
-    the issue's number and title."""
+    or an email thread (`shape`) whose record is `thread`; an issue thread's title of ''
+    is the issue's number and title, an email thread's its subject."""
 
     id: Required[str]
     title: Required[str]
     text: NotRequired[str]
     revision: Required[str]
-    shape: NotRequired[Literal["issue_thread"]]
+    shape: NotRequired[Literal["issue_thread", "email_thread"]]
     thread: NotRequired[Mapping[str, Any]]
     link: NotRequired[str]
     mime_type: NotRequired[Literal["text/plain", "text/markdown"]]
@@ -270,8 +289,11 @@ class PushSession:
         self._stale_kept: set[str] = set()
         self._counts: Counter[str] = Counter()
         self._refused: Counter[str] = Counter()
-        # Whether the server composes an issue thread's record.
-        self._threads = False
+        # The claim answer's `server_features`: the shapes whose records the server takes.
+        self._features: frozenset[str] = frozenset()
+        # A mail source's mailboxes, whose evidence the last commit reports; None for a
+        # source that is no mail source, or a server that reads no evidence.
+        self._mailboxes: list[str] | None = None
         self._written = self._unchanged = self._retired = self._absent_held = 0
         self._result: PushResult | None = None
 
@@ -363,7 +385,12 @@ class PushSession:
         turn = answer.get("source") or {}
         self._turn = (str(turn.get("namespace") or ""), str(turn.get("name") or ""))
         self._turn_full = bool(turn.get("full"))
-        self._threads = ISSUE_THREAD_PUT in (answer.get("server_features") or ())
+        self._features = frozenset(answer.get("server_features") or ())
+        mailboxes = turn.get("mailboxes")
+        if _MAIL_SOURCES in self._features and isinstance(mailboxes, list):
+            self._mailboxes = [
+                m["address"] for m in mailboxes if isinstance(m, dict) and m.get("address")
+            ]
         if turn.get("access") == "mirrored":
             self._refresh_after_s = int(turn.get("permission_lag_bound_s") or 0) // 2
 
@@ -388,8 +415,10 @@ class PushSession:
         of a document the server refuses. A field the server refuses that put() does not
         check, such as an author past its length, counts the same once the server
         answers, and the session goes on: a thread's record the server's format refuses
-        counts `refused["invalid_format"]`. An issue thread sent to a server that composes
-        none counts `refused["withheld_n1"]` and is sent nothing."""
+        counts `refused["invalid_format"]`, and an email thread from a mailbox the
+        source's guard does not admit `refused["mailbox_refused"]`. A thread sent to a
+        server that composes none of its shape counts `refused["withheld_n1"]` and is sent
+        nothing."""
         self._require_open()
         document_id = _document_id(doc)
         if document_id in self._stale_kept:
@@ -401,8 +430,8 @@ class PushSession:
             self._counts["listed"] += 1
         try:
             text, mime_type = _checked(doc)
-            thread = mime_type == ISSUE_THREAD_MEDIA_TYPE
-            if thread and not self._threads:
+            shape = doc.get("shape")
+            if shape and _SHAPES[shape][1] not in self._features:
                 self._refuse("withheld_n1")
                 return
             entry = _entry(doc, text, mime_type)
@@ -418,7 +447,7 @@ class PushSession:
             await self._flush()
         self._buffer.append(entry)
         self._buffer_chars += chars
-        self._buffer_threads += thread
+        self._buffer_threads += bool(shape)
         if len(self._buffer) >= BATCH_ENTRIES or self._buffer_threads >= BATCH_THREADS:
             await self._flush()
 
@@ -552,7 +581,8 @@ class PushSession:
         guarded: bool = False,
     ) -> dict[str, Any]:
         """A commit records what was sent, so it is not guarded unless it carries
-        observations that retire copies."""
+        observations that retire copies. The last one reports a mail source's mailboxes,
+        each with neither a type nor a credential's reach: a push reads no directory."""
         self._seq += 1
         body = self._turn_body(
             seq=self._seq,
@@ -564,6 +594,8 @@ class PushSession:
         )
         if absence_checked:
             body["absence_checked"] = True
+        if done and self._mailboxes is not None:
+            body["mailbox_evidence"] = [{"address": a} for a in self._mailboxes]
         answer = await self._call("knowledge.source.worker.commit", body, guarded=guarded)
         self._retired += int(answer.get("retired") or 0)
         self._absent_held = max(self._absent_held, int(answer.get("absent_held") or 0))
@@ -755,30 +787,32 @@ def _document_id(doc: PushDocument) -> str:
 
 
 def _text(doc: PushDocument) -> tuple[str, str]:
-    """The text `doc` sends and its media type: an issue thread's record as its one JSON
+    """The text `doc` sends and its media type: a thread's record as its one JSON
     spelling, so a thread that did not change is sent with the same SHA-256. Raises
     ValueError for a document without text, an unknown media type or shape, or a record
     that is no object or holds a number JSON cannot spell."""
     shape = doc.get("shape")
     if shape is None:
         if not isinstance(doc.get("text"), str):
-            raise ValueError("a push document names its text, or an issue thread's record")
+            raise ValueError("a push document names its text, or a thread's record")
         mime_type = doc.get("mime_type", "text/plain")
         if mime_type not in ("text/plain", "text/markdown"):
             raise ValueError("mime_type is text/plain or text/markdown")
         return doc["text"], mime_type
-    if shape != "issue_thread" or "text" in doc or "mime_type" in doc:
-        raise ValueError("shape is issue_thread, with a thread record and no text or mime_type")
+    if shape not in _SHAPES or "text" in doc or "mime_type" in doc:
+        raise ValueError(
+            "shape is issue_thread or email_thread, with a thread record and no text or mime_type"
+        )
     record = doc.get("thread")
     if not isinstance(record, Mapping):
-        raise ValueError("an issue thread names its record as an object: thread")
+        raise ValueError("a thread names its record as an object: thread")
     try:
         text = json.dumps(
             record, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
     except TypeError:
         raise ValueError("thread: a record of JSON values") from None
-    return text, ISSUE_THREAD_MEDIA_TYPE
+    return text, _SHAPES[shape][0]
 
 
 def _checked(doc: PushDocument) -> tuple[str, str]:
@@ -831,6 +865,8 @@ def _entry(doc: PushDocument, text: str, mime_type: str) -> dict[str, Any]:
 __all__ = [
     "BATCH_ENTRIES",
     "BATCH_THREADS",
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "ISSUE_THREAD_MEDIA_TYPE",
     "ISSUE_THREAD_PUT",
     "OBSERVATIONS_PER_COMMIT",

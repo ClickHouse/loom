@@ -1827,16 +1827,16 @@ class KnowledgeSourceSync(BaseModel):
     )
     absent_held: int = Field(
         default=0,
-        description="Only for a source assigned to a worker subject: how many copies its "
-        "last full listing no longer named and did not retire, because they were more than "
-        "the share one sync pass may retire. They stay searchable until "
+        description="Only for a source assigned to a worker subject: how many documents "
+        "its last full listing no longer named and did not retire, because they were more "
+        "than the share one sync pass may retire. They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
     copies: int = Field(
         default=0,
-        description="With `absent_held` above 0: the copies the source held when that "
-        "listing was measured. 0 otherwise.",
+        description="With `absent_held` above 0: the documents the source held when that "
+        "listing was measured, an email thread once whatever its parts. 0 otherwise.",
     )
     silent: bool = Field(
         default=False,
@@ -2384,29 +2384,29 @@ class KnowledgeSourceSync(BaseModel):
         "to its end, for one written by a build without the field, and for a source whose "
         "copies are in a mirror.",
     )
-    # Documents whose stored revision is not yet mined for decisions, as of the last pass.
+    # Documents whose stored revision is not yet mined for decisions: waiting to be mined,
+    # a thread's quiet period included, and not held for their chat channel's notice.
     pending_extract: int = 0
-    # When the worker last mined the source's written documents for decisions, ISO
-    # UTC; '' = never.
+    # When the source's documents were last mined for decisions, ISO UTC; '' = never.
     last_extracted_at: str = ""
-    # Documents that last mining pass read through, each with or without a decision.
+    # Documents mined at their stored revision, each with or without a decision.
     extracted: int = 0
-    # Decision rows it tagged source-changed rather than rewriting them (pinned,
-    # attested, or with a recorded outcome): their document now says otherwise.
+    # 0: decision rows a mining tags source-changed are not counted per source.
     flagged_pinned: int = 0
     # Documents given up on: three failed tries, or too large for a pass; tried again
     # once the sync writes them again.
     unextracted: int = 0
-    # Why an extraction failed: not_run (it could not run on the document, such as one
-    # with no chunks for the current embedding model), refused (a read or write it
-    # needed was refused for a reason of the moment, or failed), out_of_time (its model
-    # reads ran past the pass's read deadline), too_large_for_pass (it ran out of a
-    # whole pass's read time) or failed:<error>; or why documents wait: over_cap,
-    # switched_off, switch_unread, no_model, held, held:<code>, pass_bound or
-    # label:<reason> (label:rollout_incomplete until every live build stores a decision's
-    # label and keeps its removals on its record, label:derivation_pending until the label
-    # state can be read, label:document_revised for a document written again while the
-    # run read it). '' when none.
+    # Why the newest failed extraction failed: not_run (it could not run on the document),
+    # refused (a read or write it needed was refused for a reason of the moment, or
+    # failed), out_of_time (its model reads ran past the pass's read deadline),
+    # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
+    # documents wait: not_searchable (their chunks are not searchable yet),
+    # pending_notice or no_entry (a chat channel's members were not told that a model
+    # reads it), over_cap, switched_off, switch_unread, no_model, held or label:<reason>
+    # (label:rollout_incomplete until every live build stores a decision's label and keeps
+    # its removals on its record, label:derivation_pending until the label state can be
+    # read, label:document_revised for a document written again while the run read it).
+    # '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3024,9 +3024,10 @@ class KnowledgeSourceEntry(BaseModel):
     # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
-    # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source, a rolling Drive
-    # source and one assigned to a worker subject, which are never mined.
+    # Whether decisions are mined from the source's documents: a source shown to every
+    # reader of its namespace, native or assigned to a worker (mapped, table and push
+    # sources included), with mining turned on. A connected or crawl source is mirrored
+    # and never mined, nor is a rolling Drive source.
     mine_decisions: bool = False
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
@@ -3465,11 +3466,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     )
     mine_decisions: bool = Field(
         True,
-        description="Shared credential only: whether the sync worker mines the source's "
-        "documents for decisions; false writes the documents and mines none. Default true, "
-        "and false for a gdrive source, whose copies are derived again within its "
-        "rolling_days window: true is refused (BAD_CONFIG) for one. A connected or crawl source is "
-        "mirrored and never mined.",
+        description="Shared credential only: whether decisions are mined from the source's "
+        "documents; false writes the documents and mines none. Default true, and false for a "
+        "gdrive source, whose copies are derived again within its rolling_days window: true "
+        "is refused (BAD_CONFIG) for one. A connected or crawl source is mirrored and never "
+        "mined.",
     )
     repo: RepoReference = Field(
         "",
@@ -3717,8 +3718,8 @@ class UnfurlInput(ClosedModel):
 
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
-    source's file kinds, turn a shared source's decision mining on or off
-    (`mine_decisions`), a recording source's recording links (`recording_links`, turned
+    source's file kinds, turn a source's decision mining on or off, alone for one assigned
+    to a worker (`mine_decisions`), a recording source's recording links (`recording_links`, turned
     on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`, set
     with `confirm`) and backfill window (`backfill_days`: a wider one is read over the
     next sync passes, a narrower one removes nothing, and one over 365 days answers 503
@@ -3839,11 +3840,14 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     mine_decisions: bool | None = Field(
         None,
-        description="Shared source only: whether the sync worker mines the source's "
-        "documents for decisions; default unchanged. false stops mining from the next "
-        "document and leaves the decisions already mined; true is refused (BAD_CONFIG) for "
-        "a mirrored source, a rolling gdrive source and one assigned to a worker subject, "
-        "which are never mined.",
+        description="Turn decision mining of the source's documents on or off; default "
+        "unchanged. A source shown to every reader of its namespace mines, native or assigned "
+        "to a worker (mapped, table and push sources included); a connected or crawl source "
+        "is mirrored and never mined. false stops mining from the next document and leaves "
+        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and "
+        "a rolling gdrive source. For a source assigned to a worker it is sent with no other "
+        "change, by a namespace admin, and answers 503 rollout_incomplete until every Loom "
+        "process mines with the decision mining worker.",
     )
     paused: bool | None = Field(
         None,
@@ -4568,9 +4572,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
     # the SHA-256 hex of a document id a copy's address; '' for every other source.
     uri_prefix: str = ""
-    # Whether the sync worker mines the source's documents for decisions; false for a
-    # shared source with mining turned off, and for a mirrored source, a rolling Drive
-    # source and one assigned to a worker subject, which are never mined.
+    # Whether decisions are mined from the source's documents: a source shown to every
+    # reader of its namespace, native or assigned to a worker (mapped, table and push
+    # sources included), with mining turned on. A connected or crawl source is mirrored
+    # and never mined, nor is a rolling Drive source.
     mine_decisions: bool = False
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show

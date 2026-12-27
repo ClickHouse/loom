@@ -48,11 +48,14 @@ its private namespaces first, and the wider width of the memory stack's knowledg
 passages. `left_out` is `null` when the count is incomplete: a read of the count failed,
 a read that counts did not finish (a `context.pack` section that failed or that its
 `deadline_ms` cut), or another read of the call left per-item content out without
-counting it, such as the memories a collection's limit leaves out. Its `reason` is
-`left_out`, or `clamped` when a collection's limit left the collection's per-item
-documents out, with the limit, `recall_per_item` or `bulk_per_item`, in `setting`
-([per-item limits of a
-collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collection)).
+counting it. Its `reason` is `left_out`, or `clamped` when a collection's limit left the
+collection's per-item documents, or the memories another writer derived from them, out,
+with the limit, `recall_per_item` or `bulk_per_item`, in `setting` ([per-item limits of a
+collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collection)). A
+memory left out because its label carries a per-item document, a profile section
+included, is counted by the documents it carries, under a collection's limit only those
+of the collections the limit refuses, each once whether the document or a memory carrying
+it was left out.
 
 `cut`:
 
@@ -513,14 +516,15 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 
 `matched_by` lists each kind once, in this order:
 
-| Kind      | The hit matched                                                                                                       |
-| --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `literal` | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
-| `words`   | the query's words, in the BM25 leg                                                                                    |
-| `meaning` | the query's meaning, in the vector leg                                                                                |
-| `key`     | an identifier the query names, in the exact-key leg                                                                   |
-| `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
-| `filter`  | only the request's filters: a hit of a listing by date whose query holds no word and that sends no `contains`         |
+| Kind             | The hit matched                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `literal`        | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found                                                                     |
+| `words`          | the query's words, in the BM25 leg                                                                                                                                                        |
+| `meaning`        | the query's meaning, in the vector leg                                                                                                                                                    |
+| `key`            | an identifier the query names, in the exact-key leg                                                                                                                                       |
+| `title`          | the item's title; no leg of `knowledge.search` reports it                                                                                                                                 |
+| `filter`         | only the request's filters: a hit of a listing by date whose query holds no word and that sends no `contains`                                                                             |
+| `citation_prior` | no part of the query: the request's `citation_prior` weighed the distinct citers of its document ([citation credits](../architecture/read-receipts.md#citation-credits)), after its kinds |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
 kind, and a search ordered by date lists `words` when its query has words, else `literal`

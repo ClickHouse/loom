@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from server.core import ch, content_directory, content_placement, pg
+from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry, ShardRefused
 from server.core.schema import content_migrate
 from server.settings import settings
@@ -39,7 +39,11 @@ def _org(label: str) -> str:
     return f"fg-dir-{label}-{_RUN}"
 
 
-async def _shards(ports: Mapping[str, int]) -> dict[str, int]:
+# Case -> (the invariant it judges, its run on the shards `register_shards` returns).
+type ShardCases = Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]]
+
+
+async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
     """Each shard container's shard id: one warehouse each, registered once, its shard
     pooled but for the container named `dedicated`, with the content migrations applied."""
     ids: dict[str, int] = {}
@@ -229,22 +233,9 @@ async def rewound_sequence(shards: Mapping[str, int]) -> list[str]:
     return problems
 
 
-# Case -> (the invariant it judges, its run).
-CASES: Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]] = {
+CASES: ShardCases = {
     "stale-directory-after-flip": ("I1", stale_directory_after_flip),
     "directory-read-fails": ("I1", directory_read_fails),
     "two-cells-one-shard": ("I3", two_cells_one_shard),
     "rewound-sequence": ("I3", rewound_sequence),
 }
-
-
-async def run(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """child.py's `directory`: the case `payload["case"]` on the shards
-    `payload["shards"]` names (container name -> port)."""
-    invariant, case = CASES[str(payload["case"])]
-    try:
-        shards = await _shards({str(k): int(v) for k, v in payload["shards"].items()})
-        return {"invariant": invariant, "problems": await case(shards)}
-    finally:
-        await ch.disconnect_content_shard_clients()
-        await pg.close_pool()

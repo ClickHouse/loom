@@ -92,12 +92,12 @@ export interface KnowledgeSourceSync {
   /** The share of written documents the notifications' syncs wrote, 0 to 1; null until one
    *  wrote any and for anyone but a namespace admin, absent from an older server. */
   hint_share?: number | null;
-  /** Only on an assigned source: how many copies its last full listing no longer named
-   *  and did not retire, because they were more than the share one turn may retire; 0
-   *  when none is held. Absent from an older server. */
+  /** Only on an assigned source: how many documents its last full listing no longer
+   *  named and did not retire, because they were more than the share one turn may retire;
+   *  0 when none is held. Absent from an older server. */
   absent_held?: number;
-  /** With `absent_held` above 0: the copies the source held when that listing was
-   *  measured; 0 otherwise. Absent from an older server. */
+  /** With `absent_held` above 0: the documents the source held when that listing was
+   *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
@@ -928,8 +928,9 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored,
-   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  rolling Drive source, which is never mined. An assigned source reads its controls'
+   *  switch. Absent from an older server. */
   mine_decisions?: boolean;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
@@ -1136,7 +1137,8 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored, assigned or rolling source is never mined. */
+ *  that states the value. A mirrored or rolling source is never mined; an assigned
+ *  source's switch is set by `mine_decisions` sent alone. */
 export function hasMiningSwitch(
   s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
 ): boolean {
@@ -3131,7 +3133,7 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
-/** What an assigned source's row says while a retirement is held: how many copies its
+/** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
 export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">): string {

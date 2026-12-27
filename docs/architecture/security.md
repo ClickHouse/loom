@@ -1623,6 +1623,20 @@ session reach (`server/knowledge/app/session_reach.py`):
 - `memory.evidence` links an item to its session and turn only from turns in reach
   (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
   fails links nothing instead of refusing the read.
+- `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
+  turns of an ordering question's window and of the not-recorded second reading are
+  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
+  batch still waiting for extraction, are read inside the caller's session reach and the
+  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
+  first are also those of the user the ask names, and a waiting batch's writer is the owner
+  stored when it was queued, else its enqueuer, as the replay stamps its turns, under either
+  storage authority; a batch queued before the retention window's start is not read. The deep
+  pass opens the source turns of the memories in the ask's pool, the evidence of memories the
+  caller reads. A namespace directory that cannot be read gives the ask none of the turns its
+  reach decides, and the answer's `degraded` names the drop, instead of refusing the ask. An ask
+  that read a raw turn on any of these paths stores no answer for reuse: a stored answer is
+  keyed by the question and the request's shape, not by whose turns its caller reads, so it
+  would be served to a caller who reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of

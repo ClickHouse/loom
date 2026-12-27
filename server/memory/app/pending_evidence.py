@@ -7,8 +7,11 @@ replays it: no facts, no chunks, no summary. Until then a reader sees
 `pending_extraction > 0` and an answer that does not know what was just
 said: the delayed-flush loss, evidence left unresolved at query time.
 
-This module reads the pending batches in the asked scope, ranks their turns
-by lexical overlap with the question, and hands the best few back as hits
+This module reads the pending batches in the asked scope that the caller may
+read (inside the request's read scope and the caller's session reach, a
+batch's writer being whom its replay stamps its turns with: the session owner
+its request was stamped with, else its enqueuer), ranks their turns by lexical
+overlap with the question, and hands the best few back as hits
 the synthesizer can read — labelled `source="pending"`, keyed
 `pending:<queue_id>:<turn>`, carrying the batch's session and the class its
 request declared, which the ask's probation reads: while the ask holds
@@ -27,6 +30,10 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import to_naive_utc
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.knowledge.app.session_reach import session_reach
+from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.provenance import fenced_class
@@ -160,22 +167,28 @@ async def pending_batches(
     *,
     org: str,
     namespace: str,
+    scope: ReadFilters,
+    reach: Reach,
     agent: str | None = None,
     user_id: str | None = None,
     limit: int = 20,
     ch: Any | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest batches not yet extracted in the asked scope. Scope rules
-    are `extraction_queue.pending_count`'s: `agent="*"`/None and `user_id`
-    None widen the way memory.search does. Under the Postgres authority they are the
-    identity's open extraction jobs."""
+    """The newest batches not yet extracted in the asked scope that the caller may read:
+    those inside the read `scope` whose session `reach` reads, less a batch queued
+    before its namespace's retention window. A batch's writer is whom its replay stamps
+    its turns with (`extraction_queue.replay_row`): the session owner its request was
+    stamped with, else its enqueuer; a batch that names neither is nobody's. Scope rules
+    are `extraction_queue.pending_count`'s: `agent="*"`/None and `user_id` None widen the
+    way memory.search does. Under the Postgres authority they are the identity's open
+    extraction jobs."""
     from server.core.ch import get_client
-    from server.memory.app.extraction_queue import WAITING
+    from server.memory.app.extraction_queue import ENQUEUED_BY_KEY, SESSION_OWNER_KEY, WAITING
 
     if pg.enabled():
-        return await _pending_jobs(org, namespace, agent, user_id, max(1, int(limit)))
+        return await _pending_jobs(org, namespace, agent, user_id, scope, reach, max(1, int(limit)))
     ch = ch or get_client()
-    scope = ""
+    asked = ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -183,17 +196,24 @@ async def pending_batches(
         "lim": max(1, int(limit)),
     }
     if agent and agent != "*":
-        scope += " AND agent = {agent:String}"
+        asked += " AND agent = {agent:String}"
         params["agent"] = agent
     if user_id and user_id != "-":
-        scope += " AND user_id = {uid:String}"
+        asked += " AND user_id = {uid:String}"
         params["uid"] = user_id
+    asked += scope_and(scope, params)
+    # The select names the enqueue time's text `enqueued_at`, so the retention floor
+    # compares the column by its table's name.
+    in_reach = reach_sql(reach, params, time_column="memory_extraction_queue.enqueued_at")
     rows = await ch.query_all(
         f"""
+        WITH JSONExtractString(payload, '{SESSION_OWNER_KEY}') AS stamped,
+             if(stamped != '', stamped, JSONExtractString(payload, '{ENQUEUED_BY_KEY}')) AS writer
         SELECT queue_id, session_id, payload, toString(enqueued_at) AS enqueued_at
         FROM loom.memory_extraction_queue FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND status IN {{waiting:Array(String)}}{scope}
+          AND status IN {{waiting:Array(String)}}{asked}
+          AND {in_reach}
         ORDER BY enqueued_at DESC
         LIMIT {{lim:UInt32}}
         """,
@@ -203,7 +223,13 @@ async def pending_batches(
 
 
 async def _pending_jobs(
-    org: str, namespace: str, agent: str | None, user_id: str | None, limit: int
+    org: str,
+    namespace: str,
+    agent: str | None,
+    user_id: str | None,
+    scope: ReadFilters,
+    reach: Reach,
+    limit: int,
 ) -> list[dict[str, Any]]:
     """`pending_batches` under the Postgres authority, each job as the queue row it was:
     its id, its session, its request as the payload and its enqueue time."""
@@ -211,7 +237,13 @@ async def _pending_jobs(
     from server.memory.store import pg_extraction_jobs as pg_jobs
 
     rows = await pg_jobs.pending_requests(
-        org, namespace, agent=named_agent(agent), user_id=named_user(user_id), limit=limit
+        org,
+        namespace,
+        agent=named_agent(agent),
+        user_id=named_user(user_id),
+        scope=scope,
+        reach=reach,
+        limit=limit,
     )
     return [
         {
@@ -236,13 +268,16 @@ async def pending_evidence_for(
     max_batches: int = 20,
     ch: Any | None = None,
 ) -> list[Any]:
-    """Hits for the pending turns that speak to the question; [] when nothing
-    is pending, nothing matches, or the read fails. `held_out` as
-    `rank_pending_turns` reads it."""
+    """Hits for the pending turns that speak to the question and that the caller may
+    read (`pending_batches`); [] when nothing is pending, nothing matches, or a read
+    fails, the caller's session reach among them. `held_out` as `rank_pending_turns`
+    reads it."""
     try:
         batches = await pending_batches(
             org=org,
             namespace=namespace,
+            scope=request_scope(),
+            reach=await session_reach(org, [namespace]),
             agent=agent,
             user_id=user_id,
             limit=max_batches,

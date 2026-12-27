@@ -234,6 +234,9 @@ class Controls:
     # Whether rows drawn from the source's items may be disclosed: `declassify_role`
     # (the default) or `off`.
     disclosure: str = "declassify_role"
+    # The source's mining options as stored (`mining_options`), '' for none: carried as it
+    # is, so a write of another control keeps them.
+    mining_json: str = ""
 
     @property
     def discloses(self) -> bool:
@@ -377,8 +380,38 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         backfill,
         str(row.get("unfurl_json") or ""),
         disclosure,
+        str(row.get("mining_json") or ""),
     )
     return StoredControls(controls, raw, version)
+
+
+def mining_options(raw: str) -> dict[str, Any]:
+    """A source's stored mining options (`Controls.mining_json`): {} for none, and for a
+    value this build cannot read, which mines nothing."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def mining_switch(raw: str) -> bool:
+    """Whether the stored mining options `raw` turn mining on: off when absent or
+    unreadable."""
+    return mining_options(raw).get("mine_decisions") is True
+
+
+def mining_json_of(row: Mapping[str, Any] | None, *, kind: str, source_id: str) -> str:
+    """The mining options a source's stored controls `row` holds, as stored: '' with no
+    row, and for a row that does not decode, whose source reads as having none."""
+    if row is None:
+        return ""
+    try:
+        return decode_controls(row, kind=kind, source_id=source_id).controls.mining_json
+    except ControlsUnreadable:
+        return ""
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

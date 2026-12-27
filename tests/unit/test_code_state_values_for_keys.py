@@ -171,21 +171,25 @@ def test_the_state_generation_moves_on_each_state_write_of_its_namespace(tmp_pat
     assert 0 < headed < reconciled == other
 
 
-def test_the_state_generation_leaves_out_entity_state_keys() -> None:
-    """Entity resolution and catalogue progress rows share the table; the generation
-    code readers cache on does not count them."""
+def test_the_state_generation_leaves_out_entity_and_mining_state_keys() -> None:
+    """Entity resolution, catalogue progress and decision mining backfill rows share the
+    table; the generation code readers cache on does not count them."""
     from tests.unit.ch_fake import RecordingCH
 
     ch = RecordingCH().on("FROM loom.code_index_state FINAL", [{"generation": 7}])
     repo = CodeRepo(ch)  # type: ignore[arg-type]
     assert asyncio.run(repo.state_generation("acme", "code-a")) == 7
     (stmt,) = ch.statements("FROM loom.code_index_state FINAL")
-    assert "AND NOT startsWith(state_key, 'entity_')" in " ".join(stmt.sql.split())
+    sql = " ".join(stmt.sql.split())
+    assert "AND NOT startsWith(state_key, 'entity_')" in sql
+    assert "AND NOT startsWith(state_key, 'decision_mining/')" in sql
     assert stmt.params == {"org": "acme", "ns": "code-a"}
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_an_entity_state_row_leaves_the_generation_unchanged(tmp_path: Path) -> None:
+def test_an_entity_or_mining_state_row_leaves_the_generation_unchanged(
+    tmp_path: Path,
+) -> None:
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("code_index_state"))
     repo = CodeRepo(ch)  # type: ignore[arg-type]
 
@@ -194,6 +198,7 @@ def test_an_entity_state_row_leaves_the_generation_unchanged(tmp_path: Path) -> 
         seen = [await repo.state_generation("acme", "code-a")]
         await repo.set_state("acme", "code-a", "entity_resolution:cursor", "c1")
         await repo.set_state("acme", "code-a", "entity_catalog:people", "p1")
+        await repo.set_state("acme", "code-a", "decision_mining/backfill/s-1", "u1")
         seen.append(await repo.state_generation("acme", "code-a"))
         await repo.set_state("acme", "code-a", "git_head", "h2")
         seen.append(await repo.state_generation("acme", "code-a"))

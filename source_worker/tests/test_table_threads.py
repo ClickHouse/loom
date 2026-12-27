@@ -242,7 +242,7 @@ def test_a_profile_of_threads_maps_a_body_and_reads_it_as_it_is(password: Path) 
         ({**raw, "body_format": "markdown"}, as_it_is),
         ({**raw, "columns": {**raw["columns"], "body_format": "body_format"}}, as_it_is),
         ({**raw, "fields": {"keep": ["item_id", "body"]}}, as_it_is),
-        ({**raw, "thread": {**_THREAD, "shape": "issue"}}, "thread.shape"),
+        ({**raw, "thread": {**_THREAD, "shape": "issue"}}, "Input tag 'issue'"),
         ({**raw, "thread": {**_THREAD, "comments_path": "$.c"}}, "thread.comments_path"),
         (
             {**raw, "thread": {**_THREAD, "event_fields": [f"f{n}" for n in range(33)]}},
