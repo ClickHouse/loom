@@ -564,6 +564,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind matches again for a `page` and names it in
     # `ignored_args`: the answer is the first matches again.
     "procedure.match": {"page": ""},
+    # A server a release behind stores the question, and records its answer as a
+    # decision, for every reader, and names `per_item_outcome` in `ignored_args`. It
+    # refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and records nothing; a current one
+    # echoes it.
+    "question.ask": {**_PER_ITEM_FIELDS},
+    "question.answer": {**_PER_ITEM_FIELDS, "dry_run": "dry_run"},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.

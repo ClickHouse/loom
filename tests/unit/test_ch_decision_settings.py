@@ -96,6 +96,7 @@ from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index import vector_centroids
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
@@ -215,7 +216,6 @@ from server.knowledge.store import (
     source_retirements,
     speaker_matches,
     transcribed_audio,
-    vector_centroids,
     vector_copy,
     vector_recentre,
 )

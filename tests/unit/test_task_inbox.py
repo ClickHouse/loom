@@ -110,6 +110,9 @@ class FakeLeases:
 
 def _left_out(row: dict, left: Any) -> bool:
     """Whether `left` (`rows.LeftOut`) leaves the row out, as `rows.per_item_candidates`."""
+    readers = row.get("readers")
+    if left.readers is not None and readers and set(readers).isdisjoint(left.readers):
+        return True
     set_id = int(row.get("item_set_id") or 0)
     labelled = bool(set_id) and not row.get("kept_person")
     return labelled and (left.every or set_id in left.sets)
@@ -231,7 +234,7 @@ class FakeRepo:
         left_out=None,
     ):
         rows = [r for r in self.tasks.values() if r["org"] == org and not r.get("is_deleted")]
-        if left_out:
+        if left_out is not None:
             rows = [r for r in rows if not _left_out(r, left_out)]
         if for_me is not None:
             rows = [r for r in rows if _addressed_to(r) in ("", *for_me)]
@@ -322,20 +325,34 @@ class FakeRepo:
             for (i, s, b, f), n in out.items()
         ]
 
-    async def labelled_counts(self, org, *, namespace=None, inbox=None, me=(), per_set=True):
-        out: dict[tuple[str, str, str, int, int], int] = {}
+    async def labelled_counts(
+        self, org, *, namespace=None, inbox=None, me=(), readers=None, per_set=True
+    ):
+        out: dict[tuple[str, str, str, int, int, int], int] = {}
         for r in self.tasks.values():
-            if r["org"] != org or not r.get("item_set_id") or r.get("kept_person"):
+            if r["org"] != org or not r.get("item_set_id"):
+                continue
+            names = r.get("readers") or ()
+            hidden = int(readers is not None and bool(names) and not set(names) & set(readers))
+            if r.get("kept_person") and not hidden:
                 continue
             if (inbox and r["inbox"] != inbox) or (namespace and r["namespace"] != namespace):
                 continue
             for_me = int(r["status"] != "blocked" or _addressed_to(r) in ("", *me))
-            set_id = int(r["item_set_id"]) if per_set else 0
-            key = (r["inbox"], r["status"], r.get("blocked_on") or "", for_me, set_id)
+            set_id = int(r["item_set_id"]) if per_set and not hidden else 0
+            key = (r["inbox"], r["status"], r.get("blocked_on") or "", for_me, set_id, hidden)
             out[key] = out.get(key, 0) + 1
         return [
-            {"inbox": i, "status": s, "blocked_on": b, "for_me": f, "item_set_id": k, "n": n}
-            for (i, s, b, f, k), n in out.items()
+            {
+                "inbox": i,
+                "status": s,
+                "blocked_on": b,
+                "for_me": f,
+                "item_set_id": k,
+                "hidden": h,
+                "n": n,
+            }
+            for (i, s, b, f, k, h), n in out.items()
         ]
 
     async def task_line_sets(self, org, pairs):
@@ -517,7 +534,9 @@ def test_resolve_policy_prefers_the_most_specific_row() -> None:
 
 def test_projection_keeps_identity_columns_and_drops_unknown_names() -> None:
     cols = repo._projection(["title", "drop table", "nope"], rows.TASK_COLS, rows.TASK_FIELDS)
-    assert cols == "title, org, inbox, task_id, status, version, item_set_id, kept_person"
+    assert cols == (
+        "title, org, inbox, task_id, status, version, kind, item_set_id, kept_person, readers"
+    )
     assert repo._projection(None, rows.TASK_COLS, rows.TASK_FIELDS) == rows.TASK_COLS
 
 

@@ -551,6 +551,91 @@ either, `loom: off-record` changes nothing and the prompt typed after it is not 
 Code blocks it, and Codex tells the agent not to carry out the prompt and to reply with
 Loom's line alone.
 
+### Per-item content in automatic reads
+
+Per-item content is a document Loom reads through its own access list
+([which reads serve it](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
+Every content op the plugin posts on its own sends `include_per_item` as the
+`automatic_per_item` option says, with the header `X-Loom-Read: automatic`: its reads (the
+SessionStart primer, prompt and subagent recall, the file lookups, the prompt rows, the
+brief lookups, capture review, the lists of what a save kept and the code hook's lookups)
+and its writes (`observe.record` captures, saves, the session brief, recorded decisions and
+the repository rows) alike. The two rendered blocks, `decision.pr_block` and the count-only
+`memory.instructions_plan`, carry the header and no field; the run ledger's marks, the ops
+that answer no content (transcript appends and working-memory notes among them) and the
+round-trip probe of `/v1/health` carry neither. A Loom tool the agent calls and a
+command it runs from its shell carry neither, so the server's defaults apply to them.
+
+| `automatic_per_item` | What the automatic reads return                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `own` (default)      | no per-item item, and of the rows that carry one only those your token wrote                                |
+| `false`              | no per-item item and no row that carries one                                                                |
+| `true`               | every item and row your access admits, within the collection's `recall_per_item` and `bulk_per_item` limits |
+
+Set it with the option, with `"automatic_per_item": "<value>"` in `~/.loom/config.json`,
+which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, which
+outranks both. Each takes `own`, `false` or `true` in any case, and reads `on`, `yes` and
+`1` as `true` and `off`, `no` and `0` as `false`. Name the same value as `include_per_item`
+in `server_url`, beside `toolset`, for the MCP connection, where a server that reads it takes
+the same words; a server that does not read `include_per_item` from the MCP URL ignores it
+there. The plugin cannot change the URL Claude Code connects to, so where
+`server_url` names another value than the option (none counts as `own`), the SessionStart
+primer says so.
+
+**The session rule.** An answer that served per-item content carries `mirrored: true`, and
+one that served only your own rows does not. Once a session has seen such an answer, from
+one of its hooks' reads, from a Loom tool the agent called or from a plugin command the
+agent ran from the session's shell, no hook sends anything more
+from it but the run's mark, as for a session [off the record](#off-the-record): the begin
+with its goal withheld, the turn and wait, and the close with no final text. The session
+says once: "Loom keeps nothing from this session automatically. Ask the agent to save a
+note or decision to your own memories." The agent's own calls go on, and so does the
+checkout lookup of the MCP connection's headers helper, which serves them; the tool hold does
+not deny them. The flag holds for:
+
+- the session's subagents, whose hooks name the session;
+- a session resumed or compacted from it, which keeps its id, and one forked from it,
+  which shares the state of the session it was made from;
+- a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION_ROOT` from
+  the file Claude Code reads before the session's shell commands (not on Windows), and one
+  that resumes another session from there, which is flagged with it.
+
+A child that sees an answer with the flag flags the session it was started from as well,
+since what the child answers lands in that session: a `claude -p` and a fork share its
+state, and a session resumed from its shell, which keeps state of its own, flags the
+session's state too whenever it is flagged itself. A session also starts flagged when a
+session it descends from is flagged or its state cannot be read, and when it is a fork of a
+session the plugin cannot name. `loom: on-record` does not lift the flag: it answers with the same line, and where you
+also switched the session off the record, it lifts that switch, so the agent's Loom tools
+work again. `loom: save` and `loom: work` answer with the same line. The state is
+content-free and private to your user, in `~/.loom/session-protection/v1`; state that
+cannot be read counts as flagged. A start that
+cannot name the state in the session's shell file says once that a `claude -p` started from
+that shell does not share the session's rule. A start that cannot keep the
+session's state holds the session through a file in the temp directory, which its hooks and
+the sessions forked from it read as flagged, and says why at every start, naming the
+directory and what it needs; `loom doctor --client` checks that directory and what it
+holds, and names the entry to fix. The state of a session never flagged is removed 90 days
+after its last start, and a flagged session's is kept; state the plugin did not bind to a session, such as the Python
+SDK's, is left alone. On
+Windows, where the plugin cannot confirm that the state is private, it keeps none there: the
+file in the temp directory alone holds a flagged session, which its later hooks, its resume
+and the sessions forked from it read as flagged. A `claude -p` started from its shell does
+not read that file, so an automatic answer that served per-item content is also withheld
+from its hook.
+
+A forked session's run begins with the run of the session it was made from as
+`parent_run`, so what that run read counts as this run's. Where the server refuses the link
+(a parent run it does not find, or a chain too long), the begin is sent again without it.
+
+The report of a `loom: save` says which of the memories it kept are in your own memories
+alone, as the write's answer names them (`withheld.kept_in`), and the answer to
+`loom: save "<sentence>"` says so after the key it kept. Its list of what the save kept
+reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
+apart from the ones it lists. A save the server extracts later has no such answer: with
+`false`, its report counts only the memories its list returns, and where the list returns
+none, it says Loom could not confirm what the save kept.
+
 ## Requirements
 
 - A reachable Loom server ([quickstart](../../getting-started/quickstart.md)).
@@ -627,6 +712,7 @@ plugin, not the server.
 | `pr_decisions`            | `true`                                                                                                                           | `false` stops the offer of a pull request's decisions block after `gh pr create` and `gh pr edit` (`LOOM_PR_DECISIONS=off`, then `"pr_decisions": "off"` in `~/.loom/config.json`, come first; [decisions blocks in pull requests](#decisions-blocks-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `working_tree`            | `note`                                                                                                                           | `send` checks code answers against the source files you changed, whose text goes to your Loom server (same as `LOOM_WORKING_TREE=send`, which outranks the option; [code answers and your edits](#code-answers-and-your-edits)); any other word sends nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `code_repo`               | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `automatic_per_item`      | `own`                                                                                                                            | `own`, `false` or `true`: what every content op the plugin posts on its own, reads and writes, asks of per-item content; any answer that serves an item, the agent's own Loom tool calls included, makes the session send nothing more on its own, and `true` lets the plugin's own reads serve one too (same as `LOOM_AUTOMATIC_PER_ITEM`, which outranks the option; [per-item content in automatic reads](#per-item-content-in-automatic-reads))                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, or
 `?toolset=coding%2Bcontext` for the read tools beside the coding tools
