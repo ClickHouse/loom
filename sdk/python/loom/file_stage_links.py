@@ -149,13 +149,17 @@ def _parser() -> Parser | None:
         return None
 
 
-def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+def rust_package(catalog: FileCatalog) -> bool:
     files = catalog._modules
-    if (
-        not 3 <= len(files) <= 32
-        or not all(m.path.endswith(".rs") for m in files)
-        or sum(m.size_bytes or 0 for m in files) > _BUDGET
-    ):
+    return (
+        3 <= len(files) <= 32
+        and all(m.path.endswith(".rs") for m in files)
+        and sum(m.size_bytes or 0 for m in files) <= _BUDGET
+    )
+
+
+def _entries(catalog: FileCatalog) -> dict[_Key, _Declaration]:
+    if not rust_package(catalog):
         return {}
     methods: dict[_Key, _Declaration] = {}
     conflicts = {name.lower() for name in catalog._owners}
@@ -466,12 +470,13 @@ def _evidence(
     return Stage("src/" + receiver + ".rs", frozenset(words))
 
 
-def stage_links(
-    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
-) -> dict[_Key, Stage | None]:
-    entries = _entries(catalog)
-    if not entries or not (parser := _parser()):
-        return {}
+ModuleLoader = Callable[[str], _Module | None]
+
+
+def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoader | None:
+    """Share verified syntax trees during construction. Never keep the loader in the catalog."""
+    if not rust_package(catalog) or _LIB not in sources or not (parser := _parser()):
+        return None
     rows = {d.qualified: d for group in catalog._owners.values() for d in group}
     counts = Counter(d.qualified for group in catalog._owners.values() for d in group)
     rows = {k: d for k, d in rows.items() if counts[k] == 1}
@@ -485,6 +490,12 @@ def stage_links(
             modules[path] = _module(path, parser.parse(text.encode()).root_node, rows)
         return modules.get(path)
 
-    if not (root := load("lib")):
+    return load
+
+
+def stage_links(
+    catalog: FileCatalog, load: ModuleLoader | None, digest: Callable[[str], bytes]
+) -> dict[_Key, Stage | None]:
+    if not load or not (entries := _entries(catalog)) or not (root := load("lib")):
         return {}
     return {key: _linked(key[0], row, root, load, catalog, digest) for key, row in entries.items()}
