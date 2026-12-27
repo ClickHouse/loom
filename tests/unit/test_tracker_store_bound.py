@@ -569,14 +569,13 @@ def _unavailable(reason: str, message: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("binding", "classified", "reason", "message", "notes"),
+    ("binding", "classified", "reason", "message"),
     [
         pytest.param(
             tl.loom_row(restricted=True),
             [tl.NAMESPACE],
             "unavailable",
             "the tracker source did not answer",
-            [],
             id="no_audience",
         ),
         pytest.param(
@@ -584,7 +583,6 @@ def _unavailable(reason: str, message: str) -> dict[str, Any]:
             [],
             "unavailable",
             "the tracker source did not answer",
-            [],
             id="spec_does_not_parse",
         ),
         # restricted by its configuration alone: the directory does not classify it so
@@ -593,7 +591,6 @@ def _unavailable(reason: str, message: str) -> dict[str, Any]:
             [],
             "unconfigured",
             "the tracker namespace is not configured to serve this read",
-            [],
             id="classification_disagrees",
         ),
     ],
@@ -604,7 +601,6 @@ async def test_a_binding_admission_refuses_is_answered_unavailable_before_any_le
     classified: list[str],
     reason: str,
     message: str,
-    notes: list[str],
 ) -> None:
     """A duplicate check asks what the request reads of the binding before its legs, and
     that admits the binding: one admission refuses answers as a tracker that cannot serve,
@@ -618,7 +614,7 @@ async def test_a_binding_admission_refuses_is_answered_unavailable_before_any_le
         monkeypatch, binding=binding, classified=classified, rows=INDEXED, cursor=PASSED_AT
     )
     assert await world.check() == _unavailable(reason, message)
-    assert world.notes == notes
+    assert world.notes == []
     draft = TrackerDuplicateCheckInput(org=tl.ORG, namespace=tl.NAMESPACE, **DRAFT)
     status: dict[str, str] = {}
     with pytest.raises(TrackerUnavailable):
