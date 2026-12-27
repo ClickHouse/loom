@@ -451,7 +451,19 @@ def test_a_chunk_no_row_is_named_for_is_dropped() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "state", ["live", "renamed", "filtered", "other_source", "changed", "other_type", "retired"]
+    "state",
+    [
+        "live",
+        "slash_session",
+        "slash_agent",
+        "missing_entry",
+        "renamed",
+        "filtered",
+        "other_source",
+        "changed",
+        "other_type",
+        "retired",
+    ],
 )
 async def test_only_a_passage_of_the_current_shared_copy_can_supply_a_result(
     monkeypatch: pytest.MonkeyPatch, state: str
@@ -495,10 +507,15 @@ async def test_only_a_passage_of_the_current_shared_copy_can_supply_a_result(
         if state == "retired":
             return {}
         source = "lesson_b" if state == "other_source" else key
+        promoted_from = {
+            "slash_session": ["o/n/a/u/run/7/lesson_a"],
+            "slash_agent": ["o/n/bot/sub/u/s/lesson_a"],
+            "missing_entry": [],
+        }.get(state, [f"o/n/a/u/s/{source}"])
         return {
             "alias" if state == "renamed" else key: {
                 "memory_key": key,
-                "promoted_from": [f"o/n/a/u/s/{source}"],
+                "promoted_from": promoted_from,
                 "memory_type": "reflection" if state == "other_type" else "semantic",
                 "value": json.dumps(value + ("Changed tail." if state == "changed" else "")),
                 "version": 8,
@@ -517,7 +534,7 @@ async def test_only_a_passage_of_the_current_shared_copy_can_supply_a_result(
     )
     rows = await S._set_chunk_rows(Reader(), q, [chunk])
     folded = fold_set_chunks([chunk], rows, shared=True)
-    if state != "live":
+    if state not in {"live", "slash_session", "slash_agent"}:
         assert not rows and not folded
         return
     (hit,) = folded

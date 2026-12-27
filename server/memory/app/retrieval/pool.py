@@ -19,7 +19,7 @@ from server.core.repo_base import query_all_sliced
 from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
-from server.memory.domain.promotion_source import copy_source_key
+from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import (
@@ -450,6 +450,15 @@ async def _set_chunk_rows(
     return out
 
 
+def _promoted_under_own_key(q: SearchQuery, key: str, copy: dict[str, Any]) -> bool:
+    # A slash in the session or writer can look like part of the key.
+    # Two writers can share a chunk. Its index and hash must still match
+    # the current shared text before the passage can supply a result.
+    entries = list(copy.get("promoted_from") or [])
+    sources = promotion_keys(entries[:1], q.org, q.namespace)
+    return any(source[-1] == key for source in sources or ())
+
+
 async def _row_values(
     ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
 ) -> dict[RowKey, tuple[str, str]]:
@@ -463,7 +472,8 @@ async def _row_values(
         return {
             row_key_of(q.namespace, r): (str(copy["value"]), str(copy["memory_type"]))
             for r in rows
-            if (copy := copies.get(r["memory_key"])) and copy_source_key(copy) == r["memory_key"]
+            if (copy := copies.get(r["memory_key"]))
+            and _promoted_under_own_key(q, r["memory_key"], copy)
         }
     keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     if pg.enabled():

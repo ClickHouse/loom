@@ -277,16 +277,17 @@ async def test_a_key_outside_the_vector_pool_still_beats_references_to_it(
             assert more["results"] and all(not r["content_excerpt"] for r in more["results"])
 
 
+@pytest.mark.parametrize("session", ["-", "run/7"])
 @pytest.mark.parametrize("target", ["rota/draft", "rota/approved"])
 async def test_a_long_promoted_memory_is_found_only_under_its_shared_key(
-    control_plane_url: str, mint_test_token: Callable[..., str], target: str
+    control_plane_url: str, mint_test_token: Callable[..., str], target: str, session: str
 ) -> None:
     at, writer = _identity(mint_test_token, "passages")
     reader = mint_test_token(
         org=at["org"], namespaces=[at["namespace"]], roles=["viewer"], subject="pilot@loom.test"
     )
     value = _text(_ROTA, 1900)
-    source = dict(at, agent="port", memory_key="rota/draft")
+    source = dict(at, agent="port", session_id=session, memory_key="rota/draft")
     async with _client(control_plane_url, writer) as c:
         await _call(
             c,
