@@ -13,15 +13,18 @@ further statement; the worker carries its own deadline while the 900 s cap
 stays for everyone else; a pass cut at its deadline is held one interval,
 not the 1 s backoff; `graph_stats_state` and `code.index_status` show the
 leg's progress and fail open without the table. A pass over a namespace whose graph
-stamp has not moved since a leg finished it reads no edge, symbol or chunk and stamps the
-due rows anew; a moved stamp builds them as a full pass does, and a path whose churn or
-tests moved is built alone.
+stamp has not moved since its rows were built reads no edge, symbol or chunk and stamps
+the due rows anew; a moved stamp builds them as a full pass does, and so do rows written
+in the second the stamp was read; a path whose churn or tests moved is built alone; and
+a live file with no chunk and no function is not built, whatever the stamp.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -141,6 +144,7 @@ class _Repo:
         self.live = list(PATHS)
         self.churn = [("src/A.cpp", 12), ("src/C.cpp", 7)]
         self.tested = {"src/A.cpp", "src/C.cpp"}
+        self.carried_at: datetime | None = None
 
     def _note(self, kind: str, ns: str, arg: Any = None) -> None:
         self.statements += 1
@@ -268,6 +272,10 @@ class _Repo:
         key = "to_symbol_id" if direction == "callers" else "from_symbol_id"
         return [r for r in rows if r[key] in ids][:limit]
 
+    async def unit_paths(self, org: str, ns: str, model: str, paths: list[str]) -> set[str]:
+        self._note("unit_paths", ns, sorted(paths))
+        return {r["path"] for r in self.chunks + self.symbols if r["path"] in paths}
+
     async def unit_risk_paths(self, org: str, ns: str) -> dict[str, BuiltPath]:
         self._note("built_paths", ns)
         newest: dict[str, dict[str, Any]] = {}
@@ -287,9 +295,10 @@ class _Repo:
         self, org: str, ns: str, *, since: datetime, before: datetime, at: datetime
     ) -> int:
         self._note("carry", ns)
+        self.carried_at = at
         carried = 0
         for (row_ns, uid), r in list(self.table.items()):
-            if row_ns == ns and since <= r["computed_at"] < before:
+            if row_ns == ns and since < r["computed_at"] < before:
                 self.table[(row_ns, uid)] = {**r, "computed_at": at, "version": r["version"] + 1}
                 carried += 1
         return carried
@@ -533,9 +542,9 @@ async def test_the_leg_stops_at_the_budget_between_rounds_and_the_next_pass_resu
     third = await cur.refresh_namespace(repo, "o", "code-a", "m")
     assert (third.paths_due, third.paths_built, third.rows_written) == (0, 0, 0)
     assert {c[0] for c in repo.calls} == {"all_state", "files", "built_paths"}
-    # the inputs were first seen by the cut pass, so its rows count as built from them
-    held = cur.recorded_inputs(repo.index_state["code-a"][cur.INPUTS_KEY], _stamp(repo), "m")
-    assert held == (first_seen, True)
+    # the inputs were first seen by the cut pass, which the next pass kept
+    since = cur.recorded_since(repo.index_state["code-a"][cur.INPUTS_KEY], _stamp(repo), "m")
+    assert since == first_seen
 
 
 async def test_a_pass_rewrites_the_rows_that_would_age_out_and_keeps_the_fresh_ones(
@@ -559,14 +568,18 @@ async def test_a_pass_rewrites_the_rows_that_would_age_out_and_keeps_the_fresh_o
 
 
 class _Days:
-    """`cur._now` at a fixed day: a later pass is a new process days later."""
+    """`cur._now`, one second later at each call; `later(...)` moves it on, as a new
+    process some time later."""
 
     def __init__(self) -> None:
-        self.start = datetime(2026, 9, 16, 12, 0)
-        self.days = 0
+        self.at = datetime(2026, 9, 16, 12, 0)
+
+    def later(self, **delta: float) -> None:
+        self.at += timedelta(**delta)
 
     def __call__(self) -> datetime:
-        return self.start + timedelta(days=self.days)
+        self.at += timedelta(seconds=1)
+        return self.at
 
 
 def _without_stamp(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -583,11 +596,11 @@ async def test_a_pass_over_an_unchanged_graph_reads_no_edge_and_stamps_the_rows_
     days = _Days()
     monkeypatch.setattr(cur, "_now", days)
     first = await cur.refresh_namespace(repo, "o", "code-a", "m")
-    assert (first.paths_due, first.paths_built, first.rows_written) == (5, 5, 10)
+    assert (first.paths_due, first.paths_built, first.rows_written) == (4, 4, 10)
     built = {uid: dict(r) for (_ns, uid), r in repo.table.items()}
 
-    for day in (4, 8):  # a new process each time, past the rewrite threshold
-        days.days = day
+    for _ in range(2):  # a new process each time, past the rewrite threshold
+        days.later(days=4)
         repo.calls.clear()
         again = await cur.refresh_namespace(repo, "o", "code-a", "m")
         kinds = {c[0] for c in repo.calls}
@@ -595,16 +608,70 @@ async def test_a_pass_over_an_unchanged_graph_reads_no_edge_and_stamps_the_rows_
             "all_state",
             "files",
             "built_paths",
+            "unit_paths",
             "churn_ranked",
             "tested_paths",
             "carry",
         }
         assert (again.paths_due, again.paths_built, again.rows_written) == (4, 0, 0)
         assert again.rows_carried == 10 and again.partial is False
-        assert {r["computed_at"] for r in repo.table.values()} == {days()}
+        assert {r["computed_at"] for r in repo.table.values()} == {repo.carried_at}
         assert _without_stamp(list(repo.table.values())) == _without_stamp(list(built.values()))
     for (_ns, uid), r in repo.table.items():
         assert r["version"] == built[uid]["version"] + 2  # one above per carry
+
+
+async def test_a_live_file_with_no_unit_is_not_built_after_the_head_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo(["code-a"])
+    _wire(monkeypatch, repo)
+    repo.live.append("docs/notes.md")  # no chunk and no function: no row is ever written
+    days = _Days()
+    monkeypatch.setattr(cur, "_now", days)
+    await cur.refresh_namespace(repo, "o", "code-a", "m")
+    for n in range(3):  # a commit, then a new process six hours later
+        days.later(hours=6)
+        repo.index_state["code-a"]["git_head"] = {
+            "value": f"c{n}",
+            "detail": "",
+            "updated_at": days(),
+        }
+        repo.calls.clear()
+        again = await cur.refresh_namespace(repo, "o", "code-a", "m")
+        assert (again.paths_due, again.paths_built) == (0, 0)
+        assert [c[2] for c in repo.calls if c[0] == "unit_paths"] == [["docs/notes.md"]]
+        assert not {"chunk_units", "symbols"} & {c[0] for c in repo.calls}
+
+
+async def test_rows_built_in_the_second_the_stamp_moved_are_built_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo(["code-a"])
+    _wire(monkeypatch, repo)
+    noon = datetime(2026, 9, 16, 12, 0)
+    # another builder wrote every row at noon, from edges read before a compiler tier landed
+    stale = await cur.build_rows(
+        repo,
+        "o",
+        "code-a",
+        "m",
+        PATHS,
+        churn=dict(repo.churn),
+        tested=set(repo.tested),
+        computed_at=noon,
+        version=1,
+    )
+    await repo.insert_rows("code_unit_risk", [{**r, "amp": 999} for r in stale])
+    repo.index_state["code-a"] = {"scip_commit": {"value": "c2", "detail": "", "updated_at": noon}}
+    # the leg starts later in that second: nothing is due yet
+    monkeypatch.setattr(cur, "_now", lambda: noon + timedelta(milliseconds=700))
+    assert (await cur.refresh_namespace(repo, "o", "code-a", "m")).paths_due == 0
+
+    monkeypatch.setattr(cur, "_now", lambda: noon + timedelta(days=4))
+    again = await cur.refresh_namespace(repo, "o", "code-a", "m")
+    assert (again.paths_due, again.paths_built, again.rows_carried) == (4, 4, 0)
+    assert 999 not in {r["amp"] for r in repo.table.values()}
 
 
 async def test_a_moved_shipment_builds_every_due_row_as_a_full_pass_does(
@@ -618,7 +685,7 @@ async def test_a_moved_shipment_builds_every_due_row_as_a_full_pass_does(
     # a shipment lands at the same head, and with it a new caller of b1
     repo.index_state["code-a"][SHIPMENT_KEY] = {"value": "s2", "detail": "", "updated_at": days()}
     repo.callers.append(_edge("x9", "b1", "src/W.cpp", 3))
-    days.days = 4
+    days.later(days=4)
     repo.calls.clear()
     moved = await cur.refresh_namespace(repo, "o", "code-a", "m")
     assert (moved.paths_due, moved.paths_built, moved.rows_carried) == (4, 4, 0)
@@ -627,8 +694,9 @@ async def test_a_moved_shipment_builds_every_due_row_as_a_full_pass_does(
         repo, "o", "code-a", "m", PATHS, churn=dict(repo.churn), tested=set(repo.tested)
     )
     assert _without_stamp(list(repo.table.values())) == _without_stamp(full)
-    held = cur.recorded_inputs(repo.index_state["code-a"][cur.INPUTS_KEY], _stamp(repo), "m")
-    assert held == (days(), True)  # the next pass carries from here
+    # the stamp was first seen before these rows were built: the next pass carries them
+    since = cur.recorded_since(repo.index_state["code-a"][cur.INPUTS_KEY], _stamp(repo), "m")
+    assert since is not None and since < min(r["computed_at"] for r in repo.table.values())
 
 
 async def test_only_the_paths_whose_churn_or_tests_moved_are_built(
@@ -641,31 +709,73 @@ async def test_only_the_paths_whose_churn_or_tests_moved_are_built(
     await cur.refresh_namespace(repo, "o", "code-a", "m")
     repo.churn = [("src/A.cpp", 12), ("src/B.cpp", 1), ("src/C.cpp", 7)]  # a PR touched B
     repo.tested = {"src/A.cpp"}  # C lost its test
-    days.days = 4
+    days.later(days=4)
+    started = days.at
     repo.calls.clear()
     done = await cur.refresh_namespace(repo, "o", "code-a", "m")
     assert [c[2] for c in repo.calls if c[0] == "chunk_units"] == [["src/B.cpp", "src/C.cpp"]]
     assert (done.paths_due, done.paths_built, done.rows_carried) == (4, 2, 6)  # A: 4, D: 2
     by_path = {r["path"]: r for r in repo.table.values()}
     assert (by_path["src/B.cpp"]["churn"], by_path["src/C.cpp"]["tested"]) == (1, 0)
-    assert {r["computed_at"] for r in repo.table.values()} == {days()}
+    assert min(r["computed_at"] for r in repo.table.values()) > started
 
 
-def test_recorded_inputs_hold_only_for_the_same_stamp_model_and_rows() -> None:
+def test_recorded_since_holds_only_for_the_same_stamp_model_and_rows() -> None:
     since = datetime(2026, 9, 16, 12, 0)
 
     def entry(**over: Any) -> dict[str, Any]:
-        detail = {"model": "m", "rows": cur.ROWS_VERSION, "since": since.isoformat()}
+        detail = {"model": "m", "rows": cur.rows_version(), "since": since.isoformat()}
         return {"value": "s1", "detail": json.dumps({**detail, **over})}
 
-    assert cur.recorded_inputs(entry(done=True), "s1", "m") == (since, True)
-    assert cur.recorded_inputs(entry(), "s1", "m") == (since, False)
-    assert cur.recorded_inputs(entry(), "s2", "m") is None  # the graph moved
-    assert cur.recorded_inputs(entry(), "s1", "m2") is None  # another embedding model
-    assert cur.recorded_inputs(entry(rows=cur.ROWS_VERSION + 1), "s1", "m") is None
-    assert cur.recorded_inputs(entry(since=""), "s1", "m") is None
-    assert cur.recorded_inputs({"value": "s1", "detail": "{"}, "s1", "m") is None
-    assert cur.recorded_inputs(None, "s1", "m") is None
+    assert cur.recorded_since(entry(), "s1", "m") == since
+    assert cur.recorded_since(entry(), "s2", "m") is None  # the graph moved
+    assert cur.recorded_since(entry(), "s1", "m2") is None  # another embedding model
+    assert cur.recorded_since(entry(rows="0" * 16), "s1", "m") is None  # other builder code
+    assert cur.recorded_since(entry(since=""), "s1", "m") is None
+    assert cur.recorded_since({"value": "s1", "detail": "{"}, "s1", "m") is None
+    assert cur.recorded_since(None, "s1", "m") is None
+
+
+def test_the_rows_version_follows_the_code_that_decides_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import own_callees, risk
+    from server.code.store.index import edges, files, symbol_rank, symbols
+
+    real = inspect.getsource
+    base = cur.rows_version()
+    deciders = (
+        cur,
+        risk,
+        own_callees,
+        symbol_rank,
+        files.FilesMixin.chunk_units_for_paths,
+        symbols.SymbolsMixin.functions_for_paths,
+        edges.EdgesMixin.edges_for_symbols,
+    )
+    try:
+        for decider in deciders:
+            # one changed statement in that piece of code alone
+            def edited(obj: Any, decider: Any = decider) -> str:
+                source = real(obj)
+                if obj is not decider:
+                    return source
+                return re.sub(r"^(\s*)return ", r"\1return 0 or ", source, count=1, flags=re.M)
+
+            monkeypatch.setattr(inspect, "getsource", edited)
+            cur.rows_version.cache_clear()
+            assert cur.rows_version() != base, decider
+
+        # a comment does not move it
+        def noted(obj: Any) -> str:
+            return real(obj) + ("\n# a note\n" if inspect.ismodule(obj) else "")
+
+        monkeypatch.setattr(inspect, "getsource", noted)
+        cur.rows_version.cache_clear()
+        assert cur.rows_version() == base
+    finally:
+        monkeypatch.undo()
+        cur.rows_version.cache_clear()
 
 
 async def test_the_pass_reports_the_carried_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -675,7 +785,7 @@ async def test_the_pass_reports_the_carried_rows(monkeypatch: pytest.MonkeyPatch
     days = _Days()
     monkeypatch.setattr(cur, "_now", days)
     await cgs.run_pass()
-    days.days = 4
+    days.later(days=4)
     result = await cgs.run_pass()
     assert (result.unit_risk_rows, result.unit_risk_carried) == (0, 20)
     assert result.rows_written() >= 20

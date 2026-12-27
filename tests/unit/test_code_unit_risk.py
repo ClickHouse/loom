@@ -188,6 +188,10 @@ class _Repo:
     async def set_state(self, org, ns, key, value, detail="", at=None):
         self.calls.append(("set_state", key))
 
+    async def unit_paths(self, org, ns, model, paths):
+        self.calls.append(("unit_paths", sorted(paths)))
+        return {r["path"] for r in self.chunks + self.symbols if r["path"] in paths}
+
     async def unit_risk_paths(self, org, ns):
         # The weekly leg's resume read, from the rows written
         self.calls.append(("built_paths", None))

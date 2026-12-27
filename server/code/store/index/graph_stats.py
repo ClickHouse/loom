@@ -11,8 +11,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple, TypedDict
 
 from server.code.store.index.base import CodeRepoBase, _fenced
-from server.code.store.index.sql import _gather_batched
+from server.code.store.index.sql import SYMBOL_KEY, _batched, _gather_batched
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
+from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core.final_reads import keyed_by_index
 
 logger = logging.getLogger(__name__)
 
@@ -534,9 +536,9 @@ class GraphStatsMixin(CodeRepoBase):
     async def carry_unit_risk(
         self, org: str, ns: str, *, since: datetime, before: datetime, at: datetime
     ) -> int:
-        """Stamp the namespace's precomputed risk rows computed in [`since`, `before`)
-        `at`, every other column as stored: the weekly leg's write for rows whose
-        inputs have not moved. Each copy's version is one above its row's, so a row a
+        """Copy the namespace's precomputed risk rows computed after `since` and before
+        `before`, `computed_at` set to `at` and every other column as stored: the weekly
+        leg's write for rows whose inputs have not moved. Each copy's version is one above its row's, so a row a
         build writes meanwhile, on the clock, still wins. Returns the rows written. The
         window is filtered in the inner query: a REPLACE alias would shadow
         `computed_at` in its own WHERE."""
@@ -544,18 +546,50 @@ class GraphStatsMixin(CodeRepoBase):
             return await self._ch.execute(
                 """
                 INSERT INTO loom.code_unit_risk
-                SELECT * REPLACE (toDateTime({at:DateTime}) AS computed_at,
-                                  version + 1 AS version)
+                SELECT * REPLACE ({at:DateTime} AS computed_at, version + 1 AS version)
                 FROM (
                     SELECT * FROM loom.code_unit_risk FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
-                      AND computed_at >= {since:DateTime} AND computed_at < {before:DateTime}
+                      AND computed_at > {since:DateTime} AND computed_at < {before:DateTime}
                 )
                 """,
                 {"org": org, "ns": ns, "since": since, "before": before, "at": at},
                 # A retry selects only what a cut attempt left in the window.
                 dedup=False,
             )
+
+    async def unit_paths(self, org: str, ns: str, model: str, paths: list[str]) -> set[str]:
+        """Those of `paths` that hold a unit a risk row is built for: a live chunk under
+        `model` or a live function symbol. Path-only, one statement per 1,000 paths: the
+        chunks by the table's (org, namespace, embedding_model, path) prefix, the symbols
+        by the keys the path index finds (`keyed_by_index`)."""
+        where = (
+            "org = {org:String} AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND kind IN {kinds:Array(String)} AND tombstoned_at IS NULL"
+        )
+        keyed = keyed_by_index("loom.code_symbols", SYMBOL_KEY, where)
+        out: set[str] = set()
+        for batch in _batched(list(dict.fromkeys(paths)), 1000):
+            rows = await self._ch.query_all(
+                f"""
+                SELECT DISTINCT path FROM loom.code_chunks FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+                  AND path IN {{paths:Array(String)}}
+                UNION DISTINCT
+                SELECT DISTINCT path FROM loom.code_symbols FINAL
+                WHERE 1{keyed}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "paths": batch,
+                    "kinds": list(FUNCTION_KINDS),
+                },
+            )
+            out |= {str(r["path"]) for r in rows}
+        return out
 
     async def related_tests_for_paths(self, org: str, ns: str, paths: list[str]) -> list[str]:
         """The tests the test map ties to `paths`, structural evidence (path convention,

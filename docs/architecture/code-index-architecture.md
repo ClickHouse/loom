@@ -1898,16 +1898,16 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                                  | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                                                                                                            |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.                                                                                   |
+| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                                                                                                   |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                                                                                                        |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected.                                                                               |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk. A due risk row is copied, not rebuilt, while the namespace's `unit_risk_inputs` state row holds (`server/code/app/unit_risk.py`). |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                                                                                               |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
@@ -2014,13 +2014,7 @@ work again, on any replica.
   key, reads it again after the build and calls `degradations.unkeepable()` when it moved,
   so the payload is served and not stored.
   `state_generation` would be correct too, but it moves on every ingest pass, so a cache
-  keyed by it would rarely hit. The unit-risk leg of `code_graph_stats` records the stamp
-  it builds a namespace's `code_unit_risk` rows from (`unit_risk_inputs`, with the
-  embedding model and the rows' format). While the stamp holds, a row due for its weekly
-  rewrite is copied at the pass's time in one `INSERT … SELECT`, unless its churn or
-  tested flag moved, so a pass over an unchanged index reads no edge, symbol or chunk
-  (`server/code/app/unit_risk.py`). One row mixes every tier's edges, so the key is the
-  namespace's stamp, not one per tier.
+  keyed by it would rarely hit.
 - **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the
   indexed head and builds again when the head moved during the build, up to
   `LOOM_CODE_MAP_RENDER_ATTEMPTS` times, then answers a retryable 503 `OVERLOADED`. A

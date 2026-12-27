@@ -36,9 +36,9 @@ leg cut by the budget is `unit_risk_partial` on the outcome, not a failed
 pass. Running every leg per namespace in order instead would hit the
 deadline partway through, leave later namespaces owed their symbol stats, and
 restart from namespace one on every retry. A namespace whose graph stamp has
-not moved since a leg finished it reads no edge, symbol or chunk: its due rows
-are stamped anew (`unit_risk_carried`), so a new process's first pass reads
-little.
+not moved since its rows were built reads no edge, symbol or chunk: its due
+rows are stamped anew (`unit_risk_carried`), so a new process's first pass
+reads little.
 """
 
 from __future__ import annotations
@@ -383,7 +383,7 @@ async def _write_unit_risk(
     a week with churn and the tested set read once for the namespace — the
     refresh for the facts that move without the unit (churn with the PR
     backfill, callers with other files' edits), or stamped anew when the
-    namespace's graph has not moved since the last finished leg. Resumable
+    namespace's graph has not moved since they were built. Resumable
     (only paths without a row, or with one that would go stale before the
     next pass) and cut cleanly at `deadline` with the resume point noted."""
     from server.code.app import unit_risk as code_unit_risk
