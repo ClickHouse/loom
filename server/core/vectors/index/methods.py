@@ -53,7 +53,10 @@ one, after its kind and class, which hold none.
   copies hold the rows of the namespaces with an `ivf` scope alone, filled by the
   namespace's one `ivf` build, so a memory scope serves `ivf` only once its `build` row
   is the `ivf` build's own and `ready` (`state.SlotValues.clustered`), and the scan
-  until then. Its `build` and `generation`
+  until then. A memory scope whose `ivf` is the class default serves it only while a
+  scope's row asks for that build (`_copy_asked`): with none, no write copies into the
+  copy and the build's sweep deletes it, so the scan serves, with the reason
+  `default_not_built`. Its `build` and `generation`
   rows are those of its clusters' build scope (`build_scope`): the memory scopes
   `private` and `shared` read the namespace-wide ones, since one `ivf` build of the
   namespace fills its copy with both scopes' rows and one generation clusters both;
@@ -99,8 +102,8 @@ graph, its queued build row and its method row. A set of `ivf` queues the namesp
 one `ivf` build instead, on the namespace-wide `build` row (`build_scope`), unless the
 other scope already reads `ivf` and that build did not fail (`Switch.namespace_copy`).
 A namespace-wide memory `method` row an admin wrote before stays the override of a scope
-with no row of its own, for its search and for its build (`domain.unit_methods`); no set
-writes it.
+with no row of its own, for its search and for its build (`method_from`,
+`state.build_state_sql`); no set writes it.
 
 Memory's write-time conflict check reads `method_for` to pick its candidate read, and
 memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
@@ -108,8 +111,11 @@ The document read plan (`vector_index_read.plan`) reads the org's slots once and
 each namespace of a search by `method_from` over them. A build begins only for a build
 unit whose graph is asked for (`domain.asks_graph`: its `method` row, or the
 namespace-wide one it reads, says `hnsw`, or it holds a graph's build with no override)
-or for a scope whose row says `ivf`, so both rank a scope whose `ivf` is the class
-default, or whose default `hnsw` no build is asked for, by its scan.
+or for a namespace where a scope's row says `ivf` (`domain.asks_clusters`), so a scope
+whose default `hnsw` no build is asked for is ranked by its scan, and so is a document
+namespace whose `ivf` is the class default. A memory scope whose `ivf` is the class
+default reads the namespace's copy while the other scope's row asks for its build,
+which fills the copy with both scopes' rows, and its scan otherwise.
 """
 
 from __future__ import annotations
@@ -210,7 +216,9 @@ Source = Literal["default", "override", "upgrade"]
 # document namespace below the graph minimum (`below_min_size`) or past it with its
 # back-fill unsettled (`backfill_pending`) or its graph past the memory budget
 # (`over_budget`), or any other scope (`default_not_built`), whose class default no build
-# reads: a mirror's, a code store's or a derived shadow's whole namespace among them.
+# reads: a mirror's, a code store's or a derived shadow's whole namespace among them. A
+# memory scope whose `ivf` is the class default reads `default_not_built` too while no
+# scope's row asks for the namespace's copy (`_copy_asked`).
 Reason = Literal[
     "method_not_served",
     "unknown_method",
@@ -231,7 +239,7 @@ Fallback = Literal["copy", "exact"]
 FALLBACKS: Final[tuple[Fallback, ...]] = get_args(Fallback)
 COPY_NOT_CLUSTERED: Final = "copy_not_clustered"
 # The reasons of a scope whose `hnsw` is the class default and whose graph no build is
-# asked for (`_unasked`).
+# asked for (`_unasked`), and of a memory scope whose `ivf` is, with no copy asked for.
 UNASKED: Final[frozenset[Reason]] = frozenset(
     {"below_min_size", "backfill_pending", "over_budget", "default_not_built"}
 )
@@ -536,7 +544,11 @@ def method_from(
             serving, reason = scan, COPY_NOT_CLUSTERED
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
-        if cls not in WHOLE_COPY_CLASSES and (
+        if source == "default" and cls == "memory" and not _copy_asked(values, ns):
+            # No scope's row asks for the namespace's copy build: the writes stop copying
+            # into the copy and its sweep deletes it, whatever its `build` row still says.
+            serving, phase, reason = scan, "queued", "default_not_built"
+        elif cls not in WHOLE_COPY_CLASSES and (
             build != vi.READY or build_slot not in values.clustered
         ):
             # The scope's copy holds its rows only once its build filled it; a `ready`
@@ -584,10 +596,10 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     own `generation` row names; the scan of its table until then. A scope whose `hnsw`
     or `ivf` is the class default builds nothing: while the other scope's asks for a
     build it ranks as its scan, so the chunks scope serves what the chunk build builds,
-    and while neither asks for one the chunks scope reads as theirs (`default_not_built`
-    for a default `hnsw`, the copy's unready reason for a default `ivf`). Any other
-    method is served as that scan, which the chunk leg reads whatever the method:
-    `method_not_served` names a configured method it does not read. An unread state
+    and while neither asks for one the chunks scope reads as theirs: `default_not_built`,
+    for a default `hnsw` and a default `ivf` alike. Any other method is served as that
+    scan, which the chunk leg reads whatever the method: `method_not_served` names a
+    configured method it does not read. An unread state
     serves the scan. `values` are the chunk index's state's, which reads its own `build`
     row's graph (`state.SlotValues.serving_graphs`)."""
     scopes = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
@@ -644,10 +656,26 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
 
 def _asked(state: MethodState) -> bool:
     """Whether a memory scope's `hnsw` or `ivf` asks for a build: an `hnsw` whose graph
-    no build reads (`UNASKED`) and an `ivf` of the class default ask for none."""
+    no build reads (`UNASKED`) and an `ivf` of the class default ask for none. Such an
+    `ivf` still serves the namespace's copy while the other scope's row asks for its
+    build (`_copy_asked`)."""
     if state.configured == "ivf":
         return state.source != "default"
     return state.reason not in UNASKED
+
+
+def _copy_asked(values: Mapping[tuple[str, str], str], ns: str) -> bool:
+    """Whether the namespace's one memory `ivf` build, which fills its coded copy with
+    both scopes' rows (`build_scope`), is asked for: a memory scope's own `method` row,
+    or with none the namespace-wide one, says `ivf`, as `domain.asks_clusters` reads the
+    memory index's rows. While it is, the writes copy into the copy and the build keeps
+    it (`copy_writes.ivf_bands`); a scope whose `ivf` is the class default reads that
+    copy then, and the scan otherwise."""
+    bare = values.get((ns, slot("method", "memory")), "")
+    return any(
+        (values.get((ns, slot("method", "memory", scope)), "") or bare) == vi.IVF
+        for scope in MEMORY_SCOPES
+    )
 
 
 def _ivf_unready(build: str) -> Reason:

@@ -537,6 +537,46 @@ def test_a_cleared_memory_scope_of_the_class_default_reads_no_graph(
 
 
 @pytest.mark.parametrize(
+    ("private", "serves"), [(vi.IVF, True), (vi.HNSW, False)], ids=["asked", "left"]
+)
+def test_a_memory_scope_of_the_class_default_ivf_reads_the_copy_only_while_asked(
+    monkeypatch: pytest.MonkeyPatch, private: str, serves: bool
+) -> None:
+    """While the class default is `ivf` and `private`'s own row says `ivf`, the namespace's
+    one `ivf` build fills its copy with both scopes' rows, and `shared`, which follows the
+    default, reads that copy once its build is ready. Once `private` leaves `ivf`, no
+    scope's row asks for the build (`domain.asks_clusters`): the writes stop copying into
+    the copy and its sweep deletes it, so `shared` scans with `default_not_built`, its
+    `build` row still `ready` until that sweep."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", vi.IVF)
+    wide = (NS, methods.slot("build", "memory"))
+    rows = {
+        (NS, methods.slot("method", "memory", "private")): private,
+        wide: vi.READY,
+        (NS, methods.slot("generation", "memory")): methods.generation_value(3, "t"),
+    }
+    values = state.SlotValues(rows, clustered=[wide])
+    assert vi.asks_clusters(MEMORY_INDEX, values, NS) is serves
+    shared = methods.method_from(values, NS, "memory", "shared")
+    assert (shared.configured, shared.source) == ("ivf", "default")
+    if serves:
+        assert (shared.serving, shared.phase, shared.reason, shared.generation) == (
+            "ivf",
+            "ready",
+            None,
+            3,
+        )
+    else:
+        assert (shared.serving, shared.phase, shared.reason, shared.generation) == (
+            methods.class_scan("memory"),
+            "queued",
+            "default_not_built",
+            0,
+        )
+    assert shared.graph_skip() is None
+
+
+@pytest.mark.parametrize(
     ("cls", "scope", "wide", "follows"),
     [
         ("conversations", "agent:helper", vi.HNSW, True),

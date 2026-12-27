@@ -560,10 +560,12 @@ by a set of `default` over another method
 ([automatic graph builds](#automatic-graph-builds)); any other namespace is ranked by
 the class's scan. A memory search ranks a scope with no memory `method` row by the
 memory default, and so does a write's conflict check candidate read: `exact` keeps the
-fact statement off the codes, and `hnsw` or `ivf` is ranked by the scan, since a graph
-is built only for a memory scope whose own `method` row, or with none the
-namespace-wide one, says `hnsw`, and clusters only for a namespace where such a row of
-either scope says `ivf` ([memory scopes](../architecture/vector-index-methods.md#memory-scopes)).
+fact statement off the codes, `hnsw` is ranked by the scan, since a graph is built only
+for a memory scope whose own `method` row, or with none the namespace-wide one, says
+`hnsw`, and `ivf` is ranked by the scan unless such a row of the other scope says `ivf`:
+clusters are built only for such a namespace, and they hold both scopes' rows, so the
+scope reads them once they are ready
+([memory scopes](../architecture/vector-index-methods.md#memory-scopes)).
 A code, conversation or session-digest search, an entity boost, a tracker similarity
 read and a category search each rank a namespace with no `method` row of their class by
 the class's default, and an `hnsw` default by the class's scan, since a graph is built

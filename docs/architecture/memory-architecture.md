@@ -2029,9 +2029,11 @@ fact statement: the supplemental legs of a search (its sub-queries and set-expan
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
 namespaces and record nothing. Nor do the reads that count the namespaces a request's
 audience cut, which serve none of their rows: under an audience, coverage names the
-vector method only of the namespaces the audience reads. A scope whose `hnsw` or `ivf`
-is the class default, with no method row, has no graph or copy and is ranked by the scan
-with no reason. A namespace admin sets each scope's row with `knowledge.vector_search_set`,
+vector method only of the namespaces the audience reads. A scope whose `hnsw` is the
+class default, with no method row, has no graph and is ranked by the scan with no
+reason; so is one whose `ivf` is, unless the other scope's row says `ivf`, when it reads
+the namespace's copy, which holds both scopes' rows, once that is ready. A namespace
+admin sets each scope's row with `knowledge.vector_search_set`,
 `vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues
 that scope's build, of its own partitions of the graph table under its own `build` row,
 and a scope whose method is another holds no graph; `ivf` on a scope queues the

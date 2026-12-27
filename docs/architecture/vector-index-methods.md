@@ -66,8 +66,10 @@ only the methods its class serves. No build begins for a scope whose row does no
 default, and `hnsw` or `ivf` there by the class's scan
 ([a search through the index](clickhouse.md#a-search-through-the-index)). A memory
 search and a write's conflict check candidate read rank a scope with no memory `method`
-row by the memory default, and `hnsw` or `ivf` there by the class's scan ([vector methods
-of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)); an `exact` memory
+row by the memory default: `hnsw` there by the class's scan, and `ivf` by the
+namespace's coded copy while the other scope's row asks for its build, else by the scan
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes),
+[memory scopes](#memory-scopes)); an `exact` memory
 default also turns the codes-first read of a memory search's main fact leg off. A search
 of another class ranks a scope with no `method` row by its class's default, and `hnsw`
 there by the class's scan ([the class graph tables](clickhouse.md#the-class-graph-tables)).
@@ -169,9 +171,13 @@ A scope whose method is `ivf` has no graph either: the namespace's coded copy
 `memory_ivf` holds its rows beside the other scope's, and one `ivf` build fills and
 clusters that copy for the namespace under the namespace-wide `build` and `generation`
 rows (`methods.build_scope`), while either scope's method is `ivf`
-(`domain.asks_clusters`). A set of `ivf` on a scope queues that build on the
-namespace-wide `build` row, unless the other scope already reads `ivf` and the build
-has not failed, when it queues nothing (`Switch.namespace_copy`): the build in flight
+(`domain.asks_clusters`). A scope whose `ivf` is the class default, which asks for no
+build, reads that copy once it is ready while the other scope's row asks for it, and
+is scanned with the reason `default_not_built` once no scope's row does: the writes
+stop copying into the copy and the build's sweep deletes it. A set of `ivf` on a scope
+queues that build on the namespace-wide `build` row, unless the other scope already
+reads `ivf` and the build has not failed, when it queues nothing
+(`Switch.namespace_copy`): the build in flight
 or serving holds both scopes' rows. A cleared override that queues a build queues the
 scope's own `build/memory/<scope>` row, never the namespace-wide one, a class default
 `ivf` included, and the build turns that row `off`: no build reads the word `default`
@@ -379,10 +385,13 @@ names the class default as `configured` with phase `queued`; its dry run states 
 scan's costs with the warning `default_not_built`, and its status the reason of that
 name and the scan as `serving`, with no `built_at`, `verified_at`, `recall`,
 `generation` or `clusters` from a graph or clusters the state rows describe, which no
-search reads. A memory or agent scope cleared to a class default `hnsw` while the
+search reads. An agent scope cleared to a class default `hnsw` while the
 namespace-wide `method` row says `hnsw` reads the namespace's graph instead, whose one
 build fills its partition: the clear queues nothing, and its dry run states that graph's
-costs (`methods.Switch.namespace_graph`).
+costs (`methods.Switch.namespace_graph`). A memory scope, a build unit of its own, reads
+no such graph; one cleared to a class default `ivf` reads the namespace's coded copy
+while the other scope's row says `ivf`, once that copy is ready
+([memory scopes](#memory-scopes)).
 
 The graph of the documents whole-namespace scope lives in that scope's partitions of
 one of the document graph tables, which the index build drops when its graph is no
