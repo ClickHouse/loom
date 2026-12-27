@@ -77,6 +77,8 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
                 "agent": "a",
                 "memory_key": f"policy-{ns}",
                 "value": f"The retry budget in {ns} is four attempts",
+                # `labels: []`: the writer, a bot, declares content from outside Loom.
+                "labels": [],
             },
         )
 
