@@ -18214,19 +18214,23 @@ in ClickHouse as before.
      fleet cannot be read N derives no `github` item under either answer, and its record
      reads `pending`. Once the gate opens, the class digests of each `github` source
      move, so its stored items derive again, as after a profile change.
-     `knowledge.source.update` stores changed `backports`, and `knowledge.source.add` a
-     profile with them, only then too (503 `OVERLOADED`, `retry_after_s` 30; an update's
-     dry run that changes them is refused alike, since N would preview no backport link,
-     and any other dry run is answered while the fleet can be read): N-1 keeps the
-     profile row's `backports` key as a key it does not know but derives no backport
-     link. The field `backports` of the wire profile is additive: N-1 refuses it as an
-     unknown field (422), and the dashboard names it a key the server does not serve. A
-     profile without backport rules digests alike on both builds, since the key is left
-     out while empty. Rolled back to N-1: its derive retracts the default rules' links
-     and the backport links at each item's next derive, keeps the stored metadata, and N
-     writes them again once the fleet runs N. `tests/unit/test_backport_rules.py` and
-     `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
-     check this rule.
+     `knowledge.source.update` stores `backports` changed to a non-empty list, and
+     `knowledge.source.add` a profile with them, only then too (503 `OVERLOADED`,
+     `retry_after_s` 30; an update's dry run that changes them to a non-empty list is
+     refused alike, since N would preview no backport link, and any other dry run is
+     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
+     as a key it does not know but derives no backport link. The field `backports` of
+     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
+     dashboard names it a key the server does not serve. A profile without backport
+     rules digests alike on both builds, since the key is left out while empty. Rolled
+     back to N-1: its derive retracts the default rules' links and the backport links at
+     each item's next derive, keeps the stored metadata, and N writes them again once
+     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `tests/unit/test_github_links.py` check the gate. The mixed-version gate does not
+     check this rule: it syncs no `github` source, so neither build derives an item
+     there, and N's refusal of backport rules is the fleet check
+     (`machines.require_fleet`) that its case `link_target_checks_across` drives with
+     unresolvable schemes.
 
 766. **Agent findings: a record schema's link** (`389_memory_schema_link.sql`: the column
      `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
@@ -23156,7 +23160,24 @@ in ClickHouse as before.
      `tests/unit/test_mirror_names_refused.py` check N's side; the mixed-version gate does
      not check this rule.
 
-946. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
+946. **An agent's mentor read under a label scope that is not plain is stored for the
+     deployment** (migration `473_scoped_advice.sql`; no wire field added or removed). N
+     stores such a read in `loom.scoped_advice` under the digest of the scope
+     (`LabelScope.digest`, the same in every process) and serves a reader only the row
+     stored under its own scope's digest; a read under a plain scope is in
+     `loom.stored_advice`, under the key and lease name N-1 uses, and N writes no other
+     row there. N-1's mentor neither reads nor writes the new table and reads
+     `loom.stored_advice` as before, so neither build serves a read counted under another
+     reader's scope, and no write waits for the fleet. During the upgrade an N-1 process
+     reads such a scope for itself, as before. A rollback below 473 needs no step and no
+     wait: N-1's mentor never reads the table, an org's deletion reaches it under either
+     build (`org_scope.org_tables` lists the live schema's org tables), and its rows,
+     counts with no memory content (`NO_MEMORY_CONTENT`), expire 7 days after they were
+     computed. `tests/unit/test_mentor.py`, `tests/unit/test_stored_advice.py` and
+     `tests/unit/test_label_scope.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+947. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
      (Postgres migration `183_memory_deliveries_vectors_follow.sql` adds a column; no wire
      change). N commits the row of a write that `set_after_answer` takes owing its search
      document, with no vectors staged, marks its delivery `vectors_follow`, and answers

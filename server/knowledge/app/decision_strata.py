@@ -19,9 +19,10 @@ reply names an item by reference and only when the reader's own read admits it: 
 of the namespace when the reader's label condition admits its document, a per-item item
 when the reader's access list admits its copy now, the exact-address check a get of a
 mirrored copy runs, whose proof the reply's publication checks again, and a decision
-also when the reader's read returns its record. The rest are counted in
-`hidden_items`. A per-item item reads as the namespace with `access:
-per_item`, never as its mirror.
+also while the reader's read serves its sampled row by id: the miner's live row at the
+key holds the sampled id, the reader's label admits that row, and it is not a `high` row
+past its retention. The rest are counted in `hidden_items`. A per-item item reads as the
+namespace with `access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
@@ -309,8 +310,8 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     item, of the namespace or a mirror of it, the caller's read serves, by that item, with
     the people fields its mined version states. A decision whose active record the
     caller's read does not return is left out, and its origin reads short: a draw records
-    what a record states only for a record its caller reads. Its reply reads the record
-    in the namespace (`admitted`), where every mined decision is."""
+    what a record states only for a record its caller reads. Its reply reads the sampled
+    row by id in the namespace (`admitted`), where every mined decision is."""
     rule = out.rule
     found = await decision_sample.mined_candidates(
         out.org,
@@ -766,19 +767,27 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     (`copy_freshness.kept_at`). A per-item item: when the reader's access list admits
     its copy now, the exact-address check a get of a mirrored copy runs
     (`known_documents`), whose proof is retained, so the reply is sent only once it holds
-    again. A decision, also only when the reader's read returns its active record: its
-    lineage, the key and the document it names, is served only with it, and its record's
-    label is not its first document's alone. No token writes a mirror, so a mined
-    decision is the namespace's."""
-    decisions = sorted({str(r["memory_key"]) for r in items if r["item_kind"] == "precision"})
-    read = await decision_sample.records_read(org, namespace, decisions)
+    again. A decision, also only while the reader's read serves its sampled row, as
+    `memory.get_by_id` serves it: the extractor's live row at the key holds the sampled
+    id, the reader's label scope admits that row, and it is not a `high` row past its
+    retention (`decision_sample.served_decisions`). Its lineage, the key, the id and the
+    document it names, is served only with the row, whose label is the decision's, not
+    its first document's alone, so not once it is purged, whichever writer's record holds
+    the key, nor once the extractor holds the key under a new id. No token writes a
+    mirror, so a mined decision is the namespace's."""
+
+    def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
+        return str(r["memory_key"]), str(r["memory_id"])
+
+    decisions = {sampled(r) for r in items if r["item_kind"] == "precision"}
+    read = await decision_sample.served_decisions(org, namespace, decisions)
     # Item ids by their document's (namespace, address), and by their copy as
     # `known_documents` names it: (the item address, its `copy_name`).
     own: dict[tuple[str, str], list[str]] = defaultdict(list)
     copies: dict[tuple[str, str], list[str]] = defaultdict(list)
     for r in items:
         item_id = str(r["item_id"])
-        if r["item_kind"] == "precision" and r["memory_key"] not in read:
+        if r["item_kind"] == "precision" and sampled(r) not in read:
             continue
         if r["per_item"]:
             copy = copy_name(str(r["item_namespace"]), str(r["source_uri"]))

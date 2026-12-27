@@ -133,17 +133,6 @@ def _route(
     return (channel if all(r.ok for r in results) else None), results
 
 
-def _channel(opts: MappedOptions, org: str) -> WorkerReadChannel | None:
-    """The worker's channel for a call of the registration, as `_route` gives it for a
-    registration of no person, without building the checks' results; None when an item
-    fails."""
-    routes = _routes()
-    channel = routes.get(opts.worker_id) if routes is not None else None
-    if routes is None or channel is None:
-        return None
-    return channel if routes.live_ops_permits(opts.worker_id, org, opts.profile_digest) else None
-
-
 def _person_ops(row: SourceRow, spec: Spec) -> list[Operation]:
     return [op for op in spec.operations.values() if op_mode(op, row) in PERSON_MODES]
 
@@ -481,7 +470,7 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     reg, op = leg.registration, leg.operation
     assert op is not None  # the adapter has no ad hoc runner: every leg names an operation
     opts = MappedOptions.model_validate_json((await registrations.leg_row(reg)).engine_json)
-    channel = _channel(opts, reg.org)
+    channel, _ = _route(opts, reg.org)
     if channel is None:
         return EngineAnswer(state="unavailable", reason="upstream_error", stats=_NOTHING_SENT)
     if leg.estimate_only:
