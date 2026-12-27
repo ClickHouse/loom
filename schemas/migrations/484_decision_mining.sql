@@ -3,12 +3,12 @@
 -- loom.decision_mining: one row per document of a source that mines decisions, written by
 -- the decision_mining worker. A row names the document by address and the revision to
 -- mine, and holds no text: `said_at` orders the choice newest first, `ripe_at` is when
--- the document may be mined (a thread waits its source's quiet period after its last
--- message), `state` is where its mining stands. No TTL: a TTL delete on a
--- ReplacingMergeTree can drop a key's newest ('mined') row and leave an older 'pending'
--- one, which would mine the document again. A row leaves with its document: the worker
--- deletes the row of a document it reads as removed, and the namespace erasure deletes
--- the rows of the namespace (`namespace` or `doc_namespace`).
+-- the document may be mined (a thread waits the quiet period after its last message),
+-- `state` is where its mining stands. No TTL: a TTL delete on a ReplacingMergeTree can
+-- drop a key's newest ('mined') row and leave an older 'pending' one, which would mine
+-- the document again. A row leaves with its document: the worker deletes the row of a
+-- document it reads as removed, and the namespace erasure deletes the rows of the
+-- namespace (`namespace` or `doc_namespace`).
 --
 -- knowledge_source_controls.mining_json: a source's mining options as JSON, '' when none
 -- is set. A worker-assigned source keeps its `mine_decisions` switch here, since every
@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS loom.decision_mining
     `reason` LowCardinality(String) DEFAULT '',
     -- Failed tries at `revision`.
     `tries` UInt8 DEFAULT 0,
-    -- Waits at `revision` for the document's chunks to be searchable.
+    -- Waits at `revision` with no try counted: chunks not searchable yet, or a channel's
+    -- notice.
     `waits` UInt16 DEFAULT 0,
     `mined_revision` String DEFAULT '',
     `mined_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,

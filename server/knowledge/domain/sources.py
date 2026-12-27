@@ -474,8 +474,9 @@ class KnowledgeSource:
     # The worker subject an administrator assigned the source to (`is_assigned`); '' on
     # every other row, and on one a build without the column rewrote.
     worker_subject: str = ""
-    # Whether the sync worker mines the source's documents for decisions (`mines`);
-    # stored only when off, so a row without the key reads on.
+    # The mining switch of a source this build serves (`mining.switch_of`); stored only
+    # when off, so a row without the key reads on. An assigned source's switch is its
+    # controls' `mining_json`, never this field.
     mine_decisions: bool = True
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.

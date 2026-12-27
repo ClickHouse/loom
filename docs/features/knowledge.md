@@ -4905,9 +4905,10 @@ are not searchable yet waits, with no try counted, and is chosen again after a w
 doubles from a minute to half an hour. A removed document's row is deleted when the scan
 reads its removal. Each source is mined under its own lease, so two processes never mine
 one source together; a pass mines every org's sources at once, up to four sources of an
-org and sixteen in all, and scans the orgs' new documents in its first half only, so
-mining keeps the rest. Nothing is mined before every live process runs the build that
-holds `loom.decision_mining`.
+org and sixteen in all, and scans the orgs' new documents and pages their backfills in
+its first half only, so mining keeps the rest. A backfill keeps where it stands after
+each page, so the next pass resumes it there, even after a pass cut short. Nothing is
+mined before every live process runs the build that holds `loom.decision_mining`.
 
 A decision carries the removals its document's label passes on, and a document whose
 label names a namespace is not mined

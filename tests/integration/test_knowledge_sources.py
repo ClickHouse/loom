@@ -20,6 +20,7 @@ import pytest
 
 from tests import end_user_issuer
 from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration._mining import mine
 from tests.integration._resources import unique_org
 from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
@@ -1107,21 +1108,6 @@ async def _ch_connected() -> Any:
     await ch.disconnect()
 
 
-async def _mine(org: str, ns: str, name: str) -> Any:
-    """One decision mining pass over the one source: its discovery and its ripe rows."""
-    from server.knowledge.app import decision_mining
-    from server.knowledge.store import sources as source_store
-
-    src = await source_store.get_source(org, ns, name)
-    assert src is not None
-    result = decision_mining.MiningPassResult()
-    sources = await decision_mining.mining_sources(org, [src])
-    ready = await decision_mining.discover(org, sources, result)
-    clock = decision_mining.PassClock.starting(600.0)
-    await decision_mining.mine_batch(org, ready, clock, result)
-    return result
-
-
 @pytest.mark.asyncio
 async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worker(
     control_plane_url: str,
@@ -1154,7 +1140,7 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
         assert (result.changed, result.failed) == (1, 0), result.errors
-        mined = await _mine(org, ns, name)
+        mined = await mine(org, only=name)
         assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
@@ -1202,7 +1188,7 @@ async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worke
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
         assert again.changed == 0
-        assert (await _mine(org, ns, name)).mined == 0
+        assert (await mine(org, only=name)).mined == 0
     finally:
         await client.aclose()
 

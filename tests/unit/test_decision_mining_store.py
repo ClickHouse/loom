@@ -55,6 +55,7 @@ def test_a_read_of_no_key_or_source_sends_nothing() -> None:
     assert asyncio.run(store.rows_of(ORG, [], ch=ch)) == {}
     assert asyncio.run(store.ripe_batch(ORG, [], T0, 20, ch=ch)) == []
     assert asyncio.run(store.counts(ORG, [], ch=ch)) == {}
+    assert asyncio.run(store.held_counts([], ch=ch)) == (0, 0)
     asyncio.run(store.write(ORG, [], ch=ch))
     asyncio.run(store.forget(ORG, "docs", [], ch=ch))
     assert ch.calls == []
@@ -67,6 +68,15 @@ def test_the_ripe_rows_of_every_source_are_one_statement() -> None:
     assert "LIMIT {per:UInt32} BY source_id" in sent.sql
     assert "ORDER BY source_id, said_at DESC" in sent.sql
     assert (sent.params["ids"], sent.params["per"], sent.params["all"]) == ([A, B], 20, 40)
+
+
+def test_the_held_counts_of_every_org_are_one_statement() -> None:
+    ch = RecordingCH().on("FROM loom.decision_mining FINAL", [{"notice": 2, "no_entry": 1}])
+    keys = [("globex", B), (ORG, A), (ORG, A)]
+    assert asyncio.run(store.held_counts(keys, ch=ch)) == (2, 1)
+    [sent] = ch.statements()
+    assert "(org, source_id) IN {keys:Array(Tuple(String, UUID))}" in sent.sql
+    assert sent.params == {"keys": [("acme", A), ("globex", B)]}
 
 
 def test_a_forget_is_a_lightweight_delete_by_address() -> None:
@@ -134,15 +144,15 @@ def test_rows_are_read_by_key_counted_and_forgotten(kept: KeptCH) -> None:
     counts = asyncio.run(store.counts(ORG, [A, B], ch=kept))
     # A held chat document is counted as held, never as pending.
     assert counts[A] == store.Counts(
-        pending=2,
-        mined=1,
-        failed=0,
-        last_mined_at=mined_at,
-        reason="pending_notice",
-        held_notice=1,
-        held_no_entry=1,
+        pending=2, mined=1, failed=0, last_mined_at=mined_at, reason="pending_notice"
     )
     assert (counts[B].failed, counts[B].reason, counts[B].pending) == (1, "not_run", 0)
+    asyncio.run(
+        store.write("other", [_row(A, "u9", 0, state="waiting", reason="no_entry")], ch=kept)
+    )
+    # Every org's held documents in one read: only the sources named, by org.
+    assert asyncio.run(store.held_counts([(ORG, A), (ORG, B), ("other", A)], ch=kept)) == (1, 2)
+    assert asyncio.run(store.held_counts([(ORG, B)], ch=kept)) == (0, 0)
     # A forget takes the address in the namespace, whichever source holds it.
     asyncio.run(store.forget(ORG, "docs", ["u1"], ch=kept))
     left = asyncio.run(store.rows_of(ORG, [r.key for r in rows], ch=kept))

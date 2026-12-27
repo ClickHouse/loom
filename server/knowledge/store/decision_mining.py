@@ -144,10 +144,6 @@ class Counts:
     failed: int = 0  # given up on until written again
     last_mined_at: datetime | None = None
     reason: str = ""  # the newest reason of a row that waits or failed
-    # Chat documents waiting for their channel's notice (`pending_notice`), or for an
-    # entry of their channel (`no_entry`).
-    held_notice: int = 0
-    held_no_entry: int = 0
 
 
 async def counts(
@@ -162,9 +158,7 @@ async def counts(
         f"countIf({_OPEN} AND NOT {_HELD}) AS pending, countIf(state = 'mined') AS mined, "
         "countIf(state = 'failed') AS failed, max(mined_at) AS last_mined_at, "
         "argMaxIf(reason, version, reason != '' AND "
-        f"({_OPEN} OR state = 'failed')) AS newest_reason, "
-        "countIf(state = 'waiting' AND reason = 'pending_notice') AS held_notice, "
-        "countIf(state = 'waiting' AND reason = 'no_entry') AS held_no_entry "
+        f"({_OPEN} OR state = 'failed')) AS newest_reason "
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND source_id IN {{ids:Array(UUID)}} "
         "GROUP BY source_id",
         {"org": org, "ids": sorted(set(source_ids))},
@@ -176,11 +170,26 @@ async def counts(
             failed=int(r["failed"]),
             last_mined_at=as_aware_utc(r["last_mined_at"]) if r["last_mined_at"] else None,
             reason=str(r["newest_reason"]),
-            held_notice=int(r["held_notice"]),
-            held_no_entry=int(r["held_no_entry"]),
         )
         for r in rows
     }
+
+
+async def held_counts(
+    keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """The chat documents of the sources `keys` (org, source id) waiting for their
+    channel's notice (`pending_notice`) and for its entry (`no_entry`): one statement for
+    every org. No key, no read."""
+    if not keys:
+        return 0, 0
+    row = await (ch or _default_client()).query_one(
+        "SELECT countIf(state = 'waiting' AND reason = 'pending_notice') AS notice, "
+        "countIf(state = 'waiting' AND reason = 'no_entry') AS no_entry "
+        f"FROM {TABLE} FINAL WHERE (org, source_id) IN {{keys:Array(Tuple(String, UUID))}}",
+        {"keys": sorted(set(keys))},
+    )
+    return (int(row["notice"]), int(row["no_entry"])) if row else (0, 0)
 
 
 async def forget(
@@ -206,6 +215,7 @@ __all__ = [
     "MiningRow",
     "counts",
     "forget",
+    "held_counts",
     "rows_of",
     "ripe_batch",
     "write",

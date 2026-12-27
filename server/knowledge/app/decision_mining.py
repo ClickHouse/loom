@@ -13,8 +13,9 @@ backfilled: its stored documents are paged into `pending` rows over as many pass
 they take, and it is mined only once its whole backlog is known, so its newest documents
 go first. A native source's first backfill takes the revisions its sync state records as
 mined, so nothing is mined again. A removed document's row is deleted when the scan reads
-its tombstone. Orgs are scanned in turn while the pass's first half lasts; an org not
-scanned in it mines the sources its last scan left ready.
+its tombstone. Orgs are scanned in turn while the pass's first half lasts, and a backfill
+pages only then, resuming at the next pass where it stands; an org not scanned in it
+mines the sources its last scan left ready.
 
 Mining. Each source's ripe rows are mined one at a time under the source's own lease,
 up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in all, every
@@ -45,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from server.code.app.anchor_reads import Cursor
 from server.code.app.reads import code_index
 from server.core import instances, leases, org_registry, source_context
+from server.core.background import TaskSet, gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import LLMDisabledError
@@ -213,7 +215,7 @@ async def _cursors() -> dict[str, str]:
 
 def _position_key(source_id: str) -> str:
     """The `loom.code_index_state` key of where a source's backfill stands (the last
-    address it paged, '' before its first page), under the source's own org and
+    address of its last full page, '' before its first), under the source's own org and
     namespace: the namespace's erasure deletes it with the namespace's state rows
     (`code_index.purge`), where an address in the org's cursor would outlive it."""
     return f"{CURSOR_NS}/backfill/{source_id}"
@@ -253,7 +255,7 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
                 continue
             kept.add(org)
             if clock.time_to_scan():
-                ready = await discover(org, sources, result)
+                ready = await discover(org, sources, clock, result)
             else:
                 ready = await last_ready(org, sources)
         except Exception as e:  # noqa: BLE001 — one org's discovery must not stop the others
@@ -278,23 +280,17 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
 
 
 async def _count_held(work: list[tuple[str, list[Mining]]], result: MiningPassResult) -> bool:
-    """Add up the chat documents of `work` that wait for their channel's notice, as the
-    table holds them (a held row backs off between checks, so one pass sees only some);
-    whether every count was read."""
-    read = True
-    for org, ready in work:
-        chats = [m.sid for m in ready if m.src.kind == CHAT_KIND]
-        if not chats:
-            continue
-        try:
-            found = (await store.counts(org, chats)).values()
-        except Exception as e:  # noqa: BLE001 — a count read must not fail the mined pass
-            log.warning("%s: held counts in %s unread: %s", WORKER, org, e)
-            read = False
-            continue
-        result.held_notice += sum(c.held_notice for c in found)
-        result.held_no_entry += sum(c.held_no_entry for c in found)
-    return read
+    """Count the chat documents of `work` that wait for their channel's notice, as the
+    table holds them (a held row backs off between checks, so one pass sees only some):
+    one read for every org, since the pass's mining may have taken its time; whether it
+    was read."""
+    chats = [(org, m.sid) for org, ready in work for m in ready if m.src.kind == CHAT_KIND]
+    try:
+        result.held_notice, result.held_no_entry = await store.held_counts(chats)
+    except Exception as e:  # noqa: BLE001 — a count read must not fail the mined pass
+        log.warning("%s: held counts unread: %s", WORKER, e)
+        return False
+    return True
 
 
 async def mining_sources(org: str, eligible: Sequence[KnowledgeSource]) -> list[Mining]:
@@ -319,14 +315,17 @@ async def mining_sources(org: str, eligible: Sequence[KnowledgeSource]) -> list[
 # --- Discovery ---
 
 
-async def discover(org: str, sources: list[Mining], result: MiningPassResult) -> list[Mining]:
+async def discover(
+    org: str, sources: list[Mining], clock: PassClock, result: MiningPassResult
+) -> list[Mining]:
     """Make pending the documents of `sources` written since the org's last scan, and page
-    each source in backfill further; the sources whose backfill has ended, which may be
-    mined. One scan of the sources' homes, never one a source, by one process at a time:
-    while another scans the org, the sources its last scan left ready."""
+    each source in backfill further while `clock`'s discovery share lasts; the sources
+    whose backfill has ended, which may be mined. One scan of the sources' homes, never one
+    a source, by one process at a time: while another scans the org, the sources its last
+    scan left ready."""
     try:
         async with leases.cluster_lease(_discovery_lease(org), ttl_s=MINING_LEASE_TTL_S):
-            return await _discover(org, sources, result)
+            return await _discover(org, sources, clock, result)
     except leases.LeaseBusy:
         return await last_ready(org, sources)
 
@@ -339,11 +338,12 @@ async def last_ready(org: str, sources: list[Mining]) -> list[Mining]:
     return [m for m in sources if m.sid in known and m.sid not in backfill]
 
 
-async def _discover(org: str, sources: list[Mining], result: MiningPassResult) -> list[Mining]:
+async def _discover(
+    org: str, sources: list[Mining], clock: PassClock, result: MiningPassResult
+) -> list[Mining]:
     cursor = _cursor(org)
     state = await cursor.read()
-    clock_ns = time.time_ns()
-    now_version = clock_ns - DIRTY_GRACE_S * 10**9
+    now_version = time.time_ns() - DIRTY_GRACE_S * 10**9
     ids = {m.sid for m in sources}
     known = set(state.get("mining") or [])
     # A source that starts mining is backfilled from its first address; one that stopped
@@ -353,11 +353,19 @@ async def _discover(org: str, sources: list[Mining], result: MiningPassResult) -
     # With no source mining before, the scan starts at now: the backfill covers the rest.
     version = int(state["version"]) if known & ids and state.get("version") else now_version
     homes = _Homes(sources)
-    # A native source's first backfill takes what its sync mined before the scan makes
-    # any of its documents pending.
     for m in sources:
-        if m.sid in starting and served(m.src):
-            await _import_mined(m)
+        if m.sid in starting:
+            # A native source's first backfill takes what its sync mined before the scan
+            # makes any of its documents pending.
+            if served(m.src):
+                await _import_mined(m)
+            await code_index().set_state(org, m.src.namespace, _position_key(m.sid), "")
+    if starting:
+        # Named before any page is read: a pass cut short leaves each backfill where it
+        # stands, and the next resumes it there rather than at its first address.
+        await cursor.write(
+            {"version": version, "mining": sorted(ids), "backfill": sorted(backfill)}
+        )
     for _ in range(DISCOVERY_PAGES):
         found = await documents.written_since(
             org, version, limit=DISCOVERY_PAGE, namespaces=homes.namespaces
@@ -372,11 +380,9 @@ async def _discover(org: str, sources: list[Mining], result: MiningPassResult) -
     for m in sources:
         if m.sid not in backfill:
             continue
-        key = _position_key(m.sid)
-        after = "" if m.sid in starting else await code_index().get_state(org, m.src.namespace, key)
-        last = await _backfill(m, after, homes, result)
-        await code_index().set_state(org, m.src.namespace, key, last or "")
-        if last is None:
+        if not clock.time_to_scan():
+            break  # the rest stay in backfill for a later pass
+        if await _backfill(m, homes, clock, result):
             backfill.discard(m.sid)
     await cursor.write({"version": version, "mining": sorted(ids), "backfill": sorted(backfill)})
     return [m for m in sources if m.sid not in backfill]
@@ -401,6 +407,9 @@ async def _forget_stopped(kept: set[str], result: MiningPassResult) -> None:
                 await _cursor(org).clear()
         except leases.LeaseBusy:
             continue
+        except Exception as e:  # noqa: BLE001 — one org's state must not stop the others' or the mining
+            log.warning("%s: discovery state of %s not cleared: %s", WORKER, org, e)
+            result.errors.append(f"{org}: discovery state {type(e).__name__}")
 
 
 class _Homes:
@@ -424,19 +433,25 @@ class _Homes:
         )
 
 
-async def _backfill(m: Mining, after: str, homes: _Homes, result: MiningPassResult) -> str | None:
-    """Page `m`'s stored documents into pending rows past `after`, up to BACKFILL_PAGES
-    pages; the last address paged, or None once the source has no more."""
+async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPassResult) -> bool:
+    """Page `m`'s stored documents into pending rows from where its backfill stands, up to
+    BACKFILL_PAGES pages while `clock`'s discovery share lasts, keeping where it stands
+    after each full page; whether the source has no more."""
     src = m.src
+    key = _position_key(m.sid)
+    after = await code_index().get_state(src.org, src.namespace, key)
     for _ in range(BACKFILL_PAGES):
         uris = await source_store.page_addresses(
             src.org, src.namespace, copy_tag(src), after, BACKFILL_PAGE
         )
         await _pend(src.org, homes, [(src.namespace, u) for u in uris], result)
         if len(uris) < BACKFILL_PAGE:
-            return None
+            return True
         after = uris[-1]
-    return after
+        await code_index().set_state(src.org, src.namespace, key, after)
+        if not clock.time_to_scan():
+            break
+    return False
 
 
 async def _import_mined(m: Mining) -> None:
@@ -603,7 +618,9 @@ async def _mine_orgs(
             log.warning("%s: mining in %s failed: %s", WORKER, org, e)
             result.errors.append(f"{org}: mining {type(e).__name__}")
 
-    await asyncio.gather(*(one(org, ready) for org, ready in work))
+    # A stop (PassStopped), the one error `one` lets through, cancels the others before
+    # it leaves the pass.
+    await gather_or_cancel(*(one(org, ready) for org, ready in work))
 
 
 async def mine_batch(
@@ -643,7 +660,7 @@ async def mine_batch(
             if not result.stop:
                 await _mine_source(m, by_source[m.sid], heads, notices.get(m.sid), clock, result)
 
-    await asyncio.gather(*(one(m) for m in sources))
+    await gather_or_cancel(*(one(m) for m in sources))
 
 
 async def _heads(org: str, rows: Sequence[MiningRow]) -> dict[tuple[str, str], MiningHead]:
@@ -715,17 +732,29 @@ async def _mine_source(
                     if result.stop or not clock.time_for_one():
                         return
                     head = heads.get((row.doc_namespace, row.source_uri))
-                    why = await _mine_row(m, row, head, notice, clock, may_write, result)
-                    if why and why != "-":
-                        await _wait_all(src.org, rows[n:], why, result)
-                    if why:
-                        return
+                    stop = await _mine_row(m, row, head, notice, clock, may_write, result)
+                    if stop is None:
+                        continue
+                    if stop.wait:
+                        await _wait_all(src.org, rows[n:], stop.wait, result)
+                    return
     except (leases.LeaseBusy, leases.LeaseLost):
         return
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
         log.warning("%s: mining %s/%s failed: %s", WORKER, src.namespace, src.name, e)
         result.errors.append(f"{src.namespace}/{src.name}: mining {type(e).__name__}")
         result.tally.handled(src, kind=type(e).__name__, failed_whole=True)
+
+
+@dataclass(frozen=True)
+class _Stop:
+    """Why `_mine_row` leaves its row and the source's later ones: `wait` is recorded on
+    them as why they wait, or nothing is when it is ''."""
+
+    wait: str = ""
+
+
+_STOPPED = _Stop()
 
 
 async def _mine_row(
@@ -736,38 +765,37 @@ async def _mine_row(
     clock: PassClock,
     may_write: Callable[[], bool],
     result: MiningPassResult,
-) -> str:
-    """Mine or settle one row: '' to go on with the source's next row, else why this row
-    and the source's later ones are left ('-' when no reason is recorded)."""
+) -> _Stop | None:
+    """Mine or settle one row: None to go on with the source's next row, else a `_Stop`."""
     src, org = m.src, m.src.org
     if head is None or head["gone"]:
         await store.forget(org, row.doc_namespace, [row.source_uri])
         result.forgotten += 1
-        return ""
+        return None
     revision = mining.mined_revision(head)
     if revision == row.mined_revision:
         await _settle(org, row, _at(row, revision, state="mined", reason=""))
-        return ""
+        return None
     if mining.machine_authored(head):
         result.skipped += 1
         await _settle(org, row, _at(row, revision, state="skipped", reason="machine_authored"))
-        return ""
+        return None
     if not head["searchable"]:
         # Its chunks are written after its row, or embedded again: it waits, never given up.
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, "not_searchable"))
-        return ""
+        return None
     if notice is not None and (hold := notice(slack_domain.channel_of(row.source_uri))):
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, _HOLD_REASONS[hold]))
-        return ""
+        return None
     if settings.llm_disabled():
         result.stop = "no_model"  # applied mid-pass: the rest waits with no try spent
-        return "-"
+        return _STOPPED
     if await _over_cap(src):
-        return "over_cap"
+        return _Stop("over_cap")
     if not await _still_mines(m):
-        return "-"  # turned off since the pass read it: no later document
+        return _STOPPED  # turned off since the pass read it: no later document
     pass_context.check_stop()
     read_s = clock.read_deadline - time.monotonic()
     try:
@@ -776,26 +804,26 @@ async def _mine_row(
         )
     except LLMDisabledError:
         result.stop = "no_model"  # its client refused under a `none` applied since
-        return "-"
+        return _STOPPED
     except Exception as e:  # noqa: BLE001 — one document's failure must not stop the others
         log.warning("%s: mining %s failed: %s", WORKER, row.source_uri, e)
         await _failed(src, row, revision, f"failed:{type(e).__name__}", 0.0, result)
-        return ""
+        return None
     if report.error and settings.llm_disabled():
         result.stop = "no_model"
-        return "-"
+        return _STOPPED
     # A wait, not a try: what it wrote stays, and the row stays open.
     if report.write_stopped:
         if pass_context.stop_requested():
             result.stop = "stopped"
-        return "-"  # else the lease is lost: its holder mines the source now
+        return _STOPPED  # else the lease is lost: its holder mines the source now
     if (held := report.held) is not None:
         if isinstance(held, customer.GROUP_HOLDS):
             _HELD.hold([(org, src.namespace)], hold_seconds(held))
-            return "held"
+            return _Stop("held")
         result.stop = f"held:{held.code}"
         result.errors.append(f"{src.namespace}/{src.name}: mining held:{held.code}")
-        return "-"
+        return _STOPPED
     if report.out_of_time and read_s >= clock.full_read_s:
         # It had all the read time a pass gives and did not finish: no pass will do.
         result.tally.handled(src, kind="too_large_for_pass")
@@ -823,7 +851,7 @@ async def _mine_row(
                 mined, tries=0, mined_revision=revision, mined_at=utc_now(), spent_usd=spent
             ),
         )
-    return ""
+    return None
 
 
 # Why a chat document waits for its channel's notice, by `slack.mining_hold`'s answer.
@@ -847,7 +875,6 @@ async def _mine_one(
     accumulator it binds leaves the pass's own as it was. Once its writes finished, the
     decisions it recorded from a held document that quote a person a speaker erasure
     keeps out go (`speaker_saga.after_mined`): memory is not held."""
-    from server.core.background import TaskSet
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
     from server.workers.cost_event import emit_worker_cost_event_for

@@ -279,7 +279,8 @@ async def _holders(ch: RecordingCH, _c: dict[str, Any]) -> None:
 
 
 async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
-    # The decision mining worker's discovery, its ripe batch and the list's counts.
+    # The decision mining worker's discovery, its ripe batch, the list's counts and the
+    # held documents' gauge.
     namespaces = [NS] if c["homes"] else None
     await documents.written_since(ORG, 1, limit=100, namespaces=namespaces, ch=ch)
     await documents.mining_heads(ORG, NS, [_PUBLIC_URI], searchable=c["homes"], ch=ch)
@@ -287,6 +288,7 @@ async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
     await decision_mining.rows_of(ORG, [(_SOURCE, NS, _PUBLIC_URI)], ch=ch)
     await decision_mining.ripe_batch(ORG, [_SOURCE], _DATED, 20, ch=ch)
     await decision_mining.counts(ORG, [_SOURCE], ch=ch)
+    await decision_mining.held_counts([(ORG, _SOURCE)], ch=ch)
 
 
 def cases() -> list[Case]:
