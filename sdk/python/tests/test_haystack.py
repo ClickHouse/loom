@@ -74,7 +74,7 @@ def fake(monkeypatch):
             }
         raise AssertionError(op)
 
-    def read(self, op, setting=None, /, **fields):
+    def read(self, op, **fields):
         # A read the client makes on its own (`_read`), marked so a test can tell it apart.
         return call(self, op, read="automatic", **fields)
 
@@ -164,23 +164,21 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
-    # Every read is one the client makes on its own: the writer's duplicate check, the
-    # search and each get after it. The writes are not.
+    # The search is the client's own read; the writes, the writer's duplicate check and the
+    # get of the hit after it are not.
     assert [(op, body.get("read")) for op, body, _ in calls] == [
-        ("knowledge.get", "automatic"),
+        ("knowledge.get", None),
         ("knowledge.upsert", None),
-        ("knowledge.get", "automatic"),
+        ("knowledge.get", None),
         ("knowledge.upsert", None),
         ("knowledge.search", "automatic"),
         ("knowledge.get", None),
     ]
-    assert [op for op, body, _ in calls if "read" in body] == ["knowledge.search"]
 
 
 def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
     kept = {"kept_in": {"namespace": "personal", "user_id": "alice"}, "ways_forward": []}
-    answers = {"knowledge.upsert": {"withheld": kept}}
-    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, *_, **fields: {"found": False})
+    answers = {"knowledge.get": {"found": False}, "knowledge.upsert": {"withheld": kept}}
     monkeypatch.setattr(LoomDocumentStore, "_call", lambda self, op, **fields: answers[op])
     with pytest.warns(LoomKeptWriteWarning) as caught:
         assert store().write_documents([Document(id="one", content="aisle")]) == 1
@@ -197,22 +195,24 @@ def test_a_document_kept_outside_the_namespace_warns(monkeypatch):
         store().write_documents([Document(id="two", content="window")])
 
 
-@pytest.mark.parametrize(("setting", "check"), [("own", "own"), (False, "own"), (True, True)])
-def test_the_duplicate_check_finds_a_kept_document_at_every_setting(monkeypatch, setting, check):
+@pytest.mark.parametrize("setting", ["own", False, True])
+def test_the_existence_checks_find_a_kept_document_at_every_setting(monkeypatch, setting):
     kept = Document(id="kept", content="aisle")
     sent = []
 
-    def read(self, op, sent_setting=None, /, **fields):
-        # A document this token kept: every setting but False reads it.
-        sent.append((op, sent_setting))
-        served = (self.automatic_per_item if sent_setting is None else sent_setting) is not False
-        return {"found": served, "metadata": {"haystack_document": 1}}
-
     def call(self, op, **fields):
-        raise AssertionError(f"{op} sent over a kept document")
+        # A plain get serves a document this token kept, whatever the store's setting.
+        sent.append((op, fields))
+        if op == "knowledge.get":
+            return {"found": True, "metadata": {"haystack_document": 1}}
+        assert op == "knowledge.bulk_delete", f"{op} sent over a kept document"
+        return {}
 
-    monkeypatch.setattr(LoomDocumentStore, "_read", read)
+    def read(self, op, **fields):
+        raise AssertionError(f"{op} read as an automatic read")
+
     monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
     monkeypatch.setattr(
         LoomDocumentStore, "_download", lambda self, uri: json.dumps(kept.to_dict()).encode()
     )
@@ -220,12 +220,9 @@ def test_the_duplicate_check_finds_a_kept_document_at_every_setting(monkeypatch,
     with pytest.raises(DuplicateDocumentError):
         db.write_documents([kept])
     assert db.write_documents([kept], DuplicatePolicy.SKIP) == 0
-    assert sent == [("knowledge.get", check)] * 2
-    # The check before a delete reads as the store's other reads do.
-    if setting is False:
-        with pytest.raises(MissingDocumentError):
-            db.delete_documents(["kept"])
-        assert sent[-1] == ("knowledge.get", None)
+    db.delete_documents(["kept"])
+    assert [op for op, _ in sent] == ["knowledge.get"] * 3 + ["knowledge.bulk_delete"]
+    assert not any("include_per_item" in fields for _, fields in sent)
 
 
 def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):
@@ -408,6 +405,7 @@ class _SDKWire:
                     "mirrored": self.mirrored,
                     "rows": [{"source_uri": uri} for uri in uris[start:end]],
                     "next_cursor": str(end) if end < len(uris) else None,
+                    **self.ignored(fields),
                 },
             )
         if path == "/v1/knowledge.get":
@@ -764,6 +762,24 @@ def test_retrieval_from_a_server_a_release_behind_returns_the_documents(wire):
     sent = {path: body for _, path, body in wire.requests}
     assert sent["/v1/knowledge.search"]["include_per_item"] == "own"
     assert "include_per_item" not in sent["/v1/knowledge.get"]
+    wire.assert_closed()
+
+
+def test_the_store_works_against_a_server_a_release_behind(wire):
+    # Its list sends `include_per_item`, which no SDK checks there; its gets send none.
+    wire.older = True
+    db = _wire_store()
+    assert db.write_documents([_document()]) == 1
+    assert [document.id for document in db.filter_documents()] == ["seat"]
+    db.delete_documents(["seat"])
+    assert db.count_documents() == 0
+    assert {(path, body.get("include_per_item")) for _, path, body in wire.requests} == {
+        ("/v1/knowledge.get", None),
+        ("/v1/knowledge.upsert", None),
+        ("/v1/knowledge.list", "own"),
+        ("/v1/knowledge.download", None),
+        ("/v1/knowledge.bulk_delete", None),
+    }
     wire.assert_closed()
 
 

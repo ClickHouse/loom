@@ -1,14 +1,14 @@
 """A framework store, session or chat memory reads back its own scope: every read it makes of
 the rows it keeps (LangGraph's store, the OpenAI Agents session, Strands' memory store, Agno's
 database, Haystack's document store and `loom.Session`) is a read the client makes on its own
-(`Agent.automatic_read`). It sends the client's `automatic_per_item` as `include_per_item` and
+(`Agent.automatic_read`), but for Haystack's get of a document by its URI. It sends the client's `automatic_per_item` as `include_per_item` and
 `X-Loom-Read: automatic`, so the store reads back the rows its token kept or labelled, and a
 save the answer kept where the store does not read it back warns with `LoomKeptWriteWarning`.
 
 The scan reads every function of every integration module and of `loom.session`, the
 module-level helpers a store calls included: a read of its own scope through a typed client
 method (`agent.memory.get`) or a plain `call` would send no mark and read as a deliberate read
-does, so only the reads a model or a person chooses (`DELIBERATE`) may take that path. It reads
+does, so only the reads `UNMARKED` lists may take that path. It reads
 the n8n nodes and the Java chat memories with `ConversationWindow` the same way: the n8n chat
 memory reads its turns through its marked reader with its Per-Item Content setting, and the
 Java ones read their thread only through `automaticRead`."""
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import functools
 import json
 import re
 import warnings
@@ -31,7 +30,7 @@ from loom import Agent, LoomKeptWriteWarning, per_item
 from loom.integrations import langgraph as lg
 from loom.integrations.strands import LoomMemoryStore
 
-from tests.unit._sdk_scan import Function, Read, class_ops, methods_of, read_wrappers, reads
+from tests.unit._sdk_scan import Function, functions, methods_of, reader
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = [
@@ -60,16 +59,21 @@ STORES: list[tuple[str, str, frozenset[str]]] = [
     (
         "sdk/python/loom/integrations/haystack.py",
         "LoomDocumentStore",
-        frozenset({"knowledge.get", "knowledge.list"}),
+        frozenset({"knowledge.list"}),
     ),
     ("sdk/python/loom/session.py", "Session", frozenset({"context.pack", "conversation.get"})),
 ]
 
-# The functions whose reads a model or a person chooses, which read as deliberate reads do.
-DELIBERATE: dict[tuple[str, str], str] = {
+# The functions that read their own scope unmarked, and why: the reads a model or a person
+# chooses, which read as deliberate reads do, and Haystack's get of a document by its URI.
+UNMARKED: dict[tuple[str, str], str] = {
     ("autogen.py", "LoomMemory.query"): "AutoGen's query, a search its caller asks for",
     ("claude_memory.py", "AsyncLoomMemoryTool._under"): "a memory tool command the model runs",
     ("claude_memory.py", "AsyncLoomMemoryTool._text"): "a memory tool command the model runs",
+    ("haystack.py", "LoomDocumentStore._get"): (
+        "the SDK raises when a server a release behind leaves include_per_item of a "
+        "knowledge.get unapplied"
+    ),
 }
 
 OWN_SCOPE_READS = frozenset(
@@ -86,59 +90,34 @@ OWN_SCOPE_READS = frozenset(
         "knowledge.search",
     }
 )
-# A typed client read sends no mark: `<agent>.memory.get`, `<agent>.conversation.threads`
-# (the generated client), `<agent>.conversations.get` (the hand-written one).
-TYPED_READS = {
-    (client, method)
-    for client in ("memory", "knowledge", "conversation", "conversations")
-    for method in ("get", "list", "search", "bulk_get", "keys", "threads")
-}
-
-
-def _reader(tree: ast.Module) -> Callable[[list[Function]], Iterator[Read]]:
-    """What reads of their own scope functions of `tree` make: (kind, ops, line) each."""
-    return functools.partial(
-        reads,
-        typed=TYPED_READS,
-        content=OWN_SCOPE_READS,
-        wrappers=read_wrappers(tree),
-        ops=class_ops(tree),
-    )
-
-
-def _functions(tree: ast.Module) -> Iterator[tuple[str, Function]]:
-    """Every function of the module by its qualified name: the module-level ones and the
-    methods of its classes."""
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            yield node.name, node
-        elif isinstance(node, ast.ClassDef):
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    yield f"{node.name}.{item.name}", item
 
 
 def _unmarked(path: Path) -> Iterator[tuple[str, str]]:
-    """(module, function) for each function of `path` that reads its own scope unmarked."""
+    """(module, function) for each function of `path` that reads its own scope unmarked: a
+    typed client read (`<agent>.memory.get`, `<agent>.conversations.get`) or a plain call."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    read = _reader(tree)
-    for name, fn in _functions(tree):
+    read = reader(tree, OWN_SCOPE_READS)
+    for name, fn in functions(tree):
         if any(kind != "automatic" for kind, _, _ in read([fn])):
             yield path.name, name
 
 
 def _class(path: str, cls: str) -> tuple[list[Function], ast.Module]:
+    """The methods of `cls` with those of its related classes, but those `UNMARKED` lists."""
     tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
     methods = methods_of(tree, cls)
     assert methods, f"{path}: class {cls} is gone: update STORES"
-    return [fn for fns in methods.values() for fn in fns], tree
+    listed = {name for (module, name) in UNMARKED if module == Path(path).name}
+    return [
+        fn for name, fns in methods.items() if f"{cls}.{name}" not in listed for fn in fns
+    ], tree
 
 
-def test_only_deliberate_reads_read_their_own_scope_unmarked() -> None:
+def test_only_listed_reads_read_their_own_scope_unmarked() -> None:
     unmarked = {found for path in MODULES for found in _unmarked(path)}
-    assert unmarked == set(DELIBERATE), (
-        f"Reads of their own scope without the automatic mark: {sorted(unmarked - set(DELIBERATE))}"
-        f"; DELIBERATE entries that read marked or are gone: {sorted(set(DELIBERATE) - unmarked)}"
+    assert unmarked == set(UNMARKED), (
+        f"Reads of their own scope without the automatic mark: {sorted(unmarked - set(UNMARKED))}"
+        f"; UNMARKED entries that read marked or are gone: {sorted(set(UNMARKED) - unmarked)}"
     )
 
 
@@ -147,7 +126,7 @@ def test_every_store_reads_its_own_scope_through_automatic_read(
     path: str, cls: str, ops: frozenset[str]
 ) -> None:
     fns, tree = _class(path, cls)
-    found = list(_reader(tree)(fns))
+    found = list(reader(tree, OWN_SCOPE_READS)(fns))
     wrong = [(kind, line) for kind, _, line in found if kind != "automatic"]
     assert not wrong, f"{cls} reads its own scope without the automatic mark at lines {wrong}"
     sent = set().union(*(named for _, named, _ in found if named))
@@ -197,7 +176,7 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
     tree = ast.parse(source.read_text())
     methods = methods_of(tree, "S")
     fns = [fn for found in methods.values() for fn in found]
-    found = _reader(tree)(fns)
+    found = reader(tree, OWN_SCOPE_READS)(fns)
     assert sorted((kind, sorted(named or ())) for kind, named, _ in found) == [
         ("automatic", []),
         ("automatic", []),
@@ -207,9 +186,9 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         ("automatic", ["memory.search"]),
         ("plain", ["conversation.get"]),
         ("plain", ["memory.list"]),
-        ("typed", []),
-        ("typed", []),
-        ("typed", []),
+        ("typed", ["conversation.get"]),
+        ("typed", ["conversation.threads"]),
+        ("typed", ["memory.get"]),
     ]
     assert set(_unmarked(source)) == {("store.py", "helper"), ("store.py", "S.a")}
 

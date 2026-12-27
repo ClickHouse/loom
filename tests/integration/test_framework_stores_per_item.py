@@ -2,9 +2,9 @@
 own rows as reads the client makes on its own. At each `automatic_per_item` setting
 (`"own"`, `False`, `True`) every read a store makes of its rows carries `X-Loom-Read:
 automatic` and the setting as `include_per_item`, which the server reads (no answer names it
-in `ignored_args`), but for Haystack's duplicate check before a write, which sends at least
-`"own"`; no write carries either; and the store reads back what it wrote, which holds no
-per-item content, so every setting serves it.
+in `ignored_args`), but for Haystack's get of a document by its URI, which sends neither; no
+write carries either; and the store reads back what it wrote, which holds no per-item
+content, so every setting serves it.
 
 The TypeScript stores run the same cases in `sdk/typescript/test/integ/store-per-item.test.ts`,
 the Java chat memories and the n8n chat memory in their own suites. The OpenAI Agents sessions
@@ -220,8 +220,6 @@ def test_the_haystack_store_reads_back_its_documents(
     assert stored.to_dict(flatten=False) == document.to_dict(flatten=False)
     store.delete_documents(["travel"])
     assert store.count_documents() == 0
-    # The duplicate check before the write reads at least the token's own documents.
-    check = next(s for s in sent if s.op == "knowledge.get")
-    assert (check.mark, check.per_item) == ("automatic", setting or "own"), check
-    rest = [s for s in sent if s is not check]
-    _marked(rest, setting, {"knowledge.get", "knowledge.list"})
+    # It gets each document by its URI, the existence checks included, unmarked.
+    assert "knowledge.get" in {s.op for s in sent}, sent
+    _marked(sent, setting, {"knowledge.list"})

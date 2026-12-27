@@ -347,7 +347,12 @@ Two request headers change how a call resolves:
   `tests/unit/test_store_own_scope_reads.py` checks in the sources and
   `tests/integration/test_framework_stores_per_item.py` over HTTP: with `"own"` it reads
   back the rows its token kept or labelled in the namespace and under the user it reads,
-  and it warns of a save the answer kept in another namespace, or under another user.
+  and it warns of a save the answer kept in another namespace, or under another user. The
+  one exception is the Haystack store's get of a document by its URI, which sends neither:
+  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
+  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
+  among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

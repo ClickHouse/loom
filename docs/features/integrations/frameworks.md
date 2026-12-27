@@ -213,8 +213,8 @@ Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
 `SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
 an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
 Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
-`automatic_per_item` itself and keeps it in `to_dict`; it governs the search of the
-store's `LoomRetriever` alone.
+`automatic_per_item` itself and keeps it in `to_dict`; it governs the store's list of its
+documents and the search of its `LoomRetriever`.
 
 | Adapter                           | Reads it makes on its own                                                                                                                         |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -254,11 +254,15 @@ rows count as its own follows the token: the rows its token wrote or labelled. W
 under the user it reads, and none that another writer kept in the same scope; a save
 kept anywhere else warns, as below. `False` reads back none, and `True` reads every one
 the token's per-item check admits. The reads behind a store's clear, pop, delete and update
-take the setting too, so at `False` they do not reach a kept row: a cleared session
-keeps it, and it comes back once the setting serves it. Haystack's duplicate check in
-`write_documents` reads at least the token's own documents (`"own"` in place of
-`False`), so `FAIL`, `SKIP` and the default `NONE` never write over a kept document. At
-`False`, Agno's upsert of a kept memory's id writes it as asked with a new `created_at`.
+take the setting too, but for Haystack's (below), so at `False` they do not reach a kept
+row: a cleared session keeps it, and it comes back once the setting serves it. At `False`, Agno's upsert of a
+kept memory's id writes it as asked with a new `created_at`. Haystack's
+`LoomDocumentStore` lists its documents (`knowledge.list`) with the setting, then gets
+each one by its URI (`knowledge.get`) unmarked and with no `include_per_item`, as it does
+before a write or a delete: the SDK raises when a server a release behind leaves that
+field of a `knowledge.get` unapplied. That get serves the token's kept documents at every
+setting, so `FAIL`, `SKIP` and the default `NONE` never write over a kept document and
+`delete_documents` finds one.
 
 | Adapter                              | Reads of its own rows                                                                |
 | ------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -266,7 +270,7 @@ keeps it, and it comes back once the setting serves it. Haystack's duplicate che
 | OpenAI Agents, Python and TypeScript | `LoomSession` (`memory.list`, `memory.get`)                                          |
 | Strands, Python and TypeScript       | `LoomMemoryStore.search` (`memory.search`)                                           |
 | Agno                                 | `LoomMemoryDb` (`memory.list`, `memory.get`)                                         |
-| Haystack                             | `LoomDocumentStore` (`knowledge.list`, `knowledge.get`)                              |
+| Haystack                             | `LoomDocumentStore` (`knowledge.list`)                                               |
 | Mastra                               | `LoomMemoryStorage` (`memory.list`, `memory.get`)                                    |
 | `Session`, Python and TypeScript     | `resume()` (`context.pack`, `conversation.get`) and `history()` (`conversation.get`) |
 | Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)   |
@@ -529,9 +533,10 @@ carry the variable name. A token supplied with `Secret.from_token` works at runt
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
 `agent=` (default `haystack`), `store=` (default `default`) and
 [`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
-in `to_dict`), which applies to the search of a `LoomRetriever` over the store and not
-to the store's own reads, among them the retriever's get of each hit. Explicit endpoint
-URLs cannot contain credentials, query strings or fragments.
+in `to_dict`), which applies to the store's list of its documents and the search of a
+`LoomRetriever` over the store, and not to its get of a document by its URI, among them
+the retriever's get of each hit. Explicit endpoint URLs cannot contain credentials, query
+strings or fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,
