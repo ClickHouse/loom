@@ -97,7 +97,7 @@ async def pending_of(
 ) -> dict[str, list[Proposal]]:
     """The pending proposals of each decision key of `namespace`, by key, any writer's,
     the latest said first; a slice of keys holding more than `_PROPOSALS_MAX` raises."""
-    return await _of_keys(org, namespace, keys, " AND state = 'pending'", ch)
+    return await _of_keys(org, namespace, keys, pending_only=True, ch=ch)
 
 
 async def stored_of(
@@ -105,19 +105,46 @@ async def stored_of(
 ) -> dict[str, list[Proposal]]:
     """Every stored proposal of each decision key of `namespace`, in any state, by key, as
     `pending_of` orders and bounds them: a superseded one keeps its source's words too."""
-    return await _of_keys(org, namespace, keys, "", ch)
+    return await _of_keys(org, namespace, keys, pending_only=False, ch=ch)
 
 
-async def _of_keys(
-    org: str, namespace: str, keys: Sequence[str], state: str, ch: _CHClient | None
-) -> dict[str, list[Proposal]]:
+async def ids_of(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[MemoryKey, frozenset[str]]:
+    """The ids of every stored proposal of each decision key of `namespace`, in any state,
+    by the writer's key: the key columns alone, with no FINAL, since an id is the same in
+    every version of its row. A slice of keys holding more than `_PROPOSALS_MAX` raises."""
     if not keys:
         return {}
     rows = await query_all_sliced(
         ch or _default_client(),
+        """SELECT DISTINCT agent, user_id, session_id, memory_key, proposal_id
+        FROM loom.decision_proposals
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)}
+        LIMIT {lim:UInt32}""",
+        {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        "keys",
+        ceiling=_PROPOSALS_MAX,
+    )
+    out: dict[MemoryKey, set[str]] = defaultdict(set)
+    for r in rows:
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
+        out[(namespace, *writer, str(r["memory_key"]))].add(str(r["proposal_id"]))
+    return {k: frozenset(ids) for k, ids in out.items()}
+
+
+async def _of_keys(
+    org: str, namespace: str, keys: Sequence[str], *, pending_only: bool, ch: _CHClient | None
+) -> dict[str, list[Proposal]]:
+    if not keys:
+        return {}
+    pending = " AND state = 'pending'" if pending_only else ""
+    rows = await query_all_sliced(
+        ch or _default_client(),
         f"""SELECT {_SELECTED} FROM loom.decision_proposals FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}}{state}
+          AND memory_key IN {{keys:Array(String)}}{pending}
         ORDER BY memory_key, said_at DESC, proposal_id
         LIMIT {{lim:UInt32}}""",
         {"org": org, "ns": namespace, "keys": sorted(set(keys))},

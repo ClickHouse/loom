@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -21,6 +21,7 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSea
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
 from server.core.errors import ModelCallDeferred, ModelCallRefused, caller_text
 from server.llm import customer
 from server.llm.client import LLMResult
@@ -48,7 +49,7 @@ def _search(
     ):
         return asyncio.run(
             cs.search(
-                ChunkRepo(),
+                cast(CodeRepo, ChunkRepo()),
                 "o",
                 "n",
                 query=query,
@@ -128,6 +129,8 @@ def test_one_source_match_and_its_other_chunks_still_need_the_model() -> None:
         "src/spec/upload.py",
         "src/upload-test.js",
         "src/upload.spec.ts",
+        "src/upload.test-d.ts",
+        "src/upload.test-prop.ts",
         "src/UploadTests.java",
         "release/package_upload.py",
         "extern/upload.py",
@@ -223,7 +226,7 @@ def test_source_pick_keeps_the_model_before_sorting_by_fan_in() -> None:
 
 
 def test_source_pick_keeps_the_model_on_uncertain_or_constrained_requests() -> None:
-    for q, kw in [
+    cases: list[tuple[str, dict[str, Any]]] = [
         (_LOCATE, {"report": ISSUE}),
         (_LOCATE, {"path_prefix": "src/"}),
         (_LOCATE, {"focus_paths": ["src/a.py"]}),
@@ -234,7 +237,8 @@ def test_source_pick_keeps_the_model_on_uncertain_or_constrained_requests() -> N
         (_LOCATE.replace("send", "use"), {}),
         (_LOCATE.replace("send", "validate"), {}),
         ("Which function in the client takes the key from the server after login?", {}),
-    ]:
+    ]
+    for q, kw in cases:
         model = _picks(1, confidence="medium")
         result = _search(
             model, q, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True, **kw
@@ -270,6 +274,20 @@ def test_source_pick_memo_and_cursor_do_not_cross_the_policy_boundary() -> None:
         assert all(a != b for a, b in zip(keys(local), keys(other), strict=True))
     later = local.model_copy(update={"top_k": 30, "bodies": "none"})
     assert keys(later)[1] == keys(local)[1]
+
+    # The optional sentence belongs to the first reply, never to the ranked pool.
+    memos: set[str] = set()
+    for policy in (base, local):
+        opted = policy.model_copy(update={"omit_pick_cause": True})
+        assert keys(policy) == keys(policy.model_copy(update={"omit_pick_cause": False}))
+        assert keys(policy)[1] == keys(opted)[1]
+        assert keys(opted)[0] != keys(opted.model_copy(update={"report": ISSUE}))[0]
+        lines = _LOCATE.replace("with a retry", "with\na retry")
+        assert (
+            keys(opted)[0] != keys(opted.model_copy(update={"query": lines}))[0]
+        ) == policy.allow_source_pick
+        memos.update((keys(policy)[0], keys(opted)[0]))
+    assert len(memos) == 4
 
 
 def test_the_op_honors_the_explicit_policy(monkeypatch: pytest.MonkeyPatch) -> None:

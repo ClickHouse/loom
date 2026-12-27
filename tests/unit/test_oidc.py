@@ -10,6 +10,7 @@ against an in-process fake IdP.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,12 @@ sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
 from server.auth.jwt import verify_token  # noqa: E402
-from server.core import org_admins  # noqa: E402
+from server.core import org_admins, pg  # noqa: E402
+from server.core.errors import (  # noqa: E402
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+)
 from server.core.secrets_at_rest import open_sealed  # noqa: E402
 from server.settings import settings  # noqa: E402
 
@@ -85,6 +91,8 @@ def _oidc_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "oidc_issuer", _ISS)
     monkeypatch.setattr(settings, "oidc_client_id", _CLIENT_ID)
     monkeypatch.setattr(settings, "oidc_client_secret", "shh")
+    # A callback's `iss` is judged against discovery (tests/unit/test_issuer_check.py).
+    monkeypatch.setattr(oidc, "check_callback_issuer", AsyncMock(return_value=True))
 
 
 def _id_token(priv: Any, **overrides: Any) -> str:
@@ -527,7 +535,6 @@ async def test_jit_hands_out_no_name_whose_state_it_cannot_read(monkeypatch, why
 
 async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monkeypatch) -> None:
     from server.auth import directory
-    from server.core import pg
     from server.identity.app.directory import IdentityDirectory
     from server.identity.store import namespace_census
 
@@ -926,15 +933,69 @@ async def test_authorize_redirects_to_idp(monkeypatch) -> None:
     assert oauth.verify_pkce_s256(pend["code_verifier"], captured["pkce"])
 
 
-async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(monkeypatch) -> None:
+@pytest.mark.parametrize("path", ["provision", "finish"])
+async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(
+    monkeypatch, caplog, path: str
+) -> None:
     _jit_on(monkeypatch)
 
     async def down(org: str, ident: str) -> list[dict[str, Any]]:
         raise RuntimeError("replica away")
 
     monkeypatch.setattr(jit, "accounts_naming", down)
-    with pytest.raises(login.SignInUnavailable):
-        await jit.jit_provision_for_email("bob@acme.com")
+    if path == "finish":
+        sign_in = jit.finish_unfinished_account("bob@acme.com")
+    else:
+        sign_in = jit.jit_provision_for_email("bob@acme.com")
+    with caplog.at_level(logging.WARNING, logger=jit.log.name):
+        with pytest.raises(login.SignInUnavailable):
+            await sign_in
+    # Not a store outage: the failure is unexpected and keeps its ERROR and traceback.
+    logged = [r for r in caplog.records if r.name == jit.log.name]
+    assert [(r.levelno, r.exc_info is not None) for r in logged] == [(logging.ERROR, True)]
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [
+        BackendUnavailableError,
+        BackendTimeoutError,
+        OverloadedError,
+        pg.PgPoolBusyError,
+        pg.PostgresUnavailableError,
+    ],
+)
+@pytest.mark.parametrize("path", ["provision", "finish"])
+async def test_a_store_outage_at_jit_logs_one_warning_and_no_traceback(
+    monkeypatch, caplog, path: str, outage: type[Exception]
+) -> None:
+    # Every sign-in during a store outage meets it, here at the cell's tenancy check: the
+    # JIT handler raises SignInUnavailable (the callback's restart page) and logs one
+    # warning line, not an ERROR with a traceback.
+    from server.auth import tenancy
+
+    provisioned = _jit_on(monkeypatch)
+    held = AsyncMock(side_effect=outage("store away"))
+    monkeypatch.setattr(tenancy, "ensure_held", held)
+    granted = AsyncMock()
+    monkeypatch.setattr(self_signup, "insert_owner_grant", granted)
+    if path == "finish":
+        unfinished = {"namespace": "u-bob", "owner": "u-bob", "active": True, "tags": [jit.JIT_TAG]}
+        monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=[unfinished]))
+        monkeypatch.setattr(jit, "_ever_granted", AsyncMock(return_value=False))
+        sign_in = jit.finish_unfinished_account("bob@acme.com")
+    else:
+        monkeypatch.setattr(jit, "registry_row", _none_registered)
+        sign_in = jit.jit_provision_for_email("bob@acme.com")
+    with caplog.at_level(logging.WARNING, logger=jit.log.name):
+        with pytest.raises(login.SignInUnavailable) as failed:
+            await sign_in
+    assert type(failed.value.__cause__) is outage
+    held.assert_awaited_once_with("acme", None)
+    assert provisioned == {} and granted.await_count == 0
+    logged = [r for r in caplog.records if r.name == jit.log.name]
+    assert [(r.levelno, r.exc_info) for r in logged] == [(logging.WARNING, None)]
+    assert logged[0].args[:3] == ("bob@acme.com", "acme", outage.__name__)
 
 
 @pytest.mark.parametrize("granted_before", [False, True])

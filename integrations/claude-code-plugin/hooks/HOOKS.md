@@ -2226,6 +2226,10 @@ in.
   definitions, the hook checks only those results under the ordinary confidence
   rules. The model calls for the pick and cause are skipped. Servers that
   ignore the option keep the usual pick behavior.
+  Set `LOOM_PROMPT_PACK_CAUSE=off` for ranked pointers without a diagnosis.
+  The hook sets `omit_pick_cause: true` on pick requests and leaves the
+  sentence out even if the server ignores the option and makes the call.
+  The default `on` keeps the cause when the model can give one.
   Under `LOOM_PROMPT_PLAN=compact` the hook sends at most one pointer:
   `LOOM_PROMPT_PACK_TOP_K` has no effect, no pick is asked for and no test
   line is sent (**What a prompt gets, compact code pointers**, above). With
@@ -2233,9 +2237,11 @@ in.
   as any other prompt's.
   The hook skips a standalone status question such as "Which pull requests
   are open?" or "Did the tests pass?" before looking up the checkout.
-  It also skips standalone instructions like "Commit and push" and "Open a
-  draft pull request". A request to fix a failure or work on a named file
-  in the same message still qualifies for code lookup. Memory recall keeps
+  It also skips short standalone instructions like "Commit and push",
+  "Open a draft pull request", "Run the tests again" or "Find the bug and
+  fix it". These instructions give the index no code or symptom to look up.
+  The hook checks the whole prompt. A second sentence that describes the
+  failure or names a file still qualifies for lookup. Memory recall keeps
   its own rules.
 
   For a search in an indexed checkout, one code.search for the request (a

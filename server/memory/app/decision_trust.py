@@ -10,13 +10,15 @@ A read that serves the people fields (who decided, who owns it, when it is due, 
 its basis) reads the active records of the page's decisions, one statement per namespace;
 one that serves them alone reads nothing else.
 
-One read round per page, never per row: the edges of the extractor's rows, the review
+A page is read in rounds, never per row: the edges of the extractor's rows, the review
 records of every decision, and for a quote's link the facts of the documents they cite,
-side by side, then the facts of a document a speaking edge quotes that no row cites. A
-document in another namespace than the decision's serves its facts and links only to a
-caller who may read that namespace; its recorded participant emails decide only whether
-the caller took part, and are never served. Nothing here raises: a read that fails leaves
-its fields at their defaults and names itself in `degraded` (`decision_trust: …`).
+side by side; then, when an edge names the versions it supports, the active records and
+proposals that tell which edge speaks (`_versions_round`); then the facts of a document a
+speaking edge quotes that no row cites. A document in another namespace than the
+decision's serves its facts and links only to a caller who may read that namespace; its
+recorded participant emails decide only whether the caller took part, and are never
+served. Nothing here raises: a read that fails leaves its fields at their defaults and
+names itself in `degraded` (`decision_trust: …`).
 """
 
 from __future__ import annotations
@@ -185,6 +187,8 @@ class TrustFields:
     people_addresses: PeopleAddresses | None = None
     # The decision's sources folded past the lineage cap: its live and kept folded edges.
     lineage_folded: int = 0
+    # A read of the people fields alone (`_people_only`): only they are set on a model.
+    people_only: bool = False
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -200,6 +204,22 @@ class ReviewOffer(NamedTuple):
     refusals: dict[str, str]  # action -> reason
 
 
+def _item_emails(origin: str, facts: ItemFacts | None) -> frozenset[str]:
+    """The recorded emails of the meeting or conversation a decision of `origin` was mined
+    from (`facts`); none for another origin or an item not read."""
+    if facts is None or origin not in DISCUSSION_ORIGINS:
+        return frozenset()
+    return facts.participant_emails
+
+
+def took_part(caller: str, aliases: Iterable[str], origin: str, facts: ItemFacts | None) -> bool:
+    """Whether `caller`, a person, took part in the meeting or conversation a decision of
+    `origin` was mined from: one of their verified emails (`aliases`, lower-cased) is
+    among the recorded emails of its item (`facts`); a name never matches."""
+    emails = _item_emails(origin, facts)
+    return caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
+
+
 def review_offer(
     *,
     caller: str,
@@ -212,22 +232,16 @@ def review_offer(
     records: Sequence[ReviewRecord],
 ) -> ReviewOffer:
     """The review actions `caller` (the folded deciding actor) may take on the decision:
-    a person whose verified email (`aliases`, lower-cased) is among the recorded emails of
-    the meeting or chat it was mined from (`facts`) took part, and confirms with read
-    access; a name never matches. `records` are the adopted records; `is_admin`: the
-    caller administers the decision's namespace."""
-    emails = (
-        facts.participant_emails
-        if facts is not None and origin in DISCUSSION_ORIGINS
-        else frozenset[str]()
-    )
-    participant = caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
+    a person who took part in the meeting or chat it was mined from (`took_part`, on its
+    item's `facts`) confirms with read access. `records` are the adopted records;
+    `is_admin`: the caller administers the decision's namespace."""
+    participant = took_part(caller, aliases, origin, facts)
     actions, refusals = allowed_actions(
         can_write=can_write,
         is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
-        item_has_emails=bool(emails),
+        item_has_emails=bool(_item_emails(origin, facts)),
         origin=origin,
         row=row,
         records=records,
@@ -383,8 +397,7 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
     when `t` is None."""
     if t is None:
         return
-    # A read of the people alone worked out no origin (`_people_only`): it sets them alone.
-    if not isinstance(t, TrustFields) or t.origin:
+    if not isinstance(t, TrustFields) or not t.people_only:
         for name in declared_trust_fields(type(model)) - PEOPLE_WIRE:
             if hasattr(t, name):
                 setattr(model, name, getattr(t, name))
@@ -592,13 +605,9 @@ async def _proposal_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, 
     """key -> the ids of its stored proposals, in any state, one read per namespace."""
     by_ns = _by_namespace(keys)
     found = await asyncio.gather(
-        *(decision_proposals.stored_of(org, ns, names) for ns, names in by_ns.items())
+        *(decision_proposals.ids_of(org, ns, names) for ns, names in by_ns.items())
     )
-    out: dict[MemoryKey, set[str]] = {}
-    for stored in found:
-        for proposal in (p for of_key in stored.values() for p in of_key):
-            out.setdefault(proposal.key, set()).add(proposal.proposal_id)
-    return {k: frozenset(ids) for k, ids in out.items()}
+    return {k: ids for of_ns in found for k, ids in of_ns.items()}
 
 
 async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
@@ -996,15 +1005,16 @@ async def _people_only(
     org: str, decisions: Sequence[Row], *, with_addresses: bool, timeout_s: float | None
 ) -> dict[str, TrustFields]:
     """The trust fields of a read that wants the people fields alone: each decision's
-    people (`_records_round`), with no edge, review or document read. Its origin is ''
-    since none was worked out, so `apply_trust` sets the people alone."""
+    people (`_records_round`), with no edge, review or document read, marked
+    `people_only`, so `apply_trust` sets the people alone: its origin is '', since none
+    was worked out."""
     records = await _records_round(
         org, decisions, with_addresses=with_addresses, timeout_s=timeout_s
     )
     out: dict[str, TrustFields] = {}
     for r in decisions:
         mid = str(_field(r, "memory_id"))
-        out[mid] = t = TrustFields(origin="")
+        out[mid] = t = TrustFields(origin="", people_only=True)
         if mid in records.people:
             t.people, t.people_addresses = records.people[mid]
     return out
@@ -1023,10 +1033,12 @@ async def _records_round(
     """The active record of each decision, its writer's: its id, the version a mined
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
     them, with `with_addresses` their addresses for the reader (one lookup for the page,
-    `served_addresses`): one record read per namespace, side by side, each under
-    `timeout_s`. A decision whose record was not found is absent. A read that fails, or
-    runs past its bound, finds none and names `decision_trust: people_unread` in
-    `degraded`."""
+    `served_addresses`): one record read per namespace, side by side, then the address
+    lookup, all within `timeout_s`. A decision whose record was not found is absent. A
+    record read that fails, or runs past its bound, finds none and names `decision_trust:
+    people_unread` in `degraded`; an address lookup that does serves no address
+    (`decision_people: person_unread`)."""
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
     for r in decisions:
         ns, agent, user_id, session_id, key = _key(r)
@@ -1057,7 +1069,7 @@ async def _records_round(
                 )
     if not with_addresses:
         return _Records(active, {mid: (p, None) for mid, p in people.items()})
-    addresses = await served_addresses(org, list(people.values()))
+    addresses = await served_addresses(org, list(people.values()), timeout_s=_left(deadline))
     return _Records(
         active, {mid: (p, a) for (mid, p), a in zip(people.items(), addresses, strict=True)}
     )
@@ -1653,6 +1665,7 @@ __all__ = [
     "skipped",
     "source_gone_of",
     "speaking_documents",
+    "took_part",
     "trust_fields",
     "unread_row_origins",
     "wanted_trust_fields",

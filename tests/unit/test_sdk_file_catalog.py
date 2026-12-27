@@ -44,6 +44,21 @@ def _catalog(*rows: Any) -> FileCatalog:
     return result
 
 
+def test_type_and_property_tests_cannot_own_implementation_answers() -> None:
+    def source(path: str, name: str) -> dict[str, Any]:
+        return {**_file(path, _symbol(name)), "size_bytes": 122}
+
+    catalog = _catalog(
+        source("pkg/merge.test-d.ts", "mergeValues"),
+        source("pkg/merge.spec-d.mts", "mergeValues"),
+        source("pkg/merge.test-prop.ts", "mergeValues"),
+        source("pkg/merge.ts", "mergeValues"),
+        source("pkg/merge.test-data.ts", "buildData"),
+    )
+    assert catalog.source_paths == ("pkg/merge.ts", "pkg/merge.test-data.ts")
+    assert catalog.shortlist("mergeValues", expected_commit=_HEAD) == ("pkg/merge.ts",)
+
+
 @pytest.mark.asyncio
 async def test_one_scoped_read_for_many_local_questions():
     answer = _reply(

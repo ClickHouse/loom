@@ -32,10 +32,11 @@ and only while the status is still one the probes visit and the record read agai
 still due, so of two passes that overlap (a leader handover, two colours during a deploy)
 only one records the source's probe of an interval. A probe the budget refused or the
 upstream throttled, or whose budget store did not answer, records `skipped`, which says
-nothing of whether the upstream works and leaves the failure count. A store that answers
-but does not know a person a recording source reads records `failed` with the reason
-`unknown_user`, and one whose account has more active users than a recording source may
-read records `failed` with the reason `unreachable`, as a check answers each unreachable.
+nothing of whether the upstream works and leaves the failure count. A recording source's
+probe records `failed` with the reason `unknown_user` when the store answers but does not
+know a person the source reads, `credential_refused` when an account scope's credential
+cannot list the account's users, and `unreachable` when the account has more active users
+than the source may read; a check answers each of the three unreachable.
 
 A passing probe of a source whose upstream API was turned off clears that status in the
 same write (`domain.clear_disabled`) and records a sync request (`sources.release_request`),

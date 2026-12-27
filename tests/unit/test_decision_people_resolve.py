@@ -91,6 +91,8 @@ def test_what_names_no_person_verifiably_stays_a_name_and_is_unlinked(directory)
     assert unlinked(people) == ["decision_maker", "owner"] and notes == []
     keyed = People(decision_maker=PersonRef("Ana", ("k1",)), owner=PersonRef("team", group="g"))
     assert unlinked(keyed) == []
+    writer = People(decision_maker=PersonRef("claude"), decision_maker_basis="self")
+    assert unlinked(writer) == []
 
 
 def test_a_person_s_keys_are_bounded(directory) -> None:
@@ -165,6 +167,29 @@ def test_a_page_s_addresses_are_one_lookup_of_its_keyed_people(directory) -> Non
 def test_a_page_with_no_keyed_person_makes_no_lookup(directory) -> None:
     found, _ = _served([People(decision_maker=PersonRef("claude"), owner=PersonRef("Ana"))])
     assert found == [PeopleAddresses()] and directory.pages == []
+
+
+def test_an_address_lookup_past_its_bound_serves_none_and_says_so(
+    directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the address lookup holds a page's read past the bound its caller gives
+    it: the lookup reads every holder of each person's keys, unbounded."""
+
+    async def slow(org: str, identities: Sequence[PersonIdentity]) -> list[str | None]:
+        await asyncio.sleep(1)
+        return [None] * len(identities)
+
+    monkeypatch.setattr(person_identity, "addresses", slow)
+
+    async def run() -> tuple[list[PeopleAddresses], list[str]]:
+        with degradations.scoped():
+            people = [People(owner=PersonRef("Ana", ("ka",)))]
+            found = await resolve.served_addresses(ORG, people, timeout_s=0.01)
+            return found, degradations.current()
+
+    found, notes = asyncio.run(run())
+    assert found == [PeopleAddresses()]
+    assert notes == ["decision_people: person_unread (TimeoutError)"]
 
 
 def test_a_failed_address_lookup_serves_none_and_says_so(directory) -> None:

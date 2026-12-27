@@ -3,11 +3,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
-from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.domain import lineage
 from server.memory.domain.quote_turns import (
     flag_quote,
@@ -18,6 +19,7 @@ from server.memory.domain.quote_turns import (
     said_time,
     section_window,
     section_window_text,
+    speaker_keys,
     turn_labels,
 )
 
@@ -117,6 +119,27 @@ def test_a_long_quote_is_cut_as_an_edge_stores_it():
     # The cut falls on a space here: none is kept, so the stored quote cuts to itself.
     assert not q.text.endswith(" ")
     assert lineage.cut_quote(q.text) == q.text
+
+
+def test_the_outcome_quote_s_speaker_takes_their_participant_s_person_keys():
+    """Fails when an edge's speaker keys are not those of the participant who said its
+    outcome quote: a person erasure then matches the speaker by label alone."""
+    people = (
+        Participant("Ana Ruiz", "ana@example.com", "", person_keys=("k-ana",)),
+        Participant("Notes bot", "", "", non_human=True, person_keys=("k-bot",)),
+    )
+    turns = list(_turns())
+    turns[2], turns[1] = replace(turns[2], speaker_ref=0), replace(turns[1], speaker_ref=1)
+    turn_map = replace(_map(tuple(turns)), participants=people)
+    said, other = locate_quotes(["We ship the beta on Friday", "Budget first"], TEXT, turn_map)
+    assert speaker_keys((said, other), turn_map) == ("k-ana",)
+    # A bot's turn, a turn with no known speaker, no turn and no map name no person.
+    assert speaker_keys((other,), turn_map) == ()
+    (first,) = locate_quotes(["Morning, everyone."], TEXT, turn_map)
+    assert speaker_keys((first,), turn_map) == ()
+    (lost,) = locate_quotes(["We ship on Monday"], TEXT, turn_map)
+    assert speaker_keys((lost,), turn_map) == speaker_keys((said,), None) == ()
+    assert speaker_keys((), turn_map) == ()
 
 
 def test_a_quote_in_a_later_recording_file_counts_from_that_files_start():

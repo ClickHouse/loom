@@ -15,13 +15,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from server.assistant.domain import composite_parts
+from server.live.domain.outcomes import ANSWERED
 
 # The op whose results this module reads.
 LIVE_OP: Final = "live.query"
 # The hex digits of a receipt digest a citation writes: the grammar's minimum.
 CITE_LEN: Final = 12
-# The statuses of a call that answered; every other is a refusal of the call.
-_ANSWERED: Final = ("ok", "partial")
 
 
 def calls(result: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -63,7 +62,7 @@ def handle_id(call: Mapping[str, Any]) -> str:
 def succeeded(call: Mapping[str, Any]) -> bool:
     """Whether a citation may name the call: it answered (`ok` or `partial`, with rows or
     none) and carries a receipt digest, which an estimate, reading no rows, does not."""
-    return call.get("status") in _ANSWERED and digest(call) != ""
+    return call.get("status") in ANSWERED and digest(call) != ""
 
 
 def annotate(
@@ -88,7 +87,7 @@ def _marked(call: Any, titles: Mapping[str, str], paged: str) -> Any:
     marks: dict[str, Any] = {}
     if isinstance(op := call.get("op"), str) and (title := titles.get(op)):
         marks["title"] = title
-    answered = call.get("status") in _ANSWERED
+    answered = call.get("status") in ANSWERED
     if answered and isinstance(call.get("composite"), Mapping):
         if parts := _cited_parts(call):
             marks["parts"] = parts

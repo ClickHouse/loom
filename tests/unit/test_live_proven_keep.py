@@ -4,12 +4,12 @@ under the label `memory.set` computes, with the server's reserved trace, a key a
 kept counting as kept, and no statement text in a log line; nothing is kept before every
 live process runs the migration, for an asker who may not write the namespace, under a
 label that names a person or a namespace or that is refused, from a source that is gone
-or not ClickHouse, or from an answer that read a mirror, more than
-one namespace, for a narrowed audience, another namespace's text, stored content, or a
-live result read as one person or for an operation's own audience; and a refusal offers
-at most three records of the same registration over the tables it names, the store order
-kept, a record of another value or registration, classed `high`, or under a label the
-reader does not hold left out, and notes as served only those its bounded rewrite lists."""
+or not ClickHouse, or from an answer that read a mirror, more than one namespace, for a
+narrowed audience, another namespace's text, stored content, or a live result read as
+one person or for an operation's own audience; and a refusal offers at most three
+records of the same registration over the tables it names, the store order kept, a
+record of another value or registration, classed `high`, or under a label the reader
+does not hold left out, and notes as served only those its bounded rewrite lists."""
 
 from __future__ import annotations
 
@@ -432,6 +432,22 @@ def test_a_kept_answer_keeps_its_cited_statements_after_it_with_what_it_read(
     runtime._keep_proven(ticket, RUN, receipts, [])  # type: ignore[arg-type]
     assert started == ["live.proven.keep"]
     assert kept == [(RUN, [SQL], {f"{NS}/{NAME}", f"{NS}/tickets/open"})]
+
+
+def test_a_receipt_the_keep_cannot_read_leaves_the_answer_whole(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when reading the cited calls for proven queries raises out of the answer's
+    checks: a record is optional work, and the answer's citations still go out."""
+
+    def unreadable(*_: Any) -> Any:
+        raise TypeError("a receipt of another shape")
+
+    monkeypatch.setattr(runtime.evidence, "cited_live_calls", unreadable)
+    caplog.set_level(logging.WARNING)
+    ticket = SimpleNamespace(org="acme", namespace=NS, mirrored=False, members=(NS,))
+    runtime._keep_proven(ticket, RUN, [], [])  # type: ignore[arg-type]
+    assert "proven queries not kept: TypeError" in caplog.text
 
 
 def test_no_statement_literal_table_or_run_reaches_the_log(

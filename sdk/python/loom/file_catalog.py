@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -18,7 +18,13 @@ from loom.file_selection import (
     looks_named,
     repository_path,
 )
-from loom.file_sources import SourceCatalog, can_use_sources, source_catalog, source_paths
+from loom.file_sources import (
+    DeferredSources,
+    SourceCatalog,
+    can_use_sources,
+    source_catalog,
+    source_paths,
+)
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -100,6 +106,22 @@ class FileCatalog:
         The listing can confirm byte and line counts but cannot verify file contents.
         """
         return source_catalog(self, sources, expected_commit)
+
+    def defer_sources(
+        self,
+        read_at_commit: Callable[[str, tuple[str, ...]], Mapping[str, str]],
+        *,
+        expected_commit: str,
+    ) -> DeferredSources | None:
+        """Delay the full read until a local question or live preview can use it.
+
+        The reader must verify access to this checkout at the requested commit.
+        It can run in a worker thread during file_selection. Keep the result only
+        for this reader, scope and checkout, like the catalog itself.
+        """
+        if expected_commit != self.commit or not (paths := self.source_paths):
+            return None
+        return DeferredSources(self, paths, read_at_commit)
 
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
