@@ -1,8 +1,8 @@
-"""The text rankings' term counts (`bm25.word_counts_sql`) against the lambda of
-`countEqual(words, tok)` they replace, on clickhouse-local: the same UInt64 count for every
-token, and the same BM25 score bit for bit over the production `loom.chunks`. The text and
-postings rankings merge by score and a tie group is read by the score's bits, so a score one
-bit off would reorder a page."""
+"""The text rankings' term counts (`bm25.token_counts_sql`) against a lambda of
+`countEqual(words, tok)`, on clickhouse-local: the same UInt64 count for every token, and
+the same BM25 score bit for bit over the production `loom.chunks`. The text and postings
+rankings merge by score and a tie group is read by the score's bits, so a score one bit off
+would reorder a page."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl_less_vector_codec, run
 
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
 
-# The counts and the score as the rankings wrote them before: a lambda over the tokens.
+# The reference: a lambda of `countEqual` over the tokens.
 _COUNT_EQUAL = bm25.tf_array_sql("countEqual(words, tok)", "{toks:Array(String)}")
 _COUNT_EQUAL_SCORE = bm25.bm25_sum_sql(
     _COUNT_EQUAL, "{idfs:Array(Float32)}", dl="length(words)", avgdl="{avgdl:Float32}"
@@ -50,7 +50,7 @@ def _text(rng: random.Random, words: int) -> str:
 def test_the_counts_are_count_equal_s_for_every_token() -> None:
     """Fails when a token's count, or its type, differs from `countEqual(words, tok)`'s: a
     word held many times, a token held nowhere, an empty row, a token that is a prefix of a
-    word. The session rankings' matched count is the tokens held, as `has(words, t)` counted
+    word. The session rankings' matched count is the tokens held, as `has(words, t)` counts
     them."""
     rng = random.Random(3)
     rows = [[], ["a"], ["ab", "abc", "ab", "abc", "abc"]]
@@ -59,7 +59,7 @@ def test_the_counts_are_count_equal_s_for_every_token() -> None:
     got = run(
         [],
         f"""
-        SELECT {bm25.word_counts_sql("words", "{toks:Array(String)}")} AS counts,
+        SELECT {bm25.token_counts_sql("words", "{toks:Array(String)}")} AS counts,
             {_COUNT_EQUAL} AS want, toTypeName(counts) = toTypeName(want) AS same_type,
             {session_lexical._MATCHED} AS matched,
             arraySum(t -> has(words, t), {{counted:Array(String)}}) AS want_matched
@@ -76,7 +76,7 @@ def test_the_counts_are_count_equal_s_for_every_token() -> None:
 @pytest.mark.parametrize("size", [10, 100, 350])
 def test_the_ranked_score_is_the_count_equal_score_bit_for_bit(size: int) -> None:
     """Fails when a candidate's score under `lexical.score_sql` differs by a bit from the
-    one the `countEqual` lambda computed, over 300 chunks and a query of `size` tokens, some
+    one the `countEqual` lambda computes, over 300 chunks and a query of `size` tokens, some
     held by no chunk."""
     rng = random.Random(size)
     values = ", ".join(

@@ -112,7 +112,7 @@ async def test_lexical_search_sql_shape_and_cold_corpus_short_circuit() -> None:
     # their word count
     assert sql.startswith(f"WITH {WORDS} AS words SELECT")
     assert sql.count("splitByNonAlpha") == WORDS.count("splitByNonAlpha")
-    assert bm25.word_counts_sql("words", "{toks:Array(String)}") in sql
+    assert bm25.token_counts_sql("words", "{toks:Array(String)}") in sql
     assert "countEqual" not in sql
     assert "* length(words) / {avgdl:Float32}" in sql and "length(content)" not in sql
     assert "PREWHERE" not in sql

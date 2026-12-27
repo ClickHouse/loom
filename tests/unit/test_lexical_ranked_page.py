@@ -148,8 +148,7 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
         "SELECT namespace, source_uri, chunk_idx, doc_version, arraySum("
     )
     assert "AS lexical, reinterpretAsUInt64(lexical) AS lexical_bits FROM loom.chunks" in sql
-    # Each token's count in one pass over the words, not in a copy of them a token.
-    assert bm25.word_counts_sql("words", "{toks:Array(String)}") in sql
+    assert bm25.token_counts_sql("words", "{toks:Array(String)}") in sql
     assert "countEqual" not in sql
     assert "* length(words) / {avgdl:Float32}" in sql
     # A candidate holds a query token among the words the score counts, and has text.

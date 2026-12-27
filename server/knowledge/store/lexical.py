@@ -168,12 +168,10 @@ def text_index_settings(where: list[str]) -> dict[str, Any]:
 
 
 def score_sql() -> str:
-    """Okapi BM25 of a chunk over `{toks}` and `{idfs}`, tf and the length both counted in
-    `words`: the array is split for tf already, so its length costs no second read. The
-    counts take one pass over the words (`bm25.word_counts_sql`), so a long query holds
-    memory for the words and the tokens, not for a copy of the words a token."""
+    """Okapi BM25 of a chunk over `{toks}` and `{idfs}`, tf and the length both counted
+    in `words`: the array is split for tf already, so its length costs no second read."""
     return bm25.bm25_sum_sql(
-        bm25.word_counts_sql("words", "{toks:Array(String)}"),
+        bm25.token_counts_sql("words", "{toks:Array(String)}"),
         "{idfs:Array(Float32)}",
         dl="length(words)",
         avgdl="{avgdl:Float32}",
