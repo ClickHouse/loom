@@ -22836,20 +22836,16 @@ in ClickHouse as before.
      builds alike. In the synthesis prompt N fences a kept turn of the deep pass or of
      the dated turns that was copied from outside Loom, as it fences a memory's text
      (`prompt_fence.fence`); N-1 sends it unfenced. An answer that read such turns names
-     `imported` on both builds. With `LOOM_MEMORY_ASK_PRECEDENTS` on, N can still serve
-     an answer N-1 stored after reading an `external` dated turn: a stored answer is
-     checked by the rows of its window, which a dated turn is not, so the retrieving
-     check serves it while the fresh window holds the same rows, and the fast path until
-     `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` pass after its retrieval or a write
-     mark of its namespaces moves. It is served no longer than
-     `LOOM_MEMORY_ASK_PRECEDENTS_MAX_AGE_HOURS` allows, which bounds nothing by default,
-     and its row expires 30 days after the answer was written. An answer stored while the
-     setting was off is served to no ask made with it on, the setting being part of the
-     request's shape. An answer N-1 stored from a literal or pending turn hit that N
-     holds is not served: the hit is a row of the stored window that N's fresh window
-     lacks, and the fast path serves no window that holds a turn hit. Neither build
-     stores an answer the deep pass read. N reads only columns both builds' schema holds
-     and stores nothing N-1 reads otherwise, so a rollback needs no step.
+     `imported` on both builds. With `LOOM_MEMORY_ASK_PRECEDENTS` on, N serves no answer
+     N-1 stored under the setting: while it is on, N adds a mark to the shape a stored
+     answer is keyed by (`ask_shape_sha256`), since a stored answer names no turn it read
+     and N-1 may have written one from an `external` turn. The two builds key their
+     stored answers apart and each serves its own, so N-1 can serve such an answer until
+     its row expires, and after a rollback N-1 serves none N stored under the setting.
+     With the setting off the two builds hash one shape, and an answer stored with it off
+     is served to no ask made with it on, the setting being part of the shape. Neither
+     build stores an answer the deep pass read. N reads only columns both builds' schema
+     holds and stores nothing N-1 reads otherwise, so a rollback needs no step.
      `tests/unit/test_ask_holds_out_external_turns.py`,
      `tests/unit/test_ask_pool_holds_out_untrusted_rows.py` and
      `tests/unit/test_probation.py` check N's side; the mixed-version gate does not check

@@ -646,13 +646,39 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     assert Settings.model_fields["memory_ask_world_knowledge"].default == "forbid"
     assert await ask_shape_sha256(_input(), base) == await ask_shape_sha256(_input(), at_default)
     assert await ask_shape_sha256(_input(), base) != await ask_shape_sha256(_input(), allow)
-    # At every default the digest is the request's and its label scope's alone, with no
-    # settings key: a release that adds a setting keeps the stored precedents.
+    # At every default the digest is the request's, its label scope's and the mark of the
+    # probation hold alone, with no settings key: a release that adds a setting keeps the
+    # stored precedents.
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     request = _input().model_dump(exclude=excluded, exclude_defaults=True)
     request["label_scope"] = {"beside": []}
+    request["held_turns"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await ask_shape_sha256(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def test_ask_shape_marks_the_probation_hold() -> None:
+    """While probation holds rows out the shape carries a mark, so the key of an answer
+    stored by a build that held no raw turn out, which hashed none, matches no ask made
+    under the hold; with the hold off the shape is the one that build hashed. Fails when
+    an answer such a build wrote from an `external` turn is served under the hold."""
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+    from tests.unit.test_memory_ask import _input
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    hold_on = Settings(_env_file=None)  # type: ignore[call-arg]
+    hold_off = hold_on.model_copy(update={"memory_ask_exclude_unverified_external": False})
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    assert await ask_shape_sha256(_input(), hold_on) == digest({**unmarked, "held_turns": True})
+    assert await ask_shape_sha256(_input(), hold_on) != digest(unmarked)
+    off = {**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}}
+    assert await ask_shape_sha256(_input(), hold_off) == digest(off)
 
 
 @pytest.mark.asyncio
@@ -1400,6 +1426,8 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     if shaped := _shape_settings(settings):
         shape["settings"] = shaped
     shape["label_scope"] = {"beside": []}
+    if settings.memory_ask_exclude_unverified_external:
+        shape["held_turns"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)

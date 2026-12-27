@@ -844,6 +844,11 @@ async def ask_shape_sha256(
     if scopes is None:
         scopes = await precedent_scopes(input, settings)
     shape["label_scope"] = _label_shape(input.namespace, scopes)
+    # Set while probation holds rows out, so no precedent keyed without it matches: a
+    # build that held no raw turn out may have written one from a turn this ask may not
+    # read, and a stored answer names no turn it read.
+    if settings.memory_ask_exclude_unverified_external:
+        shape["held_turns"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

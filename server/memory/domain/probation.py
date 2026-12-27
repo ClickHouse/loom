@@ -64,8 +64,9 @@ def read_row_is_probationary(row: Mapping[str, Any]) -> bool:
 
 
 def turn_is_probationary(stored: str, *, behind_external: bool = False) -> bool:
-    """`is_probationary` for a raw turn memory.ask reads beside its memories, by the class
-    its evidence row stores. No attestation covers an evidence row, so a turn that stores
+    """`is_probationary` for text read from an evidence row, by the class that row stores:
+    a raw turn memory.ask reads beside its memories, and the source passage a hit is served
+    in place of its text. No attestation covers an evidence row, so a turn that stores
     `external` is held, and so is one that stores no class Loom knows (`SOURCE_CLASSES`)
     when the memory it stands behind names `external` (`behind_external`): that memory's
     attestation binds its own text, not the turn's."""
