@@ -2,7 +2,7 @@
 
 A listing's tool schema holds the op's input fields minus a hidden list. Every name on the
 list comes from a declaration: the identity the server fills, a field's `MCP_HIDDEN` mark,
-the dashboard-only fields, the assistant toolset's argument tables, the `context` fixed
+the dashboard-only fields, the assistant and recall argument tables, the `context` fixed
 sets, the cuts of the tiers that list fewer options (`mcp_tools._UNLISTED_FIELDS`), and
 the list below of what the hand-written `loom_search` schema leaves out.
 `tests/unit/test_mcp_stable_parity.py` holds every listing that carries an op with a
@@ -99,7 +99,7 @@ def listed_tool(op: Operation, toolset: str) -> str | None:
 def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     """The op's input fields the tool on `toolset` does not list, computed from
     declarations: the identity rule, field marks, the dashboard-only fields, the assistant
-    argument tables, and the declared synthetic, tier and context lists."""
+    and recall argument tables, and the declared synthetic, tier and context lists."""
     wire = wire_fields(op.input_model)
     fields = frozenset(wire)
     if toolset == RECALL_TOOLSET:

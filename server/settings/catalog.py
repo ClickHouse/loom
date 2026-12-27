@@ -4810,11 +4810,10 @@ class McpSettings(BaseModel):
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
 
     # Which tools `tools/list` shows when a connection names no `?toolset=` (a request that
-    # names one gets that one instead). Rosters are the frozensets in
-    # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-    # "assistant", "recall" or a code-only listing). Only "assistant" and "recall"
-    # limit calls to their own roster. "readonly" and "context" route reads only
-    # through loom_op, and "context" also refuses direct calls to other ops.
+    # names one gets that one instead). See server/operations/toolsets.py for the rosters.
+    # "assistant" and "recall" limit calls to their own reads. Both list loom_search
+    # from the registry and omit loom_activate and loom_op. "readonly" and "context"
+    # route reads only through loom_op. "context" also refuses direct calls to other ops.
     # The toolset does not affect /v1/*.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).

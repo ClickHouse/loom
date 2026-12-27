@@ -915,7 +915,7 @@ CURATED_TOOLSETS: frozenset[str] = frozenset(
 # One MCP entry may list the union of curated rosters — `?toolset=coding+tracker`
 # is the coding listing plus the tracker plane, paid for on purpose by the
 # session that mounts it. Only curated rosters join (`all`,
-# `readonly` and `assistant` are whole surfaces); an unknown part makes the whole value
+# `readonly`, `recall` and `assistant` are whole surfaces). An unknown part makes the whole value
 # unknown, so a typo never widens a listing silently.
 def toolset_parts(toolset: str | None) -> tuple[str, ...]:
     """The lower-cased, de-duplicated parts of a toolset value, in the order

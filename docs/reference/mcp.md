@@ -749,7 +749,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   tool (`loom_memory_update`), and an op it does not carry keeps its op name,
   the one `loom_op` takes, with "(via loom_op)" after its first mention when
   `loom_op` routes it on that connection; it does not route a hidden op, a
-  write on `readonly` or `context`, or anything on `assistant`. Input field descriptions, and
+  write on `readonly` or `context`, or any call on `assistant` or `recall`.
+  Input field descriptions, and
   the output schema the `full` profile keeps, are rendered the same way, and so
   is a hidden op's `instead` text; `loom_op`'s own text, which is about op
   names, is built per listing instead. Mentor text is rendered for the
@@ -892,6 +893,7 @@ source's setup and setting an org's sign-in connection. A call to one answers `i
 with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
 sets the credential. They stay reachable over HTTP and the SDKs. On the `assistant`
 toolset `memory.search` is listed and callable, and a call to any other hidden op answers
+`UNKNOWN_OP`. On `recall`, every call outside the two listed tools answers
 `UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
 for it in chat? An op whose input can carry a credential is hidden whatever the answer:
 an input field marked `CREDENTIAL` keeps its op off MCP
@@ -1380,8 +1382,8 @@ What selects the array:
 - An unknown toolset or schema profile is the deployment default
   ([Endpoint](#endpoint)).
 - `POST /v1/<op>`, the SDKs and the `loom` CLI send no MCP tool schema. An unlisted
-  op stays callable by name and through `loom_op`, except on `assistant`, and
-  `loom_op` on `readonly` routes reads only. On `context` an unlisted read op stays
+  op stays callable by name and through `loom_op` except on `assistant` and `recall`.
+  On `readonly`, `loom_op` routes reads only. On `context` an unlisted read op stays
   callable both ways, and a write is refused both ways.
 
 ## Results
@@ -1631,8 +1633,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
   `limit`, and `truncated` says when more groups matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
-  `knowledge.search`, which `all` and `readonly` list and the other listings call by
-  name through `loom_op`, are listed here so an answer can come from one plane
+  `knowledge.search`, which `all` and `readonly` list and a `core` connection calls
+  through `loom_op`, are listed here so an answer can come from one plane
   at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
   written as (0 when none was recorded), and an ingested file's hit its `locator`. The

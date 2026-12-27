@@ -962,9 +962,8 @@ async def _initialize_instructions(
 
 
 def inlines_profile(toolset: str | None, schema_profile: str | None) -> bool:
-    """Whether a verified caller's `initialize` ends with their authored profile: not
-    the assistant's, and not a coding-agent plugin's in code mode, which reads no
-    memory at `initialize`."""
+    """Whether a verified caller's startup includes their profile. The assistant and
+    recall rosters and a coding plugin in code mode leave it out."""
     if assistant_connection(toolset) or recall_connection(toolset):
         return False
     return not (

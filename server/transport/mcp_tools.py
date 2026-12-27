@@ -173,9 +173,9 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
     return out
 
 
-# The hand-written tools of every listing but `assistant` and the listing of
-# code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`),
+# The hand-written tools. The assistant and recall rosters list search from
+# the registry instead. A code-only listing leaves these callable by name.
+# A plugin connection lists no `loom_activate` (`_listing`),
 # and in code mode a toolset with a `context` part keeps `loom_search` and `loom_op`.
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
