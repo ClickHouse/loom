@@ -1,0 +1,50 @@
+// The code hook's line thresholds and the one notice a session gets when a
+// checkout is not in the index (lib/code-shunt.mjs).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  DEFAULT_MAX_LINES,
+  DEFAULT_READ_CAP,
+  claimSkipNotice,
+  shuntLimits,
+  skipNoticeText,
+} from "../lib/code-shunt.mjs";
+
+test("a missing or bad setting leaves the measured defaults", () => {
+  assert.deepEqual(shuntLimits({}, {}), {
+    maxLines: DEFAULT_MAX_LINES,
+    readWindow: DEFAULT_READ_CAP,
+    maxLinesFrom: "default",
+    readWindowFrom: "default",
+  });
+  const bad = shuntLimits({ LOOM_SHUNT_MAX_LINES: "lots", LOOM_SHUNT_READ_CAP: "-1" }, {});
+  assert.equal(bad.maxLines, DEFAULT_MAX_LINES);
+  assert.equal(bad.readWindow, DEFAULT_READ_CAP);
+});
+
+test("the environment wins over the config file, and the file wins over the default", () => {
+  const fromFile = shuntLimits({}, { shunt_max_lines: 200, shunt_read_cap: 40 });
+  assert.equal(fromFile.maxLines, 200);
+  assert.equal(fromFile.readWindow, 40);
+  assert.equal(fromFile.maxLinesFrom, "config");
+  const fromEnv = shuntLimits(
+    { LOOM_SHUNT_MAX_LINES: "1200", LOOM_SHUNT_READ_CAP: "0" },
+    { shunt_max_lines: 200, shunt_read_cap: 40 },
+  );
+  assert.equal(fromEnv.maxLines, 1200);
+  assert.equal(fromEnv.readWindow, 0);
+  assert.equal(fromEnv.maxLinesFrom, "env");
+  assert.equal(fromEnv.readWindowFrom, "env");
+});
+
+test("a checkout is named once, and an unanswered lookup says nothing", () => {
+  assert.equal(skipNoticeText("unanswered", { repo: "acme/app" }), "");
+  assert.match(skipNoticeText("not_indexed", { repo: "acme/app" }), /acme\/app is not in this Loom's code index/);
+  assert.match(skipNoticeText("not_indexed", { repo: "acme/app" }), /loom code init/);
+  assert.match(skipNoticeText("no_remote"), /no git remote/);
+  const first = claimSkipNotice([], "/repo|not_indexed");
+  assert.equal(first.show, true);
+  const again = claimSkipNotice(first.shown, "/repo|not_indexed");
+  assert.equal(again.show, false);
+  assert.equal(claimSkipNotice(again.shown, "/repo|no_remote").show, true);
+});

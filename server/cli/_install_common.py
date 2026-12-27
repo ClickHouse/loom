@@ -177,6 +177,8 @@ def write_loom_config(
     label: str,
     dry_run: bool,
     record_sessions: RecordSessions | None = None,
+    shunt_max_lines: int | None = None,
+    shunt_read_cap: int | None = None,
 ) -> bool:
     """Write url + token into ~/.loom/config.json, the file the hooks of both coding-agent
     plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
@@ -215,6 +217,12 @@ def write_loom_config(
     )
     if answer is not None:
         existing["record_sessions"] = changes["record_sessions"] = answer
+    # The code hook reads these when the environment does not name them. A run that
+    # omits the flags leaves a value the file already holds.
+    if shunt_max_lines is not None:
+        existing["shunt_max_lines"] = changes["shunt_max_lines"] = shunt_max_lines
+    if shunt_read_cap is not None:
+        existing["shunt_read_cap"] = changes["shunt_read_cap"] = shunt_read_cap
     rendered = json.dumps(existing, indent=2) + "\n"
     if dry_run:
         print_dry_run(path, changes)

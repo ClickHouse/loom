@@ -75,7 +75,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
 - **Plugins and MCP clients.** The Claude Code and Codex plugins connect on the `coding`
   toolset, which lists the code tools. Cursor, GitHub
   Copilot, Gemini CLI, Cline, Kilo Code, OpenCode and other MCP clients list them with
-  `?toolset=coding` on their URL (`loom install` adds it for Cursor; `--toolset coding` adds
+  `?toolset=coding&schema_profile=compact` on their URL (`loom install` adds it for Cursor; `--toolset coding` adds
   it for the others it writes).
   [Connect a coding agent](../getting-started/connect-a-coding-agent.md) ·
   [MCP clients](../features/integrations/mcp-clients.md)

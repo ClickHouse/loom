@@ -327,9 +327,15 @@ test("a checkout with no index to answer from says why", async (t) => {
   git(local, "remote", "add", "origin", "C:\\repo\\app");
   const outside = temp(t, "loom-check-outside-");
   const refused = { repo: "x/y", namespace: "code-x", reason: "not_member" };
-  const unnamed = /: no git remote that names a repository to match an index by: every call runs$/;
+  const unnamed =
+    /: this checkout has no git remote Loom can match, so Read and Grep run locally\. Fix: add a remote, then index the repository with loom code init\.$/;
   const cases = [
-    [{ roots: { [dir]: { indexed: false } } }, dir, "PASS", /not in this Loom's code index: every call runs$/],
+    [
+      { roots: { [dir]: { indexed: false } } },
+      dir,
+      "WARN",
+      /x\/y is not in this Loom's code index, so Read and Grep run locally\. Fix: index it with loom code init, then start a new session\.$/,
+    ],
     [
       { roots: { [dir]: { indexed: false, unreadable: refused } } },
       dir,
@@ -337,8 +343,8 @@ test("a checkout with no index to answer from says why", async (t) => {
       /code-x, which this token cannot read/,
     ],
     [{ roots: { [dir]: { indexed: false, unresolved: true } }, answers: {} }, dir, "WARN", /lookup got no answer/],
-    [{}, bare, "PASS", unnamed],
-    [{}, local, "PASS", unnamed],
+    [{}, bare, "WARN", unnamed],
+    [{}, local, "WARN", unnamed],
     [{ env: { LOOM_API_KEY: undefined } }, dir, "WARN", /no Loom token, so the hook looks nothing up/],
   ];
   for (const [opts, cwd, grade, words] of cases) {
@@ -477,6 +483,7 @@ test("loom-code-check.mjs --json prints parseable JSON and exits 0 without a tok
     [
       ["checkout", "WARN"],
       ["reporting", "PASS"],
+      ["thresholds", "PASS"],
     ],
   );
   const text = spawnSync(process.execPath, [CHECK, "--cwd", dir], {

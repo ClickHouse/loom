@@ -78,6 +78,44 @@ def _detect_installed_clients() -> list[str]:
     return found
 
 
+# `?schema_profile=` values a client URL may name. `plugin` is the Claude Code and
+# Codex plugin endpoint, not the default for an MCP entry.
+_SCHEMA_PROFILES = ("compact", "standard", "full", "plugin")
+
+
+def _schema_profile_arg(value: str) -> str:
+    """`--schema-profile`: a listing profile, or '' for the client's default."""
+    v = value.strip().lower()
+    if v == "" or v in _SCHEMA_PROFILES:
+        return v
+    raise argparse.ArgumentTypeError(
+        f"{value!r} is not a schema profile: one of {', '.join(_SCHEMA_PROFILES)}"
+    )
+
+
+def _bounded_int(value: str, *, minimum: int, maximum: int = 100_000) -> int:
+    """An integer flag in `minimum..maximum`."""
+    try:
+        n = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an integer") from exc
+    if n < minimum or n > maximum:
+        raise argparse.ArgumentTypeError(f"{n} is outside {minimum}..{maximum}")
+    return n
+
+
+def _schema_for_install(client: str, toolset: str, explicit: str) -> str:
+    """The schema profile on a client's MCP URL. An explicit flag wins. A coding
+    client, or any client mounted on the coding toolset, defaults to compact so
+    the listing stays the shorter one. Any other client omits the parameter."""
+    if explicit:
+        return explicit
+    parts = set(toolset.split("+")) if toolset else set()
+    if client in _CODING_INSTALL_CLIENTS or CODING_TOOLSET in parts:
+        return "compact"
+    return ""
+
+
 def _toolset_arg(value: str) -> str:
     """`--toolset`: a listing name, or a `+` union of curated rosters
     (`coding+tracker`); '' keeps the client's default."""
@@ -92,13 +130,19 @@ def _toolset_arg(value: str) -> str:
     )
 
 
-def _install_mcp_url(server_url: str, toolset: str) -> str:
+def _install_mcp_url(server_url: str, toolset: str, schema_profile: str = "") -> str:
     """The MCP URL a client mounts: `<base>/mcp`, plus `?toolset=` when one is
-    named (the toolset rides the URL so one deployment serves a
-    chat client `core` and a coding client `coding`)."""
+    named and `&schema_profile=` when one is named (the toolset and the schema
+    profile ride the URL so one deployment serves a chat client `core` and a
+    coding client `coding` with the compact listing)."""
     mcp_url = server_url.rstrip("/") + "/mcp"
+    query = []
     if toolset:
-        mcp_url += f"?toolset={toolset}"
+        query.append(f"toolset={toolset}")
+    if schema_profile:
+        query.append(f"schema_profile={schema_profile}")
+    if query:
+        mcp_url += "?" + "&".join(query)
     return mcp_url
 
 
@@ -179,7 +223,13 @@ def _plugin_mounts_the_server(force: bool) -> bool:
 
 
 def _install_claude_code_mcp(
-    *, server_url: str, name: str, dry_run: bool, toolset: str, force: bool = False
+    *,
+    server_url: str,
+    name: str,
+    dry_run: bool,
+    toolset: str,
+    schema_profile: str = "",
+    force: bool = False,
 ) -> bool:
     """Wire Claude Code's MCP entry the way Claude Code itself does it: run
     `claude mcp add … -s user` when the `claude` binary is on PATH, else print
@@ -192,7 +242,9 @@ def _install_claude_code_mcp(
 
     if _plugin_mounts_the_server(force):
         return True
-    mcp_url = _install_mcp_url(server_url, toolset)
+    if not schema_profile and CODING_TOOLSET in set(toolset.split("+")):
+        schema_profile = "compact"
+    mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     argv = _claude_mcp_add_argv(name=name, mcp_url=mcp_url)
     line = _shell_words(argv)
     claude_bin = shutil.which("claude")
@@ -285,7 +337,9 @@ def _add_codex_tool_limits(path: Path, name: str) -> None:
     print(f"✓ codex: output limits for {', '.join(missing)} added to {path}")
 
 
-def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: str) -> bool:
+def _install_codex_mcp(
+    *, server_url: str, name: str, dry_run: bool, toolset: str, schema_profile: str = ""
+) -> bool:
     """Wire Codex's MCP entry the way Codex itself does it: run `codex mcp add
     <name> --url … --bearer-token-env-var LOOM_API_KEY` when the `codex` binary
     is on PATH, else print that exact command; print the config.toml form
@@ -296,7 +350,9 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     import shutil
     import subprocess
 
-    mcp_url = _install_mcp_url(server_url, toolset)
+    if not schema_profile and CODING_TOOLSET in set(toolset.split("+")):
+        schema_profile = "compact"
+    mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     argv = _codex_mcp_add_argv(name=name, mcp_url=mcp_url)
     line = _shell_words(argv)
     path = _codex_config_path()
@@ -452,6 +508,7 @@ def _install_one(
     name: str,
     dry_run: bool,
     toolset: str = "",
+    schema_profile: str = "",
     force: bool = False,
 ) -> bool:
     """Splice the Loom MCP entry into ONE client's config — atomic merge (temp
@@ -461,26 +518,33 @@ def _install_one(
     goes through `claude mcp add`."""
     import json as _json
 
-    # Coding agents default to the coding toolset, as the dashboard and the token setup give it.
+    # Coding agents default to the coding toolset and the compact schema, as the
+    # dashboard and the token setup give them.
     toolset = toolset or (CODING_TOOLSET if client in _CODING_INSTALL_CLIENTS else "")
+    schema_profile = _schema_for_install(client, toolset, schema_profile)
     if client == "claude-code":
         return _install_claude_code_mcp(
             server_url=server_url,
             name=name,
             dry_run=dry_run,
             toolset=toolset,
+            schema_profile=schema_profile,
             force=force,
         )
     if client == "codex":
         return _install_codex_mcp(
-            server_url=server_url, name=name, dry_run=dry_run, toolset=toolset
+            server_url=server_url,
+            name=name,
+            dry_run=dry_run,
+            toolset=toolset,
+            schema_profile=schema_profile,
         )
     section = config_key(client)
     cfg_path = resolve_install_path(client)
-    mcp_url = _install_mcp_url(server_url, toolset)
+    mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     entry = _install_entry(client, mcp_url, token)
     # What a dry run prints for the address: no `user:password@`, query or fragment.
-    shown_url = _install_mcp_url(server_shown(server_url), toolset)
+    shown_url = _install_mcp_url(server_shown(server_url), toolset, schema_profile)
     if client in ("zed", "opencode"):
         return _install_jsonc(
             client,
@@ -684,6 +748,36 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         ),
     )
     p_install.add_argument(
+        "--schema-profile",
+        default="",
+        type=_schema_profile_arg,
+        help=(
+            "MCP schema profile, as `?schema_profile=` on the URL. When omitted, compact "
+            f"for {', '.join(sorted(_CODING_INSTALL_CLIENTS))} and for a coding toolset; "
+            "standard or full keeps the longer schemas. The Claude Code and Codex plugins "
+            "keep schema_profile=plugin on their own endpoint."
+        ),
+    )
+    p_install.add_argument(
+        "--shunt-max-lines",
+        default=None,
+        type=lambda value: _bounded_int(value, minimum=0),
+        help=(
+            "Write shunt_max_lines to ~/.loom/config.json: a whole-file read of at most this "
+            "many lines runs locally. LOOM_SHUNT_MAX_LINES overrides the file. Default 800."
+        ),
+    )
+    p_install.add_argument(
+        "--shunt-read-cap",
+        default=None,
+        type=lambda value: _bounded_int(value, minimum=0),
+        help=(
+            "Write shunt_read_cap to ~/.loom/config.json: a ranged read longer than this many "
+            "lines is answered from the index. 0 leaves ranged reads local. "
+            "LOOM_SHUNT_READ_CAP overrides the file."
+        ),
+    )
+    p_install.add_argument(
         "--dry-run",
         action="store_true",
         help="Print what would be written without touching the file.",
@@ -746,6 +840,12 @@ def _carried(args: argparse.Namespace, token: str) -> list[str]:
         words += option("--name", args.name)
     if args.toolset:
         words += option("--toolset", args.toolset)
+    if getattr(args, "schema_profile", ""):
+        words += option("--schema-profile", args.schema_profile)
+    if getattr(args, "shunt_max_lines", None) is not None:
+        words += option("--shunt-max-lines", str(args.shunt_max_lines))
+    if getattr(args, "shunt_read_cap", None) is not None:
+        words += option("--shunt-read-cap", str(args.shunt_read_cap))
     return [*words, *printed_token(token)]
 
 
@@ -812,9 +912,23 @@ def _cmd_install(args: argparse.Namespace) -> int:
             name=args.name,
             dry_run=args.dry_run,
             toolset=args.toolset,
+            schema_profile=getattr(args, "schema_profile", ""),
             force=bool(getattr(args, "force", False)),
         )
     }
+    if (
+        getattr(args, "shunt_max_lines", None) is not None
+        or getattr(args, "shunt_read_cap", None) is not None
+    ):
+        if not write_loom_config(
+            args.server_url,
+            token,
+            label="code hook",
+            dry_run=args.dry_run,
+            shunt_max_lines=args.shunt_max_lines,
+            shunt_read_cap=args.shunt_read_cap,
+        ):
+            return 1
     # Claude Code also has a capture *plugin* (conversation hooks); wire its env
     # (LOOM_BASE_URL + LOOM_API_KEY) so background recording works, not just the tools.
     record_sessions = getattr(args, "record_sessions", None)

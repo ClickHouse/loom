@@ -48,8 +48,7 @@ In a chat with **Copilot** selected as the **Session Target**, run
 **Chat: Open Customizations**, open **MCP Servers**, and select **Add Server** in the
 **User** group
 ([adding an MCP server](https://code.visualstudio.com/docs/agent-customization/mcp-servers)).
-Choose HTTP and enter `http://localhost:7777/mcp`, or
-`http://localhost:7777/mcp?toolset=coding` if the session uses the code index
+Choose HTTP and enter `http://localhost:7777/mcp?toolset=coding&schema_profile=compact`
 ([choosing a toolset](mcp-clients.md#choosing-a-toolset)). Enter `loom` as the server ID,
 select **Global → Copilot Global**, and review and accept the
 [server trust request](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers#_mcp-server-trust)
@@ -60,20 +59,24 @@ the local URL and omit `headers` for a tokenless server.
 
 ### Install links for the editor profile
 
-[Add Loom to VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D) ·
-[Add Loom to VS Code Insiders](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
+[Add Loom to VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%253Ftoolset%253Dcoding%2526schema_profile%253Dcompact%2522%257D) ·
+[Add Loom to VS Code Insiders](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%253Ftoolset%253Dcoding%2526schema_profile%253Dcompact%2522%257D)
 
 The links open the server details in VS Code. Review the configuration and select
 **Install**. Both links carry this server configuration:
 
 ```json
-{ "name": "loom", "type": "http", "url": "http://localhost:7777/mcp" }
+{
+  "name": "loom",
+  "type": "http",
+  "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
+}
 ```
 
 To install directly from a terminal, run:
 
 ```bash
-code --add-mcp '{"name":"loom","type":"http","url":"http://localhost:7777/mcp"}'
+code --add-mcp '{"name":"loom","type":"http","url":"http://localhost:7777/mcp?toolset=coding&schema_profile=compact"}'
 ```
 
 Both methods add `servers.loom` to the editor profile's `mcp.json`. The dashboard's
@@ -101,7 +104,7 @@ the remote session, so the harness sees the variable.
   "mcpServers": {
     "loom": {
       "type": "http",
-      "url": "https://loom.example.com/mcp?toolset=coding",
+      "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=compact",
       "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" },
       "tools": ["*"]
     }
@@ -137,7 +140,7 @@ also forward it to the Copilot harness.
 For a named profile, VS Code Insiders, or a different user data location:
 
 1. Copy the dashboard's **VS Code** entry. It carries your server's URL and token; add
-   `?toolset=coding` to its `url` for a session that uses the code index.
+   `?toolset=coding&schema_profile=compact` to its `url` for a session that uses the code index.
 2. Open the intended profile and run **MCP: Open User Configuration**. It opens that
    profile's editor-managed `mcp.json`, not the Copilot file.
 3. Add the entry under `servers`, keeping the other entries.
@@ -152,7 +155,7 @@ it.
   "servers": {
     "loom": {
       "type": "http",
-      "url": "https://loom.example.com/mcp?toolset=coding",
+      "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=compact",
       "headers": { "Authorization": "Bearer ${input:loom-token}" }
     }
   },
@@ -190,7 +193,7 @@ To check that a second authorized client can retrieve a saved decision, run the
 Add the [agent instructions](agent-instructions.md) block to
 `.github/copilot-instructions.md` so the agent knows when to call the tools, unless the
 repository's `AGENTS.md` already carries it. The block names the `coding` toolset's
-tools: connect with `?toolset=coding` on `url`; otherwise the tools it names that the
+tools: connect with `?toolset=coding&schema_profile=compact` on `url`; otherwise the tools it names that the
 listing leaves out run through `loom_op`, as the block says.
 
 ## Related

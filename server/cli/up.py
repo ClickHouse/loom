@@ -536,7 +536,7 @@ def _claude_mcp_add_line(base_url: str, token: str) -> str:
     from server.cli.install import _install_mcp_url, _shell_words
     from server.identity.app.token_clients import CODING_TOOLSET
 
-    mcp_url = _install_mcp_url(base_url, CODING_TOOLSET)
+    mcp_url = _install_mcp_url(base_url, CODING_TOOLSET, "compact")
     argv = ["claude", "mcp", "add", "--transport", "http", "loom", mcp_url]
     if token:
         argv += ["-H", f"Authorization: Bearer {token}"]

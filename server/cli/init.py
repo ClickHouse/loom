@@ -34,7 +34,7 @@ from server.cli._client import (
     server_stored,
 )
 from server.cli._paths import write_private
-from server.identity.app.token_clients import CODING_TOOLSET
+from server.identity.app.token_clients import coding_client_url
 
 CONFIG_PATH = "~/.loom/config.json"
 
@@ -102,7 +102,7 @@ def connect_lines(out: dict[str, Any], *, base_url: str, token_path: str, config
     ns, org = out["namespace"], out["org"]
     agent = ns[len("agent-") :] or ns
     stored = server_stored(base_url)
-    mcp_url = shlex.quote(f"{stored}/mcp?toolset={CODING_TOOLSET}")
+    mcp_url = shlex.quote(coding_client_url(f"{stored}/mcp"))
     claim_url = out.get("claim_url") or f"{server_shown(base_url)}/"
     lines = [
         f"✓ signed up: {org}/{ns} (subject {out['subject']})",

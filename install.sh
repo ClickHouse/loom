@@ -905,7 +905,7 @@ main() {
         kept=1
       elif ! node_ok; then
         # Its hooks and MCP header helper run the `node` on PATH, with no search.
-        printf 'Claude Code: the Loom plugin runs the Node.js 18 or later on PATH, which is not there; install it and run this again, or add the MCP server alone: `claude mcp add --transport http loom "%s/mcp?toolset=coding" -s user`\n' "$server_url"
+        printf 'Claude Code: the Loom plugin runs the Node.js 18 or later on PATH, which is not there; install it and run this again, or add the MCP server alone: `claude mcp add --transport http loom "%s/mcp?toolset=coding&schema_profile=compact" -s user`\n' "$server_url"
       elif wants "Claude Code"; then
         # A marketplace added before is no error: the install below says what fails.
         # It clones the repository: the slowest call, so it gets 5 minutes.
@@ -950,7 +950,7 @@ main() {
         if bounded 60 codex plugin add loom@loom >/dev/null; then
           printf 'Codex: connected; run `codex` once and approve the plugin'"'"'s hooks\n'
           agents="$agents, Codex"
-          node_ok || printf 'Codex: the plugin runs on Node.js 18 or later, which is not on PATH here; without one its launcher finds, use the MCP server alone instead: `codex plugin remove loom@loom && codex mcp add loom --url "%s/mcp?toolset=coding"`\n' "$server_url"
+          node_ok || printf 'Codex: the plugin runs on Node.js 18 or later, which is not on PATH here; without one its launcher finds, use the MCP server alone instead: `codex plugin remove loom@loom && codex mcp add loom --url "%s/mcp?toolset=coding&schema_profile=compact"`\n' "$server_url"
         else
           printf 'Codex: could not add the plugin (above); to try again: `codex plugin marketplace add ClickHouse/loom; codex plugin add loom@loom`\n'
         fi
@@ -972,7 +972,7 @@ main() {
         printf 'VS Code: a loom MCP server is set up already (%s)\n' "$vscode_mcp"
         kept=1
       elif wants "VS Code"; then
-        if bounded 60 code --add-mcp "{\"name\":\"loom\",\"type\":\"http\",\"url\":\"$server_url/mcp?toolset=coding\"}" >/dev/null; then
+        if bounded 60 code --add-mcp "{\"name\":\"loom\",\"type\":\"http\",\"url\":\"$server_url/mcp?toolset=coding&schema_profile=compact\"}" >/dev/null; then
           printf 'VS Code: added the loom MCP server\n'
           agents="$agents, VS Code"
         else

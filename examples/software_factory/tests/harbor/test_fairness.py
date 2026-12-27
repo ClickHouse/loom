@@ -180,7 +180,7 @@ class NativeTreatment(TestCase):
             compact_config = tomllib.loads(mcp_settings(compact, loom))
             self.assertEqual(mcp_settings(compact, baseline), "")
         server = config["environment"]["mcp_servers"][0]
-        self.assertEqual(server["url"], "http://owned-loom:7777/mcp?toolset=coding")
+        self.assertEqual(server["url"], "http://owned-loom:7777/mcp?toolset=coding&schema_profile=compact")
         self.assertEqual(server["headers"]["X-Loom-Code-Scope"], "org/code")
         self.assertEqual(server["headers"]["Authorization"], "Bearer ${LOOM_ATTEMPT_TOKEN_1}")
         self.assertEqual(server["headers"]["Connection"], "close")

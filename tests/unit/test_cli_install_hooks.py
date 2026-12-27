@@ -174,7 +174,7 @@ def test_copilot_gets_its_own_hook_file_and_an_mcp_entry_with_the_client_header(
     mcp = json.loads((home / ".copilot" / "mcp-config.json").read_text())
     assert mcp["mcpServers"]["loom"] == {
         "type": "http",
-        "url": "https://loom.test/mcp?toolset=coding",
+        "url": "https://loom.test/mcp?toolset=coding&schema_profile=compact",
         "headers": {"Authorization": f"Bearer {TOKEN}", "X-Loom-Client": "copilot"},
         "tools": ["*"],
     }
@@ -617,7 +617,7 @@ def test_a_dry_run_for_a_named_client_prints_no_credential_of_its_address(
     for stream in (printed.out, printed.err):
         assert "s3cret" not in stream and "robot" not in stream
     # Both previews are printed, each with the address it would store less the credential.
-    assert '"url": "https://loom.test/mcp?toolset=coding"' in printed.out
+    assert '"url": "https://loom.test/mcp?toolset=coding&schema_profile=compact"' in printed.out
     assert '"url": "https://loom.test",\n' in printed.out
 
 

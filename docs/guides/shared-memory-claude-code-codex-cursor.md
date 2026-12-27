@@ -44,7 +44,7 @@ Claude Code, Codex and Cursor each point at the same ClickHouse Loom endpoint, `
   "mcpServers": {
     "loom": {
       "type": "http",
-      "url": "https://<loom>/mcp?toolset=coding",
+      "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
       "headers": {
         "Authorization": "Bearer ${LOOM_API_KEY}"
       }
@@ -57,7 +57,7 @@ Claude Code, Codex and Cursor each point at the same ClickHouse Loom endpoint, `
 
 ```toml
 [mcp_servers.loom]
-url = "https://<loom>/mcp?toolset=coding"
+url = "https://<loom>/mcp?toolset=coding&schema_profile=compact"
 bearer_token_env_var = "LOOM_API_KEY"
 ```
 
@@ -69,7 +69,7 @@ Long replies also need the output limit tables on [the Codex server entry](../fe
 {
   "mcpServers": {
     "loom": {
-      "url": "https://<loom>/mcp?toolset=coding",
+      "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
       "headers": {
         "Authorization": "Bearer ${env:LOOM_API_KEY}"
       }

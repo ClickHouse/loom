@@ -58,7 +58,7 @@ describe("formatMcpConfig — Claude Code", () => {
 
   it("emits the claude mcp add command at user scope with the coding toolset", () => {
     expect(cfg.command).toBe(
-      `claude mcp add --transport http loom "${URL}?toolset=coding" -H "Authorization: Bearer ${T}" -s user`,
+      `claude mcp add --transport http loom "${URL}?toolset=coding&schema_profile=compact" -H "Authorization: Bearer ${T}" -s user`,
     );
     expect(claudeMcpAddCommand({ mcpUrl: URL, token: T, name: "mem" })).toContain("--transport http mem ");
   });
@@ -69,7 +69,7 @@ describe("formatMcpConfig — Claude Code", () => {
       mcpServers: {
         loom: {
           type: "http",
-          url: `${URL}?toolset=coding`,
+          url: `${URL}?toolset=coding&schema_profile=compact`,
           headers: { Authorization: `Bearer ${T}` },
         },
       },
@@ -89,7 +89,7 @@ describe("formatMcpConfig — Cursor", () => {
   it("carries ?toolset=coding for a coding client", () => {
     const cfg = formatMcpConfig({ client: "cursor", token: T, mcpUrl: URL });
     const loom = rec(rec(cfg.block.mcpServers).loom);
-    expect(loom.url).toBe(`${URL}?toolset=coding`);
+    expect(loom.url).toBe(`${URL}?toolset=coding&schema_profile=compact`);
     expect(loom.type).toBeUndefined();
     expect(cfg.command).toBeUndefined();
   });
@@ -126,7 +126,9 @@ describe("formatMcpConfig — Codex", () => {
   const cfg = formatMcpConfig({ client: "codex", token: T, mcpUrl: URL });
 
   it("registers through codex mcp add with the bearer read from LOOM_API_KEY", () => {
-    expect(cfg.command).toBe(`codex mcp add loom --url "${URL}?toolset=coding" --bearer-token-env-var LOOM_API_KEY`);
+    expect(cfg.command).toBe(
+      `codex mcp add loom --url "${URL}?toolset=coding&schema_profile=compact" --bearer-token-env-var LOOM_API_KEY`,
+    );
     expect(codexMcpAddCommand({ mcpUrl: URL, name: "mem" })).toContain("codex mcp add mem ");
   });
 
@@ -136,14 +138,14 @@ describe("formatMcpConfig — Codex", () => {
     expect(cfg.block).toEqual({
       mcp_servers: {
         loom: {
-          url: `${URL}?toolset=coding`,
+          url: `${URL}?toolset=coding&schema_profile=compact`,
           bearer_token_env_var: "LOOM_API_KEY",
           tools: { loom_code_read: limit, loom_code_rename_plan: limit, loom_op: limit },
         },
       },
     });
     expect(cfg.fileText).toBe(
-      `[mcp_servers.loom]\nurl = "${URL}?toolset=coding"\nbearer_token_env_var = "LOOM_API_KEY"\n` +
+      `[mcp_servers.loom]\nurl = "${URL}?toolset=coding&schema_profile=compact"\nbearer_token_env_var = "LOOM_API_KEY"\n` +
         "\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n" +
         "\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n" +
         "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",

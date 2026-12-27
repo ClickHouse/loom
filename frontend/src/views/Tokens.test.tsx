@@ -934,15 +934,15 @@ describe("the token form", () => {
     await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
     await create();
     await screen.findByRole("dialog", { name: "Token created" }, WAIT);
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding&schema_profile=compact"');
     await pickToolset("Read only (context)");
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context&schema_profile=compact"');
     // A chat client mounts it too.
     await pickOption(/^Connect/, /^Claude Desktop$/);
     expect(screen.getByText(/"mcp-remote"/).textContent).toContain('"http://loom.test/mcp?toolset=context"');
     await pickOption(/^Connect/, /^Claude Code$/);
     await pickToolset("Client default");
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding&schema_profile=compact"');
     expect(mcpAdd()).not.toContain("context");
   });
 
@@ -960,7 +960,7 @@ describe("the token form", () => {
     await create();
     await screen.findByRole("dialog", { name: "Token created" }, WAIT);
     expect(screen.getByRole("radio", { name: "Memory and read (core+context)" })).toBeChecked();
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=core+context"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=core+context&schema_profile=compact"');
     cleanup();
     vi.mocked(createToken).mockClear();
     const getItem = Storage.prototype.getItem;
@@ -982,7 +982,7 @@ describe("the token form", () => {
     await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
     await create();
     await screen.findByRole("dialog", { name: "Token created" }, WAIT);
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context&schema_profile=compact"');
     expect(mcpAdd()?.match(/toolset=/g)).toHaveLength(1);
   });
 
@@ -993,7 +993,7 @@ describe("the token form", () => {
     expect(await create()).toMatchObject({ personal: true });
     await screen.findByRole("dialog", { name: "Token created" }, WAIT);
     await pickToolset("Coding and read (coding+context)");
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding+context"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=coding+context&schema_profile=compact"');
     expect(pluginUrl()).toBe("http://loom.test/mcp?toolset=coding+context&schema_profile=plugin");
     expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
   });
@@ -1009,7 +1009,7 @@ describe("the token form", () => {
     expect(screen.getByTestId("plugin-keeps-coding-tools")).toHaveTextContent(
       "The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the command below.",
     );
-    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context"');
+    expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context&schema_profile=compact"');
     await pickToolset("Memory and read (core+context)");
     expect(pluginUrl()).toBe(coding);
     expect(screen.getByTestId("plugin-keeps-coding-tools")).toBeInTheDocument();

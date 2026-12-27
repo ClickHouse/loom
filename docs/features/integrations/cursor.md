@@ -46,10 +46,10 @@ with `https://github.com/ClickHouse/loom`.
 The plugin has one variable, **Loom MCP URL**. A team admin sets it in Cursor's
 dashboard under **Plugins & MCPs**, for every member.
 
-| Server                                     | Loom MCP URL                                             | Sign-in             |
-| ------------------------------------------ | -------------------------------------------------------- | ------------------- |
-| single-user, on each member's machine      | `http://localhost:7777/mcp?toolset=coding` (the default) | none                |
-| team server with `LOOM_OAUTH_ENABLED=true` | `https://<your server>/mcp`                              | browser, per person |
+| Server                                     | Loom MCP URL                                                                    | Sign-in             |
+| ------------------------------------------ | ------------------------------------------------------------------------------- | ------------------- |
+| single-user, on each member's machine      | `http://localhost:7777/mcp?toolset=coding&schema_profile=compact` (the default) | none                |
+| team server with `LOOM_OAUTH_ENABLED=true` | `https://<your server>/mcp`                                                     | browser, per person |
 
 A server with OAuth on takes the bare URL, the resource its protected-resource metadata
 names; tools outside its default toolset run through `loom_op`. The entry sends no
@@ -62,12 +62,12 @@ OAuth details.
 ## MCP tools
 
 A single-user server on the same machine takes MCP calls without a token.
-[Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D)
-adds this entry under `mcpServers.loom`, on the `coding` toolset the dashboard gives
-Cursor. The link's `config` is the entry, base64-encoded:
+[Add Loom to Cursor](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nJnNjaGVtYV9wcm9maWxlPWNvbXBhY3QifQ%3D%3D)
+adds this entry under `mcpServers.loom`, on the `coding` toolset and the compact schema
+the dashboard gives Cursor. The link's `config` is the entry, base64-encoded:
 
 ```json
-{ "url": "http://localhost:7777/mcp?toolset=coding" }
+{ "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" }
 ```
 
 The entry points at the default port 7777; on another port, edit `url` in
@@ -116,7 +116,7 @@ changes, and the entry for other clients, is in
    {
      "mcpServers": {
        "loom": {
-         "url": "https://loom.example.com/mcp?toolset=coding",
+         "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=compact",
          "headers": {
            "Authorization": "Bearer <token>",
            "X-Loom-Code-Scope": "acme/code-myrepo"

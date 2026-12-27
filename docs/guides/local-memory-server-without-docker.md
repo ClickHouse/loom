@@ -43,13 +43,13 @@ claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 Gemini CLI's local entry includes the coding toolset ([Gemini CLI](../features/integrations/gemini-cli.md#or-add-a-plain-mcp-entry)):
 
 ```bash
-gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding"
+gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
 ```
 
 Cursor uses the same URL and no token ([MCP tools](../features/integrations/cursor.md#mcp-tools)):
 
 ```json
-{ "url": "http://localhost:7777/mcp?toolset=coding" }
+{ "url": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" }
 ```
 
 The Codex plugin ships pointed at `http://localhost:7777`, and a single-user server on this machine needs no token ([Codex](../features/integrations/codex.md#the-server)). The header and token forms for a team server are in [MCP clients](../features/integrations/mcp-clients.md).

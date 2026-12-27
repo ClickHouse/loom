@@ -624,7 +624,7 @@ empty when Claude Code asks for the plugin's settings.
 Without the plugin, add the MCP entry directly:
 
 ```bash
-claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" -s user
+claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 Both reach a single-user server on this machine without a token of yours.

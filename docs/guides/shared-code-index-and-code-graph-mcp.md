@@ -52,7 +52,7 @@ Retrieval combines BM25, dense vector search and graph traversal, and every resp
 
 ### MCP tools exposed for code search and graph traversal
 
-Connecting an MCP client to the `coding` toolset (`?toolset=coding`, or setting `LOOM_MCP_CODE_TOOLS=true` on the `core` toolset) exposes the code intelligence tool suite over Streamable HTTP ([MCP reference](../reference/mcp.md), [code operations](../reference/operations/code.md)):
+Connecting an MCP client to the `coding` toolset (`?toolset=coding&schema_profile=compact`, or setting `LOOM_MCP_CODE_TOOLS=true` on the `core` toolset) exposes the code intelligence tool suite over Streamable HTTP ([MCP reference](../reference/mcp.md), [code operations](../reference/operations/code.md)):
 
 - **Search and exact lookup:** `loom_code_search`, `loom_code_ask`, `loom_code_grep` (supports exact identifiers and printed log-line matching)
 - **Symbols and structure:** `loom_code_symbol`, `loom_code_outline`, `loom_code_enclosing`, `loom_code_read`, `loom_code_files`, `loom_code_map`
@@ -96,7 +96,7 @@ You can also add repositories without restarting through `code.repo.add` or **Re
 
 ### 3. Connect your MCP client
 
-Point any Streamable HTTP MCP client (Claude Code, Codex, Cursor, Gemini CLI or custom agents) at `/mcp?toolset=coding` with a bearer token ([connect a coding agent](../getting-started/connect-a-coding-agent.md)). For Claude Code:
+Point any Streamable HTTP MCP client (Claude Code, Codex, Cursor, Gemini CLI or custom agents) at `/mcp?toolset=coding&schema_profile=compact` with a bearer token ([connect a coding agent](../getting-started/connect-a-coding-agent.md)). For Claude Code:
 
 ```bash
 claude plugin marketplace add ClickHouse/loom

@@ -28,13 +28,13 @@ the session that is already open.
 
 The install asks for two values:
 
-| Setting      | Value                                                                                                                                             |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Loom MCP URL | `http://localhost:7777/mcp?toolset=coding` on a single-user server on this machine. On a team server, `https://<your server>/mcp?toolset=coding`. |
-| Loom token   | Empty on a single-user server on this machine. On a team server, a token from **Settings → Tokens**.                                              |
+| Setting      | Value                                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loom MCP URL | `http://localhost:7777/mcp?toolset=coding&schema_profile=compact` on a single-user server on this machine. On a team server, `https://<your server>/mcp?toolset=coding&schema_profile=compact`. |
+| Loom token   | Empty on a single-user server on this machine. On a team server, a token from **Settings → Tokens**.                                                                                            |
 
 The install prompt's example for a team server has no query string. Add
-`?toolset=coding`. The default toolset lists no code tools unless the server sets
+`?toolset=coding&schema_profile=compact`. The default toolset lists no code tools unless the server sets
 `LOOM_MCP_CODE_TOOLS=true` ([toolsets](../../reference/mcp.md#toolsets)).
 
 `gemini extensions config clickhouse-loom` changes the two values later. A scripted
@@ -48,14 +48,14 @@ Gemini CLI loads every skill in the repository's `skills/` folder: `loom`,
 ## Or add a plain MCP entry
 
 ```bash
-gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding"
+gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
 ```
 
 Add `--header "Authorization: Bearer <JWT>"` for a team server.
 `loom install --client gemini` writes `httpUrl`, an `Authorization` header and an
 `X-Loom-Client: gemini` header into `~/.gemini/settings.json`
 ([`loom install`](mcp-clients.md#wire-a-client-with-loom-install)). It requires a token.
-Gemini CLI is a coding client, so the URL includes `?toolset=coding` unless you pass
+Gemini CLI is a coding client, so the URL includes `?toolset=coding&schema_profile=compact` unless you pass
 another `--toolset`. If that file contains comments, `loom install` writes nothing and
 prints the entry to add by hand.
 

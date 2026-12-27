@@ -145,7 +145,7 @@ def test_the_token_mint_codex_setup_carries_the_output_limits():
     parsed = tomllib.loads(str(setup["config_toml"]))
     assert parsed == setup["config"]
     server = parsed["mcp_servers"]["loom"]
-    assert server["url"] == "https://h/mcp?toolset=coding"
+    assert server["url"] == "https://h/mcp?toolset=coding&schema_profile=compact"
     assert server["tools"] == TABLES
     for tool in LARGE_REPLY_TOOLS:
         assert f"[mcp_servers.loom.tools.{tool}]\noutput_token_limit = 25000\n" in str(
@@ -194,7 +194,9 @@ def test_a_codex_mcp_add_left_to_the_user_is_followed_by_the_tables(monkeypatch,
             server_url="https://h/", name="mem", dry_run=False, toolset="coding"
         )
     command = install._shell_words(
-        install._codex_mcp_add_argv(name="mem", mcp_url="https://h/mcp?toolset=coding")
+        install._codex_mcp_add_argv(
+            name="mem", mcp_url="https://h/mcp?toolset=coding&schema_profile=compact"
+        )
     )
     heading = f"    {command}\n  then append to {tmp_path / 'config.toml'} {THEN_APPEND}"
     assert _toml_under(out.getvalue(), heading) == {"mcp_servers": {"mem": {"tools": TABLES}}}

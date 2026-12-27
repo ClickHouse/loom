@@ -2152,7 +2152,7 @@ def test_loom_connect_vscode_adds_the_mcp_server(install, installer_env: dict[st
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="vscode")
     assert result.returncode == 0, result.stderr
     assert code.read_text().splitlines() == [
-        '--add-mcp {"name":"loom","type":"http","url":"http://localhost:7777/mcp?toolset=coding"}'
+        '--add-mcp {"name":"loom","type":"http","url":"http://localhost:7777/mcp?toolset=coding&schema_profile=compact"}'
     ]
     assert "Connected: VS Code." in result.stdout
 
@@ -2529,7 +2529,7 @@ def test_claude_code_without_node_18_on_path_gets_the_mcp_line_instead(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert (
-        'alone: `claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" '
+        'alone: `claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" '
         "-s user`\n" in result.stdout
     )
     assert "Connected:" not in result.stdout
@@ -2559,7 +2559,7 @@ def test_codex_without_node_on_path_gets_the_mcp_line_too(
     assert "plugin add loom@loom" in codex.read_text().splitlines()
     assert (
         'instead: `codex plugin remove loom@loom && codex mcp add loom --url "http://localhost:7777'
-        '/mcp?toolset=coding"`\n' in result.stdout
+        '/mcp?toolset=coding&schema_profile=compact"`\n' in result.stdout
     )
 
 

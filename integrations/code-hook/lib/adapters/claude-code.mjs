@@ -150,6 +150,10 @@ export function hookOutput(verdict, allow) {
   } else if (verdict.action === "rewrite") {
     if (verdict.decision) hookSpecificOutput.permissionDecision = verdict.decision;
     hookSpecificOutput.updatedInput = verdict.input;
+  } else if (verdict.notice) {
+    // No permission decision: the tool still runs, and the session hears once
+    // that this checkout is not in the index.
+    hookSpecificOutput.additionalContext = verdict.notice;
   } else {
     return { stdout: allow, exitCode: 0 };
   }

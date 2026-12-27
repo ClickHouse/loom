@@ -221,7 +221,7 @@ def test_install_codex_registers_through_codex_mcp_add(
         'codex mcp add loom "https://h/mcp?toolset=coding"' not in out
     )  # url is a flag, not positional
     assert (
-        'codex mcp add loom --url "https://h/mcp?toolset=coding" --bearer-token-env-var LOOM_API_KEY'
+        'codex mcp add loom --url "https://h/mcp?toolset=coding&schema_profile=compact" --bearer-token-env-var LOOM_API_KEY'
         in out
     )
     assert "[mcp_servers.loom]" in out and 'bearer_token_env_var = "LOOM_API_KEY"' in out
@@ -277,7 +277,7 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     entry = servers["loom"]
     assert entry["type"] == "http"
     defaults = json.loads((CODEX / "plugin-defaults.json").read_text())
-    assert entry["url"] == f"{defaults['server_url']}/mcp?toolset=coding"
+    assert entry["url"] == f"{defaults['server_url']}/mcp?toolset=coding&schema_profile=plugin"
     # `loom doctor --client` judges the plugin add by this URL, and install.sh
     # prints it as the one the plugin always uses.
     assert defaults["server_url"] == DEFAULT_BASE_URL

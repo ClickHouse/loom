@@ -14,7 +14,7 @@ edges from compiler-tier coverage.
 `code_ingest` is on by default and finds nothing to do until a repository is configured
 ([repositories](repositories.md)); [Workers](#workers) lists each worker's default. The
 default `core` MCP toolset lists no code tools unless `LOOM_MCP_CODE_TOOLS=true`;
-`?toolset=coding` always does.
+`?toolset=coding&schema_profile=compact` always does.
 
 ![The Repositories page: an indexed repository, its branches and its tracker](../../images/dashboard-repositories.png)
 
@@ -650,7 +650,7 @@ Clients:
 
 - The Claude Code and Codex plugins ([claude-code.md](../integrations/claude-code.md),
   [codex.md](../integrations/codex.md)) resolve the checkout's remote to its code
-  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding`.
+  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding&schema_profile=compact`.
   In an indexed checkout their code hook, by default, refuses two kinds of call with
   the index's answer: a whole-file read of a file over 800 lines, with the file's
   declarations, and a one-file grep for a symbol, with its definition, once per symbol
@@ -832,7 +832,7 @@ Start with `code.index_status` (watermarks, lags, tiers, worker errors) and
 | a fix you know exists is not found         | wrong branch namespace                                    | `code.grep mode=presence namespaces=[…]`                              |
 | `AUTH_INSUFFICIENT` on every `code.*` call | the token does not name the code namespace                | join the repository, or mint with `--namespaces`                      |
 | a call that names no namespace is refused  | no code scope, no default, not one readable repository    | pass `namespace`, bind the client, or set `LOOM_CODE_NAMESPACE`       |
-| no code tools in the MCP list              | the `core` toolset without `LOOM_MCP_CODE_TOOLS=true`     | mount `?toolset=coding`, or set the flag                              |
+| no code tools in the MCP list              | the `core` toolset without `LOOM_MCP_CODE_TOOLS=true`     | mount `?toolset=coding&schema_profile=compact`, or set the flag       |
 | `code.search` says lexical-only            | embedding coverage below `LOOM_CODE_READY_EMBED_COVERAGE` | enable `code_embed_recovery`; watch `embedding_coverage`              |
 | callers look incomplete for a language     | the language has only the fast tier                       | read `epistemic` / `causes`; `code.coverage` shows the `scip` column  |
 | every namespace re-indexing after a deploy | an extractor module changed (the stamp moved)             | expected; progress is in `code_index_state`                           |

@@ -382,6 +382,12 @@ def test_the_real_check_answers_the_doctor(
             f"not inside a git checkout: the hook judges nothing here (checked with {PLUGIN})",
         ),
         ("client:code-hook:reporting", "PASS", "on: nothing waits to be posted"),
+        (
+            "client:code-hook:thresholds",
+            "PASS",
+            "a whole-file read of at most 800 lines runs locally (default); "
+            "a ranged read runs locally (read cap 0, default)",
+        ),
     ]
 
 

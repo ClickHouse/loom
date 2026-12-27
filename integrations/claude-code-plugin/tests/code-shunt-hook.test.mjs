@@ -1204,3 +1204,22 @@ for (const status of ["modified", "untracked"]) {
     });
   }
 }
+
+test("an unindexed checkout is named once per session, and Cursor's allow stays {}", async (t) => {
+  const { dir } = checkout({ "src/a.cpp": "int a;\n" });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-skip-")));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const read = { ...readOf(dir, "src/a.cpp"), session_id: "skip-1" };
+  const first = await runHook(read, { tmp });
+  const told = JSON.parse(first.out).hookSpecificOutput;
+  assert.equal(told.permissionDecision, undefined);
+  assert.match(told.additionalContext, /no git remote Loom can match/);
+  assert.match(told.additionalContext, /loom code init/);
+  const second = await runHook(read, { tmp });
+  assert.equal(second.out, "");
+  const cursor = await runHook({ ...read, session_id: "skip-cursor" }, { tmp, client: ["cursor"] });
+  assert.deepEqual(JSON.parse(cursor.out), {});
+});

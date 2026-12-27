@@ -59,6 +59,7 @@ import {
   envSwitch,
   git,
   gitToplevel,
+  loomConfig,
   okBody,
   pathUnder,
   planeEnabled,
@@ -67,9 +68,7 @@ import {
   resolveServerUrl,
 } from "./loom-client.mjs";
 import {
-  DEFAULT_MAX_LINES,
   DEFAULT_OUTLINE_BUDGET,
-  DEFAULT_READ_CAP,
   DEFINITION_KINDS,
   SYMBOL_GREP_DENIALS_PER_SYMBOL,
   UNCOUNTED_LINES,
@@ -81,10 +80,14 @@ import {
   readAnswer,
   readSpan,
   refusalText,
+  claimSkipNotice,
+  shuntLimits,
+  skipNoticeText,
   soleDefinition,
   spendCapBudget,
   symbolAnswer,
   symbolInPattern,
+  SKIP_NOTICE_REASONS,
 } from "./code-shunt.mjs";
 import {
   LOCAL_DIFF_CAP,
@@ -96,9 +99,10 @@ import {
 import { withoutTrailing } from "./end-strip.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache } from "./repo-due.mjs";
-import { resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
+import { checkoutRemotes, resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
 import { isCompoundCommand } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessionState } from "./tmp-state.mjs";
+import { durableStateDir, writeDurableJson } from "./attention.mjs";
 
 export * from "./code-contract.mjs";
 // A host that runs the policy in its own process (opencode/plugin.mjs) marks
@@ -205,9 +209,24 @@ const LOOKUP_BOUND_MS = 2000;
  *  bounds the git config call. Every request this process makes from here on
  *  names the call's session, prompt and tool call, save the posts of an
  *  inline flush (startInlineFlush), which name none. */
-export function indexedCheckout(call, deadline) {
+function startCheckout(call, deadline) {
   if (!checkouts.has(call)) checkouts.set(call, lookUpCheckout(call, deadline));
   return checkouts.get(call);
+}
+
+export function indexedCheckout(call, deadline) {
+  return startCheckout(call, deadline).then((found) => found?.repo ?? null);
+}
+
+/** Why `repo` is not an index the hook can answer from. */
+function missOf(root, repo) {
+  const remotes = checkoutRemotes(root);
+  const named = String(repo?.unreadable?.repo || repo?.repo || remotes[0]?.slug || "");
+  let reason = "not_indexed";
+  if (!remotes.length && !repo?.unreadable) reason = "no_remote";
+  else if (!repo || repo.unresolved) reason = "unanswered";
+  else if (repo.unreadable) reason = "unreadable";
+  return { reason, root, repo: named, namespace: String(repo?.unreadable?.namespace || repo?.namespace || "") };
 }
 
 async function lookUpCheckout(call, deadline) {
@@ -222,12 +241,62 @@ async function lookUpCheckout(call, deadline) {
     cwd: call.cwd,
   });
   const root = gitToplevel(call.cwd);
-  if (!root) return null;
+  if (!root) return { repo: null, miss: null };
   const off = !shuntOn() || repositoryOff(root, deadline);
   const repo = off
     ? readCache(root)
     : await resolveIndexedRepo(root, { timeoutMs: Math.min(LOOKUP_BOUND_MS, resolveTimeoutMs()) });
-  return repo?.indexed && repo.namespace ? { ...repo, root, off } : null;
+  if (repo?.indexed && repo.namespace) return { repo: { ...repo, root, off }, miss: null };
+  // The hook is off by choice: no notice and no tally for a lookup that was not asked.
+  if (off) return { repo: null, miss: null };
+  return { repo: null, miss: missOf(root, repo) };
+}
+
+const TALLY_FILE = "shunt-tally.json";
+const TALLY_ROOTS = 32;
+
+/** The recent local-run counts for `root`, or {}. */
+export function readCheckoutTally(root, dir = durableStateDir()) {
+  if (!root) return {};
+  const saved = readJsonFile(path.join(dir, TALLY_FILE), {});
+  const row = saved?.roots?.[root];
+  return row?.counts && typeof row.counts === "object" ? row.counts : {};
+}
+
+/** Count one local-run or answered call for `root`. A tally that cannot be
+ *  written changes nothing the call does. */
+function noteTally(root, reason, dir = durableStateDir()) {
+  if (!root || !reason || !/^[a-z_]{1,40}$/.test(reason)) return;
+  try {
+    const file = path.join(dir, TALLY_FILE);
+    const saved = readJsonFile(file, {});
+    const roots = saved?.roots && typeof saved.roots === "object" ? { ...saved.roots } : {};
+    const prev = roots[root]?.counts && typeof roots[root].counts === "object" ? roots[root].counts : {};
+    const counts = { ...prev, [reason]: (Number(prev[reason]) || 0) + 1 };
+    roots[root] = { counts, at: Date.now() };
+    const kept = Object.entries(roots)
+      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0))
+      .slice(0, TALLY_ROOTS);
+    writeDurableJson(file, { roots: Object.fromEntries(kept) }, dir);
+  } catch {
+    // The tally is a doctor hint. A failure here must not change the verdict.
+  }
+}
+
+/** Allow, and on the first read or search of this session for a checkout that
+ *  is not indexed or has no remote, a notice the adapter may show. */
+function allowWithSkipNotice(call, miss) {
+  if (!miss) return ALLOW;
+  if (call.kind !== "read" && call.kind !== "grep" && call.kind !== "shell") return ALLOW;
+  noteTally(miss.root, miss.reason);
+  if (!SKIP_NOTICE_REASONS.includes(miss.reason)) return ALLOW;
+  const sessionId = sessionKey(call);
+  const state = readSessionState("shunt-skip", sessionId);
+  const claim = claimSkipNotice(state.shown, `${miss.root}|${miss.reason}`);
+  if (!claim.show) return ALLOW;
+  writeSessionState("shunt-skip", sessionId, { shown: claim.shown });
+  const notice = skipNoticeText(miss.reason, { repo: miss.repo });
+  return notice ? { action: "allow", events: [], notice } : ALLOW;
 }
 
 /** Per-session counts, {key: n}: three denial budgets, over-cap reads (the
@@ -787,10 +856,11 @@ export async function judge(call, ctx) {
   // fresh and waits for no lookup of its own.
   if (shell && !bulks.length && (!shuntOn() || !lookupDue(call.cwd))) return ALLOW;
   if (call.kind === "grep" && !envSwitch("LOOM_SHUNT_GREP", true)) return ALLOW;
-  const repo = await indexedCheckout(call, ctx.deadline);
+  const found = await startCheckout(call, ctx.deadline);
+  const repo = found?.repo ?? null;
   // No freshness stand-down: neither commit distance nor an overdue mirror
   // fetch turns the hook off; the unchanged check decides file by file.
-  if (!repo) return ALLOW;
+  if (!repo) return allowWithSkipNotice(call, found?.miss);
   const sessionId = sessionKey(call);
   const key = callKey(call);
   const answers = repo.off ? [] : recentAnswers(sessionId, Date.now());
@@ -811,8 +881,7 @@ export async function judge(call, ctx) {
     localState: () =>
       (local ??= localChanges(repo.root, repo, { deadline: ctx.deadline }).then((s) => (job.state = s))),
     mcpAnswers: () => (mcp ??= repo.off ? [] : mcpAnswersOf(sessionId, repo)),
-    maxLines: Number(process.env.LOOM_SHUNT_MAX_LINES || DEFAULT_MAX_LINES),
-    readWindow: Math.max(0, Number(process.env.LOOM_SHUNT_READ_CAP || DEFAULT_READ_CAP) || 0),
+    ...shuntLimits(process.env, loomConfig()),
   };
   let items;
   if (call.kind === "read") items = [await readItem(job, call)];
@@ -839,6 +908,7 @@ export async function judge(call, ctx) {
   }
   appendEvents(scope, call, events);
   sweepIdleSpools();
+  for (const item of items) noteTally(repo.root, item.text ? "hit" : item.event?.reason);
   if (answer) return { action: "deny", text: answer.text, events, scope };
   if (rewrite) return { action: "rewrite", input: rewrite.input, events, scope };
   return { action: "allow", events, scope };

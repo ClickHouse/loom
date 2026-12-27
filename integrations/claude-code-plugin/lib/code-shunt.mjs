@@ -38,6 +38,62 @@ export const DEFAULT_MAX_LINES = 800;
 export const DEFAULT_READ_CAP = 0;
 export const READ_CAP_DENIALS_PER_FILE = 2;
 
+// A whole-file line count or a ranged-read cap from the environment, then
+// ~/.loom/config.json, then the default. A value that is not an integer in
+// range is skipped, so a bad setting leaves the default in force.
+export function shuntLimit(raw, fallback, min = 0, max = 100000) {
+  if (raw == null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) return null;
+  return n;
+}
+
+/** `{maxLines, readWindow, maxLinesFrom, readWindowFrom}`. `env` wins over
+ *  `config` (`shunt_max_lines`, `shunt_read_cap`); either may be unset. */
+export function shuntLimits(env = process.env, config = {}) {
+  const maxEnv = shuntLimit(env.LOOM_SHUNT_MAX_LINES, DEFAULT_MAX_LINES, 0);
+  const maxCfg = shuntLimit(config.shunt_max_lines, DEFAULT_MAX_LINES, 0);
+  const readEnv = shuntLimit(env.LOOM_SHUNT_READ_CAP, DEFAULT_READ_CAP, 0);
+  const readCfg = shuntLimit(config.shunt_read_cap, DEFAULT_READ_CAP, 0);
+  return {
+    maxLines: maxEnv ?? maxCfg ?? DEFAULT_MAX_LINES,
+    readWindow: readEnv ?? readCfg ?? DEFAULT_READ_CAP,
+    maxLinesFrom: maxEnv != null ? "env" : maxCfg != null ? "config" : "default",
+    readWindowFrom: readEnv != null ? "env" : readCfg != null ? "config" : "default",
+  };
+}
+
+// Checkout misses the hook tells the session about once. An unanswered lookup
+// stays silent: the server being unreachable must not add a line to every call.
+export const SKIP_NOTICE_REASONS = Object.freeze(["not_indexed", "no_remote"]);
+
+/** The one line a session is told when the checkout is not indexed, or has no
+ *  remote Loom can match. "" for any other reason. */
+export function skipNoticeText(reason, { repo = "" } = {}) {
+  const who = String(repo || "").trim();
+  if (reason === "not_indexed") {
+    const name = who || "this repository";
+    return (
+      `Loom code index: ${name} is not in this Loom's code index, so Read and Grep run locally. ` +
+      "Index it with loom code init, then start a new session."
+    );
+  }
+  if (reason === "no_remote") {
+    return (
+      "Loom code index: this checkout has no git remote Loom can match, so Read and Grep run locally. " +
+      "Add a remote, then index the repository with loom code init."
+    );
+  }
+  return "";
+}
+
+/** Whether `key` (checkout plus reason) is still due this session. */
+export function claimSkipNotice(shown, key) {
+  const list = Array.isArray(shown) ? shown.filter((item) => typeof item === "string") : [];
+  if (!key || list.includes(key)) return { show: false, shown: list };
+  return { show: true, shown: [...list, key] };
+}
+
 // The token budget of the code.outline call behind a read refusal: the
 // refusal carries every declaration of the lines asked for, so a file whose
 // outline does not fit is read, not refused. Measured on 301 files over 800
