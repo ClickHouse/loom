@@ -92,6 +92,58 @@ def test_names_are_crate_paths_and_read_as_native() -> None:
     assert len(pushes) == 2 and len({x.id for x in pushes}) == 2
 
 
+def test_trait_methods_with_the_same_signature_keep_distinct_callers() -> None:
+    blocks = [
+        "impl View { fn render(&self) { own(); } }",
+        "impl a::Show for View { fn render(&self) { one(); } }",
+        "impl b::Show for View { fn render(&self) { two(); } }",
+    ]
+    setup = "struct View;\nfn own() {}\nfn one() {}\nfn two() {}\n"
+
+    def methods(items: list[str]) -> dict[str, str]:
+        pf = parse_rust("src/lib.rs", (setup + "\n".join(items)).encode())
+        bodies = [s for s in pf.symbols if s.name == "render"]
+        assert {s.qualified_name for s in bodies} == {"crate::View::render"}
+        assert len({s.id for s in bodies}) == len(bodies) == 3
+        assert [s.signature for s in bodies if "impl" not in s.signature] == ["(&self)"]
+        chunks = [c for c in chunk_file(pf) if c.scope == "crate::View::render"]
+        assert {sid for c in chunks for sid in c.symbol_ids} == {s.id for s in bodies}
+        edges, _ = extract_edges_and_misses(pf, {}, None)
+        assert {
+            (e.from_symbol_id, e.to_qualified_name) for e in edges if e.edge_kind == "calls"
+        } == {
+            (s.id, f"crate::{name}")
+            for s, block in zip(bodies, items, strict=True)
+            for name in ("own", "one", "two")
+            if f"{name}();" in block
+        }
+        return {block: s.id for block, s in zip(items, bodies, strict=True)}
+
+    assert methods(blocks) == methods(blocks[::-1])
+
+
+def test_trait_identity_includes_type_arguments_and_references() -> None:
+    source = b"""
+impl Take<A> for Holder<One> { fn take(self) {} }
+impl Take<B> for Holder<One> { fn take(self) {} }
+impl Take<A> for Holder<Two> { fn take(self) {} }
+impl Take<A> for &Holder<One> { fn take(self) {} }
+"""
+    methods = [s for s in parse_rust("src/lib.rs", source).symbols if s.name == "take"]
+    assert {s.qualified_name for s in methods} == {"crate::Holder::take"}
+    assert len({s.id for s in methods}) == len(methods) == 4
+
+
+def test_long_trait_arguments_have_a_bounded_identity_per_method() -> None:
+    args = "VeryLong" * 500
+    source = "\n".join(
+        f"impl Take<{args}{suffix}> for Value {{ fn take(self) {{}} }}" for suffix in ("One", "Two")
+    )
+    pf = parse_rust("src/lib.rs", source.encode())
+    a, b = [s for s in pf.symbols if s.name == "take"]
+    assert a.id != b.id and max(len(a.signature), len(b.signature)) < 256
+
+
 def test_impl_blocks_chunk_as_skeletons_with_methods_elided() -> None:
     pf = parse_rust("ai-gateway/src/capture/sse.rs", _RS)
     chunks = chunk_file(pf)
