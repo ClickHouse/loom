@@ -23528,6 +23528,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_revocations_oauth_state_pg.py` the record type and the column on
      either store; the mixed-version gate does not check this rule.
 
+958. **An answer's decision citations carry their version's state, and the answer their
+     change histories** (no migration, nothing stored): N offers `memory.chain` to the
+     assistant, reads a `memory.history` row of a decision as that version of it, and
+     verifies a memory citation of a chain seed's version. N's `assistant.ask` output,
+     whole chat response and `loom.citations` event carry `decision_history`, and a
+     decision citation `decision.state`. An N-1 replica offers no `memory.chain`, gives a
+     citation that only a history row holds no `decision`, and sends neither field. An
+     answer runs on one replica, so its histories only name citations that replica sent.
+     A client reads an answer as the replica that served it wrote it: the Python and
+     TypeScript SDK readers of N read a missing `decision_history` as empty and a missing
+     `state` as '', and older readers ignore both. A rollback needs no step.
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's readers against both shapes; the mixed-version gate does not check this
+     rule.
+
 958. **A large document namespace's coded copy is clustered for its graph, and a
      namespace admin chooses what a search reads while its graph cannot serve** (no
      migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire

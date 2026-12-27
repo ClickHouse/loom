@@ -24,6 +24,10 @@ from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge
 DECISION_LINKS_MIGRATION: Final = 462
 ScopeRelation = Literal["restates", "revises"]
 SCOPE_RELATIONS: Final[tuple[ScopeRelation, ...]] = ("restates", "revises")
+# The decision links a chain follows, each from the decision or version said later to the
+# one said earlier: `restates` and `revises` between the decisions of two scopes,
+# `supersedes` between two versions of one decision.
+CHAIN_RELATIONS: Final = (*SCOPE_RELATIONS, "supersedes")
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -104,6 +108,7 @@ def link_set(
 
 
 __all__ = [
+    "CHAIN_RELATIONS",
     "DECISION_LINKS_MIGRATION",
     "SCOPE_RELATIONS",
     "ScopeLink",

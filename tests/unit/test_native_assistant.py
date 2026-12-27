@@ -3104,8 +3104,9 @@ def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
         question="Who owns the rollout?",
         answer='Bo Chen owns it (unconfirmed): "Bo takes the rollout."',
     )
-    assert "Name a decision maker or owner only as a loom_memory_get row gives them" in " ".join(
-        system.split()
+    assert (
+        "Name a decision maker or owner only as a loom_memory_get row or a loom_memory_chain "
+        "seed_decision gives them" in " ".join(system.split())
     )
     decision = cited["decision"]
     assert (decision["owner"], decision["owner_basis"], decision["owner_resolved"]) == (
@@ -3114,3 +3115,253 @@ def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
         False,
     )
     assert decision["line"].endswith('; owner "Bo Chen" (unconfirmed)')
+
+
+# A company decision and a later revision of it in a private namespace of one reader.
+COMPANY, PRIVATE = "acme-handbook", "acme-ops"
+REVISED = "decision:9f8e7d"
+COMPANY_ROW = {
+    "memory_key": DECISION_KEY,
+    "namespace": COMPANY,
+    "version": 1,
+    "origin": "meeting",
+    "owner": "Ana Diaz",
+    "owner_basis": "stated",
+}
+
+
+def _owned(owner: str, said_at: str, value: str) -> dict[str, Any]:
+    quote = decision_reads.quote(text=value, speaker=owner, said_at=said_at)
+    return decision_reads.got(
+        version=1, value=value, origin="meeting", quote=quote, owner=owner, owner_basis="stated"
+    )
+
+
+def _decision_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[tuple[str, dict[str, Any]]],
+    text: str,
+    results: dict[str, dict[str, Any]],
+    answer_set: AnswerSet,
+) -> tuple[ScriptedModel, list[tuple[str, dict[str, Any]]], dict[str, Any], str]:
+    """An answer that makes `calls`, one a turn, then answers `text`, each tool answering
+    as `results` names it (else no results): the model, the calls its tools were sent, the
+    stream's citations event and every event the client read, as JSON."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        sent.append((name, arguments))
+        return results.get(name, {"results": []})
+
+    played = ScriptedModel([*(Turn(calls=[call]) for call in calls), Turn(text)])
+    _, events = run_answer(
+        monkeypatch,
+        "Who owns the rollout?",
+        agent_model=played,
+        tools_answer=tools_answer,
+        progress=True,
+        answer_set=answer_set,
+    )
+    checked = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
+    return played, sent, checked, json.dumps(events)
+
+
+def test_who_owns_a_decision_answers_from_the_revision_its_reader_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of both namespaces follows the chain from the company decision to its later
+    revision, reads it where its node names and cites its owner; the chain is offered with
+    its namespace over the set, and the instructions say to answer from the latest."""
+    chained = decision_reads.chain(
+        DECISION_KEY,
+        COMPANY_ROW,
+        edges=[
+            {
+                "from_key": REVISED,
+                "to_key": DECISION_KEY,
+                "relation": "revises",
+                "from_namespace": PRIVATE,
+            }
+        ],
+        linked=[(REVISED, PRIVATE)],
+    )
+    played, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_get", {"memory_key": REVISED, "namespace": PRIVATE}),
+        ],
+        f"Bo Chen owns it since the revision [memory:{REVISED}@v1].",
+        {
+            "loom_memory_chain": chained,
+            "loom_memory_get": _owned("Bo Chen", "2026-03-09T09:00:00Z", "Bo owns it."),
+        },
+        AnswerSet(COMPANY, (COMPANY, PRIVATE)),
+    )
+    # The model's calls, after the searches the answer plans for itself.
+    assert [(n, a.get("namespace")) for n, a in sent if not n.endswith("_search")] == [
+        ("loom_memory_chain", COMPANY),
+        ("loom_memory_get", PRIVATE),
+    ]
+    assert "loom_memory_chain" in played.offered[0]
+    system = " ".join(played.requests[0][0]["content"].split())
+    assert "follow loom_memory_chain with direction both" in system
+    (cited,) = checked["citations"]
+    assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, PRIVATE, REVISED)
+    assert (cited["decision"]["owner"], checked["decision_history"]) == ("Bo Chen", [])
+    assert [s["label"] for s in checked["steps"] if s["op"] == "memory.chain"] == [
+        "Following links"
+    ]
+
+
+def test_the_chain_from_a_decision_of_another_member_reads_in_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    members = (COMPANY, PRIVATE)
+    (listed,) = tools.Tools("acme", COMPANY, "t", "r", members).descriptors({"memory.chain"})
+    offered = listed["function"]["parameters"]["properties"]["namespace"]
+    assert (offered["enum"], offered["default"]) == (list(members), COMPANY)
+    _, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": REVISED, "namespace": PRIVATE, "direction": "why"})],
+        "Nothing links to it.",
+        {"loom_memory_chain": decision_reads.chain(REVISED)},
+        AnswerSet(COMPANY, members),
+    )
+    assert [a["namespace"] for n, a in sent if n == "loom_memory_chain"] == [PRIVATE]
+    assert [s["ok"] for s in checked["steps"] if s["op"] == "memory.chain"] == [True]
+
+
+def test_a_revision_its_reader_cannot_read_leaves_no_trace_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of the company namespace alone: the chain serves no edge, node or count of
+    the revision, and the answer cites the company decision's owner with no trace of it."""
+    chained = decision_reads.chain(DECISION_KEY, COMPANY_ROW)
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"})],
+        f"Ana Diaz owns it [memory:{DECISION_KEY}@v1].",
+        {"loom_memory_chain": chained},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (cited,) = checked["citations"]
+    assert cited["verified"] and cited["decision"]["owner"] == "Ana Diaz"
+    assert checked["decision_history"] == []
+    assert REVISED not in events and PRIVATE not in events
+
+
+# A decision said three times: each version a memory version of one key.
+VERSIONS = [
+    (1, "2026-03-02T09:00:00Z", "Ship on Monday."),
+    (2, "2026-03-06T09:00:00Z", "Ship on Tuesday."),
+    (3, "2026-03-12T09:00:00Z", "Ship on Friday."),
+]
+
+
+def _history(*versions: tuple[int, str, str]) -> dict[str, Any]:
+    """A memory.history read of the decision's `versions`, each `(version, said_at,
+    statement)` stated in a chat when it was said; each row's value is its statement."""
+    newest = max(v for v, _, _ in versions)
+    return decision_reads.history(
+        [decision_reads.history_row(v, text) for v, _, text in reversed(versions)],
+        [
+            decision_reads.decision_version(
+                version_id=f"r{v}",
+                said_at=said,
+                current=v == newest,
+                superseded=v != newest,
+                statement=text,
+                lineage=[
+                    decision_reads.lineage(
+                        origin="chat", speaker="Sam", said_at=said, stance="states"
+                    )
+                ],
+                memory_versions=[str(v)],
+            )
+            for v, said, text in versions
+        ],
+    )
+
+
+def test_how_a_decision_changed_lists_each_version_cited_in_the_order_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer cites each version the history read lists; its decision history holds
+    them in the order they were said, the first two superseded. A linked decision the
+    chain does not serve leaves no trace."""
+    chained = decision_reads.chain(DECISION_KEY, {**COMPANY_ROW, "version": 3})
+    cites = " ".join(f"[memory:{DECISION_KEY}@v{v}]" for v in (3, 1, 2))
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_history", {"memory_key": DECISION_KEY}),
+        ],
+        f"It moved from Monday to Tuesday, then to Friday {cites}.",
+        {"loom_memory_chain": chained, "loom_memory_history": _history(*VERSIONS)},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    assert [c["verified"] for c in checked["citations"]] == [True, True, True]
+    (history,) = checked["decision_history"]
+    assert [(v["citation"], v["version"], v["state"]) for v in history["versions"]] == [
+        (2, "1", "superseded"),
+        (3, "2", "superseded"),
+        (1, "3", "current"),
+    ]
+    assert history["versions"][0]["line"] == (
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026'
+    )
+    assert REVISED not in events and PRIVATE not in events
+
+
+def test_a_version_said_again_after_its_successor_keeps_its_place_in_the_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Version 1, said again in a meeting after version 2 was said, is still the first
+    version, dated when it was stated."""
+    history = _history(*VERSIONS[:2])
+    first = history["decision_versions"][0]
+    first["lineage"].append(
+        decision_reads.lineage(
+            origin="meeting", speaker="Lee Park", said_at="2026-03-08T09:00:00Z", stance="restates"
+        )
+    )
+    cites = f"[memory:{DECISION_KEY}@v2] [memory:{DECISION_KEY}@v1]"
+    _, _, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_history", {"memory_key": DECISION_KEY})],
+        f"It moved from Monday to Tuesday {cites}.",
+        {"loom_memory_history": history},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (history_read,) = checked["decision_history"]
+    assert [v["line"] for v in history_read["versions"]] == [
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+        'Version 2, current: Decision, chat, said by "Sam" on 6 Mar 2026',
+    ]
+
+
+def test_two_citations_of_one_decision_are_one_history_named_by_their_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_history", {"memory_key": DECISION_KEY})]),
+            Turn(f"Friday [memory:{DECISION_KEY}@v2], first Monday [memory:{DECISION_KEY}@v1]."),
+        ]
+    )
+    history = _history(*VERSIONS[:2])
+    answer, events = run_answer(
+        monkeypatch,
+        "How did the ship date change?",
+        agent_model=played,
+        tools_answer=lambda name, _: history if name == "loom_memory_history" else {"results": []},
+    )
+    assert not any(isinstance(e, dict) and e.get("object") == "error" for e in events)
+    (group,) = answer.decision_history
+    assert [v.version for v in group.versions] == ["1", "2"]
+    for v in group.versions:
+        cited = answer.citations[v.citation - 1]
+        assert (v.memory_key, v.namespace) == (cited.ref, cited.namespace)
+        assert cited.decision is not None and cited.decision.version == v.version

@@ -31,6 +31,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.assistant.api.models:CitationDocSet.tags": "not_content:the request's document set filter, echoed",
     "server.assistant.api.models:DocSetWindow.since": "time",
     "server.assistant.api.models:DocSetWindow.until": "time",
+    "server.assistant.api.models:HistoryVersion.version": "version",
     "server.code.api.models_agent_use:CodeAgentUseOutput.method": "server_text",
     "server.code.api.models_agent_use:CodeAgentUseOutput.summary": "server_text",
     "server.code.api.models_agent_use:CodeSessionTimelineOutput.client": "enum",

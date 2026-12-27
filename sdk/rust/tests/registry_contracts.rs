@@ -12607,6 +12607,11 @@ fn assistant_ask() {
         "assistant.ask:clarification"
     );
     assert_eq!(
+        encoded["decision_history"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:decision_history"
+    );
+    assert_eq!(
         encoded["completion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:completion"
