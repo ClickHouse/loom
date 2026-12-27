@@ -1000,7 +1000,7 @@ async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
         await speaker_decisions.restamp_kept("acme", key, {rid}, person_keys=("pk-1",))
         await speaker_decisions.scrub_versions("acme", key, {rid: (3,)}, redacted_by="erasure")
         await speaker_decisions.delete_proposals("acme", key, ["p1"])
-        await speaker_decisions.clear_people("acme", key, ("pk-1",))
+        await decision_purge.clear_people("acme", key, ("pk-1",))
     for sql in (
         "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
         "SELECT toString(record_id) AS rid",

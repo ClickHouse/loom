@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from starlette.exceptions import HTTPException
 
@@ -29,6 +29,12 @@ _KINDS = FUNCTION_KINDS + TYPE_KINDS
 _FIELDS = ("kind", "qualified_name", "name", "start_line", "end_line", "tier")
 _COMMIT = re.compile("(?!0{40})[0-9a-f]{40}")
 type Row = dict[str, Any]
+
+
+class Listing(NamedTuple):
+    plain: list[Row]
+    head: str
+    linked: list[Row] | None
 
 
 async def generation(repo: CodeRepo, org: str, ns: str) -> int:
@@ -85,7 +91,7 @@ async def _listing(
     before: int,
     *,
     include_links: bool,
-) -> tuple[list[Row], str] | None:
+) -> Listing | None:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
     paths = [f["path"] for f in files]
@@ -117,12 +123,11 @@ async def _listing(
         if declarations is None:
             return None
         result.append({**file, "declarations": declarations})
-    if include_links:
-        await file_links.attach(repo, org, ns, result, rows)
+    linked = await file_links.linked_files(repo, org, ns, result, rows) if include_links else None
     head, gap = await repair_state(repo, org, ns, with_head=True)
     if gap or not _COMMIT.fullmatch(head) or before != await repo.state_generation(org, ns):
         return None
-    return result, head
+    return Listing(result, head, linked)
 
 
 async def listing(
@@ -133,7 +138,7 @@ async def listing(
     before: int,
     *,
     include_links: bool,
-) -> tuple[list[Row], str] | None:
+) -> Listing | None:
     try:
         # A failed reference lookup does not affect the declaration reads.
         with degradations.unit():

@@ -208,7 +208,7 @@ async def test_count_only_lists_no_page(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(memory_repo, "namespace_version", nsv)
     mq.reset_list_counts_cache()
     out = await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="*", count_only=True)
+        MemoryListInput(org="o", namespace="n", agent="*", count_only=True), None
     )
     assert out.entries == [] and out.total == 7 and out.today == 2
     assert out.namespace_version == "1234" and out.truncated is False
@@ -241,7 +241,7 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
         admitted.append((org, namespaces, kw.get("owed")))
         return False
 
-    async def _listed(input: Any, *, code_states: bool) -> Any:
+    async def _listed(input: Any, decision_filter: Any, *, code_states: bool) -> Any:
         read.append("today")
         return mq.MemoryListOutput(entries=[], truncated=False)
 

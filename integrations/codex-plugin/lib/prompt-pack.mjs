@@ -53,8 +53,8 @@ const CONTINUATION_RE =
   /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
 
 // Match the whole request before searchQuery can discard a second instruction.
-// Code cannot report on the current conversation, pull request or test run.
-const STATUS_ONLY = [
+// The index cannot report on a run or carry out a Git or pull request action.
+const WORKFLOW_ONLY = [
   /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|left(?: to do)?)|what remains|is (?:it|this|everything) (?:done|complete|finished)(?: yet)?)$/,
   /^(?:which|how many) (?:prs|pull requests) are (?:still )?(?:open|left|pending|merged|closed)$/,
   /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
@@ -62,12 +62,22 @@ const STATUS_ONLY = [
   /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
   /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
   /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+  /^(?:check|show(?: me)?) (?:the )?git status$/,
+  /^(?:commit|push|commit and push) (?:the|my|these|all) changes$/,
+  /^commit(?: (?:the|my|these|all) changes)? and push$/,
+  /^push (?:this|the current) branch$/,
+  /^(?:(?:commit and )?push(?: and|,? then) )?(?:open|create) a (?:draft )?(?:pr|pull request)$/,
+  /^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$/,
 ];
 
-function statusOnly(text) {
+function workflowOnly(text) {
   if (text.length > 128) return false;
-  const line = text.toLowerCase().replace(/^please /, "").replace("’", "'").replace(/[.?!]$/, "");
-  return STATUS_ONLY.some((pattern) => pattern.test(line));
+  const line = text
+    .toLowerCase()
+    .replace(/^please /, "")
+    .replace("’", "'")
+    .replace(/[.?!]$/, "");
+  return WORKFLOW_ONLY.some((pattern) => pattern.test(line));
 }
 
 /** A local code task can still need saved context; supplied-only tasks cannot. */
@@ -196,7 +206,7 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
   }
   // searchQuery can strip a second sentence that names the next task.
   const whole = oneLine(prompt);
-  if (CONTINUATION_RE.test(whole) || statusOnly(whole)) return null;
+  if (CONTINUATION_RE.test(whole) || workflowOnly(whole)) return null;
   const text = searchQuery(prompt);
   const query = text.slice(0, 2000);
   if (compact) {

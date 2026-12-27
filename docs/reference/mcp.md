@@ -1133,7 +1133,7 @@ The default listing is 9 tools, 23,179 bytes (23.2 KB) and 5,794 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 23,179 | 23.2 | 5,794 |
 | `core`, `compact` | 9 | 14,695 | 14.7 | 3,673 |
-| `core`, `full` | 9 | 112,428 | 112.4 | 28,107 |
+| `core`, `full` | 9 | 112,965 | 113.0 | 28,241 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 37,026 | 37.0 | 9,256 |
 | `coding`, `standard` | 24 | 42,862 | 42.9 | 10,715 |
 | `coding`, `compact` | 24 | 30,061 | 30.1 | 7,515 |
@@ -1144,9 +1144,9 @@ The default listing is 9 tools, 23,179 bytes (23.2 KB) and 5,794 tokens. The bud
 | `atomic`, `standard` | 11 | 25,406 | 25.4 | 6,351 |
 | `tasks`, `standard` | 16 | 19,328 | 19.3 | 4,832 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 73,866 | 73.9 | 18,466 |
-| `assistant`, `standard` | 38 | 72,049 | 72.0 | 18,012 |
-| `all`, `standard` | 89 | 149,461 | 149.5 | 37,365 |
+| `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
+| `assistant`, `standard` | 38 | 72,287 | 72.3 | 18,071 |
+| `all`, `standard` | 89 | 149,699 | 149.7 | 37,424 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,944 | 30.9 | 7,736 |
 | `coding+context`, `standard` | 26 | 52,061 | 52.1 | 13,015 |
@@ -1158,18 +1158,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,149 | 20.1 | 5,037 |
 | `tasks`, `compact` | 16 | 14,251 | 14.3 | 3,562 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,167 | 57.2 | 14,291 |
-| `assistant`, `compact` | 38 | 57,519 | 57.5 | 14,379 |
-| `all`, `compact` | 89 | 111,159 | 111.2 | 27,789 |
+| `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
+| `assistant`, `compact` | 38 | 57,757 | 57.8 | 14,439 |
+| `all`, `compact` | 89 | 111,397 | 111.4 | 27,849 |
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,406 | 22.4 | 5,601 |
 | `coding+context`, `compact` | 26 | 39,917 | 39.9 | 9,979 |
-| `all`, `full` | 89 | 697,906 | 697.9 | 174,476 |
+| `all`, `full` | 89 | 701,800 | 701.8 | 175,450 |
 | `coding+tracker`, `standard` | 34 | 53,920 | 53.9 | 13,480 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,316 | 172.3 | 43,079 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,721 | 96.7 | 24,180 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,554 | 172.6 | 43,138 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,791 | 44.8 | 11,197 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,351 | 173.4 | 43,337 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,589 | 173.6 | 43,397 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 27,040 | 27.0 | 6,760 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1401,8 +1401,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   hoc `sql` or `promql` call runs too, on a live source whose ad hoc switch is on
   (`LOOM_LIVE_SQL_ENABLED` and the source's own switch), whatever the caller's role; on
   any other it reads `refused: sql_disabled`. The checks the native assistant makes
-  before it sends a request (named operations only, its tool budget and the time left)
-  apply to its own answers only
+  before it sends a request (named operations and SQL only, its tool budget and the time
+  left) apply to its own answers only
   ([assistant answers](../architecture/live-broker.md#assistant-answers)).
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an

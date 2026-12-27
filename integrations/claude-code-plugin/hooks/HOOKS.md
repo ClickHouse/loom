@@ -2233,8 +2233,10 @@ in.
   as any other prompt's.
   The hook skips a standalone status question such as "Which pull requests
   are open?" or "Did the tests pass?" before looking up the checkout.
-  A request to fix a failure in the same message still qualifies for code
-  lookup. Memory recall keeps its own rules.
+  It also skips standalone instructions like "Commit and push" and "Open a
+  draft pull request". A request to fix a failure or work on a named file
+  in the same message still qualifies for code lookup. Memory recall keeps
+  its own rules.
 
   For a search in an indexed checkout, one code.search for the request (a
   `<question>`-style wrapper's contents, without sentences that only tell the
@@ -2499,6 +2501,7 @@ in.
   those repositories: about three quarters of the pick's gain was on reports
   where the model could name the changed function with no index, so the gain
   on private code is unconfirmed.
+
 - **loom-prompt-rows.** A prompt that reads as a bug report carries the
   lines of three memory rows of the checkout's repository: one test cost
   line, at most two command conventions lines and one command cost line,

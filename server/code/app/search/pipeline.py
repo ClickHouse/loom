@@ -3,7 +3,7 @@ page and the cause sentence, in that order."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypedDict
 
 from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
@@ -62,6 +62,16 @@ def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> boo
         and not vector_model
         and st.model == settings.embedding_model
     )
+
+
+class _PageOptions(TypedDict):
+    """Options for both ranked results and the page served when no units matched."""
+
+    top_k: int
+    token_budget: int
+    bodies: str
+    track_path: str
+    embedder: Any
 
 
 async def search(
@@ -176,19 +186,15 @@ async def search(
         preview_request=(asked, report) if preview and top_k > _MAX_FILES else None,
     )
     fused, fusion_kind = _fuse(st)
+    page = _PageOptions(
+        top_k=top_k,
+        token_budget=token_budget,
+        bodies=bodies,
+        track_path=track_path,
+        embedder=embedder,
+    )
     if not fused:
-        await _serve_unfused(
-            repo,
-            org,
-            ns,
-            st,
-            top_k=top_k,
-            bodies=bodies,
-            abstain_threshold=abstain_threshold,
-            token_budget=token_budget,
-            track_path=track_path,
-            embedder=embedder,
-        )
+        await _serve_unfused(repo, org, ns, st, abstain_threshold=abstain_threshold, **page)
         return result
 
     legs_agree = _calibrate(
@@ -248,18 +254,7 @@ async def search(
         )
         if preview:
             set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
-        section_tokens = await _serve_page(
-            repo,
-            org,
-            ns,
-            st,
-            ranked,
-            top_k=top_k,
-            token_budget=token_budget,
-            bodies=bodies,
-            track_path=track_path,
-            embedder=embedder,
-        )
+        section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
         # Explain only the picks the page kept.
         await _cause_stage(as_sent, ranked, st)
     _explain_score(

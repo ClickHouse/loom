@@ -39,13 +39,13 @@ class _Node(NamedTuple):
 
 def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
     nodes: dict[str, _Node] = {}
+    tied: dict[str, _Node] = {}
     seen: set[str] = set()
     for i, file in enumerate(files):
         test = is_test_path(file["path"])
         positions = {
-            (r["qualified_name"], r["start_line"]): j
+            (r["qualified_name"], r["start_line"], r["end_line"]): j
             for j, r in enumerate(file["declarations"])
-            if r["tier"] == "treesitter"
         }
         for row in rows.get(file["path"], ()):
             if row["tier"] != "treesitter":
@@ -55,9 +55,14 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
             if not sid or sid in seen:
                 return {}
             seen.add(sid)
-            j = positions.get((row["qualified_name"], row["start_line"]))
+            j = positions.get((row["qualified_name"], row["start_line"], row["end_line"]))
             if j is not None and not test:
-                nodes[sid] = _Node(i, j, row)
+                # The listing has already checked name, kind, path and revision.
+                dest = tied if file["declarations"][j]["tier"] == "scip" else nodes
+                dest[sid] = _Node(i, j, row)
+    # An optional tie must never crowd out the ordinary parser graph.
+    if len(nodes) + len(tied) <= _MAX_SYMBOLS:
+        nodes.update(tied)
     return nodes
 
 
@@ -158,15 +163,35 @@ async def _read(
     return links
 
 
-async def attach(
+def _project(files: list[Row], nodes: dict[str, _Node], links: dict[int, set[Link]]) -> list[Row]:
+    """Use the actual parser declaration only at a verified link endpoint."""
+    result = [
+        {
+            **file,
+            "declarations": list(file["declarations"]),
+            "links": [list(t) for t in sorted(links.get(i, ()))],
+        }
+        for i, file in enumerate(files)
+    ]
+    ends: set[tuple[int, int]] = set()
+    for i, group in links.items():
+        for a, j, b, _ in group:
+            ends.update(((i, a), (j, b)))
+    for i, j, row in nodes.values():
+        if (i, j) in ends and files[i]["declarations"][j]["tier"] == "scip":
+            result[i]["declarations"][j] = {k: row[k] for k in files[i]["declarations"][j]}
+    return result
+
+
+async def linked_files(
     repo: CodeRepo,
     org: str,
     ns: str,
     files: list[Row],
     rows: dict[str, list[Row]],
-) -> None:
+) -> list[Row] | None:
     if len(rows) < 2:
-        return
+        return None
     remaining = _BATCHES * 2
     deadline = time.monotonic() + _SECONDS
 
@@ -179,7 +204,7 @@ async def attach(
     with code_span("files.links") as span:
         nodes = _nodes(files, rows)
         if len(nodes) > _MAX_SYMBOLS or len({n.file for n in nodes.values()}) < 2:
-            return
+            return None
         try:
             with (
                 degradations.scoped(),
@@ -199,12 +224,11 @@ async def attach(
                     links = await _read(repo, org, ns, nodes)
                 if links is None or not degradations.keepable() or time.monotonic() >= deadline:
                     span_attrs(span, route="withheld")
-                    return
+                    return None
         except (PermissionError, HTTPException):
             raise
         except Exception:  # noqa: BLE001 — an unavailable graph leaves the declarations intact
             span_attrs(span, route="unavailable")
-            return
-        for i, file in enumerate(files):
-            file["links"] = [list(link) for link in sorted(links.get(i, ()))]
+            return None
         span_attrs(span, results=sum(map(len, links.values())))
+        return _project(files, nodes, links)

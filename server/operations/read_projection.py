@@ -13,17 +13,20 @@ note when set, on a get row, and with a time field also `verdict`, `withheld` an
 code state and a copied row's `source_class` on a list entry, and on a list at another time
 also `verdict`, `withheld`, `since` and `source_class`; the address, what says which answer
 it is, the span, the class and `audience` on a document read). The class is what the prompt
-fence reads to tell copied text (`prompt_fence.fence_untrusted`). Unset, `_projection` is
-None and the payload is byte-identical to what every existing client sees.
+fence reads to tell copied text (`prompt_fence.fence_untrusted`), and so is the basis a
+decision's maker or owner keeps beside it wherever a projection keeps them (`with_bases`).
+Unset, `_projection` is None and the payload is byte-identical to what every existing client
+sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
 the whole hits are committed (`server.transport.reply_shaping`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from functools import cache
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
@@ -137,11 +140,25 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
 )
 
 
+# A decision's maker and owner, each with the field beside it that says how it is known:
+# the prompt fence tells a name a source gave by it (`prompt_fence.PEOPLE_BASIS_FIELDS`),
+# so a projection that keeps the person keeps its basis, as it keeps `source_class`.
+PERSON_BASES: Final[Mapping[str, str]] = MappingProxyType(
+    {"decision_maker": "decision_maker_basis", "owner": "owner_basis"}
+)
+
+
+def with_bases(names: Collection[str]) -> frozenset[str]:
+    """`names` with the basis of each decision person among them (`PERSON_BASES`)."""
+    return frozenset(names).union(PERSON_BASES[n] for n in names if n in PERSON_BASES)
+
+
 def resolve_names(
     known: Collection[str], fields: list[str] | None, *, always: frozenset[str] = frozenset()
 ) -> frozenset[str] | None:
     """The projection for `fields`: None when the caller asked for nothing (every field);
-    otherwise the requested names plus `always`. Raises ValidationError (422, reason
+    otherwise the requested names, with the basis of a decision person among them
+    (`with_bases`), plus `always`. Raises ValidationError (422, reason
     `unknown_field`, with the first unknown name in the order sent as `field`) on a name
     outside `known`, whose message names the unknown names, sorted, as plain words."""
     if not fields:
@@ -157,7 +174,7 @@ def resolve_names(
             unknown_fields=listed,
             known_fields=sorted(known),
         )
-    return frozenset(asked) | always
+    return with_bases(asked) | always
 
 
 @cache

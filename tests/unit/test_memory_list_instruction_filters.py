@@ -125,7 +125,7 @@ async def test_the_state_filter_reads_its_ref_states_in_clickhouse(
     reads: dict[str, list[Any]], asked: str, states: list[str]
 ) -> None:
     """`present` also lists a kept line: a reviewer kept it, so it is still in the file."""
-    await Q._handle_memory_list(_list(instruction_state=asked))
+    await Q._handle_memory_list(_list(instruction_state=asked), None)
     assert reads["states"] == [tuple(states)]
     assert [c["ref_states"] for c in reads["list"]] == [states]
     assert [c["ref_states"] for c in reads["count"]] == [states, states], "total, today"
@@ -142,12 +142,12 @@ async def test_no_memory_in_the_state_is_an_empty_page_without_a_memory_read(
         return False
 
     monkeypatch.setattr(refs_store, "any_memory_in_state", none)
-    out = await Q._handle_memory_list(_list(instruction_state="declined", fields=PAGE_FIELDS))
+    out = await Q._handle_memory_list(_list(instruction_state="declined", fields=PAGE_FIELDS), None)
     assert (out.entries, out.total, out.truncated) == ([], 0, False)
     assert out.namespace_version == "4200"
     assert reads["list"] == reads["count"] == []
     polled = await Q._handle_memory_list(
-        _list(instruction_state="declined", known_version=out.namespace_version)
+        _list(instruction_state="declined", known_version=out.namespace_version), None
     )
     assert polled.unchanged is True
     assert reads["states"] == [("declined",)], "the poll read no ref"
@@ -163,7 +163,7 @@ async def test_an_org_that_never_synced_lists_no_memory_in_a_state_and_reads_no_
 
     monkeypatch.setattr(refs_store, "org_has_refs", never)
     for sort_by in ("recency", "score"):
-        out = await Q._handle_memory_list(_list(instruction_state="present", sort_by=sort_by))
+        out = await Q._handle_memory_list(_list(instruction_state="present", sort_by=sort_by), None)
         assert out.entries == []
     assert reads["states"] == reads["list"] == reads["count"] == []
 
@@ -174,16 +174,16 @@ async def test_the_counts_under_a_state_filter_are_read_again_on_each_list(
     """A sync changes the ids the filter matches and leaves the namespace version as it
     was, so a count remembered for that version would be another set's."""
     for _ in range(2):
-        await Q._handle_memory_list(_list(instruction_state="present"))
+        await Q._handle_memory_list(_list(instruction_state="present"), None)
     assert len(reads["count"]) == 4
     reads["count"].clear()
     for _ in range(2):
-        await Q._handle_memory_list(_list())
+        await Q._handle_memory_list(_list(), None)
     assert len(reads["count"]) == 2, "an unfiltered list keeps remembering its counts"
 
 
 async def test_no_state_is_no_filter(reads: dict[str, list[Any]]) -> None:
-    await Q._handle_memory_list(_list())
+    await Q._handle_memory_list(_list(), None)
     assert reads["states"] == []
     assert reads["list"][0]["ref_states"] is None and reads["list"][0]["id_prefix"] == ""
 
@@ -265,7 +265,7 @@ async def test_a_marker_filters_by_its_id_prefix_and_reads_no_ref(
     reads: dict[str, list[Any]],
 ) -> None:
     """A marker in an open rules PR has no ref yet, so the list matches loom.memory."""
-    await Q._handle_memory_list(_list(marker="loom:0123456789ab.9e1c22ab"))
+    await Q._handle_memory_list(_list(marker="loom:0123456789ab.9e1c22ab"), None)
     assert [c["id_prefix"] for c in reads["list"]] == ["01234567-89ab"]
     assert [c["id_prefix"] for c in reads["count"]] == ["01234567-89ab"] * 2
     assert reads["states"] == [] and reads["list"][0]["ref_states"] is None
@@ -326,6 +326,7 @@ async def test_the_score_order_applies_both_filters(monkeypatch: pytest.MonkeyPa
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         {"ref_states": ["declined"], "id_prefix": "01234567-89ab"},
+        None,
     )
     page, total = ch.statements("FROM loom.memory FINAL")
     for stmt in (page, total):
@@ -342,7 +343,7 @@ async def test_refs_ride_projected_entries_and_are_left_out_when_none(
 ) -> None:
     """One refs read for the page; the dashboard names `fields` without the refs and still
     gets them, and an entry with none carries no field."""
-    out = await Q._handle_memory_list(_list(fields=PAGE_FIELDS))
+    out = await Q._handle_memory_list(_list(fields=PAGE_FIELDS), None)
     assert reads["refs"] == [sorted([IN_FILE, PLAIN])]
     in_file, plain = out.model_dump(mode="json")["entries"]
     assert in_file["instruction_refs"] == [
@@ -366,7 +367,7 @@ async def test_an_org_that_never_synced_reads_no_ref_for_the_page(
         return False
 
     monkeypatch.setattr(refs_store, "org_has_refs", never)
-    out = await Q._handle_memory_list(_list())
+    out = await Q._handle_memory_list(_list(), None)
     assert reads["refs"] == []
     assert all("instruction_refs" not in e for e in out.model_dump(mode="json")["entries"])
 
@@ -378,7 +379,7 @@ async def test_a_ref_at_an_older_hash_is_not_current(
         return {IN_FILE: [_ref("kept", sha8="bbbbbbbb", declined="aaaaaaaa")]}
 
     monkeypatch.setattr(refs_store, "refs_for_memories", older)
-    out = await Q._handle_memory_list(_list())
+    out = await Q._handle_memory_list(_list(), None)
     (ref,) = out.entries[0].instruction_refs
     assert (ref.state, ref.current, ref.rewrite_declined) == ("kept", False, True)
 
@@ -418,6 +419,7 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         {"ref_states": None, "id_prefix": ""},
+        None,
     )
     (entry,) = out.entries
     assert [(r.state, r.current) for r in entry.instruction_refs] == [

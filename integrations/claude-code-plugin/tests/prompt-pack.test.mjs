@@ -106,6 +106,53 @@ test("a standalone progress or review status question needs no code pointers", (
   }
 });
 
+test("standalone Git and pull request instructions leave memory recall independent", () => {
+  for (const prompt of [
+    "Please commit and push.",
+    "  COMMIT  these changes! ",
+    "Commit my changes and push.",
+    "Push the current branch.",
+    "Commit and push all changes.",
+    "Please push this branch.",
+    "Please show me the git status.",
+    "Check git status.",
+    "Create a PR.",
+    "Open a draft pull request.",
+    "Please commit and push, then open a PR.",
+    "Push and create a pull request.",
+    "Please merge this PR.",
+    "Squash and merge the pull request.",
+    "Merge PR #123.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    assert.equal(pickAsked(codeLookup(prompt, ""), ""), false, prompt);
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact }), null, prompt);
+  }
+});
+
+test("only the whole prompt can rule out a code lookup for a workflow request", () => {
+  const mixed = "Open a draft pull request. Reply with the parser file names.";
+  assert.equal(searchQuery(mixed), "Open a draft pull request.");
+  for (const prompt of [mixed, "Review this pull request.", "Push the update.", "Merge the branches."])
+    assert.equal(codeLookup(prompt, "")?.op, "code.search", prompt);
+  for (const prompt of [
+    "Commit and push. Fix the parser code first.",
+    "Check git status and explain the failed tests.",
+    "Commit and push the changes in client.py.",
+    "Open a PR. Reply with the parser file names.",
+    "Please merge this PR.\nReview api.py first.",
+    "Please commit the changes and run tests.",
+    "Create a PR to fix the upload bug.",
+    "Rebase the branch after checking the code.",
+    "How does the push method commit its changes?",
+    "Where does the code open a pull request?",
+    'Find the string "Commit and push" in the code.',
+    "Merge PR #123 after fixing test_upload.py.",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
+});
+
 test("a request about code is distinct from the status of the work", () => {
   const mixed = "Is this done yet? Reply with the names of the parser files.";
   assert.equal(searchQuery(mixed), "Is this done yet?");
