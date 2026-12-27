@@ -1892,8 +1892,10 @@ and an abort writes `moved` there; [apply](#apply) takes C1 through `draining`, 
   namespace on a cell (by halves elsewhere), so each part fits the limit. A test lists,
   each with why, every module that holds a ClickHouse mutation and calls `execute`.
 - **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
-  `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
-  not acknowledged by the settings of the process that wrote it.
+  `org_registry.fence_window()` plus `ch.write_limit_s()`, and `refresh_s`, its writer's own
+  `org_registry.skip_window()`, the longest it goes between two writes of the row while it
+  keeps reading; so a move judges a row that has not acknowledged by the settings of the
+  process that wrote it.
 - **Workers.** `org_registry.work_refused` lists, beside the orgs that are not active, every
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
@@ -2154,32 +2156,37 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
     org 409 `WRONG_CELL` from then on, and keeps its copy.
 
 - **The lift.** Before 9a, a step past `--max-window` (10 minutes by default, counted from
-  the `moving` commit), a C1 reader row that has not acknowledged the seal, was not written
-  within a refresh and whose window would hold the seal past `--max-window` (a reader that
-  keeps reading is waited for), a C2 reader row that would hold 9c past it the same way
-  (checked before the seal and before 9a), an interruption (Ctrl-C or SIGTERM) or any
-  failure gives C1 the org back: the constraints dropped, C1's row `held`, the move's dirty
-  and claimed rows deleted; C2's verified units and the move stay (exit 3). Before the
-  drain, `apply` refuses (exit 2), changing nothing, an org whose directory row is not
-  `active`, C1 readers behind the move's last change, and a C2 reader row of a build before
-  the readers' migration younger than a day, which C2's switch would wait on. After the
-  drain, a window whose prediction (the drain's last pass plus the seal's margin) is past
-  `--max-window` lifts the run. Parked deliveries, an abandoned or failed erasure, the org's
-  rows in a table that stops a move, or a drain past its timeout stop the run named (exit
-  5), lifted. A suspension that commits before 9a refuses the flip, so the run lifts. A 9a
-  call that fails otherwise (a timeout, a lost connection, a 5xx) stops the run with C1
-  `sealed` (exit 4): the router may still commit that call. The re-run's takeover changes
-  the move's owner under its row lock, so it is ordered after the call, and a late call
-  under the old owner is refused: the re-run finds the move `open` and lifts, or `flipping`
-  and finishes. From 9a on a router's refusal, such as a 404 from a router replica of an
-  earlier build, exits 4 too: C1 no longer serves the org.
-- **The re-run.** A run that stopped before 9a is lifted by the next one, which starts again
-  from the drain. From 9a on a run never lifts: the next one finishes the flip, each step
-  finding its own write done (9a's row already written or C2 `held`, 9c committed, the
-  `org.move_in` row present, the placement moved). It copies nothing, so it runs none of the
-  copy's checks: a cell's ClickHouse upgraded after 9a does not hold the flip. It writes
-  nothing at C2 unless C1's row is `sealed` or `moved` under the move, and stops (exit 5) on
-  any other C1 row.
+  the `moving` commit), a C1 reader row that has not acknowledged the seal, is older than
+  the refresh it records (`refresh_s`, its writer's own `skip_window()`) and whose window
+  would hold the seal past `--max-window` (a reader that keeps reading is waited for, until
+  `--max-window`), a C2 reader row that would hold 9c past it the same way (checked before
+  the seal and before 9a), or a failed check gives C1 the org back: the constraints dropped,
+  C1's row `held`, the move's dirty and claimed rows deleted; C2's verified units and the
+  move stay (exit 3). Any other stop before 9a lifts the same way and exits by its cause: a
+  refusal 2, a blocker 5, SIGTERM or an unknown error 4, each line saying to run the same
+  command again, as an interruption by Ctrl-C does before it ends the command. Before the
+  drain, `apply` refuses (exit 2) an org whose directory row is not `active`, C1 readers
+  behind the move's last change, and a C2 reader row of a build before the readers'
+  migration younger than a day, which C2's switch would wait on. After the drain, a window
+  whose prediction (the drain's last pass plus the seal's margin) is past `--max-window`
+  lifts the run. Parked deliveries, an abandoned or failed erasure, the org's rows in a
+  table that stops a move, or a drain past its timeout stop the run named (exit 5), lifted.
+  A ClickHouse unit C1 still changes during the last pass's read lifts the run, since no
+  later pass copies it. A suspension that commits before 9a refuses the flip, so the run
+  lifts. A 9a call that fails otherwise (a timeout, a lost connection, a 5xx) stops the run
+  with C1 `sealed` (exit 4): the router may still commit that call. The re-run's takeover
+  changes the move's owner under its row lock, so it is ordered after the call, and a late
+  call under the old owner is refused: the re-run finds the move `open` and lifts, or
+  `flipping` and finishes. From 9a on a router's refusal, such as a 404 from a router
+  replica of an earlier build, exits 4 too: C1 no longer serves the org.
+- **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
+  takeover and before any check that may refuse it (both cells' versions and builds, the
+  tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
+  drain. From 9a on a run never lifts: the next one finishes the flip, each step finding its
+  own write done (9a's row already written or C2 `held`, 9c committed, the `org.move_in` row
+  present, the placement moved). It copies nothing, so it runs none of the copy's checks: a
+  cell's ClickHouse upgraded after 9a does not hold the flip. It writes nothing at C2 unless
+  C1's row is `sealed` or `moved` under the move, and stops (exit 5) on any other C1 row.
 - **What the org's users see.** Writes answer 503 `ORG_MOVING` from the `moving` commit, and
   every call from the seal, until C2's switch. Tokens are valid in the cell that minted
   them, so a C1 token then answers 409 `WRONG_CELL` naming C2 and its host: people sign in

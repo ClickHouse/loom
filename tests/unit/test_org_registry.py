@@ -60,8 +60,9 @@ class _Orgs:
         self.seq = 0
         self.required = False
         self.acks: list[tuple[str, int]] = []
-        # the window_s of each enrollment and acknowledgement
+        # the window_s and refresh_s of each enrollment and acknowledgement
         self.windows: list[float] = []
+        self.refreshes: list[float] = []
         # loom.cell_readers: participant -> (read_at on `clock`, orgs_seq)
         self.readers: dict[str, tuple[float, int]] = {}
         self.statements: list[str] = []  # every execute, in order
@@ -151,10 +152,12 @@ class _Orgs:
         if sql == org_registry._ENROLL:
             self.readers[args[0]] = (self.clock.t, 0)
             self.windows.append(args[1])
+            self.refreshes.append(args[2])
             return "INSERT 0 1"
         assert sql == org_registry._ACK
         self.acks.append((args[0], args[1]))
         self.windows.append(args[2])
+        self.refreshes.append(args[3])
         self.readers[args[0]] = (self.clock.t, args[1])
         return "INSERT 0 1"
 
@@ -1813,16 +1816,19 @@ async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
 
 
 @pytest.mark.asyncio
-async def test_enroll_and_acknowledge_write_the_processs_own_window(
+async def test_enroll_and_acknowledge_write_the_processs_own_window_and_refresh(
     orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
     orgs.write("x", "active")
     assert await cell.refresh()
     assert orgs.windows and set(orgs.windows) == {org_registry.fence_window() + 60.0}
+    assert set(orgs.refreshes) == {org_registry.skip_window()}
     monkeypatch.setattr(settings, "ch_timeout_write_s", 600.0)
+    monkeypatch.setattr(settings, "tenancy_mode_cache_s", 15)
     assert await cell.refresh()
     assert orgs.windows[-1] == org_registry.fence_window() + 600.0
+    assert orgs.refreshes[-1] == 15 + settings.pg_statement_timeout_ms / 1000
 
 
 @pytest.mark.asyncio

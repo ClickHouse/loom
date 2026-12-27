@@ -22,15 +22,14 @@ from typing import Any
 
 import pytest
 
-from server.cli import cell_move
+from server.cli import cell_move, cell_move_copy
 from server.cli import cell_move_apply as apply
-from server.cli import cell_move_copy as copy
 from server.cli import cell_move_inventory as inventory
 from server.core import cell_triggers, org_registry, pg
 from server.core.schema import pg_migrate
 from tests.integration._pg_database import create_database, drop_database
 
-MOVE = copy.Move("a" * 32, "b" * 32, "x")
+MOVE = cell_move_copy.Move("a" * 32, "b" * 32, "x")
 _FENCES = (
     "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
     "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom' AND t.tgname = $1"
@@ -60,7 +59,7 @@ async def _cell(admin_dsn: str, name: str, x_state: str) -> AsyncIterator[tuple[
                 await conn.close()
 
         await pg_migrate.migrate(connect=_connect)
-        conn = await asyncpg.connect(dsn, server_settings={**_LOOM, **copy.TEXT_SETTINGS})
+        conn = await asyncpg.connect(dsn, server_settings={**_LOOM, **cell_move_copy.TEXT_SETTINGS})
         await pg.init_connection(conn)
         try:
             await conn.execute(_PROBE)
@@ -111,12 +110,13 @@ async def _cells(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[apply.R
         _cell(admin, "eu-1", "held") as (c1_dsn, c1),
         _cell(admin, "eu-2", "incoming") as (_, c2),
     ):
-        probe = await copy.pg_table(c1, c2, "move_probe")
+        probe = await cell_move_copy.pg_table(c1, c2, "move_probe")
         limits = apply.Limits(max_window=60.0, drain_timeout=30.0, wait=10.0)
         source = SimpleNamespace(
             cell="eu-1", ch_cluster="", ch_database="c1", ch_telemetry_database="c1_telemetry"
         )
         cells = cell_move.Cells(source, c1, c2, None, None)  # type: ignore[arg-type]
+        same_major = await cell_move_copy.pg_major(c1) == await cell_move_copy.pg_major(c2)
         run = apply.Run(
             cells=cells,
             directory=None,  # type: ignore[arg-type]
@@ -126,10 +126,10 @@ async def _cells(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[apply.R
             pg_window=[],
             ch_tables=[],
             ch_window=[],
-            fmt="binary" if await copy.pg_major(c1) == await copy.pg_major(c2) else "text",
+            fmt="binary" if same_major else "text",
             c1=apply.fence.Side(None),
             fenced=[],
-            sets=copy.PartSets(
+            sets=cell_move_copy.PartSets(
                 apply.fence.Side(None), apply.fence.Side(None), cells.databases(), 1
             ),
             pause=apply.Pause(limits.max_window),
@@ -218,10 +218,12 @@ async def test_the_seal_waits_for_a_reader_below_it_until_its_window_passes(
         c1 = run.cells.source_pg
         for frm, to in (("held", "draining"), ("draining", "moving")):
             assert await apply.write_state(c1, "x", MOVE.move_id, MOVE.owner, (frm,), to)
-        # One reader keeps up; one stopped at seq 0, two seconds into its window of three.
+        # One reader keeps up; one stopped at seq 0 (its row is older than its refresh), a
+        # second into its window of three, which ends within the pause: it is waited for.
         await c1.execute(
-            "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s) VALUES "
-            "('keeps-up', now(), 1000000, 30), ('stopped', now() - interval '1 second', 0, 3)"
+            "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+            "VALUES ('keeps-up', now(), 1000000, 30, 10), "
+            "('stopped', now() - interval '1 second', 0, 3, 0.5)"
         )
         started = time.monotonic()
         seq = await apply.seal(run)
@@ -268,7 +270,9 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
             "claimed_at": None,
         }
         # A run whose owner C2's row does not name writes nothing.
-        other = apply.Run(**{**run.__dict__, "ident": copy.Move(MOVE.move_id, "c" * 32, "x")})
+        other = apply.Run(
+            **{**run.__dict__, "ident": cell_move_copy.Move(MOVE.move_id, "c" * 32, "x")}
+        )
         with pytest.raises(cell_move.Blocked):
             await apply.write_registry(other, org_row)
         assert await c2.fetchval("SELECT count(*) FROM loom.orgs WHERE org = 'x'") == 0

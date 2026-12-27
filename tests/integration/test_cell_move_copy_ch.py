@@ -390,7 +390,7 @@ async def test_change_detection_reads_a_unit_only_where_the_orgs_parts_changed(
     async with own_database() as dsn, _cells() as (source, target, src, dst):
         pg_conn = await asyncpg.connect(dsn)
         try:
-            dbs = (src, dst)
+            dbs = cell_move_copy.Databases(src, dst)
             table = await cell_move_copy.ch_table(source, target, "loom.probe", dbs, staged=False)
             run = _apply_run(source, target, pg_conn, dbs, [table])
 
@@ -456,8 +456,10 @@ async def test_change_detection_sends_no_list_of_the_other_orgs_partitions() -> 
         await source.execute(f"INSERT INTO {src['loom']}.probe_orgs VALUES ('x', 1), ('x', 2)")
         pg_conn = await asyncpg.connect(dsn)
         try:
-            dbs = (src, dst)
-            table = await cell_move_copy.ch_table(source, target, "loom.probe_orgs", dbs, staged=False)
+            dbs = cell_move_copy.Databases(src, dst)
+            table = await cell_move_copy.ch_table(
+                source, target, "loom.probe_orgs", dbs, staged=False
+            )
             run = _apply_run(source, target, pg_conn, dbs, [table])
             differ = await apply.ch_differs(run, [table], target_too=True)
             assert len(differ) == 1

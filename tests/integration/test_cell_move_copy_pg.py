@@ -264,7 +264,7 @@ async def test_the_tenancy_rows_take_a_runs_owner_and_refuse_an_aborts_or_anothe
 
     from server.cli import cell_move
 
-    later = copy.Move(MOVE.move_id, "e" * 32, "x")
+    later = cell_move_copy.Move(MOVE.move_id, "e" * 32, "x")
     record = {"owners": {MOVE.owner: {"kind": "run"}, later.owner: {"kind": "run"}}}
     async with _cells() as (source, target):
         cells = cell_move.Cells(SimpleNamespace(cell="eu-1"), source, target, None, None)
@@ -287,7 +287,7 @@ async def test_the_tenancy_rows_take_a_runs_owner_and_refuse_an_aborts_or_anothe
             await source.fetchval("SELECT owner FROM loom.tenancy WHERE org = 'x'") == later.owner
         )
         with pytest.raises(cell_move.Refused):
-            await cell_move.own_rows(cells, copy.Move("f" * 32, MOVE.owner, "x"), record)
+            await cell_move.own_rows(cells, cell_move_copy.Move("f" * 32, MOVE.owner, "x"), record)
         # An owner the record lists as no run's is an abort's: a run never takes it back.
         await source.execute("UPDATE loom.tenancy SET owner = $1 WHERE org = 'x'", "a" * 32)
         with pytest.raises(cell_move.Refused, match="abort"):

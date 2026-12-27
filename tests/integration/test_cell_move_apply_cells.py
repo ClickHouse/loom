@@ -56,7 +56,7 @@ _ENTRY = (
     "from server.core import org_move\n"
     "org_move.MUTATIONS_MIGRATION = org_move.READER_MIGRATION\n"
     "cell_move.cmd_precopy = lambda args: cell_move._run(\n"
-    "    args, lambda cells, d: cell_move.precopy(cells, d, args.org)\n"
+    "    args, lambda cells, d: cell_move.precopy(cells, d, args.org, threads=4)\n"
     ")\n"
     "sys.exit(main(sys.argv[1:]))\n"
 )
@@ -277,16 +277,17 @@ async def _other_org_writes(database: str, stop: asyncio.Event) -> int:
 
 
 async def _lifted_at_the_window(fleet: dict[str, Any], org: str) -> None:
-    """A C1 reader that has read the move's last change but would hold the seal for five
-    minutes: `apply --max-window 90s` lifts at the seal, and gives C1 the org back."""
+    """A C1 reader that read the move's last change and then stopped reading (its row older
+    than the refresh it records), whose window would hold the seal for five minutes: `apply
+    --max-window 90s` lifts at the seal, and gives C1 the org back."""
     import asyncpg
 
     c1 = await asyncpg.connect(fleet["alpha"]["dsn"])
     c2 = await asyncpg.connect(fleet["beta"]["dsn"])
     try:
         await c1.execute(
-            "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s) "
-            "SELECT 'slow-reader', now(), max(change_seq), 300 FROM loom.tenancy"
+            "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+            "SELECT 'slow-reader', now(), max(change_seq), 300, 1 FROM loom.tenancy"
         )
         code, _, _ = await _move(fleet, org, "apply", "--max-window", "90s")
         assert code == 3

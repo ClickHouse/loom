@@ -72,14 +72,16 @@ _DELTA = (
     "FROM loom.tenancy WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"
 )
 _ACK = (
-    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s) "
-    "VALUES ($1, now(), $2, $3) ON CONFLICT (participant) DO UPDATE SET "
-    "read_at = excluded.read_at, orgs_seq = excluded.orgs_seq, window_s = excluded.window_s"
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+    "VALUES ($1, now(), $2, $3, $4) ON CONFLICT (participant) DO UPDATE SET "
+    "read_at = excluded.read_at, orgs_seq = excluded.orgs_seq, window_s = excluded.window_s, "
+    "refresh_s = excluded.refresh_s"
 )
 _ENROLL = (
-    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s) "
-    "VALUES ($1, now(), 0, $2) ON CONFLICT (participant) DO UPDATE SET "
-    "read_at = excluded.read_at, orgs_seq = 0, window_s = excluded.window_s"
+    "INSERT INTO loom.cell_readers (participant, read_at, orgs_seq, window_s, refresh_s) "
+    "VALUES ($1, now(), 0, $2, $3) ON CONFLICT (participant) DO UPDATE SET "
+    "read_at = excluded.read_at, orgs_seq = 0, window_s = excluded.window_s, "
+    "refresh_s = excluded.refresh_s"
 )
 # The first org a move lists in a state that refuses a ClickHouse mutation of $1, for a
 # process that holds no map; with $2 (a mutation of any org) also any org `FENCES_ANY`
@@ -416,25 +418,28 @@ def window_s() -> float:
 
 def skip_window() -> float:
     """How soon after the previous read's acknowledgement started a read may skip
-    enrolling: one refresh and one statement timeout."""
+    enrolling: one refresh and one statement timeout. A process writes it on its reader row
+    too, as the longest it goes between two writes of the row while it keeps reading."""
     return settings.tenancy_mode_cache_s + settings.pg_statement_timeout_ms / 1000
 
 
 @dataclasses.dataclass(frozen=True)
 class Unacknowledged:
     """A reader row a writer's fence still waits on: it acknowledges a seq below the
-    writer's, and it is younger than its own window (None: a build that writes none)."""
+    writer's, and it is younger than its own window (None: a build that writes none). Its
+    `refresh_s` is its writer's `skip_window()`, 0 where the row records none."""
 
     participant: str
     orgs_seq: int
     age_s: float
     window_s: float | None
+    refresh_s: float
 
 
 # The rows below $1 younger than their writer's window, on this Postgres's clock; a row with
 # no window (an earlier build's) counts while it is younger than a day.
 _UNACKNOWLEDGED = (
-    "SELECT participant, orgs_seq, window_s, "
+    "SELECT participant, orgs_seq, window_s, coalesce(refresh_s, 0) AS refresh_s, "
     "extract(epoch FROM now() - read_at)::float8 AS age_s FROM loom.cell_readers "
     "WHERE orgs_seq < $1 AND read_at > now() - make_interval(secs => "
     f"coalesce(window_s, {READER_ROW_DAYS * 86400})) ORDER BY participant"
@@ -455,6 +460,7 @@ async def unacknowledged(conn: Any, seq: int) -> list[Unacknowledged]:
             int(r["orgs_seq"]),
             float(r["age_s"]),
             None if r["window_s"] is None else float(r["window_s"]),
+            float(r["refresh_s"]),
         )
         for r in rows
     ]
@@ -479,7 +485,7 @@ async def enroll() -> None:
     if skip:
         return
     async with pg.transaction() as conn:
-        await conn.execute(_ENROLL, str(process_identity()), window_s())
+        await conn.execute(_ENROLL, str(process_identity()), window_s(), skip_window())
 
 
 async def acknowledge() -> bool:
@@ -489,7 +495,9 @@ async def acknowledge() -> bool:
     try:
         async with pg.transaction() as conn:
             await conn.execute(LOCAL_COMMIT)
-            await conn.execute(_ACK, str(process_identity()), acknowledged_seq(), window_s())
+            await conn.execute(
+                _ACK, str(process_identity()), acknowledged_seq(), window_s(), skip_window()
+            )
     except Exception as e:  # noqa: BLE001 — a failed acknowledgement fails the read, not the loop
         log.warning("org registry: acknowledgement not written: %s", e)
         return False

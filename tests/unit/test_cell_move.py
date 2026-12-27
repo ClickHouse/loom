@@ -454,7 +454,7 @@ async def test_no_move_starts_until_every_process_sends_its_mutations_through_mu
         assert (migration, later) == (org_move.READER_MIGRATION, marker)
         return behind[conn]
 
-    monkeypatch.setattr(cell_move.copy, "pg_major", _major)
+    monkeypatch.setattr(cell_move.cell_move_copy, "pg_major", _major)
     monkeypatch.setattr(cell_move.pg_instances, "below", _below)
     monkeypatch.setattr(cell_move.settings, "cell", "eu-2")
     source: Any = SimpleNamespace(cell="eu-1")

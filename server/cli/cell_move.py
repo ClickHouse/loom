@@ -1,5 +1,5 @@
-"""`loom cell move plan|precopy|apply|status|abort`: move an org X from the cell that
-holds it (C1) to another cell (C2), run with C2's own configuration and C1's env file
+"""`loom cell move plan|precopy|apply|status|abort`: move an org X from the cell that holds
+it (C1) to another cell (C2), run with C2's own configuration and C1's env file
 (`--source-env`). The steps, the exit codes and why each check exists are in
 docs/architecture/cells.md, "Precopy" and "Apply"; `apply` runs in
 server/cli/cell_move_apply.py. `precopy` refuses in this build (`RECEIPT_HOLD`); its steps

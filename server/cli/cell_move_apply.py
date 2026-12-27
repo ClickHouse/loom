@@ -35,17 +35,20 @@ both cells' tables is put again where a table lacks it.
    placement to C2.
 10. **C1.** C1's row `sealed -> moved`, naming C2 and the org's host there.
 
-Before 9a a passed `--max-window`, a failed check or an interruption (Ctrl-C, SIGTERM) lifts
-the run: C1's constraints dropped, C1's row back to `held`, its dirty and claimed rows
-deleted, C2's verified units and the move kept (exit 3). A reader that stopped reading lifts
-the run when the seal's wait (a C1 reader) or 9c's (a C2 reader, checked in 7 and 9a) would
-hold it past `--max-window`; one that keeps reading is waited for. A refused call at 9a
-lifts too; any other failed call there leaves C1 sealed (exit 4), since the router may still
-commit the flip. From 9a on no failure lifts, and every one, a router's refusal included,
-leaves C1 sealed (exit 4 or 5). A re-run's takeover is ordered after that call: a re-run of
-a crashed apply lifts what it finds before 9a and starts again from the drain; from 9a on it
-finishes the flip, once C1's row reads `sealed` or `moved`, and runs none of the copy's
-checks.
+Before 9a a passed `--max-window` or a failed check lifts the run: C1's constraints dropped,
+C1's row back to `held`, its dirty and claimed rows deleted, C2's verified units and the
+move kept (exit 3). Any other stop there lifts the same way and exits by its cause: a
+refusal 2, a blocker 5, SIGTERM or an unknown error 4, with "run the same command again",
+which Ctrl-C prints too before it ends the command. A reader whose row is older than its own
+refresh (it stopped reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a C2
+reader, checked in 7 and 9a) would hold it past `--max-window`; one that keeps reading is
+waited for, at the seal until `--max-window`. A refused call at 9a lifts too; any other
+failed call there leaves C1 sealed (exit 4), since the router may still commit the flip.
+From 9a on no failure lifts, and every one, a router's refusal included, leaves C1 sealed
+(exit 4 or 5). A re-run's takeover is ordered after that call: a re-run of a crashed apply
+lifts what it finds before 9a, before any check that may refuse it, and starts again from
+the drain; from 9a on it finishes the flip, once C1's row reads `sealed` or `moved`, and
+runs none of the copy's checks.
 """
 
 from __future__ import annotations
@@ -59,8 +62,7 @@ from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from server.cli import cell_attach_pg, cell_move
-from server.cli import cell_move_copy as copy
+from server.cli import cell_attach_pg, cell_move, cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
 from server.cli.cell_move import Blocked, Lifted, Refused, Unfinished
@@ -81,7 +83,7 @@ FLIP_GENERATIONS = ("blacklist", "collections", "grants", "groups", "namespaces"
 MOVE_IN = "org.move_in"
 
 # A ClickHouse unit: the table and one partition id.
-Unit = tuple[copy.ChTable, str]
+Unit = tuple[cell_move_copy.ChTable, str]
 
 
 @dataclass(frozen=True)
@@ -126,7 +128,7 @@ class Mover:
 
     cells: cell_move.Cells
     directory: cell_move.Directory
-    ident: copy.Move
+    ident: cell_move_copy.Move
     pause: Pause
 
     @property
@@ -135,18 +137,27 @@ class Mover:
 
 
 @dataclass
-class Run(Mover):
-    """One run of `apply` from the drain: the flip's reads and what it copies."""
+class Lifter(Mover):
+    """What a lift reads beside the move: the run's limits and C1's ClickHouse servers."""
 
     limits: Limits
-    pg_tables: list[copy.PgTable]
-    pg_window: list[copy.PgTable]
-    ch_tables: list[copy.ChTable]
-    ch_window: list[copy.ChTable]
-    fmt: str
     c1: fence.Side
+
+    def c1_databases(self) -> list[str]:
+        return list(self.cells.databases().source.values())
+
+
+@dataclass
+class Run(Lifter):
+    """One run of `apply` from the drain: the flip's reads and what it copies."""
+
+    pg_tables: list[cell_move_copy.PgTable]
+    pg_window: list[cell_move_copy.PgTable]
+    ch_tables: list[cell_move_copy.ChTable]
+    ch_window: list[cell_move_copy.ChTable]
+    fmt: str
     fenced: list[fence.Fenced]
-    sets: copy.PartSets
+    sets: cell_move_copy.PartSets
     passes: int = 0
     moving_at: float | None = None
     sealed_at: float | None = None
@@ -155,10 +166,7 @@ class Run(Mover):
     def constraint(self) -> str:
         return fence.name(self.ident.move_id, self.ident.owner)
 
-    def c1_databases(self) -> list[str]:
-        return list(self.cells.databases()[0].values())
-
-    def by_name(self) -> dict[str, copy.PgTable]:
+    def by_name(self) -> dict[str, cell_move_copy.PgTable]:
         return {t.name: t for t in (*self.pg_tables, *self.pg_window)}
 
 
@@ -252,7 +260,7 @@ async def open_work(run: Run) -> tuple[list[str], list[str]]:
         )
     rows = await run.cells.source_ch.query_all(
         "SELECT toString(status) AS status, count() AS n FROM "
-        f"{ch_names.quote(run.cells.databases()[0]['loom'])}.erasure_requests FINAL "
+        f"{ch_names.quote(run.cells.databases().source['loom'])}.erasure_requests FINAL "
         "WHERE org = {org:String} AND status IN ('queued', 'in_progress', 'failed') "
         "GROUP BY status ORDER BY status",
         {"org": org},
@@ -306,13 +314,15 @@ async def owed(run: Run) -> tuple[list[str], list[str]]:
 # --- Copies -------------------------------------------------------------------------------
 
 
-async def _namespaces(conn: Any, table: copy.PgTable, org: str) -> set[str]:
+async def _namespaces(conn: Any, table: cell_move_copy.PgTable, org: str) -> set[str]:
     if not table.by_namespace:
         return {""}
-    return set(await copy.pg_units(conn, table, org))
+    return set(await cell_move_copy.pg_units(conn, table, org))
 
 
-async def copy_pg(run: Run, table: copy.PgTable, namespaces: set[str] | None = None) -> int:
+async def copy_pg(
+    run: Run, table: cell_move_copy.PgTable, namespaces: set[str] | None = None
+) -> int:
     """Copy the org's units of `table` (every unit either cell holds when `namespaces` is
     None), a unit C1 no longer holds emptied at C2."""
     cells = run.cells
@@ -321,7 +331,7 @@ async def copy_pg(run: Run, table: copy.PgTable, namespaces: set[str] | None = N
             cells.target_pg, table, run.org
         )
     for namespace in sorted(namespaces):
-        await copy.copy_pg_unit(
+        await cell_move_copy.copy_pg_unit(
             cells.source_pg, cells.target_pg, run.ident, table, namespace, fmt=run.fmt
         )
     return len(namespaces)
@@ -340,14 +350,16 @@ async def _recorded(run: Run, table: str) -> dict[str, tuple[str, str]]:
     return {str(r["partition_id"]): (str(r["fingerprint"]), str(r["parts"])) for r in rows}
 
 
-async def ch_differs(run: Run, tables: list[copy.ChTable], *, target_too: bool) -> list[Unit]:
+async def ch_differs(
+    run: Run, tables: list[cell_move_copy.ChTable], *, target_too: bool
+) -> list[Unit]:
     """The ClickHouse units whose C1 fingerprint is not their record at C2 (with
     `target_too`, or whose C2 fingerprint is not), over every recorded unit and every other
     partition holding the org's rows at either cell: (table, partition).
 
-    A unit is read at a cell only when its part set there (`copy.PartSets`) is not the one
-    recorded with it: unchanged parts hold the rows the record was read from. A unit read
-    again and found equal to its record takes the part set read before it."""
+    A unit is read at a cell only when its part set there (`cell_move_copy.PartSets`) is not
+    the one recorded with it: unchanged parts hold the rows the record was read from. A unit
+    read again and found equal to its record takes the part set read before it."""
     cells, org, threads = run.cells, run.org, run.sets.threads
     out: list[Unit] = []
     for t in tables:
@@ -359,36 +371,44 @@ async def ch_differs(run: Run, tables: list[copy.ChTable], *, target_too: bool) 
             if not fingerprint.startswith(f"{FORM}:"):
                 out.append((t, p))  # unrecorded, or recorded in another form
                 continue
-            c1, c2 = copy.split_sets(sets)
-            if c1 != c1_now.get(p, copy.NO_PARTS):
-                now = await copy.unit_fingerprint(
+            c1, c2 = cell_move_copy.split_sets(sets)
+            if c1 != c1_now.get(p, cell_move_copy.NO_PARTS):
+                now = await cell_move_copy.unit_fingerprint(
                     cells.source_ch, t, org, p, target=False, threads=threads
                 )
                 if fingerprint != now:
                     out.append((t, p))
                     continue
-                c1 = c1_now.get(p, copy.NO_PARTS)
-            if target_too and c2 != c2_now.get(p, copy.NO_PARTS):
-                now = await copy.unit_fingerprint(
+                c1 = c1_now.get(p, cell_move_copy.NO_PARTS)
+            if target_too and c2 != c2_now.get(p, cell_move_copy.NO_PARTS):
+                now = await cell_move_copy.unit_fingerprint(
                     cells.target_ch, t, org, p, target=True, threads=threads
                 )
                 if fingerprint != now:
                     out.append((t, p))
                     continue
-                c2 = c2_now.get(p, copy.NO_PARTS)
-            if copy.join_sets(c1, c2) != sets:
-                await copy.record_sets(
-                    cells.target_pg, run.ident, t.name, p, fingerprint, copy.join_sets(c1, c2)
+                c2 = c2_now.get(p, cell_move_copy.NO_PARTS)
+            if cell_move_copy.join_sets(c1, c2) != sets:
+                await cell_move_copy.record_sets(
+                    cells.target_pg,
+                    run.ident,
+                    t.name,
+                    p,
+                    fingerprint,
+                    cell_move_copy.join_sets(c1, c2),
                 )
     return out
 
 
-async def copy_ch(run: Run, units: list[Unit]) -> int:
-    """Copy each unit, recorded with its part sets, then drop the run's staging tables."""
+async def copy_ch(run: Run, units: list[Unit]) -> list[Unit]:
+    """Copy each unit, recorded with its part sets, then drop the run's staging tables.
+    Returns the units C1 changed during their read, which stay unrecorded for a later pass
+    (`cell_move_copy.copy_ch_unit`)."""
     cells = run.cells
-    staged: dict[str, copy.ChTable] = {}
+    staged: dict[str, cell_move_copy.ChTable] = {}
+    changed: list[Unit] = []
     for t, p in units:
-        await copy.copy_ch_unit(
+        recorded = await cell_move_copy.copy_ch_unit(
             cells.source_ch,
             cells.target_ch,
             cells.target_pg,
@@ -398,11 +418,13 @@ async def copy_ch(run: Run, units: list[Unit]) -> int:
             threads=run.sets.threads,
             sets=run.sets,
         )
+        if recorded is None:
+            changed.append((t, p))
         if t.staged:
             staged[t.name] = t
     for t in staged.values():
-        await copy.drop_staging(cells.target_ch, t.staging(run.ident.owner))
-    return len(units)
+        await cell_move_copy.drop_staging(cells.target_ch, t.staging(run.ident.owner))
+    return changed
 
 
 async def claim_marks(run: Run) -> list[tuple[str, dict[str, Any]]]:
@@ -502,14 +524,14 @@ async def unrecorded(run: Run) -> list[Unit]:
 # --- Lift ---------------------------------------------------------------------------------
 
 
-async def drop_constraints(run: Run) -> None:
+async def drop_constraints(run: Lifter) -> None:
     """Drop the move's constraints from C1's tables. The write pause may have ended, so the
     drop takes `--wait`, and at least a minute."""
     seconds = max(run.limits.wait, 60.0)
     await fence.drop(run.c1, run.c1_databases(), run.ident.move_id, seconds)
 
 
-async def lift(run: Run) -> None:
+async def lift(run: Lifter) -> None:
     """Give C1 the org back before the flip: its constraints dropped, its row `held`, the
     move's dirty and claimed rows deleted. C2's verified units and the move stay."""
     await drop_constraints(run)
@@ -687,12 +709,15 @@ async def seal(run: Run) -> int:
 
 
 def _stopped(waiting: list[org_registry.Unacknowledged], left: float) -> list[str]:
-    """The readers among `waiting` that a wait would hold past `left`: each one not written
-    within a refresh (`org_registry.skip_window`) whose window ends later. A reader that
-    keeps reading acknowledges within a refresh, whatever its window."""
-    quiet = org_registry.skip_window()
+    """The readers among `waiting` that a wait would hold past `left`: each one whose row is
+    older than the refresh it records (`refresh_s`, its own `skip_window`), so it stopped
+    reading, and whose window ends later. One that keeps reading is not named, whatever its
+    window: it acknowledges once it has applied the change and no `ch.mutate_org` call of
+    its own may still mutate a fenced org."""
     return [
-        w.participant for w in waiting if w.age_s > quiet and (w.window_s or 0.0) - w.age_s > left
+        w.participant
+        for w in waiting
+        if w.age_s > w.refresh_s and (w.window_s or 0.0) - w.age_s > left
     ]
 
 
@@ -712,8 +737,11 @@ async def last_pass(run: Run) -> None:
         if inventory.POSTGRES[t.name].klass == "revocation":
             await copy_pg(run, t)
     tables = [*run.ch_tables, *run.ch_window]
-    # An unrecorded unit differs too, and `copy_ch` records each one or raises.
-    await copy_ch(run, await ch_differs(run, tables, target_too=True))
+    # An unrecorded unit differs too. One C1 still changes after the seal is copied by no
+    # later pass, so the run lifts.
+    if changed := await copy_ch(run, await ch_differs(run, tables, target_too=True)):
+        names = ", ".join(f"{t.name}/{p}" for t, p in changed)
+        raise Lifted(f"C1 changed ClickHouse units during the last pass's read: {names}")
 
 
 async def flip(run: Mover, flipping: dict[str, Any]) -> dict[str, Any]:
@@ -784,10 +812,9 @@ async def _raise_task_seq(run: Mover) -> None:
             "SELECT coalesce(max(version), 0) FROM loom.tasks WHERE org = $1", run.org
         )
     )
+    loom_db = ch_names.quote(run.cells.databases().target["loom"])
     events = await run.cells.target_ch.query_all(
-        f"SELECT max(seq) AS s FROM {ch_names.quote(run.cells.databases()[1]['loom'])}"
-        ".task_events "
-        "WHERE org = {org:String}",
+        f"SELECT max(seq) AS s FROM {loom_db}.task_events WHERE org = {{org:String}}",
         {"org": run.org},
     )
     if events and events[0]["s"] is not None:
@@ -844,7 +871,7 @@ async def _move_in(run: Mover) -> None:
     once."""
     from server.observability import audit
 
-    loom_db = ch_names.quote(run.cells.databases()[1]["loom"])
+    loom_db = ch_names.quote(run.cells.databases().target["loom"])
     found = await run.cells.target_ch.query_all(
         f"SELECT count() AS n FROM {loom_db}.audit_log WHERE org = {{org:String}} "
         "AND event_type = {e:String} AND request_id = {m:String}",
@@ -888,33 +915,29 @@ async def _moved(run: Mover, peer_host: str) -> None:
 # --- The command --------------------------------------------------------------------------
 
 
-async def _prepare(
-    cells: cell_move.Cells,
-    directory: cell_move.Directory,
-    ident: copy.Move,
-    limits: Limits,
-    threads: int,
-) -> Run:
+async def _prepare(held: Lifter, threads: int) -> Run:
+    """The run from the drain: both cells' versions and builds checked, and the tables it
+    copies read at both cells."""
+    cells = held.cells
     checked = await cell_move.check_versions(cells)
     pg_tables, ch_tables = await cell_move.tables(cells)
     pg_window, ch_window = await cell_move.tables(cells, frozenset({"window"}))
-    c1 = await fence.side(cells.source_ch, str(cells.source.ch_cluster or ""))
     c2 = await fence.side(cells.target_ch, str(settings.ch_cluster or ""))
     fenced = [n for n, t in inventory.CLICKHOUSE.items() if t.klass == "fenced"]
     return Run(
         cells=cells,
-        directory=directory,
-        ident=ident,
-        limits=limits,
+        directory=held.directory,
+        ident=held.ident,
+        pause=held.pause,
+        limits=held.limits,
+        c1=held.c1,
         pg_tables=pg_tables,
         pg_window=pg_window,
         ch_tables=ch_tables,
         ch_window=ch_window,
         fmt=checked["pg_format"],
-        c1=c1,
-        fenced=await fence.tables(c1, fenced, cells.databases()[0]),
-        sets=copy.PartSets(c1, c2, cells.databases(), threads),
-        pause=Pause(limits.max_window),
+        fenced=await fence.tables(held.c1, fenced, cells.databases().source),
+        sets=cell_move_copy.PartSets(held.c1, c2, cells.databases(), threads),
     )
 
 
@@ -972,9 +995,6 @@ async def recheck(run: Run, step: str) -> None:
 async def to_the_flip(run: Run, seq_before: int) -> None:
     """Steps 1 to 8: everything before the router's flip, each failure lifted by `apply`."""
     cells, org = run.cells, run.org
-    if (await _row(cells.source_pg, org))["state"] != org_move.HELD:
-        note("lifting what an earlier run left at C1")
-        await lift(run)
     found = await run.directory.call("GET", f"/{run.ident.move_id}/org")
     if found["org_row"]["state"] != "active":
         raise Refused(f"org {org!r} is {found['org_row']['state']}: only an active org moves")
@@ -1073,14 +1093,20 @@ async def apply(
         "SELECT change_seq FROM loom.tenancy WHERE org = $1", org
     )
     taken = await cell_move.claim(cells, directory, found, owner)
-    ident = copy.Move(taken["move_id"], owner["owner"], org)
+    ident = cell_move_copy.Move(taken["move_id"], owner["owner"], org)
     await cell_move.put_fences(cells)
     await cell_move.own_rows(cells, ident, taken)
     result: dict[str, Any] = {"org": org, "move_id": ident.move_id, "owner": ident.owner}
     if taken["state"] != "open":
         again = Mover(cells, directory, ident, Pause(limits.max_window))
         return {**result, **await past_the_flip(finish(again, taken["state"]))}
-    run = await _prepare(cells, directory, ident, limits, threads)
+    c1 = await fence.side(cells.source_ch, str(cells.source.ch_cluster or ""))
+    held = Lifter(cells, directory, ident, Pause(limits.max_window), limits, c1)
+    # A run that stopped before 9a left C1 fenced, which no refusal below would lift.
+    if (await _row(cells.source_pg, org))["state"] != org_move.HELD:
+        note("lifting what an earlier run left at C1")
+        await lift(held)
+    run = await _prepare(held, threads)
     try:
         await to_the_flip(run, int(before or 0))
     except BaseException:
@@ -1095,7 +1121,7 @@ async def apply(
     return {**result, **done, "passes": run.passes}
 
 
-async def _lift_after_failure(run: Run) -> None:
+async def _lift_after_failure(run: Lifter) -> None:
     """Any failure before 9a gives C1 the org back; the failure itself is what exits."""
     try:
         await lift(run)

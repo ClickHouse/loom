@@ -530,16 +530,16 @@ class PartSets:
 
     source: Side
     target: Side
-    databases: tuple[dict[str, str], dict[str, str]]
+    databases: Databases
     threads: int
 
     async def at_source(self, table: ChTable, org: str, p: str = "") -> dict[str, str]:
         """Each partition holding the org's rows of `table` at C1 (only `p` when named)."""
-        return await self._sets_at(self.source, table.source, self.databases[0], table, org, p)
+        return await self._sets_at(self.source, table.source, self.databases.source, table, org, p)
 
     async def at_target(self, table: ChTable, org: str, p: str = "") -> dict[str, str]:
         """Each partition holding the org's rows of `table` at C2 (only `p` when named)."""
-        return await self._sets_at(self.target, table.target, self.databases[1], table, org, p)
+        return await self._sets_at(self.target, table.target, self.databases.target, table, org, p)
 
     async def _sets_at(
         self, side: Side, physical: str, databases: dict[str, str], table: ChTable, org: str, p: str
@@ -600,12 +600,12 @@ async def copy_ch_unit(
     threads: int,
     sets: PartSets | None = None,
 ) -> str | None:
-    """Copy the org's rows of partition `p` and record the unit at C2 once it verifies,
-    with its part sets when `sets` reads them; returns its fingerprint. A unit C1 changed
-    during its read lands as read and stays unrecorded, for the next pass or the delta
-    after the hold (None). C2 holding other rows than the attempt read or sent is tried
-    again, and the `ATTEMPTS`th raises `CopyFailed`. A staged table's staging table must
-    exist (`create_staging`, once a pass)."""
+    """Copy the org's rows of partition `p` and record the unit at C2 once it verifies, with
+    its part sets when `sets` reads them; returns its fingerprint. A unit C1 changed during
+    its read lands as read and stays unrecorded, for the next pass or the delta after the
+    hold (None). C2 holding other rows than the attempt read or sent is tried again, and the
+    `ATTEMPTS`th raises `CopyFailed`. A staged table's staging table must exist
+    (`create_staging`, once a pass)."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
     unit = f"{table.name}/{p}"

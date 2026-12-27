@@ -25,15 +25,15 @@ from typing import Any
 import httpx
 import pytest
 
-from server.cli import cell_move
+from server.cli import cell_move, cell_move_copy
 from server.cli import cell_move_apply as apply
-from server.cli import cell_move_copy as copy
+from server.cli._proc import Terminated
 from server.core import org_registry
 
-MOVE = copy.Move("m" * 32, "o" * 32, "x")
+MOVE = cell_move_copy.Move("m" * 32, "o" * 32, "x")
 
 
-def _run(**tables: copy.PgTable) -> apply.Run:
+def _run(**tables: cell_move_copy.PgTable) -> apply.Run:
     limits = apply.Limits(max_window=600.0, drain_timeout=60.0, wait=5.0)
     return apply.Run(
         cells=None,  # type: ignore[arg-type]
@@ -63,8 +63,10 @@ def _step(done: list[str], name: str, answer: Any = None) -> Any:
 
 
 def test_a_marked_key_names_its_tables_unit_and_a_child_its_parents() -> None:
-    records = copy.PgTable("records", ("org", "namespace", "id"), ("org", "namespace", "id"), True)
-    grants = copy.PgTable("namespace_grants", ("org", "id"), ("org", "id"), False)
+    records = cell_move_copy.PgTable(
+        "records", ("org", "namespace", "id"), ("org", "namespace", "id"), True
+    )
+    grants = cell_move_copy.PgTable("namespace_grants", ("org", "id"), ("org", "id"), False)
     run = _run(records=records, namespace_grants=grants)
     marks = [
         ("records", {"org": "x", "namespace": "a", "id": 1}),
@@ -127,15 +129,17 @@ class _Records:
         return "INSERT 0 1"
 
 
-def _table(name: str = "loom.t") -> copy.ChTable:
-    return copy.ChTable(name, "src.t", "dst.t", ("org", "id"), False, False, False, False)
+def _table(name: str = "loom.t") -> cell_move_copy.ChTable:
+    return cell_move_copy.ChTable(name, "src.t", "dst.t", ("org", "id"), False, False, False, False)
 
 
 @pytest.mark.asyncio
 async def test_a_partition_c1_no_longer_holds_is_emptied_and_recorded_with_no_insert() -> None:
     log: list[str] = []
     source, target = _CH(log, ["0:0", "0:0"]), _CH(log, ["0:0"])
-    unit = await copy.copy_ch_unit(source, target, _Records(log), MOVE, _table(), "all", threads=1)
+    unit = await cell_move_copy.copy_ch_unit(
+        source, target, _Records(log), MOVE, _table(), "all", threads=1
+    )
     assert unit == "f1:0:0"
     assert log == ["record forgotten", "DELETE FROM dst.t", "record f1:0:0"]
 
@@ -316,8 +320,14 @@ class _Source:
         return next(self.readers)
 
 
-def _reader(window_s: float | None, age_s: float = 1.0) -> dict[str, Any]:
-    return {"participant": "p1", "orgs_seq": 6, "age_s": age_s, "window_s": window_s}
+def _reader(window_s: float | None, age_s: float = 1.0, refresh_s: float = 10.0) -> dict[str, Any]:
+    return {
+        "participant": "p1",
+        "orgs_seq": 6,
+        "age_s": age_s,
+        "window_s": window_s,
+        "refresh_s": refresh_s,
+    }
 
 
 @pytest.fixture
@@ -331,11 +341,16 @@ def no_waits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("no_waits")
-async def test_the_seal_waits_for_each_reader_below_it_until_it_acknowledges() -> None:
-    # A reader that keeps reading is waited for, even with a window past --max-window.
+async def test_the_seal_waits_for_each_reader_below_it_until_it_acknowledges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A reader that keeps reading is waited for, even with a window past --max-window, and
+    # judged by the refresh it records: 12 s is within its own 15 s, whatever the mover's.
+    monkeypatch.setattr(apply.org_registry, "skip_window", lambda: 10.0)
     run = _run()
     run.pause.start()
-    source = _Source([[_reader(900.0)], [_reader(900.0, age_s=2.0)], []])
+    reader = _reader(900.0, age_s=12.0, refresh_s=15.0)
+    source = _Source([[_reader(900.0)], [reader], []])
     run.cells = type("Cells", (), {"source_pg": source})()  # type: ignore[assignment]
     assert await apply.seal(run) == 7
     assert source.states == ["sealed"]
@@ -372,7 +387,12 @@ async def test_a_lift_drops_the_constraints_before_c1_serves_the_org_again(
     monkeypatch.setattr(apply.fence, "drop", _drop)
     run = _run()
     run.cells = type(  # type: ignore[assignment]
-        "Cells", (), {"source_pg": _C1([]), "databases": lambda self: ({"loom": "c1"}, {})}
+        "Cells",
+        (),
+        {
+            "source_pg": _C1([]),
+            "databases": lambda self: cell_move_copy.Databases({"loom": "c1"}, {}),
+        },
     )()
     await apply.lift(run)
     assert log == [
@@ -411,6 +431,7 @@ def _steps_to_the_flip(
     monkeypatch.setattr(cell_move, "own_rows", _step(done, "own_rows"))
     monkeypatch.setattr(cell_move, "blockers", _step(done, "blockers", answers.get("blockers", [])))
     monkeypatch.setattr(cell_move, "check_versions", _step(done, "check_versions", {}))
+    monkeypatch.setattr(apply.fence, "side", _step(done, "side"))
     monkeypatch.setattr(apply, "_prepare", _step(done, "prepare", run))
     monkeypatch.setattr(apply, "_row", _step(done, "row", {"state": "held"}))
     monkeypatch.setattr(apply, "_readers_refusal", _step(done, "readers", ""))
@@ -425,7 +446,8 @@ def _steps_to_the_flip(
 
 
 def _cells_of(**stores: Any) -> Any:
-    return type("Cells", (), {"source": type("Source", (), {"cell": "eu-1"})(), **stores})()
+    source = type("Source", (), {"cell": "eu-1", "ch_cluster": None})()
+    return type("Cells", (), {"source": source, "source_ch": None, **stores})()
 
 
 @pytest.mark.asyncio
@@ -510,6 +532,47 @@ async def test_an_interrupted_run_before_the_flip_lifts(monkeypatch: pytest.Monk
     assert done[-2:] == ["drain", "lift"]
 
 
+@pytest.mark.asyncio
+async def test_a_rerun_lifts_what_an_earlier_run_left_before_any_check_that_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A run stopped before 9a left C1 sealed; the re-run's version check refuses, as during
+    # a ClickHouse upgrade of one cell, and C1 serves the org again all the same.
+    done: list[str] = []
+    run = _run()
+    run.directory = router = _Router()  # type: ignore[assignment]
+    run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
+    _steps_to_the_flip(monkeypatch, run, done)
+    monkeypatch.setattr(apply, "_row", _step(done, "row", {"state": "sealed"}))
+
+    async def _refused(*args: Any) -> apply.Run:
+        done.append("prepare")
+        raise cell_move.Refused("the cells run ClickHouse 26.8 and 26.12")
+
+    monkeypatch.setattr(apply, "_prepare", _refused)
+    with pytest.raises(cell_move.Refused, match="26.12"):
+        await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
+    assert done[-3:] == ["row", "lift", "prepare"]
+
+
+@pytest.mark.asyncio
+async def test_a_unit_c1_changes_during_the_last_pass_lifts_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unit = (_table("loom.audit_log"), "202612")
+    for name in ("dirty_pass", "ch_differs"):
+        monkeypatch.setattr(apply, name, _step([], name, [unit]))
+    monkeypatch.setattr(apply, "copy_ch", _step([], "copy_ch", [unit]))
+    monkeypatch.setattr(apply.fence, "mutations", _step([], "mutations", []))
+    monkeypatch.setattr(apply.fence, "sync", _step([], "sync"))
+    run = _run()
+    run.c1 = apply.fence.Side(None)
+    run.cells = _cells_of(source_ch=type("CH", (), {"execute": _step([], "flush")})())
+    monkeypatch.setattr(run, "c1_databases", lambda: ["loom"])
+    with pytest.raises(cell_move.Lifted, match="loom.audit_log/202612"):
+        await apply.last_pass(run)
+
+
 class _Flipped(_Router):
     """The router of a move a run has flipped: each call logged and answered."""
 
@@ -592,7 +655,9 @@ async def test_a_database_name_that_is_no_plain_identifier_is_quoted(
         target_pg=store,
         source_ch=store,
         target_ch=store,
-        databases=lambda self: ({"loom": "loom-eu-1"}, {"loom": "loom-eu-2"}),
+        databases=lambda self: cell_move_copy.Databases(
+            {"loom": "loom-eu-1"}, {"loom": "loom-eu-2"}
+        ),
     )
     await apply.open_work(run)
     await apply._raise_task_seq(run)
@@ -799,9 +864,10 @@ async def test_c2s_readers_of_an_earlier_build_refuse_the_run() -> None:
 async def test_a_c2_reader_that_stopped_reading_lifts_when_the_switch_would_pass_the_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(apply.org_registry, "skip_window", lambda: 10.0)
-    keeps_up = {**_reader(670.0, age_s=2.0), "participant": "keeps-up"}
-    stopped = {**_reader(670.0, age_s=60.0), "participant": "stopped"}
+    # Each row is judged by the refresh its writer recorded, not by the mover's settings.
+    monkeypatch.setattr(apply.org_registry, "skip_window", lambda: 30.0)
+    keeps_up = {**_reader(670.0, age_s=12.0, refresh_s=15.0), "participant": "keeps-up"}
+    stopped = {**_reader(670.0, age_s=20.0, refresh_s=10.0), "participant": "stopped"}
     # Before the drain nothing bounds the wait; within the window a stopped reader whose
     # window outlasts what the pause has left would hold 9c past it.
     assert await apply._switch_waits(_Readers([keeps_up, stopped]), math.inf) == ""
@@ -829,6 +895,7 @@ def test_apply_parses_its_limits() -> None:
     for bad in ("soon", "0", "-5m", "nan", "inf", "-inf"):
         with pytest.raises(SystemExit):
             parser.parse_args([*base, "--max-window", bad])
+    assert cell_move.cmd_apply(parser.parse_args([*base, "--threads", "0"])) == 2
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -843,7 +910,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
     def _connected(run: Any, **kwargs: Any) -> int:
         return asyncio.run(run(None))
 
-    monkeypatch.setattr(cell_move, "_args_problem", lambda args: "")
+    monkeypatch.setattr(cell_move, "_args_problem", lambda *_: "")
     router = httpx.URL("https://router.test")
     monkeypatch.setattr(cell_move.cell_cli, "operator_router", lambda args: router)
     monkeypatch.setattr(cell_move, "read_source", lambda path: None)
@@ -858,9 +925,11 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
         (cell_move.Refused("no"), 2),
         (cell_move.Lifted("lifted"), 3),
         (cell_move.Blocked("parked"), 5),
-        (copy.CopyFailed("unit"), 5),
+        (cell_move_copy.CopyFailed("unit"), 5),
         (cell_move.Unfinished("after the router's flip: refused"), 4),
         (RuntimeError("lost"), 4),
+        # SIGTERM, which `apply` lifts on before it stops.
+        (Terminated("terminated by SIGTERM"), 4),
     ],
 )
 def test_a_move_command_exits_by_what_stopped_it(
@@ -871,7 +940,7 @@ def test_a_move_command_exits_by_what_stopped_it(
     async def _step(cells: Any, directory: Any) -> dict[str, Any]:
         raise error
 
-    args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x")
+    args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x", to="eu-2")
     assert cell_move._run(args, _step) == code
 
 
@@ -883,7 +952,7 @@ def test_a_lift_prints_the_next_step_its_cause_names(
     async def _step(cells: Any, directory: Any) -> dict[str, Any]:
         raise cell_move.Lifted("the prediction is past --max-window", "run `precopy` again")
 
-    args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x")
+    args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x", to="eu-2")
     assert cell_move._run(args, _step) == 3
     said = "lifted: the prediction is past --max-window; run `precopy` again\n"
     assert capsys.readouterr().err == f"loom cell move apply: {said}"
