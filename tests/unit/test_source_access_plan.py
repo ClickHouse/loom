@@ -890,9 +890,8 @@ def label_items(world, monkeypatch):
 async def test_a_label_sets_item_past_its_recheck_age_is_not_admitted_as_a_count(
     world, label_items
 ):
-    """Fails when the refresh a count reads under drops the recheck ages of the sources it
-    counts: the check would admit a copy past its source's age on stored evidence alone,
-    which only a live recheck of a served read admits."""
+    """Fails when the check admits a copy past its source's recheck age as a count, on
+    stored evidence alone, which only a live recheck of a served read admits."""
     world["sources"].return_value = _bound(recheck_after_s=600)
     assert await label_items() == ItemsChecked(frozenset({ITEM}))
     started = NOW - timedelta(minutes=20)
@@ -901,6 +900,28 @@ async def test_a_label_sets_item_past_its_recheck_age_is_not_admitted_as_a_count
     ]
     assert await label_items() == ItemsChecked(frozenset())
     assert not world["bag"].mirror_marked
+
+
+async def test_the_check_of_a_label_sets_items_reads_its_evidence_once(world, label_items):
+    """Fails when the check refreshes the plan it has just prepared before its first read:
+    the registrations, mirrors, listings and reader would each be read twice."""
+    assert await label_items() == ItemsChecked(frozenset({ITEM}))
+    read = ("sources", "mirrors", "listings", "reader")
+    assert [world[name].await_count for name in read] == [1, 1, 1, 1]
+
+
+async def test_a_count_plans_refresh_keeps_the_recheck_ages_of_the_sources_it_counts(world):
+    """Fails when a refresh drops the recheck ages of the sources a count reads, which no
+    count asks: a later read would take a copy past its source's age as current."""
+    world["sources"].return_value = _bound(recheck_after_s=600)
+    world["listings"].return_value = [
+        {"namespace": MIRROR, "source_id": SID, "started_at": NOW - timedelta(minutes=20)}
+    ]
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        [counted] = await plan.check_left_out([candidate()])
+    assert world["sources"].await_count == 2  # the read refreshed the plan
+    assert plan.past_age(counted)
 
 
 async def test_a_count_plan_that_could_not_be_prepared_leaves_the_items_unverified(

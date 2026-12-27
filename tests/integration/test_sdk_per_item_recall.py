@@ -28,6 +28,7 @@ import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration.fixtures.access import previous_build
+from tests.integration.per_item_entry import left_out_entry, per_item_entry
 
 
 @dataclass(frozen=True)
@@ -41,24 +42,6 @@ class _Copy:
     secret: str
     owner: str
     outsider: str
-
-
-def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`; None when it has none."""
-    found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
-    assert len(found) <= 1, found
-    return found[0] if found else None
-
-
-def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
-    return {
-        "field": "include_per_item",
-        "requested": requested,
-        "served": {"items": items, "rows": rows},
-        "setting": None,
-        "reason": "left_out",
-        "left_out": left_out,
-    }
 
 
 @asynccontextmanager
@@ -128,16 +111,16 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
                     "knowledge.search", {"query": copy.secret, "namespace_scope": "this"}
                 )
             answers.append(answer)
-            return [hit["content"] for hit in answer["results"]], _per_item(answer)
+            return [hit["content"] for hit in answer["results"]], per_item_entry(answer)
 
         # The default sends "own": no copy, and the one the owner may read counted.
         found, entry = await search(copy.owner)
         assert copy.secret not in found
-        assert entry == _entry("own", "none", "own", 1)
+        assert entry == left_out_entry("own", "none", "own", 1)
         # The outsider's answer reads the same, with nothing the outsider may read left out.
         found, entry = await search(copy.outsider)
         assert copy.secret not in found
-        assert entry == _entry("own", "none", "own", 0)
+        assert entry == left_out_entry("own", "none", "own", 0)
         # A reader warns of the owner's answer, once a process, and never of the outsider's.
         owners, outsiders = answers
         with warnings.catch_warnings(record=True) as caught:
@@ -150,13 +133,13 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
 
         found, entry = await search(copy.owner, automatic_per_item=False)
         assert copy.secret not in found
-        assert entry == _entry(False, "none", "none", 1)
+        assert entry == left_out_entry(False, "none", "none", 1)
 
         # Asked, the read serves the copy under its list, within the recall limit, which
         # admits it here: nothing is left out, and the outsider is still served none.
         found, entry = await search(copy.owner, automatic_per_item=True)
         assert copy.secret in found
-        assert entry == _entry(True, "admitted", "admitted", 0)
+        assert entry == left_out_entry(True, "admitted", "admitted", 0)
         found, _ = await search(copy.outsider, automatic_per_item=True)
         assert copy.secret not in found
 
@@ -179,7 +162,7 @@ async def _earlier_search(
     )
     assert response.status_code == 200, response.text[:400]
     answer = response.json()
-    return [hit["content"] for hit in answer["results"]], _per_item(answer)
+    return [hit["content"] for hit in answer["results"]], per_item_entry(answer)
 
 
 async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
@@ -189,7 +172,7 @@ async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
             found, entry = await _earlier_search(client, copy, copy.owner)
         assert copy.secret in found
-        assert entry == _entry(None, "admitted", "own", 0)
+        assert entry == left_out_entry(None, "admitted", "own", 0)
 
 
 async def _grant_readers(copy: _Copy) -> None:
@@ -401,7 +384,7 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
             absent = await call(copy.outsider, replay["op"], missing)
             assert not refused["found"] and not absent["found"]
             assert set(refused) == set(absent)
-            assert _per_item(refused) == _per_item(absent)
+            assert per_item_entry(refused) == per_item_entry(absent)
 
             asked = {"namespace": copy.namespace, "query": copy.secret, "sections": ["knowledge"]}
             searched = await tool(copy.owner, "loom_search", asked)

@@ -2595,7 +2595,13 @@ def own_chunks_sql(
     `shadow`'s label sets `sets`, those whose agent, user, parent key and set match a live
     row of that set `actor` wrote, and every other chunk: what an evidence export under
     `own` reads of the sets that carry items, beside a label condition that reads every row
-    of them. Binds its values in `params`, beside the statement's `org`."""
+    of them. Binds its values in `params`, beside the statement's `org`.
+
+    Its cost is a read of the shadow's rows, every writer's, under `FINAL`, each time the
+    statement runs: the shadow is a prefix of `loom.memory`'s key, and neither the writer
+    nor the label set is in it. The label-set index prunes only a key range that holds no
+    row of the sets in any part, since `FINAL`'s exact mode reads back every part's rows of
+    a range it keeps."""
     params.update(own_shadow=shadow, own_sets=sorted(sets), own_actor=actor)
     return _OWN_CHUNKS_SQL
 

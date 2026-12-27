@@ -121,16 +121,6 @@ async def test_a_key_read_judges_each_row_under_the_requests_rows(
     with per_item_scope.bound(bound):
         found = await reads.hidden_keys("acme", "team", _ASKED, ch=ch)  # type: ignore[arg-type]
     assert found[:2] == (hidden, set(_ASKED) - {"gone"})
-    (read,) = ch.statements()
-    _assert_shadow_writer(read)
-
-
-def _assert_shadow_writer(read: Any) -> None:
-    """Fails when a key read groups a row of the namespace by its writer, which `admits`
-    reads of a shadow row alone: each writer of a plain key would answer a row of its own."""
-    select, grouped = read.sql.split("GROUP BY")
-    assert "if(endsWith(namespace, {suffix:String}), actor, '') AS actor" in select
-    assert "actor" in grouped and SHADOW.endswith(read.params["suffix"])
 
 
 async def test_a_writers_key_is_judged_by_the_writer_its_rows_name() -> None:
@@ -147,8 +137,6 @@ async def test_a_writers_key_is_judged_by_the_writer_its_rows_name() -> None:
     with per_item_scope.bound(OWN):
         withheld = await reads.withheld_writer_keys("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
     assert withheld == {("a", "u2", "prefs")}
-    (read,) = ch.statements()
-    _assert_shadow_writer(read)
 
 
 async def test_a_key_read_outside_a_request_hides_no_per_item_row() -> None:

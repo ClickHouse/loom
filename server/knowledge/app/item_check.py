@@ -87,7 +87,8 @@ async def check(
     count, or a failed read), which admits none. A failed read of the limits raises, which
     admits none too. `as_count` reads the lists as a count reads them (`_listed`): the
     caller passes it for the check of a label set's items under a request that serves no
-    item (`namespace_labels._checked`), where any other check admits none."""
+    item (`namespace_labels._checked`), where any other check admits none. The first
+    batch reads under the evidence the plan was just prepared from (`read_at_once`)."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
@@ -103,7 +104,7 @@ async def check(
     if not wanted:
         return ItemsChecked(frozenset())
     plan = await source_access.prepare(
-        org, sorted(readable), clamps=False, counts_left_out=as_count
+        org, sorted(readable), clamps=False, counts_left_out=as_count, read_at_once=True
     )
     admitted: set[ItemRef] = set()
     for start in range(0, len(wanted), CHECK_BATCH):

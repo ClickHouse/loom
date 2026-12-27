@@ -92,11 +92,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         return w.reach[namespace]
 
     async def prepare(
-        org: str, namespaces: list[str], *, clamps: bool = True, counts_left_out: bool = False
+        org: str,
+        namespaces: list[str],
+        *,
+        clamps: bool = True,
+        counts_left_out: bool = False,
+        read_at_once: bool = False,
     ) -> _Plan:
         w.prepared.append(namespaces)
         w.counts.append(counts_left_out)
         assert clamps is False  # the check applies the limits itself
+        assert read_at_once  # the check reads under the plan as soon as it is prepared
         return w.plan
 
     monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)

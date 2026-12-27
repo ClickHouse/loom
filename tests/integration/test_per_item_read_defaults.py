@@ -22,6 +22,7 @@ asked and kept for x, gets the question and, once x answers, the answer.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -29,6 +30,7 @@ import pytest
 
 from server.memory.app import run_reads
 from tests.integration.fixtures.access import previous_build, release_build
+from tests.integration.per_item_entry import left_out_entry, per_item_entry
 from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -58,23 +60,9 @@ PRICE = "The price list."
 QUESTION = "Do we hold the list price next quarter?"
 
 
-def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`, less the values it leaves
-    unset, which an MCP reply drops; None when it has none."""
-    found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
-    assert len(found) <= 1, found
-    return {k: v for k, v in found[0].items() if v is not None} if found else None
-
-
-def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
-    entry = {
-        "field": "include_per_item",
-        "requested": requested,
-        "served": {"items": items, "rows": rows},
-        "reason": "left_out",
-        "left_out": left_out,
-    }
-    return {k: v for k, v in entry.items() if v is not None}
+# The cases read over HTTP and as MCP tool calls, whose replies leave out unset values.
+_per_item = partial(per_item_entry, unset_dropped=True)
+_entry = partial(left_out_entry, unset_dropped=True)
 
 
 class _Bulk:
