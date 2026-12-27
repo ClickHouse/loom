@@ -5,18 +5,22 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 import yaml
 from adapters.second import SecondPlatform
-from loom_chat_app import inventory
+from loom.assistant import AssistantCitation
+from loom_chat_app import inventory, sources
 from loom_chat_app.adapters.base import Target
 from loom_chat_app.adapters.slack import SlackAdapter
 from loom_chat_app.adapters.slack.calls import WebApi
 from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.config import UiConfig
 from loom_chat_app.inventory import InventoryError
+from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import ir
 
 ENTRY = """
@@ -288,6 +292,43 @@ def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: An
     # test_renderer holds the preview to the messages a live answer posts.
     [part] = inventory.preview(platform.name, "answer")["parts"]
     assert "Release calendar" in json.dumps(part)
+
+
+def _cited(key: str, decision: dict[str, Any]) -> AssistantCitation:
+    text = f"[memory:{key}@v{decision['version']}]"
+    return AssistantCitation("memory", text, True, ref=key, decision=decision)
+
+
+def _decision_blocks() -> dict[str, ir.Block]:
+    """The blocks a live answer posts for the decision lines of the fixture the dashboard
+    and the server read, by entry: its first decision's source line, and the heading and
+    first line of the change history of an answer citing the history's versions in the
+    order of its citations."""
+    fixture = json.loads(
+        (Path(__file__).parents[2] / "tests" / "fixtures" / "decision_lines.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    full = _cited("decision:7a1b", fixture["citations"][0]["decision"])
+    [source] = sources.source_lines(
+        sources.Numbered(1, full), ui=UiConfig(), run_id="run-1", home="handbook"
+    )
+    cited = tuple(_cited(h["memory_key"], h["decision"]) for h in fixture["history_citations"])
+    text = " ".join(c.text for c in cited)
+    answer = AnswerResult(text, "run-1", "ok", cited, decision_history=(fixture["history"],))
+    heading, first, *_ = sources.history_blocks(answer, sources.number(text, cited)[1])
+    return {
+        "source_decision": source,
+        "decision_history_header": heading,
+        "decision_history_line": first,
+    }
+
+
+@pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
+def test_the_decision_entries_preview_as_a_live_answer_posts_them(platform: Any) -> None:
+    for entry, block in _decision_blocks().items():
+        live = platform.render(ir.Document(entry, "thread", (block,), {}))
+        assert inventory.preview(platform.name, entry) == dict(live.body)
 
 
 def test_a_lines_node_is_a_block_a_line_and_a_markdown_node_parses_the_operator_s_text(

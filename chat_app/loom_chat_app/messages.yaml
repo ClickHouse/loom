@@ -78,6 +78,14 @@
   template:
     - context: "[{n}] Loom docs: {ref}"
   example: { n: "3", ref: "docs/guides/chat-app.md" }
+- id: source_decision
+  trigger: "Part of an answer: a cited decision, as the line Loom built for it, linked to its quote when the link is http(s)"
+  visibility: thread
+  template:
+    - context: "[{n}] {line}"
+  example:
+    n: "1"
+    line: 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34 in recording 2); decided by Ana Diaz; owner Bo Chen'
 - id: source_memory
   trigger: "Part of an answer: a cited memory, with its version when the citation names one"
   visibility: thread
@@ -120,6 +128,20 @@
   template:
     - context: "[{n}] {text}"
   example: { n: "8", text: "[report:q3]" }
+- id: decision_history_header
+  trigger: "Part of an answer: the heading of the change history of a decision it cites two or more versions of, with the title of the source its first version was said in when the answer has two or more histories"
+  visibility: thread
+  template:
+    - context: "Change history{suffix}"
+  example: { suffix: "" }
+- id: decision_history_line
+  trigger: "Part of an answer: one version of a decision in its change history, under the number of the source it rests on, as the line Loom built for it"
+  visibility: thread
+  template:
+    - context: "[{n}] {line}"
+  example:
+    n: "2"
+    line: 'Version 1, superseded: Decision, meeting: Kickoff, said by "Ana Diaz" on 2 Mar 2026 (at 1:00); owner "Ana Diaz" (unconfirmed)'
 - id: statement_set
   trigger: "Part of an answer: a statement the answer ran over document sets, in place of its text unless ui.show_statements"
   visibility: thread

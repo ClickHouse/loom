@@ -30,6 +30,7 @@ import {
   clarificationOf,
   coverageOf,
   droppedOf,
+  historyOf,
   runOf,
   scopeOf,
   type AnswerLabel,
@@ -39,6 +40,7 @@ import {
   type Citation,
   type Clarification,
   type Completion,
+  type DecisionHistory,
   type Step,
   type Support,
 } from "../../api/assistantChat";
@@ -68,6 +70,9 @@ export interface Turn {
   /** The answer's citations as the server checked them; absent until the answer ends, or
    *  from a server that sends none. */
   citations?: Citation[];
+  /** The change history of each decision the answer cites two or more versions of; absent
+   *  when it cites none, and from a server that sends none. */
+  decisionHistory?: DecisionHistory[];
   /** How far the answer rests on Loom; absent until the answer ends. */
   support?: Support;
   /** Op and setting names the answer wrote that the server neither serves nor documents. */
@@ -311,12 +316,15 @@ const storedChart = (c: unknown): Chart | null => (isRecord(c) ? chartOf({ ...c,
 
 /** A stored turn as it is, its completion and its clarification only when each reads as
  *  one, of its steps only those with a label (an older build stored steps with none), its
- *  charts, their drops and the count not kept only when they are lists and a count, and its
- *  label only when this build knows it, as no thumb could show another. */
+ *  charts, their drops and the count not kept only when they are lists and a count, its
+ *  change histories only as they read from an answer, and its label only when this build
+ *  knows it, as no thumb could show another. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, feedback, ...rest } = t;
+  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, decisionHistory, feedback, ...rest } =
+    t;
   const kept = keptCompletion(completion);
   const asked = clarificationOf(clarification);
+  const history = historyOf(decisionHistory);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
@@ -327,6 +335,7 @@ function keptTurn(t: Turn): Turn {
       ? { chartsNotKept }
       : {}),
     ...(asked ? { clarification: asked } : {}),
+    ...(history.length > 0 ? { decisionHistory: history } : {}),
     ...(feedback !== undefined && ANSWER_LABELS.includes(feedback) ? { feedback } : {}),
   };
 }

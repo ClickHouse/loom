@@ -20,6 +20,11 @@ import {
   type Turn,
 } from "./chatStore";
 import { stepsOf } from "../../api/assistantChat";
+import { repositoryText } from "../../test/opNames";
+
+// The decision lines every client shows (null in a frontend-only checkout, which has no
+// tests tree).
+const decisionText = await repositoryText("tests/fixtures", "decision_lines.json");
 
 // Every panel ask's `loom` object asks for the correction turn and lets the answer ask
 // which reading is meant, beside any set it sends.
@@ -129,6 +134,52 @@ describe("an answer's completion", () => {
     const plain = await answered();
     expect(plain).not.toHaveProperty("charts");
     expect(plain).not.toHaveProperty("chartsDropped");
+  });
+
+  it.skipIf(decisionText === null)("keeps the decisions and change histories its citations carry", async () => {
+    const { history_citations: cited, history } = JSON.parse(decisionText ?? "{}") as {
+      history_citations: { memory_key: string; decision: { version: string; source_title: string; line: string } }[];
+      history: { versions: { citation: number; line: string }[] };
+    };
+    const citations = cited.map((h) => ({
+      kind: "memory",
+      text: `[memory:${h.memory_key}@v${h.decision.version}]`,
+      verified: true,
+      reason: "",
+      ref: h.memory_key,
+      decision: h.decision,
+    }));
+    const body = [
+      { id: "msg-1", choices: [{ delta: { content: citations.map((c) => c.text).join(" ") } }] },
+      {
+        object: "loom.citations",
+        id: "msg-1",
+        choices: [],
+        citations,
+        support: "supported",
+        decision_history: [history],
+      },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`${body}data: [DONE]\n\n`, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      ),
+    );
+    ask("Who owns the launch?", "team");
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.decisionHistory).toEqual([
+      { versions: history.versions.map(({ citation, line }) => ({ citation, line })) },
+    ]);
+    expect(turn?.citations?.map((c) => c.decision)).toEqual(
+      cited.map((h) => ({ sourceTitle: h.decision.source_title, line: h.decision.line })),
+    );
+    // A server that sends none leaves the turn without one.
+    expect(await answered()).not.toHaveProperty("decisionHistory");
   });
 });
 

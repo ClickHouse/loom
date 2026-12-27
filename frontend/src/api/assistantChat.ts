@@ -65,6 +65,28 @@ export interface Citation {
    *  so a quote copied with a JSON escape such as `\n` that verified as the text it
    *  encodes carries that text. */
   quote?: string;
+  /** The decision a verified memory citation names; absent for any other citation. */
+  decision?: CitationDecision;
+}
+
+/** A cited decision as the server served it: the title of the source its quote is from,
+ *  and the line every client shows for it, which the server builds and a client never
+ *  rewords. */
+export interface CitationDecision {
+  sourceTitle: string;
+  line: string;
+}
+
+/** One cited version of a decision: the 1-based number of the citation it rests on in the
+ *  answer's citations, and the line to show for it ("Version 2, superseded: …"). */
+export interface HistoryVersion {
+  citation: number;
+  line: string;
+}
+
+/** The cited versions of one decision, in the order they were said. */
+export interface DecisionHistory {
+  versions: HistoryVersion[];
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -306,8 +328,9 @@ export interface ChatHandlers {
   /** The answer's citations, checked, its support, the op and setting names it wrote that
    *  the server neither serves nor documents, what it read, what its searches covered,
    *  what its reads covered (null from a server that sends none), what it read of its
-   *  namespace set, and what it asks in place of answering (null for an answer), once its
-   *  text is complete. */
+   *  namespace set, the change history of each decision it cites two or more versions of
+   *  ([] from a server that sends none), and what it asks in place of answering (null for
+   *  an answer), once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
@@ -316,6 +339,7 @@ export interface ChatHandlers {
     scope: AnswerScope,
     coverage: ReadCoverage | null,
     set: SetRead,
+    history: DecisionHistory[],
     clarification?: Clarification | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
@@ -397,8 +421,37 @@ export function droppedOf(raw: unknown): ChartDropped[] {
   );
 }
 
+/** The decision of a citation as the server sent it; absent without a line to show. */
+function decisionOf(raw: unknown): CitationDecision | undefined {
+  return isRecord(raw) && typeof raw.line === "string" && raw.line
+    ? { sourceTitle: textOf(raw.source_title), line: raw.line }
+    : undefined;
+}
+
+/** A version that names its citation by number and carries a line. */
+const isVersion = (v: unknown): v is HistoryVersion =>
+  isRecord(v) &&
+  typeof v.citation === "number" &&
+  Number.isInteger(v.citation) &&
+  v.citation >= 1 &&
+  typeof v.line === "string" &&
+  v.line !== "";
+
+/** The change histories of an answer, as its event or a stored turn holds them: of each
+ *  group the versions `isVersion` keeps, a group left with none dropped; [] for any other
+ *  value. */
+export function historyOf(raw: unknown): DecisionHistory[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((h) => {
+    const versions = (isRecord(h) && Array.isArray(h.versions) ? h.versions : [])
+      .filter(isVersion)
+      .map(({ citation, line }) => ({ citation, line }));
+    return versions.length > 0 ? [{ versions }] : [];
+  });
+}
+
 function citationOf(raw: unknown): Citation | null {
   if (!isRecord(raw) || typeof raw.text !== "string") return null;
+  const decision = decisionOf(raw.decision);
   return {
     kind: textOf(raw.kind),
     text: raw.text,
@@ -419,6 +472,7 @@ function citationOf(raw: unknown): Citation | null {
       rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
       complete: raw.complete === true,
     }),
+    ...(decision && { decision }),
   };
 }
 
@@ -472,6 +526,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       ),
       coverageOf(chunk.coverage),
       setReadOf(chunk),
+      historyOf(chunk.decision_history),
       clarificationOf(chunk.clarification),
     );
     return false;
