@@ -12,11 +12,12 @@ before the merge; a read without kept rows, or of no label set of the shadow, wh
 statement changed; a get that serves the kept row before the named user's row under another
 agent; a lookup of the kept row alone that the named user's row hides; a delete that
 reaches a row that is not the caller's own kept row, leaves the kept row of a key it
-deleted, tombstones a row before every refusal, or, deleting the kept row alone, leaves
-the user's versions the caller is not served; an in-process delete, such as the forget
-step's under every agent and session, that reaches a kept row; a score list that hands its
-page's rows on under the target's name, or marks its answer for a row the authority no
-longer serves.
+deleted, takes the person's shared version of the key with the kept row, or what follows
+the key while that version lives, tombstones a row before every refusal, or, deleting the
+kept row alone, leaves the user's versions the caller is not served; an in-process delete,
+such as the forget step's under every agent and session, that reaches a kept row; a score
+list that hands its page's rows on under the target's name, or marks its answer for a row
+the authority no longer serves.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from server.memory.store import pg_memory
 from server.memory.store.sql import own_kept_read, user_sql
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 ORG, NS = "acme", "team"
 SHADOW = shadow_of(NS)
@@ -483,17 +485,17 @@ def test_the_callers_kept_rows_are_its_persons_and_its_writers(
 def deleting(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A delete whose key lookups answer `user_row` (the named user's) and `kept` (the
     caller's own kept row); `steps` records each refusal check and each tombstone, in
-    order, and `kept` whether each row's user was removed as a kept version."""
+    order, `kept_of` whether each row, by its user, was removed as a kept version, and
+    `pairs` the (agent, user) of each pair read."""
     from server.memory.domain.labels import Pair
 
     state = SimpleNamespace(
-        user_row=None, kept=_kept_row(memory_key="k"), hidden=(), steps=[], kept_of={}
+        user_row=None, kept=_kept_row(memory_key="k"), hidden=(), steps=[], kept_of={}, pairs=[]
     )
 
     async def key_pair(identity: Any, key: str, **kw: Any) -> Any:
+        state.pairs.append((identity.agent, identity.user_id))
         row = state.user_row if identity.user_id == "-" and identity.agent != "*" else None
-        if identity.user_id == "Ana":
-            row = state.kept
         hidden = state.hidden if identity.user_id == "-" else ()
         return Pair(served=row, hidden=hidden, live=() if row is None else (row,))
 
@@ -549,8 +551,10 @@ async def test_a_delete_takes_the_callers_kept_row_with_the_users_row(
         ("tombstone", "Ana"),
     ]
     assert (out.tombstoned, out.version, out.dependents_tombstoned) == (True, 3, 2)
-    # The kept row is a kept version: it goes alone, leaving the key's shared version.
+    # The kept row is a kept version: it goes alone, leaving the key's shared version, and
+    # no version of its key is read to go with it.
     assert deleting.kept_of == {"-": False, "Ana": True}
+    assert deleting.pairs == [("a", "-")]
 
 
 @pytest.mark.asyncio
@@ -564,6 +568,8 @@ async def test_a_delete_takes_the_kept_row_alone_where_the_user_holds_none(
     assert deleting.steps == [("check", "Ana"), ("tombstone", "Ana")]
     assert out.tombstoned is True
     assert deleting.kept_of == {"Ana": True}
+    # The user's key, under the agent named and then any agent; none of the kept row's.
+    assert deleting.pairs == [("a", "-"), ("*", "-")]
 
 
 @pytest.mark.asyncio
@@ -668,6 +674,146 @@ async def test_a_delete_of_a_key_the_user_holds_too_leaves_the_get_nothing(
     assert (await handlers.handle_memory_delete_op(body)).tombstoned is True
     assert tombstoned == [(NS, "-"), (SHADOW, "ana")]
     assert await got() is None
+
+
+def _stored(namespace: str, user: str, *, entries: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Ana's procedure at key k under `namespace` and `user`, as loom.memory stores it."""
+    return {
+        "org": ORG,
+        "namespace": namespace,
+        "agent": "a",
+        "user_id": user,
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{user}/k")),
+        "memory_type": "procedural",
+        "value": '{"situation": "a deploy fails", "steps": ["check the logs"]}',
+        "version": 1,
+        "status": "active",
+        "requires_review": 0,
+        "actor": ANA.actor,
+        "input_namespaces": list(entries),
+        "label_set_id": SET if namespace == SHADOW else 0,
+    }
+
+
+def _kept_reads(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> list[tuple[str, str]]:
+    """The in-process table's key reads, with the kept term the store does not model:
+    `own_kept_only` reads the shadow's rows of the identity's agent and session that
+    Ana wrote and whose label holds her kept entry, under any user (`own_kept_sql`), where
+    the request reads such a row (`own_kept_read`). Returns the (agent, user) of each pair
+    read, the key's versions under both names."""
+    plain = store.get_by_key
+    pairs: list[tuple[str, str]] = []
+
+    async def get_by_key(
+        identity: Any, key: str, *, own_kept: Any = None, own_kept_only: bool = False, **kw: Any
+    ) -> Any:
+        if not own_kept_only:
+            return await plain(identity, key, **kw)
+        label = await label_scope.scope(identity.org, [identity.namespace])
+        own_kept = own_kept_read(own_kept, label, identity.namespace)
+        rows = [
+            r
+            for r in store.final().values()
+            if own_kept is not None
+            and (r["org"], r["namespace"], r["memory_key"]) == (identity.org, SHADOW, key)
+            and (r["agent"], r["session_id"]) == (identity.agent, identity.session_id)
+            and r["actor"] == own_kept.actor
+            and label_scope.kept_entry(own_kept.person) in r["input_namespaces"]
+            and r["tombstoned_at"] is None
+        ]
+        return memory_repo._hydrate({**rows[0], "value_text": rows[0]["value"]}) if rows else None
+
+    async def live_heads_of_key(identity: Any, key: str, **kw: Any) -> Any:
+        pairs.append((identity.agent, identity.user_id))
+        return await store.live_heads_of_key(identity, key, **kw)
+
+    async def live_source_keys(org: str, namespace: str, keys: list[str], **_: Any) -> set[str]:
+        return {
+            r["memory_key"]
+            for r in store.final().values()
+            if r["memory_key"] in keys and r["tombstoned_at"] is None
+        }
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
+    monkeypatch.setattr(memory_repo, "live_source_keys", live_source_keys)
+    return pairs
+
+
+def _retired(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """What a tombstone retires with it, as (what, namespace): its vectors, the key's
+    procedure run ledger and the summaries that cite the key."""
+    retired: list[tuple[str, str]] = []
+
+    def recorder(what: str, answer: Any = None) -> Any:
+        async def record(org: str, namespace: str, *_a: Any, **_kw: Any) -> Any:
+            retired.append((what, namespace))
+            return answer
+
+        return record
+
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", recorder("vectors"))
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_by_key", recorder("procedure_runs"))
+    monkeypatch.setattr(
+        memory_repo, "downgrade_consolidated_dependents", recorder("summaries", (0, 0))
+    )
+    return retired
+
+
+@pytest.mark.parametrize("beside", [True, False])
+@pytest.mark.asyncio
+async def test_a_delete_takes_the_kept_row_alone_beside_the_persons_shared_version(
+    monkeypatch: pytest.MonkeyPatch, shadow_read: None, beside: bool
+) -> None:
+    """Fails when the delete of the named user's row, through the op, leaves Ana's kept
+    row of the key, or takes her shared version of it under the target with the kept row,
+    or retires what follows the key (its run ledger, the summaries that cite it) with the
+    kept row while that shared version lives: only the kept row's own vectors go, and no
+    version of the key is read to go with it. With no shared version, the ledger and the
+    summaries go with the kept row too, as for any delete. The rows live in the in-process
+    loom.memory (`tests.unit.memory_store`), read back after the delete."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+    pairs = _kept_reads(monkeypatch, store)
+    store.insert(
+        "loom.memory",
+        [
+            _stored(NS, "-"),
+            _stored(SHADOW, "ana", entries=("user:ana#kept",)),
+            *([_stored(NS, "ana")] if beside else []),
+        ],
+    )
+    before = {(r["namespace"], r["user_id"]): dict(r) for r in store.final().values()}
+    retired = _retired(monkeypatch)
+    monkeypatch.setattr(handlers, "caller_own_kept", lambda auth, actor: ANA)
+    monkeypatch.setattr(handlers, "writer_actor", lambda: ANA.actor)
+    body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
+    out = await handlers.handle_memory_delete_op(body)
+    assert out.tombstoned is True
+    heads = {(r["namespace"], r["user_id"]): r for r in store.final().values()}
+    for gone in ((NS, "-"), (SHADOW, "ana")):
+        assert heads[gone]["tombstoned_at"] is not None, gone
+        assert heads[gone]["memory_id"] == before[gone]["memory_id"]
+        assert heads[gone]["version"] > before[gone]["version"]
+    # The named user's row is no kept version: what follows the key goes with it.
+    user_row = [("vectors", NS), ("procedure_runs", NS), ("summaries", NS)]
+    if beside:
+        # Ana's shared version is live as it was stored.
+        assert heads[(NS, "ana")] == before[(NS, "ana")]
+        assert retired == [*user_row, ("vectors", SHADOW)]
+    else:
+        assert all(r["tombstoned_at"] is not None for r in heads.values())
+        assert retired == [
+            *user_row,
+            ("vectors", SHADOW),
+            ("procedure_runs", NS),
+            ("summaries", SHADOW),
+        ]
+    assert pairs == [("a", "-")]
 
 
 # ---------------------------------------------------------------- the handlers

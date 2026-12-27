@@ -163,6 +163,9 @@ MEMORY_PIN = "memory.pin"
 # The source_trace of the tombstone memory.delete leaves on a version of the key the
 # caller is not served, or under the other name than the one it deleted.
 DELETED_LABEL_TRACE = "deleted:label"
+# The versions memory.delete removes with a person's kept version: none, as it goes alone
+# (`Pair.others`), so none is read for it.
+_ALONE: Final[Pair[Any]] = Pair(served=None, hidden=(), live=())
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -1438,10 +1441,12 @@ async def handle_memory_delete(
         kept_row = await _own_kept_row(identity, input.memory_key, own_kept, strong=True)
     kept_alone = existing is None and kept_row is not None
     if kept_alone:
-        existing, kept_row, delete_scope = kept_row, None, request_scope()
-        served_kept = True
+        existing, kept_row, served_kept = kept_row, None, True
     held_by = None if existing is None else _identity_of(existing)
-    if held_by is not None and held_by != identity:
+    if served_kept:
+        # A kept version goes alone: no other version of its key is read to go with it.
+        pair = _ALONE
+    elif held_by is not None and held_by != identity:
         # A read under the wildcard agent holds one head a name, maybe another identity's:
         # the versions the delete removes with the served one are its identity's.
         pair = await labels.key_pair(held_by, input.memory_key, scope=delete_scope, own_actor=own)
@@ -1461,12 +1466,7 @@ async def handle_memory_delete(
     # holds its person's kept entry (`_own_kept_row`): a kept version, which goes alone.
     removals = [(existing, pair, served_kept, await _removable(existing, pair, kept=served_kept))]
     if kept_row is not None:
-        kept_pair = await labels.key_pair(
-            _identity_of(kept_row), input.memory_key, scope=request_scope(), own_actor=own
-        )
-        removals.append(
-            (kept_row, kept_pair, True, await _removable(kept_row, kept_pair, kept=True))
-        )
+        removals.append((kept_row, _ALONE, True, await _removable(kept_row, _ALONE, kept=True)))
     done = [
         await _tombstone_key(
             row, others, row_pair, only_its_chunks=expected_version is not None, kept=kept
