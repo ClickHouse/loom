@@ -33,7 +33,7 @@ from types import MappingProxyType
 from typing import Literal, NamedTuple
 
 from server.identity.domain.relations import RelationDef
-from server.identity.domain.vocabulary_fold import char_mask, key_text
+from server.identity.domain.vocabulary_fold import char_mask, stored_key
 from server.memory.domain.graph_quality import CARDINALITY_MANY, CARDINALITY_ONE, lemma_relation
 
 Role = Literal["name", "alias", "inverse"]
@@ -232,6 +232,10 @@ class SpellingClaims:
             if not claims:
                 del self.by_stored[form]
 
+    def copy(self) -> SpellingClaims:
+        """Claims a view moves verbs in and out of, leaving these as they are."""
+        return SpellingClaims({form: list(spelled) for form, spelled in self.by_stored.items()})
+
     def collides(self, candidate: RelationDef, *, known: Collection[str] = ()) -> Collision | None:
         """Why `candidate`, as the registry serves it, may not be stored, or None: a spelling
         stored as one character or none (the writer keeps no such verb), as a form another
@@ -322,10 +326,10 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
     by_key: dict[str, str] = {}
     name_keys: dict[str, tuple[str, int]] = {}
     for d in accepted.values():
-        name_key = key_text(d.name)
+        name_key = stored_key(d.name)
         name_keys[d.name] = (name_key, char_mask(name_key))
         for spelling in (d.name, *d.aliases):
-            if key := key_text(spelling):
+            if key := stored_key(spelling):
                 by_key.setdefault(key, d.name)
     return RelationMap(
         by_stored=MappingProxyType(by_stored),

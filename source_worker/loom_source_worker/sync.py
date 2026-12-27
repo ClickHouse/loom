@@ -794,18 +794,6 @@ def _canary(source: Mapping[str, Any]) -> dict[str, str] | None:
     return {key: str(value) for key, value in fields.items()}
 
 
-def _proves_permissions(report: Mapping[str, Any]) -> bool:
-    """Whether a report the harness made passes `document_permissions`, which only the
-    server's read of the access probe confirms."""
-    results = report.get("results")
-    return isinstance(results, list) and any(
-        isinstance(r, dict)
-        and r.get("word") == "document_permissions"
-        and r.get("outcome") == "proven"
-        for r in results
-    )
-
-
 def _features(claimed: dict[str, Any]) -> frozenset[str]:
     """What the server serves of the turn protocol: the claim answer's one list, which an
     older server leaves out."""
@@ -1457,7 +1445,9 @@ class _Turn(_Paced):
         self._qualification = result.wire()
         if self._links:
             self._link_check = result.link_pattern_check()
-        if self._canary is not None and _proves_permissions(self._qualification):
+        # The access probe goes with a report that passes `document_permissions`: only
+        # the server's read of the probe confirms that word.
+        if self._canary is not None and result.proves("document_permissions"):
             if not isinstance(live.ended, ClaimLost):  # no last commit follows a lost claim
                 try:
                     await self._put_canary(self._canary)

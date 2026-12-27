@@ -5,7 +5,7 @@ import type { MemoryDetail, MyNamespaceEntry, NamespaceInfo, WhoAmI } from "../a
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { ProposeToNamespaceDialog } from "./ProposeToNamespaceDialog";
+import { memoryTargets, ProposeToNamespaceDialog } from "./ProposeToNamespaceDialog";
 
 // A memory is proposed to another memory namespace the person writes, where it waits for an
 // administrator of that namespace and is not served until accepted.
@@ -87,6 +87,22 @@ afterEach(() => {
     inspectedScope: null,
     inspectedAgent: "",
     inspectedOwner: null,
+  });
+});
+
+describe("memoryTargets", () => {
+  // A claim-only row the token names: list_mine answered no role on it, or did not read
+  // the token's roles, and then the flat claim stands.
+  it("offers no namespace the server answered the token holds no role on", () => {
+    const token: WhoAmI = { ...person, roles: ["WRITER"], namespaces: ["team", "ops", "gated"] };
+    const rows = [entry("team"), entry("ops"), entry("gated", { role: "jwt" })];
+    expect(memoryTargets(Object.assign([...rows], { token_roles_read: true }), token, "team")).toEqual([
+      { namespace: "ops", role: "writer" },
+    ]);
+    expect(memoryTargets(Object.assign([...rows], { token_roles_read: false }), token, "team")).toEqual([
+      { namespace: "ops", role: "writer" },
+      { namespace: "gated", role: "writer" },
+    ]);
   });
 });
 

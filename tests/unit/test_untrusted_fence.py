@@ -2918,7 +2918,7 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
     (`snapshot_rows.restore_rows`). So `memory.history` fences both reasons on the
     restored version; a version written in Loom serves them as stored."""
     from server.identity.api.models import _SnapshotMemoryRow
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     payload = _SnapshotMemoryRow(
         memory_id="55555555-5555-5555-5555-555555555555",
@@ -2938,7 +2938,7 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
         lock_reason=_SAID,
     )
     (row,) = restore_rows(
-        [payload],
+        [RestoredRow.as_sent(payload)],
         org="o",
         target_namespace="n",
         rebind_agent=None,

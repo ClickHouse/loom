@@ -3,6 +3,7 @@ call` does (`loom.cli_fields.build_body`), and the op's input model accepts that
 
 from __future__ import annotations
 
+import io
 import json
 import shlex
 from collections.abc import Callable
@@ -23,14 +24,24 @@ PAGES = (
 )
 # The `loom call` options that take a value, and those that take none.
 VALUED = frozenset(
-    {"--data", "--org", "--namespace", "--profile", "--server", "--method", "--run-id"}
+    {
+        "--data",
+        "--org",
+        "--audience",
+        "--namespace",
+        "--profile",
+        "--server",
+        "--method",
+        "--run-id",
+    }
 )
 SWITCHES = frozenset({"--show-request-id", "--list"})
 # What each file an example sends with `--data @<file>` holds, as its page describes it:
 # `loom call` reads the file, and the page names it without showing it.
 DATA_FILES: dict[str, Callable[[], dict[str, Any]]] = {"composite.json": composite_decl}
-# What each file an example reads into a field with `name=@<file>` holds, as its page
-# describes it: `loom call` opens the file itself, from the working directory.
+# What each file an example reads into a field with `name=@<file>` or `name:=@<file>`
+# holds, as its page describes it: `loom call` opens the file itself, from the working
+# directory.
 FIELD_FILES = {"answer.md": "Rotation runs nightly [1].\n\n[1]: https://example.com/runbook\n"}
 
 
@@ -90,16 +101,25 @@ def _shell_error(line: str) -> str:
 
 def body(line: str) -> tuple[str, dict[str, Any]]:
     """The op a line calls and the body it sends, with the org and namespace filled; a
-    trailing `# comment` is the shell's, not an argument."""
+    trailing `# comment` is the shell's, not an argument. A field read from a file with no
+    stand-in in FIELD_FILES is refused by name, before `loom call` fails to open it."""
     words = shlex.split(line, comments=True)[2:]
     op, tokens, options = words[0], [], {}
     rest = iter(words[1:])
     for word in rest:
+        name, joined, value = word.partition("=")
         if word in VALUED:
             options[word] = next(rest)
+        elif joined and name in VALUED:
+            options[name] = value
         elif word not in SWITCHES:
             tokens.append(word)
     data = _data(options["--data"]) if "--data" in options else None
+    for token in tokens:
+        value = token.partition("=")[2]
+        named = value.startswith("@") and value != "@-" and not token.startswith("-")
+        if named and value[1:] not in FIELD_FILES:
+            raise LookupError(f"{value[1:]}: add what its page says it holds to FIELD_FILES")
     sent = build_body(op, tokens, data)
     return op, {"org": "acme", "namespace": options.get("--namespace", "pub"), **sent}
 
@@ -132,7 +152,7 @@ def test_the_pages_hold_the_links_examples() -> None:
 def field_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A working directory that holds FIELD_FILES and nothing else."""
     for name, text in FIELD_FILES.items():
-        (tmp_path / name).write_text(text)
+        (tmp_path / name).write_text(text, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
 
@@ -213,12 +233,34 @@ def test_a_field_file_sends_what_its_stand_in_holds() -> None:
     assert sent["text"] == FIELD_FILES["answer.md"].removesuffix("\n")
 
 
-@pytest.mark.usefixtures("field_files")
-def test_a_field_file_with_no_stand_in_is_refused() -> None:
-    with pytest.raises(FieldError, match="cannot read other.md"):
-        body("loom call knowledge.citations.check text=@other.md")
+@pytest.mark.parametrize("token", ["text=@other.md", "text:=@other.md"])
+def test_a_field_file_with_no_stand_in_is_refused(token: str) -> None:
+    with pytest.raises(LookupError, match="other.md: add .* to FIELD_FILES"):
+        body(f"loom call knowledge.citations.check {token}")
+
+
+def test_a_field_read_from_standard_input_needs_no_stand_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("Rotation runs nightly.\n"))
+    _, sent = body("loom call knowledge.citations.check text=@-")
+    assert sent["text"] == "Rotation runs nightly."
+
+
+def test_an_option_joined_to_its_value_reads_as_the_two_words_do() -> None:
+    """`--data=@composite.json` is the option `--data @composite.json`, as `loom call`
+    parses it, and no field."""
+    joined = body("loom call knowledge.composite.set --data=@composite.json")
+    assert joined == body("loom call knowledge.composite.set --data @composite.json")
+    assert body("loom call knowledge.search query=x --namespace=docs")[1]["namespace"] == "docs"
+
+
+def test_an_option_the_table_lacks_is_not_read_as_a_field_file() -> None:
+    """A word that starts with `-` fails as a field of that name, not for a stand-in."""
+    with pytest.raises(FieldError, match="--format"):
+        body("loom call knowledge.citations.check --format=@answer.md")
 
 
 def test_a_data_file_with_no_stand_in_is_refused() -> None:
-    with pytest.raises(LookupError, match="other.json"):
+    with pytest.raises(LookupError, match="other.json: add .* to DATA_FILES"):
         body("loom call knowledge.composite.set --data @other.json")

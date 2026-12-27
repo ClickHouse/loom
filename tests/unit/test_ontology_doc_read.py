@@ -51,6 +51,22 @@ async def test_a_document_reads_as_its_terms() -> None:
     assert doc.terms[("attribute", "tier")].status == "retired"
 
 
+async def test_an_org_term_reads_at_the_layer_it_names() -> None:
+    text = (
+        HEAD_A + "    follow: org\n    aliases: [b]\n"
+        "  - kind: attribute\n    name: tier\n    hide: org\n    status: pending\n"
+    )
+    doc = await opa.parse(text, "yaml")
+    a, tier = doc.terms[("entity_type", "a")], doc.terms[("attribute", "tier")]
+    assert (a.layer, a.layer_of, a.status, a.values) == (
+        "follow",
+        "org",
+        "accepted",
+        {"aliases": ["b"]},
+    )
+    assert (tier.layer, tier.layer_of, tier.status) == ("hide", "org", "pending")
+
+
 async def test_yaml_and_json_read_alike() -> None:
     data = {
         "format": "loom-ontology/1",
@@ -99,6 +115,35 @@ async def _fault(text: str, fmt: ontology_doc.DocumentFormat = "yaml") -> Valida
             "format: loom-ontology/1\nterms:\n  - kind: relation_verb\n    name: member_of\n"
             "    follow: seed\n    status: retired\n",
             "Not applied: line 6: a seed relation is hidden, never retired: write hide: seed",
+            6,
+        ),
+        (
+            "format: loom-ontology/1\nterms:\n  - kind: relation_verb\n    name: member_of\n"
+            "    follow: org\n",
+            "Not applied: line 5: follow names the layer the term comes from, seed or org, "
+            'got "org"',
+            5,
+        ),
+        (
+            HEAD_A + "    follow: org\n    description: Ours.\n",
+            "Not applied: line 6: follow: org takes description from the org; write copy_of: "
+            "org to keep a copy",
+            6,
+        ),
+        (
+            HEAD_A + "    hide: org\n    status: retired\n",
+            "Not applied: line 6: an org term is hidden, never retired: write hide: org",
+            6,
+        ),
+        (
+            HEAD_A + "    follow: org\n    status: pending\n",
+            "Not applied: line 6: a follow takes the org's status: write copy_of: org for a "
+            "pending copy",
+            6,
+        ),
+        (
+            HEAD_A + "    copy_of: org\n    memory_facts: true\n",
+            "Not applied: line 6: memory_facts is set only on a seed relation",
             6,
         ),
     ],

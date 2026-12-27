@@ -308,8 +308,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of an index table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares; a vector class's through
-    # `fill_sql`), the graph mutation of a
+    # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
+    # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
     # staging partition and the swap of its parts into the index table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
@@ -317,6 +318,7 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
@@ -564,8 +566,13 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
     # A user erasure's entity pair scrub: each newest row written again with the user
-    # replaced as its principal.
-    "server/erasure/store/steps_ledgers.py": {("", "INSERT INTO", "{_PAIRS}"): 1},
+    # replaced as its principal. The blank of task and run lines kept for the user is an
+    # `ALTER TABLE ... UPDATE` on the task and run tables `_KEPT_LINE_TEXTS` lists;
+    # `blanks` is its column assignments, not a table.
+    "server/erasure/store/steps_ledgers.py": {
+        ("", "INSERT INTO", "{_PAIRS}"): 1,
+        ("scrub_kept_lines", "UPDATE", "{blanks}"): 1,
+    },
     # Aged entity pair suggestions, each row's versions up to its own cut.
     "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # Entity records an origin retired before the history window, each key's versions up to

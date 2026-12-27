@@ -734,8 +734,8 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "knowledge.source.worker.commit knowledge.source.worker.put "
         "knowledge.source.worker.put_identities knowledge.source.push_configure "
         "knowledge.source.push_status knowledge.source.push_confirm decision.review "
-        "namespace.join namespace.register_ontology code.scip_status code.paths_status "
-        "memory.user_corrections.accept",
+        "namespace.join namespace.register_ontology org.register_ontology code.scip_status "
+        "code.paths_status memory.user_corrections.accept",
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),
     "rerank": (

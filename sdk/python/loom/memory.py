@@ -872,14 +872,21 @@ def _search_payload(
     }
 
 
-def recall_body(query: str, *, top_k: int, auto_touch: bool = True, **knobs: Any) -> dict[str, Any]:
+def recall_body(
+    query: str,
+    *,
+    top_k: int,
+    auto_touch: bool = True,
+    bodies: Literal["full", "none"] = "full",
+    **knobs: Any,
+) -> dict[str, Any]:
     """The `memory.search` body of a framework adapter's recall, sent through
     `Agent.automatic_read`, which fills in the identity: what `MemoryClient.search(query,
     top_k=top_k, auto_touch=auto_touch, **knobs)` sends, its wire defaults included, so
     neither a namespace's retrieval defaults nor the server's choice of mode changes the
-    recall. It also asks for the stored clip with no ranking terms (`bodies="full"`,
-    `explain=False`), whatever the namespace's search defaults, and from a server a release
-    behind too."""
+    recall. It also pins the hits' bodies, the stored clip by default or `"none"` for a
+    caller that reads only keys and scores, with no ranking terms (`explain=False`),
+    whatever the namespace's search defaults, and from a server a release behind too."""
     return _search_fields(
         query=query,
         scope="private",
@@ -887,7 +894,7 @@ def recall_body(query: str, *, top_k: int, auto_touch: bool = True, **knobs: Any
         search_mode="rrf",
         alpha=0.5,
         auto_touch=auto_touch,
-        bodies="full",
+        bodies=bodies,
         explain=False,
         **knobs,
     )

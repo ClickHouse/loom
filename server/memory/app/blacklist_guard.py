@@ -748,21 +748,27 @@ async def capture_policy(org: str) -> dict[tuple[str, str], int]:
 @dataclass
 class Blacklisted:
     """The rows of a copy the blacklist refuses, kept while the check goes on over the
-    rest: `refuse` raises the first row's refusal as a single write's, with every refused
-    row named. The other rows' patterns are not served."""
+    rest: `refuse` raises the refusal of the first refused row its caller reads as a single
+    write's, with every refused row named. The other rows' patterns are not served, nor is
+    anything of what matched a row its caller does not read (`RefusedRows.unread`): when
+    every refused row is such a row, the refusal names no pattern."""
 
     rows: RefusedRows = field(default_factory=RefusedRows)
     first: dict[str, Any] | None = None
 
     def add(self, row: Mapping[str, Any], detail: dict[str, Any]) -> None:
-        self.rows.add(row)
-        self.first = self.first or detail
+        if self.rows.add(row):
+            self.first = self.first or detail
 
     def refuse(self) -> None:
-        if self.first is None:
+        if not self.rows.total:
             return
-        named = {"message": self.rows.message(self.first["message"]), **self.rows.detail()}
-        raise HTTPException(status_code=422, detail={**self.first, **named})
+        first = self.first or {
+            "code": "BLACKLISTED",
+            "message": "the value matches a blacklist pattern",
+        }
+        named = {"message": self.rows.message(first["message"]), **self.rows.detail()}
+        raise HTTPException(status_code=422, detail={**first, **named})
 
 
 async def enforce_rows(

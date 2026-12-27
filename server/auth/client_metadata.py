@@ -55,6 +55,7 @@ from server.settings.catalog import outbound_entries
 MAX_DOCUMENT_BYTES: Final = 5 * 1024
 # not a setting: the shortest a document is kept, whatever its answer said
 MIN_CACHE_S: Final = 60
+# not a setting: a client ID URL registered under it must pass it at every authorization
 URL_MAX: Final = 2048
 _CACHE_MAX: Final = 256  # not a setting: the public clients one process reads at once
 

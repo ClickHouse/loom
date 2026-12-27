@@ -1188,10 +1188,10 @@ describe("Assistant: the worklist card", () => {
     expect(card).not.toHaveTextContent(/definitions are decided/);
   });
 
-  // Fails when a learning, a duplicate or a meeting or chat decision shows a wire word,
-  // opens nothing or opens another tab than the one that lists it, or when the card still
-  // says a kind is decided in the Review queue and not listed.
-  it("names learnings, duplicates and meeting and chat decisions and opens their tabs", async () => {
+  // Fails when a learning, a duplicate or a decision shows a wire word, opens nothing or opens
+  // another tab than the one that lists it, or when the card still says a kind is decided in
+  // the Review queue and not listed.
+  it("names learnings, duplicates and decisions and opens their tabs", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });
     const card = await openWorklist({
@@ -1248,9 +1248,9 @@ describe("Assistant: the worklist card", () => {
     });
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
 
-    const [meeting, chat] = rowsOf(card, "Meeting and chat decisions");
-    expect(meeting).toHaveTextContent("From a meeting · waiting since");
-    expect(chat).toHaveTextContent("From a Slack conversation · waiting since");
+    const [meeting, chat] = rowsOf(card, "Decisions to review");
+    expect(meeting).toHaveTextContent("From a meeting transcript · waiting since");
+    expect(chat).toHaveTextContent("From a chat conversation · waiting since");
     await userEvent.click(
       within(chat).getByRole("button", { name: "Open the decision decisions/oncall in the Review queue" }),
     );
@@ -1286,6 +1286,46 @@ describe("Assistant: the worklist card", () => {
       within(withheldCard).getByText("Drafted answers: not shown to your role (needs admin)."),
     ).toBeInTheDocument();
     expect(within(withheldCard).getByText("Duplicates: not shown to your role (needs admin).")).toBeInTheDocument();
+  });
+
+  // Fails when a departed owner's entry is named by its key, says no count, or opens another
+  // list than the Decisions tab filtered to the decisions whose owner left.
+  it("names a departed owner's entry by the person, with their open decisions", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("decision_owner_inactive", 1, { settle_op: "decision.review", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "decision_owner_inactive",
+          target_kind: "memory",
+          target_key: "decisions/freeze",
+          agent: "-",
+          ref: "m-1",
+          revision: null,
+          state: "open",
+          label: "Dana Lee",
+          open_count: 3,
+        }),
+      ],
+    });
+    const [owner] = rowsOf(card, "Decisions whose owner left");
+    expect(owner).toHaveTextContent("Dana Lee");
+    expect(owner).toHaveTextContent("3 open decisions · Owner left · waiting since");
+    expect(owner).not.toHaveTextContent("decisions/freeze");
+    expect(owner.textContent?.match(/Dana Lee/g)).toHaveLength(1);
+    await userEvent.click(
+      within(owner).getByRole("button", {
+        name: "Open the decisions whose owner left, Dana Lee among them, in the Review queue",
+      }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "meetings_chat", kind: "owner_inactive" },
+    });
   });
 
   // Fails when a drafted answer opens nothing, the Learnings tab without its candidate, or
