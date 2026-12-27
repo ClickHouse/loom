@@ -23643,23 +23643,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      not check this rule.
 
 962. **A document move's and a declassification's audit rows name the namespaces their
-     reader reads** (no migration, no stored form): N's `audit.list`, `erasure.export` and
-     `namespace.snapshot` audit tail answer a `knowledge.move` row with the namespace at
-     the move's other end (`to_namespace` on the row filed where the documents were,
-     `from_namespace` on the row filed where they went) only to a caller who reads it as a
-     viewer, and blank to any other. They answer a `governance.declassified` row with
-     `dropped` holding the namespaces the caller reads, in stored order, and
-     `dropped_hidden` beside it counting the others, and a row that leaves a name out
-     carries its `preview_sha256`, which covers the entries dropped, as `{"chars": 64}`; a
-     caller who reads every name gets each row as stored. `audit.list` answers no
-     `row_hash` beside a row of either event that leaves a name out, as rule 953 says of
-     its rows. N-1 answers the subjects as stored. While both builds serve, and after a
-     rollback, a reader of the row's namespace is told every name and the hash by an N-1
-     replica, and only the names it reads by an N one. The dashboard and
-     `loom audit document` word a move whose `to_namespace` is blank "Moved to another
-     namespace"; a dashboard bundle or an SDK a release behind words it with the namespace
-     the documents were in. Both builds store the same rows, so a rollback leaves nothing
-     behind ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+     reader reads** (no migration; the `transport` of a `namespace.restricted_access`
+     row): N's `audit.list`, `erasure.export` and `namespace.snapshot` audit tail answer a
+     `knowledge.move` row with the namespace at the move's other end (`to_namespace` on
+     the row filed where the documents were, `from_namespace` on the row filed where they
+     went) only to a caller who reads it as a viewer, and blank to any other. They answer
+     a `governance.declassified` row with `dropped` holding the namespaces the caller
+     reads, in stored order, and `dropped_hidden` beside it counting the others, and a row
+     that leaves a name out carries its `preview_sha256`, which covers the entries
+     dropped, as `{"chars": 64}`; a caller who reads every name gets each row as stored.
+     `audit.list` answers no `row_hash` beside a row of either event that leaves a name
+     out, as rule 953 says of its rows. N-1 answers the subjects as stored. While both
+     builds serve, and after a rollback, a reader of the row's namespace is told every
+     name and the hash by an N-1 replica, and only the names it reads by an N one. The
+     dashboard and `loom audit document` word a move whose `to_namespace` is blank "Moved
+     to another namespace"; a dashboard bundle or an SDK a release behind words it with
+     the namespace the documents were in. Both builds store the same rows of the two
+     events, so a rollback leaves nothing behind
+     ([reading the trail](../features/observability/audit.md#reading-the-trail)). The
+     `namespace.restricted_access` row a read of a restricted namespace leaves differs:
+     N's snapshot writes it with the transport `op` for a namespace its audit tail or a
+     memory row's lineage names, where N-1's writes `copy_lineage`, and N's three readers
+     write one for a restricted namespace a row of either event names, where N-1 writes
+     none. No reader of either build reads the transport.
      `tests/unit/test_audit_naming.py` checks N's side; the mixed-version gate does not
      check this rule.
 

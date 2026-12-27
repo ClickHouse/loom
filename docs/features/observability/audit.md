@@ -574,19 +574,20 @@ and counts the others in `hidden_members`
 ([repository groups](../../architecture/repository-groups.md#audit)). A
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
-([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change));
-the audit tail of `namespace.snapshot` names none of them, for every caller.
-A `namespace.label_settings` row names in `default_label`, before and after, only the
-label namespaces the caller reads, in stored order, and counts the others beside each
-list in `default_label_hidden`, as the settings read does; a row that leaves a name out
-carries its `preview_sha256`, which covers the names, as `{"chars": 64}`
-([default label](../../architecture/labels.md#setting-it)). A `knowledge.move` row names
-the namespace at the move's other end only to a caller who reads it and leaves it blank
-for any other: `to_namespace` on the row filed where the documents were, `from_namespace`
-on the row filed where they went ([moving documents](../knowledge.md#moving-documents)).
-A `governance.declassified` row names in `dropped` only the namespaces the caller reads,
-in stored order, and counts the others in `dropped_hidden`; a row that leaves a name out
-carries its `preview_sha256`, which covers the entries dropped, as `{"chars": 64}`
+([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
+The audit tail of `namespace.snapshot` names no member of a group and no branch of a
+trunk, for every caller. A `namespace.label_settings` row names in `default_label`,
+before and after, only the label namespaces the caller reads, in stored order, and counts
+the others beside each list in `default_label_hidden`, as the settings read does; a row
+that leaves a name out carries its `preview_sha256`, which covers the names, as
+`{"chars": 64}` ([default label](../../architecture/labels.md#setting-it)). A
+`knowledge.move` row names the namespace at the move's other end only to a caller who
+reads it and leaves it blank for any other: `to_namespace` on the row filed where the
+documents were, `from_namespace` on the row filed where they went
+([moving documents](../knowledge.md#moving-documents)). A `governance.declassified` row
+names in `dropped` only the namespaces the caller reads, in stored order, and counts the
+others in `dropped_hidden`; a row that leaves a name out carries its `preview_sha256`,
+which covers the entries dropped, as `{"chars": 64}`
 ([declassify](../../architecture/labels.md#declassify)). `erasure.export` and the audit
 tail of `namespace.snapshot` answer the three the same way. A row that names a labelled
 row, one stored apart because a bot wrote it from a restricted read, is listed only to a
