@@ -260,11 +260,24 @@ def _verb_object(verb: str, obj: str) -> tuple[bytes, ...]:
     return action if _COMMON.isdisjoint(words) and len(action) == len(words) else ()
 
 
+def _contrast_check(check: str, verb: str, failed: str) -> str:
+    if ask := _WHERE_CHECK.fullmatch(check):
+        if _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
+            return ask[1] or ask[4] or ask[5]
+        return ""
+    # An explicit prohibition must name the failing actor and the action,
+    # not the successful actor from the first half of the report.
+    target = re.fullmatch(
+        r"(?:[Pp]oint me to|[Ss]how me|[Ff]ind|[Ll]ocate) the (?:check|guard) in (\w+) "
+        r"that (?:disallows|blocks|prevents) the ([a-z]+)'s ([a-z]+)",
+        check,
+    )
+    return target[1] if target and target[2] == failed and target[3] == verb else ""
+
+
 def _repeated_action(query: str) -> _Repeated | None:
     report, sep, check = query.rstrip("?.").partition(". ")
-    if not sep or not (ask := _WHERE_CHECK.fullmatch(check)):
-        return None
-    if not _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
+    if not sep:
         return None
     sides = _CONTRAST.split(report)
     if len(sides) != 2:
@@ -274,9 +287,10 @@ def _repeated_action(query: str) -> _Repeated | None:
         sides[0].rstrip(),
     )
     bad = re.fullmatch(
-        rf"doing (?:that|so|the same) {_CONTEXT} (?:throws|raises an error)", sides[1].lstrip()
+        rf"doing (?:that|so|the same(?: thing)?) {_CONTEXT} (?:throws|raises an error)",
+        sides[1].lstrip(),
     )
-    if not good or not bad:
+    if not good or not bad or not (name := _contrast_check(check, good[1], bad[1])):
         return None
     action = _verb_object(good[1], good[2])
     success, failure = set(_terms(good[3])), set(_terms(bad[1]))
@@ -288,7 +302,7 @@ def _repeated_action(query: str) -> _Repeated | None:
         or not (success | failure).isdisjoint(action)
     ):
         return None
-    return _Repeated(ask[1] or ask[4] or ask[5], action, success, failure)
+    return _Repeated(name, action, success, failure)
 
 
 class _SourceQuery(NamedTuple):
@@ -312,13 +326,20 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     ):
         repeated = None
     if repeated:
-        parts = [tuple(_terms(query))]
+        # Compare implementations on the reported behavior and exact name.
+        # Words in the request for a check can occur in an interface comment.
+        report, _, _ = query.partition(". ")
+        report = report.replace("doing the same thing ", "doing that ")
+        parts = [(*_terms(report), *_terms(repeated.name))]
     terms = sorted({term for part in parts for term in part})
     anchors = set(_ordered_anchors(query))
     # Exempt only the grammatical occurrence. A later "when I is set" still counts.
     prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
-    if repeated and prose.startswith("I "):
-        prose = "i" + prose[1:]
+    if repeated:
+        # Both sentences have a verified grammatical opening. Preserve
+        # the spelling of the named check and every other identifier.
+        report, _, check = prose.partition(". ")
+        prose = report[:1].lower() + report[1:] + ". " + check[:1].lower() + check[1:]
     anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
     if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
         return None
