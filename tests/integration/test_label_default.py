@@ -163,7 +163,8 @@ class _World:
 
     def labelled(self, default_label: list[str], collection: str = "") -> None:
         """Set the default label of `t`, or of `collection`, through its dry run and
-        confirm."""
+        confirm. Every web process reads it by the return: one that did not take the
+        change holds the settings it read until its next watermark poll."""
 
         def change(**fields: Any) -> httpx.Response:
             sent = {"default_label": default_label, **fields}
@@ -179,6 +180,7 @@ class _World:
         sha = dry.json()["label_preview"]["preview_sha256"]
         done = change(preview_sha256=sha)
         assert done.status_code == 200, done.text[:500]
+        acl_change_adopted()
 
 
 def _world(url: str, mint: Callable[..., str], label: str) -> _World:
@@ -218,6 +220,8 @@ def test_a_default_label_is_set_after_its_dry_run_and_served_to_its_holders(
     done = w.set(w.boss, {"default_label": [w.k], "preview_sha256": preview["preview_sha256"]})
     assert done.status_code == 200, done.text[:500]
     assert done.json()["label_preview"]["preview_sha256"] == ""
+    # Another web process serves the settings it holds until its next watermark poll.
+    acl_change_adopted()
     settings = w.settings()
     assert settings is not None and settings["default_label"] == [w.k]
     assert settings["default_label_hidden"] == 0
@@ -265,6 +269,8 @@ def test_a_namespace_admin_saves_only_the_settings_that_take_no_dry_run(
 
     r = w.set(admin, {"declassify_review": True})
     assert r.status_code == 200, r.text[:500]
+    # Another web process serves the settings it holds until its next watermark poll.
+    acl_change_adopted()
     settings = w.settings()
     assert settings is not None and settings["declassify_review"] is True
     assert settings["default_label"] == [w.k]
@@ -498,6 +504,8 @@ def test_taking_a_namespace_out_of_the_label_counts_the_rows_it_withholds(
     done = w.set(w.boss, {"default_label": [], "preview_sha256": preview["preview_sha256"]}, rid)
     assert done.status_code == 200, done.text[:500]
     assert done.json()["label_preview"]["rows_withheld"] == 1
+    # Another web process serves the settings it holds until its next watermark poll.
+    acl_change_adopted()
     assert w.settings() is None, "the label is cleared"
     audited = {"org": w.org, "ns": w.t}
     wait_until(
@@ -697,6 +705,8 @@ def test_loom_namespace_set_previews_the_label_and_its_apply_line_keeps_the_tags
     code, out, err = _loom(capsys, *argv[1:], "--server", w.url)
 
     assert code == 0, err
+    # Another web process serves the settings it holds until its next watermark poll.
+    acl_change_adopted()
     got = _post(w.url, w.boss, "namespace.get", {"org": w.org, "namespace": w.t})
     assert got["label_settings"]["default_label"] == [w.k]
     assert sorted(got["tags"]) == sorted(tags) and got["owner_email"] == OWNER
