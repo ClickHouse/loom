@@ -1128,9 +1128,9 @@ class SourceCatalog:
             and (not paths or paths[0].endswith(".go"))
             and (walk := walk_request(query))
         ):
-            path = self._walks.get(walk)
-            if path is not None:
-                return _locations(query, (path,)) if path else ()
+            target = self._walks.get(walk)
+            if target is not None:
+                return _locations(query, (target,)) if target else ()
         if paths:
             return paths
         if order := _ordering(query, self.catalog):
