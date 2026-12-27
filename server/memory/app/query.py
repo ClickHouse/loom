@@ -17,11 +17,13 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
+from server.core import audit_label, label_scope, naming, per_item_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
+from server.core.error_summary import error_summary
+from server.core.logging_config import log_value
 from server.core.past_time import Instants
-from server.core.per_item_scope import OwnKept
+from server.core.per_item_scope import Items, OwnKept
 from server.core.read_envelope import Coverage, continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
@@ -1581,7 +1583,9 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     """The identity and key of every row memory.list serves with `include_superseded` and
     `include_duplicates`, in one read: a set an exporter can check its paged listing
-    against. A row that moves while pages are read can be skipped."""
+    against. A row that moves while pages are read can be skipped. Under a request that
+    serves no per-item document, the answer counts what that left out
+    (`_count_per_item_left_out`)."""
     import server.memory.store as memory_repo
 
     rows = await memory_repo.live_keys(
@@ -1589,7 +1593,46 @@ async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     )
     keys = [MemoryKeyRef(**r) for r in rows[: input.limit]]
     _record_read_exposure("memory.keys", input, list(dict.fromkeys(k.memory_key for k in keys)))
+    await _count_per_item_left_out(input.org, input.namespace)
     return MemoryKeysOutput(keys=keys, truncated=len(rows) > input.limit)
+
+
+async def _count_per_item_left_out(org: str, namespace: str) -> None:
+    """Under a scope that counts and serves no per-item document (`include_per_item`
+    false or "own", or a bulk read that sends none), which serves no row that carries
+    items, count for the answer's `include_per_item` entry each document of the
+    namespace's shadow label sets whose every item's list admits the caller, once
+    (`per_item_scope.left_out_key`). The sets come from the label scope loaded under
+    `per_item_scope.checking_rows`, which records no read of an item, so no later write
+    of the caller's carries one for this count. Decided by the sets, never by the rows
+    read, so the answer reads the same whether or not a row matched; a caller no item's
+    list admits counts 0. A check or read that fails names no count."""
+    scope = per_item_scope.current()
+    if not scope.counts or scope.items is not Items.NONE:
+        return
+    with per_item_scope.counting():
+        with per_item_scope.checking_rows():
+            checked = await label_scope.scope(org, [namespace])
+        if checked.shadows_unread:
+            per_item_scope.note_uncounted()
+            return
+        shadow = naming.shadow_of(namespace)
+        sets = checked.per_item.get(shadow, frozenset())
+        try:
+            carried = await labels.items_of_sets(org, [(shadow, s) for s in sets])
+        except Exception as e:  # noqa: BLE001 — an unread count names no count, never fails the read
+            log.warning(
+                "memory.keys: documents of left-out rows of org %s uncounted: %s",
+                log_value(org),
+                error_summary(e),
+            )
+            per_item_scope.note_uncounted()
+            return
+        per_item_scope.note_left_out(
+            per_item_scope.left_out_key(i.mirror, i.source_uri)
+            for _, items in carried.values()
+            for i in items
+        )
 
 
 async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> int:

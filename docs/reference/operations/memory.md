@@ -1939,6 +1939,7 @@ The identity and key of every row memory.list serves with `include_superseded` a
 | --- | --- | --- |
 | `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
 | `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
+| `applied` | `list[Applied]` | Under a request that serves no per-item document (`include_per_item` false or "own", or none sent), its `include_per_item` entry, which counts the documents the left-out rows were drawn from that the caller may open. |
 
 ## `memory.lineage`
 

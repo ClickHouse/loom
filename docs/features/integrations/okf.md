@@ -57,6 +57,13 @@ session. `--dry-run` lists what it would remove. When a namespace holds more tha
 2,000 session digests the server serves, the export says so and removes no session digest
 file.
 
+Every read of the export sends `include_per_item: false`, so the bundle holds no row whose
+label carries a per-item item, no row kept for a person because it drew on one, and none
+of their raw chunks, session digests or typed edges, the export's own rows included. Such
+a row leaves the bundle as a deleted row does, and the summary line counts the items those
+rows drew on that the caller may open, naming none
+([rows that drew on per-item items](../../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
+
 `memory.list` serves no rejected row, so the bundle holds no file for one. A row rejected
 at the source with `memory.reject` leaves the bundle as a deleted row does: the next
 export that read every row removes its file, and an import of that bundle with `--prune`

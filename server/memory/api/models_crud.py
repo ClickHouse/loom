@@ -1818,6 +1818,10 @@ class MemoryKeysOutput(BaseModel):
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
+    # Under a request that serves no per-item document (`include_per_item` false or "own",
+    # or none sent), its `include_per_item` entry, which counts the documents the left-out
+    # rows were drawn from that the caller may open. Left out under any other request.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
