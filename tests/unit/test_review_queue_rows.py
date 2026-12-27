@@ -26,6 +26,7 @@ from server.memory.domain.decision_people import People, PeopleAddresses
 from server.memory.domain.lineage import CheckFlag, Quote
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import SENSITIVE
+from server.memory.store import MemoryRow
 from server.memory.store import review_queue as store
 from server.memory.store.records import DecisionRecord
 from tests.unit.test_review_queue import (
@@ -359,6 +360,132 @@ async def test_a_decision_whose_row_names_no_class_is_served_as_copied(
     fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
     for field in ("outcome", "scenario"):
         assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("mirrored", "imported"),
+        ("asserted", ""),
+        ("", ""),
+    ],
+)
+async def test_a_queued_decision_is_read_by_its_record_s_class_as_well_as_its_row_s(
+    queue: _Queue, stored: str, named: str
+) -> None:
+    """A queued decision's outcome and scenario are its writer's record's text, so its row
+    names the copied class that record stores as well as its live row's: a record a copy
+    wrote, or one of a class Loom does not know, is fenced under a row written in Loom,
+    and a record that stores no class is read by the row alone. Fails when a copied
+    record under a row written in Loom names no class."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": "asserted"})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+            source_class=stored,
+        )
+    )
+    (served,) = (await _list()).rows
+    assert served.source_class == named
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field, text in (("outcome", "ship Friday"), ("scenario", "export")):
+        got = fenced["rows"][0][field]
+        assert got.startswith(f"<<data {field} {nonce}>>") if named else got == text, field
+
+
+def _writers_record(row: MemoryRow, stored: str) -> DecisionRecord:
+    """The active decision record of `row`'s writer at its key, which stores the class
+    `stored`."""
+    return DecisionRecord(
+        memory_key=row.memory_key,
+        record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+        created_at=NOW,
+        proposed=False,
+        record_id="rec-1",
+        identity=(row.agent, row.user_id, row.session_id),
+        source_class=stored,
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("", "imported"),
+        ("mirrored", "imported"),
+    ],
+)
+async def test_a_copied_row_under_a_record_written_in_loom_names_the_row_s_class(
+    queue: _Queue, stored: str, named: str
+) -> None:
+    """A record that stores a class of Loom's own does not clear its row's class: a queued
+    decision whose row was copied, or stores no class or one Loom does not know, names
+    the copied class that row is read by, so the MCP fence wraps its outcome and scenario.
+    Fails when the record's class is served in place of the row's."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": stored})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(_writers_record(row, "asserted"))
+    (served,) = (await _list()).rows
+    assert served.source_class == named
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field in ("outcome", "scenario"):
+        assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>"), field
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named", "alone"),
+    [
+        ("imported", "asserted", "imported", "imported"),
+        ("external", "asserted", "external", "external"),
+        ("", "asserted", "imported", "imported"),
+        ("asserted", "imported", "imported", ""),
+        ("asserted", "external", "external", ""),
+        ("asserted", "mirrored", "imported", ""),
+        ("external", "imported", "imported", "external"),
+        ("asserted", "", "", ""),
+        ("asserted", "asserted", "", ""),
+    ],
+)
+async def test_a_marked_decision_names_its_class_as_a_waiting_one_does(
+    queue: _Queue, row_class: str, record_class: str, named: str, alone: str
+) -> None:
+    """The marked_wrong view serves its head's statement as the outcome and its record's
+    scenario while the record stands, so its row names the copied class of the head and
+    of the record (`named`), as a waiting row does, and the head's alone once the record
+    is gone (`alone`). Fails when the marked view names the head's class only, or the
+    record's only."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    mid, _ = _marked(queue, 1)
+    head = queue.heads[mid].model_copy(update={"source_class": row_class})
+    queue.heads[mid] = head
+    queue.decisions.append(_writers_record(head, record_class))
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert served.source_class == named
+    assert (served.outcome, served.scenario) == ("Decided Ship item 1 on Friday.", "export")
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field, text in (("outcome", served.outcome), ("scenario", "export")):
+        got = fenced["rows"][0][field]
+        assert got.startswith(f"<<data {field} {nonce}>>") if named else got == text, field
+    queue.decisions.clear()
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert (served.source_class, served.scenario) == (alone, "")
 
 
 async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:

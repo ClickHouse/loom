@@ -985,24 +985,30 @@ async def head(
     return None if row is None else _times(row)
 
 
-async def key_heads(org: str, keys: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
-    """The newest head of each (namespace, schema_name, memory_key) of `keys`, across
-    namespaces: its record id, writer, JSON and the class it stores (`source_class`, ''
-    for a head an older build wrote). A key with none, or one Postgres cannot store, is
-    absent."""
-    wanted = sorted({k for k in keys if not pg.unstorable(list(k))})
+async def scoped_heads(
+    org: str, refs: Collection[tuple[str, str, str]], label: label_scope.LabelScope
+) -> list[dict[str, Any]]:
+    """The head of each (namespace, schema_name, memory_key) of `refs` that `label` admits,
+    judged as a record write judges the head it folds onto: by its writer's memory row at
+    the key (`_WRITER_LABEL`), since a head holds no label column. Each comes with its
+    record id, writer, JSON, the class it stores (`source_class`, '' for a head an older
+    build wrote) and that row's removal entries (`reach_removed`). A key with none, or one
+    Postgres cannot store, is absent."""
+    wanted = sorted({k for k in refs if not pg.unstorable(list(k))})
     if not wanted or not _storable(org):
         return []
     rows = await pg.fetch(
-        "SELECT DISTINCT ON (namespace, schema_name, memory_key) namespace, schema_name, "
-        "memory_key, record_id::text AS rid, identity_agent, user_id, session_id, record_json, "
-        "source_class FROM loom.records WHERE org = $1 AND (namespace, schema_name, memory_key) "
+        "SELECT DISTINCT ON (r.namespace, r.schema_name, r.memory_key) r.namespace, "
+        "r.schema_name, r.memory_key, r.record_id::text AS rid, r.identity_agent, r.user_id, "
+        f"r.session_id, r.record_json, r.source_class, w.* FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND (r.namespace, r.schema_name, r.memory_key) "
         "IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])) "
-        "ORDER BY namespace, schema_name, memory_key, version DESC",
+        "ORDER BY r.namespace, r.schema_name, r.memory_key, r.version DESC",
         org,
         *([k[i] for k in wanted] for i in range(3)),
     )
-    return [dict(r) for r in rows]
+    heads = ({**dict(r), **_writer_label(r)} for r in rows)
+    return [h for h in heads if label_scope.admits(h, label)]
 
 
 async def writer_records(

@@ -2221,8 +2221,9 @@ async def _finding_record_written(client: _SettingsRecorder) -> None:
 
 
 async def _finding_confirmation(client: _SettingsRecorder) -> None:
-    """A person's confirmation of a finding, from the head read under the lease on; the
-    schema read before it only refuses early, so it is stood in."""
+    """A person's confirmation of a finding, from the record read before the lease, which
+    answers a hidden record, through the reads under it; the schema read before them only
+    refuses early, so it is stood in."""
 
     async def schema(org: str, namespace: str, name: str) -> dict[str, Any]:
         return {"name": name, "status": "active", "link_json": _FINDING_LINK}

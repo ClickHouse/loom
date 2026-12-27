@@ -165,11 +165,11 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
     """Fails when a bound the check compares a target with is missing from `RELEASES`, or
     a release is missing from the target line or the upgrade guide's rollback section."""
     source = Path(doctor_rollback.__file__).read_text()
-    bounds = {*re.findall(r"target_schema < (\w+_MIGRATION)", source)}
-    bounds.add("LINK_CHECK_LABELS_MIGRATION")  # at or above it, the target line alone
+    # Below each bound a line runs; at or above the last one, the target line alone.
+    bounds = {*re.findall(r"target_schema (?:<|>=) (\w+_MIGRATION)", source)}
     covered = {migration for migration, _what in doctor_rollback.RELEASES}
     assert {getattr(doctor_rollback, name) for name in bounds} == covered
-    monkeypatch.setattr(instances, "schema_version", lambda: LINK_CHECK_LABELS_MIGRATION)
+    monkeypatch.setattr(instances, "schema_version", lambda: KEPT_SIDES_MIGRATION)
     detail = doctor_rollback._target_line(BELOW)[2]
     guide = Path(__file__).parents[2] / "docs" / "operations" / "upgrades.md"
     section = guide.read_text().split("### Rolling back below the label releases\n", 1)[1]
