@@ -116,6 +116,7 @@ from server.memory.domain.decision_schema import (
 )
 from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
@@ -426,6 +427,7 @@ async def _write_decision(
     carried_pin: str | None = None,
     revises: WriterRecord | None = None,
     entities: Sequence[str] = (),
+    label: LabelSet | None = None,
 ) -> WrittenDecision:
     """Memory row + record under one key; returns the record's id and the row as stored.
     The row goes first: a delete keeps the record only while its writer's row is live, so
@@ -437,11 +439,17 @@ async def _write_decision(
     otherwise); `carried_pin` keeps a pinned row's pin and says who made it
     (`provenance.carried_pin`; None: the row is not pinned). `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
-    checked again before the row and before the record are written. A row whose publication
-    is pending (`set_kind_row`) still gets its record and is returned as Postgres holds it,
-    with `WrittenDecision.pending`. Under Postgres a row deleted before the record write,
-    which retires the record, refuses with 409 once the record is written, and so does a
-    pending row deleted before its head is read.
+    checked again before the row and before the record are written. `label` is the label
+    a caller with no request derived for the row (`labels.derive_label`), which the row
+    write stores with its removal entries as it stores a computed one; it drops namespaces
+    and names none, since the record is kept only beside a row of the namespace itself,
+    never its derived shadow. The record carries the removals of its row as stored
+    (`write_record`), those the replaced version carried included, so a rewrite of a
+    decision keeps them on its record too. A row whose publication is pending
+    (`set_kind_row`) still gets its record, with the removals Postgres holds on it, and is
+    returned as Postgres holds it, with `WrittenDecision.pending`. Under Postgres a row
+    deleted before the record write, which retires the record, refuses with 409 once the
+    record is written, and so does a pending row deleted before its head is read.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -456,6 +464,8 @@ async def _write_decision(
     record, so a read that fails writes nothing."""
     from server.memory.app.records import write_record
 
+    if label is not None and label.stored_apart:
+        raise ValueError("a decision cannot carry a label that names a namespace")
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
 
@@ -489,8 +499,17 @@ async def _write_decision(
         if_match_sha256=if_match_sha256,
         carried_pin=carried_pin,
         entities=entities,
+        label=label,
         before=check_revised,
     )
+    if stored is not None:
+        held: dict[str, Any] | None = stored._row
+    else:
+        # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
+        # the record write then retires its record.
+        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
+        head = (await memory_rows_by_identity_keys([ident])).get(ident)
+        held = None if head is None else head.model_dump()
     await check_revised()
     with own_write_reads():
         rec_out = await write_record(
@@ -511,19 +530,16 @@ async def _write_decision(
             # before it, and a failed send is the publish loop's: the edges still follow.
             retire_unless_live=True,
             raise_pending=False,
+            # The record is read as its row is: with the removals the row was stored with.
+            removals=(held or {}).get("reach_removed") or (),
         )
     record_id = str(rec_out.record_id)
-    if rec_out._retired:
+    if rec_out._retired or held is None:
         raise _deleted_meanwhile(key)
     if stored is None:
-        # The row as Postgres holds it: ClickHouse does not yet.
-        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
-        head = (await memory_rows_by_identity_keys([ident])).get(ident)
-        if head is None:
-            raise _deleted_meanwhile(key)  # the delete retired the record
         # What the call made, as memory.record.write's pending names its record.
         pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
-        return WrittenDecision(record_id, head.model_dump(), pending)
+        return WrittenDecision(record_id, held, pending)
     if not pg.enabled():
         # Retire the record if the writer's row was deleted before the record landed.
         try:
@@ -553,6 +569,7 @@ async def set_decision_row(
     if_match_sha256: str = "",
     carried_pin: str | None = None,
     entities: Sequence[str] = (),
+    label: LabelSet | None = None,
     before: Callable[[], Awaitable[None]] | None = None,
 ) -> MemorySetOutput | None:
     """The memory row of a decision whose record is `payload`, written through memory.set
@@ -560,8 +577,8 @@ async def set_decision_row(
     (None while its publication is pending):
     its statement, its sensitivity and attribute labels, and the people tags of `payload`
     in place of any `tags` holds under their prefixes, written as their one writer.
-    `carried_pin` and `entities` are `_write_decision`'s. `before` runs once the text is
-    checked, right before the write."""
+    `carried_pin`, `entities` and `label` are `_write_decision`'s. `before` runs once the
+    text is checked, right before the write."""
     people = people_tags(read_people(dict(payload), writer_agent=agent))
     tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
     # The stage rides the row's tag, not the record.
@@ -601,6 +618,7 @@ async def set_decision_row(
         entities=[] if sensitivity == "high" else list(entities),
     )
     row._carried_pin = carried_pin
+    row._label = label
     with state_writer(PEOPLE_FAMILY):
         stored = await set_kind_row(row)
     count_attribute_tags(added)
@@ -713,10 +731,10 @@ async def _write_history(
 ) -> str:
     """The closed record of a version said before the key's current one (`write_version`),
     stored as a current version's record is: with its class (`source_class`, a declared
-    downgrade) and no memory id. A record the blacklist refuses raises first. The version
-    said just before it is closed at `said_at` first, over the version read, so the
-    intervals never overlap; one that moved since its read refuses, writing nothing, and
-    the caller reads the decision again."""
+    downgrade), the removals the decision's `row` carries, and no memory id. A record the
+    blacklist refuses raises first. The version said just before it is closed at
+    `said_at` first, over the version read, so the intervals never overlap; one that moved
+    since its read refuses, writing nothing, and the caller reads the decision again."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
     from server.memory.domain.decision_versions import (
         VersionStamp,
@@ -761,7 +779,8 @@ async def _write_history(
                 valid_at=said_at,
                 valid_to=start(after) if after else None,
                 source_class=source_class,
-            )
+            ),
+            removals=row.reach_removed,
         )
 
 
@@ -866,6 +885,7 @@ async def handle_decision_record(
     provenance: DecisionProvenance | None = None,
     entities: Sequence[str] = (),
     people: People | None = None,
+    label: LabelSet | None = None,
 ) -> DecisionRecordOutput:
     """Record a decision. The transport passes `input` alone, and the server works out how
     the answer came from the call (`record_provenance`) and how each people field it
@@ -874,7 +894,9 @@ async def handle_decision_record(
     the decision's quotes (`_write_decision`) and the `people` it checked against them,
     stored as given once every live server keeps them (none before): its decision maker is
     the one a quote names, never the extractor itself. A call under the extractor's own
-    name, such as a body the extractor printed, stores no maker in its place."""
+    name, such as a body the extractor printed, stores no maker in its place. A handler
+    that derived the decision from stored rows for no request passes the `label` it
+    computed for them (`_write_decision`)."""
     key = _key_of(input)
     depends_on = edge_keys(input.depends_on, key, field="depends_on")
     not_applied: list[str] = []
@@ -937,7 +959,7 @@ async def handle_decision_record(
         statement,
         op="decision.record",
     )
-    written = await _record(input, key, payload, tags, entities)
+    written = await _record(input, key, payload, tags, entities, label)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
     failed = await link_structural(
@@ -1161,8 +1183,9 @@ async def _record(
     payload: dict[str, Any],
     tags: list[str],
     entities: Sequence[str],
+    label: LabelSet | None,
 ) -> WrittenDecision:
-    """The decision's row, with `entities`, and record, written; their ids."""
+    """The decision's row, with `entities` and `label`, and record, written; their ids."""
     return await _write_decision(
         org=input.org,
         namespace=input.namespace,
@@ -1179,6 +1202,7 @@ async def _record(
         source_class=input.source_class,
         source_resource_id=input.source_resource_id,
         entities=entities,
+        label=label,
     )
 
 
