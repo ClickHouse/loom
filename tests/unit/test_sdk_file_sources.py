@@ -82,6 +82,45 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
         local.catalog = catalog
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "process_order",
+        "Where is process_order defined?",
+        "Where is a test for process_order?",
+        "Where does checkout use a cache and why?",
+        "Where does process_order compare with application_config?",
+        "Is it?",
+        "currency recorded",
+        "x" * 257,
+        "",
+    ],
+)
+def test_declarations_and_unsupported_questions_skip_source_reads(query: str) -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == catalog.shortlist(
+        query, expected_commit=_COMMIT
+    )
+
+
+def test_a_deferred_source_read_needs_every_path_and_the_same_revision() -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(_CHARGE, expected_commit="b" * 40)
+    assert not _catalog(_SOURCES, size_bytes=None).source_paths_for(
+        _CHARGE, expected_commit=_COMMIT
+    )
+    assert not catalog.source_paths_for("process_order", expected_commit=_COMMIT)
+    paths = catalog.source_paths_for(f" {_CHARGE} ", expected_commit=_COMMIT)
+    assert paths == catalog.source_paths == tuple(_SOURCES)
+    local = catalog.with_sources({p: _SOURCES[p] for p in paths}, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(_CHARGE, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert local.shortlist(_RETRY, expected_commit=_COMMIT) == ("src/worker.py",)
+
+
 def test_repeated_identifiers_share_hashes_only_within_one_build(monkeypatch):
     sources = {
         "src/one.py": "def load(): return invoiceReceiptTotal + invoiceReceiptTotal",
@@ -828,6 +867,24 @@ async def _select(
     assert result.path is None
     agent.transport.post.assert_awaited_once()
     return result.shortlist
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _TWO_STEPS,
+        "Follow the invoice currency from checkout through the pending notification queue.",
+        "Show where checkout records the invoice currency and where the notification queue resumes delivery.",
+    ],
+)
+async def test_deferred_source_preserves_a_pair_confirmed_only_after_live_search(
+    question: str,
+) -> None:
+    catalog = _catalog(_QUEUE)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(question, expected_commit=_COMMIT) == tuple(_QUEUE)
+    assert not catalog.source_paths_for(question, expected_commit="b" * 40)
+    assert await _select(_preview(), question) == _PAIR
 
 
 @pytest.mark.parametrize(

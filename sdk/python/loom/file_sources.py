@@ -11,7 +11,7 @@ from hashlib import sha256
 from itertools import pairwise
 from math import log
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -209,6 +209,36 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
             else:
                 parts.append(words)
     return parts, modifiers
+
+
+class _SourceQuery(NamedTuple):
+    parts: list[tuple[bytes, ...]]
+    modifiers: set[bytes]
+    terms: list[bytes]
+    anchor: str
+    prose: str
+
+
+def _source_query(query: str) -> _SourceQuery | None:
+    """Check the single-file question before reading any source."""
+    if len(query) > 256 or not query.isprintable() or not _question(query):
+        return None
+    parts, modifiers = _parts(query)
+    terms = sorted({term for part in parts for term in part})
+    anchors = set(_ordered_anchors(query))
+    # Exempt only the grammatical occurrence. A later "when I is set" still counts.
+    prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+    anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
+    if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        return None
+    anchor = next(iter(anchors), "")
+    return _SourceQuery(parts, modifiers, terms, anchor, prose)
+
+
+def can_use_sources(query: str) -> bool:
+    # A two-stage question can use source to confirm a live preview pair
+    # even when no single-file suggestion is possible.
+    return _stages(query) is not None or _source_query(query) is not None
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -580,17 +610,12 @@ class SourceCatalog:
             return ()
         query = query.strip()
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or len(query) > 256 or not query.isprintable() or not _question(query):
+        if paths:
             return paths
-        parts, modifiers = _parts(query)
-        terms = sorted({term for part in parts for term in part})
-        anchors = set(_ordered_anchors(query))
-        # Exempt only the grammatical occurrence. A later "when I is set" still counts.
-        prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
-        anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
-        if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+        request = _source_query(query)
+        if request is None:
             return ()
-        anchor = next(iter(anchors), "")
+        parts, modifiers, terms, anchor, prose = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}

@@ -18,7 +18,7 @@ from loom.file_selection import (
     looks_named,
     repository_path,
 )
-from loom.file_sources import SourceCatalog, source_catalog, source_paths
+from loom.file_sources import SourceCatalog, can_use_sources, source_catalog, source_paths
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -76,6 +76,21 @@ class FileCatalog:
     def source_paths(self) -> tuple[str, ...]:
         """All required implementation paths, or () if the listing cannot take sources."""
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
+
+    def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
+        """Return the full source list only if a local-first lookup can use it.
+
+        An empty tuple skips loading source for this question. Use the declaration
+        shortlist first and keep live search available for an unresolved question.
+        """
+        if type(query) is not str or expected_commit != self.commit:
+            return ()
+        query = query.strip()
+        if not query or not can_use_sources(query):
+            return ()
+        if self.shortlist(query, expected_commit=expected_commit):
+            return ()
+        return self.source_paths
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
