@@ -58,6 +58,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_people_resolve,
+    labels,
     upstream_settle,
 )
 from server.memory.app import decisions as svc
@@ -152,6 +153,15 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
+
+# The refusal of a decision drawn from per-item reads (`handle_decision_record_op`).
+DECISION_FROM_ITEMS_TEXT: Final = (
+    "This decision draws on restricted documents this writer read, each served through its "
+    "own access list, and a decision is served to every reader of its namespace; nothing "
+    "was recorded. Save it with memory.set, which serves it only to readers those "
+    "documents admit, or record it from a run that read none once this writer's reads of "
+    "them have left labels_token_run_window_s."
+)
 
 
 # -------------------------------------------------------------------- reads
@@ -899,6 +909,16 @@ def _key_of(input: DecisionRecordInput) -> str:
             },
         )
     return svc.decision_key(input.category, input.scenario)
+
+
+async def handle_decision_record_op(input: DecisionRecordInput) -> DecisionRecordOutput:
+    """decision.record over the wire: refused 422 `derived_from_mirror` when per-item reads
+    attribute it (`labels.refuse_drawn_from_items`), since a decision is served to every
+    reader of its namespace and rendered into pull requests, and its record lives beside
+    its row in the namespace itself, where no item's list is checked; else recorded."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.record")
+    await labels.refuse_drawn_from_items(ctx, DECISION_FROM_ITEMS_TEXT)
+    return await handle_decision_record(input)
 
 
 async def handle_decision_record(

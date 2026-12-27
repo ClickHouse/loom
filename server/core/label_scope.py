@@ -2149,6 +2149,12 @@ _PIPELINE = (
     "derived by Loom's own pipelines (extraction, consolidation, the entity graph, word "
     "statistics) from rows of its own namespace, and read in that namespace"
 )
+_OWN_CORRECTIONS = (
+    "a person's corrections of their own sessions, recorded by the session capture: one "
+    "line each of what was wrong and what to do instead, the turn they typed, and the key "
+    "and hash of a memory the session was served; an offer is served to its author alone, "
+    "at every include_per_item value, and an event to its author and the namespace's admins"
+)
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
     "values, tables), written with the document and read through it"
@@ -2391,13 +2397,13 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_suggestion_rejections",
                 "loom.memory_suggestions",
                 "loom.memory_term_freq",
-                "loom.memory_user_corrections",
                 "loom.query_nodes",
                 "loom.session_brief_marks",
                 "loom.session_term_freq",
             ),
             _PIPELINE,
         ),
+        "loom.memory_user_corrections": _OWN_CORRECTIONS,
         **dict.fromkeys(
             (
                 "loom.blob_uploads",

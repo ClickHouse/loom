@@ -379,7 +379,7 @@ UNLABELLED: dict[str, str] = {
     "decision.outcome": "rewrites a decision with the outcome it sends, under its row's label",
     "decision.record": (
         "stores a decision's scenario, reasoning and alternatives as a record and a memory "
-        "in the namespace"
+        "in the namespace; a decision per-item reads attribute is refused"
     ),
     "decision.review": "rewrites a decision's fields from a person's correction",
     "experiment.record": "stores an experiment's record and memory in the namespace",

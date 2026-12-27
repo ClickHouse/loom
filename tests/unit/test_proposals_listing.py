@@ -17,9 +17,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, naming
 from server.core.errors import ValidationError as Refused
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
     MemoryProposal,
@@ -609,6 +610,43 @@ async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> No
             "scope_uid": "u",
             "scope_sid": "s1",
         }
+
+
+async def test_at_own_each_statement_reads_the_callers_own_kept_rows(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing or a count at per-item `own` leaves out the caller's own kept
+    proposals, as a read of a table it does not name renders `own` as `none`: the count,
+    the locate and the same-text read let in the shadow rows of a set read on the caller's
+    rows alone that the caller wrote, and the fetch and the history read the shadow's name
+    with the namespace's."""
+    shadow = naming.shadow_of("n")
+    held = LabelScope(
+        targets=("n",),
+        shadows={shadow: (11,)},
+        own_only={shadow: frozenset({12})},
+        own_actor="human:p",
+    )
+
+    async def scope(*_a: Any, **_k: Any) -> LabelScope:
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = _pending(*_FIVE[:1])
+    counted = RecordingCH().on("SELECT count() AS n", [{"n": 1}])
+    with label_scope.per_item_ceiling(Rows.OWN):
+        await listing(ch, graded={})
+        await listing(counted, count_only=True)
+    [locate] = ch.statements(_LOCATE)
+    [same] = ch.statements(_SAME_TEXT)
+    for statement in (locate, same, *counted.calls):
+        assert "AND actor = {ls_o:String}" in statement.sql
+        assert (statement.params["ls_l0"], statement.params["ls_l0_k"]) == ([11], [12])
+        assert statement.params["ls_o"] == "human:p"
+    [fetch] = ch.statements(_PAIRS)
+    [history] = ch.statements(_HISTORY)
+    for statement in (fetch, history):
+        assert statement.params["lk_n"] == ["n", shadow]
 
 
 async def test_long_keys_are_bound_in_chunks() -> None:

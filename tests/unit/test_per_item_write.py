@@ -1592,3 +1592,69 @@ async def test_a_settle_inside_memory_set_counts_its_refusal_by_status(
             MemorySetInput(org=ORG, namespace="team", agent="a", memory_key="k", value="v")
         )
     assert counted == [outcome]
+
+
+async def test_a_decision_drawn_from_items_is_refused_and_one_from_none_passes(
+    world: World, person_read: Any
+) -> None:
+    """Fails when a decision per-item reads attribute is recorded, which would serve every
+    reader of its namespace text drawn from items their lists may refuse, or when one with
+    no item read, or with no writer, is refused. A dry run counts no refused write."""
+    ctx = _ctx(PERSON, "decision.record")
+    await labels.refuse_drawn_from_items(ctx, "refused")
+    await labels.refuse_drawn_from_items(
+        dataclasses.replace(ctx, auth=None, principal=None), "refused"
+    )
+    assert world.counted == []
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await labels.refuse_drawn_from_items(ctx, "refused")
+    detail = e.value.to_detail()
+    assert (detail["reason"], detail["message"]) == ("derived_from_mirror", "refused")
+    assert world.counted == [("refused", "person")]
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.refuse_drawn_from_items(dataclasses.replace(ctx, dry_run=True), "refused")
+    assert world.counted == [("refused", "person")] and world.stored_sets == []
+
+
+async def test_a_decision_whose_item_reads_were_lost_is_held(world: World) -> None:
+    """Fails when a decision is recorded while the writer's item reads it may draw on
+    were lost: it is held as a memory write is, for the window."""
+    key = "wid:ses:sid-1"
+    world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
+    with pytest.raises(DerivationPendingError) as e:
+        await labels.refuse_drawn_from_items(_ctx(PERSON, "decision.record"), "refused")
+    assert _classified(e.value)["message"] == labels.IDENTITY_ITEMS_LOST_TEXT
+
+
+async def test_decision_record_refuses_before_it_records(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when decision.record stores a decision per-item reads attribute before it
+    refuses, or refuses one recorded from a run that read no item."""
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app import decision
+
+    recorded: list[str] = []
+
+    async def record(input: DecisionRecordInput) -> Any:
+        recorded.append(input.scenario)
+        return "recorded"
+
+    monkeypatch.setattr(decision, "handle_decision_record", record)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: PERSON)
+    body = DecisionRecordInput(
+        org=ORG,
+        namespace="team",
+        agent="a",
+        category="storage",
+        scenario="which store holds the cache",
+        reasoning="the reads are local",
+        outcome="the local store",
+    )
+    assert await decision.handle_decision_record_op(body) == "recorded"
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await decision.handle_decision_record_op(body)
+    assert e.value.to_detail()["message"] == decision.DECISION_FROM_ITEMS_TEXT
+    assert recorded == ["which store holds the cache"]

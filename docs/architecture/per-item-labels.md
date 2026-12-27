@@ -56,6 +56,12 @@ alternatives not taken; [labels](labels.md) holds the mechanism.
   out only through a disclosure: a person's decision in the dashboard, after a preview, by
   someone on every item's list who holds the declassify role on each item's collection,
   which a source can turn off ([disclosure](labels.md#disclosure)).
+- **Writes that carry no label.** A decision is stored in the namespace itself, served to
+  every reader and rendered into pull requests, so `decision.record` refuses one the
+  writer's per-item reads attribute and records nothing; `memory.set` saves the same text
+  kept or labelled. A user correction offer is its author's own words about their own
+  sessions, served to that author alone at every `include_per_item` value
+  ([decisions and user corrections](labels.md#decisions-and-user-corrections)).
 
 ## What it covers
 
@@ -88,6 +94,8 @@ states each case.
 - A row whose label carries items is served only to a request every item's current list
   admits; a check that fails or cannot be verified admits nothing.
 - A surface that cannot run the check for each of its readers serves no such row.
+- A write that cannot carry a label, `decision.record`, is refused when per-item reads
+  attribute it.
 - `governance.declassify` never narrows a label that carries items; only a disclosure a
   person on every item's list confirms publishes such a row past those lists.
 - A count of left-out rows reaches an answer only from rows the caller's own check admits,
@@ -102,7 +110,7 @@ states each case.
 - `server/core/request_work.py` (`note_served_item`), `server/memory/app/run_reads.py`
   (`writer_key`): the record of item reads
 - `server/memory/domain/labels.py` (`decide`), `server/memory/app/labels.py`
-  (`resolve_outcome`): a write's outcome
+  (`resolve_outcome`, `refuse_drawn_from_items`): a write's outcome
 - `server/memory/app/declassify.py` (`_carries_items`)
 - `server/memory/app/disclosure.py` (`may_disclose`)
 - `server/memory/app/graph_holders.py` (`derives_graph`)
