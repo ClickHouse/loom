@@ -1759,6 +1759,33 @@ def test_a_namespace_s_uploads_mine_as_one_source_of_their_own(world: _World) ->
         (NS, "worker.decision_mining")
     ]
     assert result.mined == 1
+    # Where the backfill stands is kept in the namespace, which its erasure reaches, and no
+    # counts are kept for the uploads: no source row lists them.
+    assert world.state[(ORG, NS, f"decision_mining/backfill/{UPLOADS}")] == ""
+    assert asyncio.run(dm.kept_counts(ORG, [mining.uploads_source(ORG, NS)])) == {}
+
+
+def test_an_org_whose_only_mining_is_its_uploads_is_backfilled_again_once_on_again(
+    world: _World,
+) -> None:
+    """Fails when the discovery state of an org whose only mining is a namespace's uploads
+    is cleared while they mine, so each pass backfills them again, or outlives the switch
+    going off, so uploads turned on again mine before their backlog is known again."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("a.vtt")
+    world.run()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    world.uploads = {}
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == ""
+    world.upload("b.vtt")
+    world.uploads = {ORG: [NS]}
+    world.pages.clear()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]
 
 
 def test_an_upload_written_again_with_new_text_is_mined_again(world: _World) -> None:

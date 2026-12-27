@@ -517,7 +517,9 @@ describe("the Governance tab's labelling of people's writes", () => {
     );
     await settle();
     expect(labelled()).toBeDisabled();
-    expect(labelled()).toHaveAccessibleDescription(/^Only an admin of the namespace changes this\. On: a person's write/);
+    expect(labelled()).toHaveAccessibleDescription(
+      /^Only an admin of the namespace changes this\. On: a person's write/,
+    );
   });
 
   // Fails when a setting the server could not read shows as off or on, or gets a control

@@ -24264,37 +24264,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      options. `tests/unit/test_mining_budget.py` and
      `tests/unit/test_mining_selection.py` check N's side; the mixed-version gate does
      not check this rule.
-982. **A namespace's upload mining is turned on only once every live build keeps the
-     switch** (`491_namespace_mine_uploads.sql`, `188_namespace_mine_uploads.sql`;
-     `mining.MINE_UPLOADS_MIGRATION`). The migrations add `mine_uploads` to
-     `loom.namespaces` in both stores, defaulting to false, which mines no upload. N-1's
-     `namespace.register` rewrites a registry row field by field without the column,
-     which resets the switch, so N answers a `namespace.register` or
-     `collection.settings_set` that sends `mine_uploads` with 503 `OVERLOADED`, reason
-     `rollout_incomplete`, and a retry in 30 seconds until `machines.fleet_at` says every
-     live process runs migration 491; a call that sends no switch reads nothing. N-1
-     serves the switch on neither `namespace.get` nor `collection.list`, names
-     `mine_uploads` in `ignored_args` of a `namespace.register`, and of a
-     `collection.settings_set` that sends another setting it writes, and refuses a
-     `collection.settings_set` that sends only the switch with 422
-     (`supply at least one collection setting`). N's worker mines a namespace's uploads
-     under their own id and lease; N-1's worker mines no upload, so while both serve an
-     upload is mined by N's passes alone, and N-1 neither reads nor writes the uploads'
-     mining rows. N-1's scan of an org that also has a mining source rewrites the org's
-     discovery cursor with its own sources alone, so N's next scan backfills the uploads
-     again from their first address and reads the heads of what it pages again: until
-     N-1 stops serving, a namespace with more uploads than one pass backfills
-     (`BACKFILL_PAGES` pages of `BACKFILL_PAGE` addresses) may mine none of them. No
-     mining row is wrong, and the uploads are mined once N-1 is gone. N-1's
-     `cost.summary` names no source for the uploads' id (`source_name` ''), so while both
-     serve, Health's **Decision mining spend** shows the uploads as "Removed source"
-     whenever N-1 answers, until N-1 is gone. A **rollback** keeps the column and the
-     uploads' mining rows: N-1 mines no upload and the rows wait, and an N-1
-     `namespace.register` during the rollback resets the switch; turn it on again after
-     rolling forward, which backfills the uploads and mines only the texts not mined
-     before. `tests/unit/test_upload_mining_switch.py` checks the switch's writes
-     and `tests/unit/test_decision_mining_pass.py` the worker, both on N's side; the
-     mixed-version gate does not check this rule.
 
 982. **A version written over a decision's record keeps the copied class the decision is
      read by** (no migration, no stored shape changes). On N the version
@@ -24354,6 +24323,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      heads N-1 writes leave it NULL, which N reads as before the column once rolled
      forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
      N's side; the mixed-version gate does not check this rule.
+984. **A namespace's upload mining is turned on only once every live build keeps the
+     switch** (`491_namespace_mine_uploads.sql`, `189_namespace_mine_uploads.sql`;
+     `mining.MINE_UPLOADS_MIGRATION`). The migrations add `mine_uploads` to
+     `loom.namespaces` in both stores, defaulting to false, which mines no upload. N-1's
+     `namespace.register` rewrites a registry row field by field without the column,
+     which resets the switch, so N answers a `namespace.register` or
+     `collection.settings_set` that sends `mine_uploads` with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, and a retry in 30 seconds until `machines.fleet_at` says every
+     live process runs migration 491; a call that sends no switch reads nothing. N-1
+     serves the switch on neither `namespace.get` nor `collection.list`, names
+     `mine_uploads` in `ignored_args` of a `namespace.register`, and of a
+     `collection.settings_set` that sends another setting it writes, and refuses a
+     `collection.settings_set` that sends only the switch with 422
+     (`supply at least one collection setting`). N's worker mines a namespace's uploads
+     under their own id and lease; N-1's worker mines no upload, so while both serve an
+     upload is mined by N's passes alone, and N-1 neither reads nor writes the uploads'
+     mining rows. N-1's scan of an org that also has a mining source rewrites the org's
+     discovery state with its own sources alone, and N-1's pass clears the discovery
+     state of an org whose only mining is its uploads, so N's next scan backfills the
+     uploads again from their first address and reads the heads of what it pages again:
+     until N-1 stops serving, a namespace with more uploads than one pass backfills (at
+     most `BACKFILL_PAGES` pages of `BACKFILL_PAGE` addresses) may mine none of them. No
+     mining row is wrong, and the uploads are mined once N-1 is gone. N-1's
+     `cost.summary` names no source for the uploads' id (`source_name` ''), so while both
+     serve, Health's **Decision mining spend** shows the uploads as "Removed source"
+     whenever N-1 answers, until N-1 is gone. A **rollback** keeps the column and the
+     uploads' mining rows: N-1 mines no upload and the rows wait, and an N-1
+     `namespace.register` during the rollback resets the switch; turn it on again after
+     rolling forward, which backfills the uploads and mines only the texts not mined
+     before. `tests/unit/test_upload_mining_switch.py` checks the switch's writes
+     and `tests/unit/test_decision_mining_pass.py` the worker, both on N's side; the
+     mixed-version gate does not check this rule.
 
 984. **Under the Postgres authority each record head whose projection shows its version
      with other label columns than its writer's row or than the label the head stores is

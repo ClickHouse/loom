@@ -768,7 +768,9 @@ async def keep_counts(org: str, sources: Sequence[Mining], result: MiningPassRes
     """Keep the counts of the rows of `sources` (`store.counts`) where
     `knowledge.source.list` and `inspect` read them (`kept_counts`): one statement over
     every row of the org's sources a pass, rather than one at every read, and a state row
-    written only where a count changed."""
+    written only where a count changed. A namespace's uploads are left out: no source row
+    lists them, so nothing reads their counts."""
+    sources = [m for m in sources if not m.is_uploads]
     try:
         counted = await store.counts(org, [m.sid for m in sources])
         by_ns: dict[str, dict[str, str]] = defaultdict(dict)
