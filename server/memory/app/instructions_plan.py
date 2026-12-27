@@ -132,9 +132,8 @@ _LOOKAHEAD = 10
 # The rules left out for their items a plan reads, the newest first, to name at most
 # `RESTRICTED_MAX` of those the caller is admitted to.
 RESTRICTED_READ = 1_000  # not a setting: a statement bound
-# The sets that carry items, in shadow and id order, a failed read of those rules checks
-# the caller against before it says so: the note is advisory, so a caller only a set past
-# them admits goes without it, and a failure that repeats on every call checks no more.
+# A failed read of the restricted rules checks the caller against at most this many
+# item-carrying sets, in shadow and id order, before it notes the failure.
 UNREAD_NOTE_SETS = 20  # not a setting: bounds the item check of a failed read
 # The passes a plan takes: a pass that read in full a head the label scope leaves out is
 # void, and the plan reads once more from the locate (`_plan`).
@@ -555,21 +554,10 @@ class _Planner:
         }
 
     async def name_restricted(self) -> None:
-        """Name the repository's rules the plan leaves out because their label carries items
-        (`restricted`), only to a caller every item's list admits, and none that carries a
-        removal the caller does not hold: id, key and namespace, never an item, and in no
-        count. The rules are read first, key-only, under the shadows' loaded sets that carry
-        items (`namespace_labels.sets_with_items`), so only the sets they carry are checked
-        (`namespace_labels.scope_with_items`), and a plan whose shadows hold no such set or
-        no such rule checks no item. A caller no list admits, a namespace token among them,
-        gets none, and a count_only plan, which names no entry, reads nothing. As for the
-        locate, a rule filed under another user is not this plan's, and a key the plan
-        located live or was named is not named again: a kept row's disclosure copies it
-        into the target and leaves the kept row as it was. The names are advisory, since
-        the plan adds no such rule either way: a read past the locate ceiling or one that
-        fails names none, and notes it only to a caller the list of every item of one of
-        the first `UNREAD_NOTE_SETS` sets it bound admits, as a reader no list admits would
-        learn that such rules exist."""
+        """Fill `restricted` with the rules left out because their label carries items whose
+        every list admits the caller, skipping keys the plan already located live or was
+        named. Reads nothing for a count_only plan, and checks no item when the shadows hold
+        no rule under a set that carries items."""
         if self.input.count_only:
             return
         carrying: dict[str, frozenset[int]] = {}
@@ -603,6 +591,7 @@ class _Planner:
         label = await namespace_labels.scope_with_items(
             self.org, self.namespaces, sets=frozenset((h.namespace, h.label_set_id) for h in found)
         )
+        # A disclosed kept row is copied into the target and kept: its key is planned once.
         planned = {(target_of(r.namespace), r.memory_key) for r in self.located if r.live}
         planned |= {(target_of(m.namespace), m.memory_key) for _, m in self.named}
         self.out.restricted = [

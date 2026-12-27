@@ -1371,8 +1371,10 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
         loaded = {shadow: held.ids for shadow, held in sets.items()}
-        # No set to read, or under `check_items` no set that carries items.
-        if not any(s.item_set_id or not check_items for held in sets.values() for s in held.sets):
+        to_read = [s for held in sets.values() for s in held.sets]
+        if check_items:
+            to_read = [s for s in to_read if s.item_set_id]
+        if not to_read:
             return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {

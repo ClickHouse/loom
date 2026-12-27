@@ -74,8 +74,8 @@ out. Nor is a key the plan finds live in a row it may add, or one it was named: 
 memory's disclosure copies it into the namespace and keeps the kept version as it was. The
 names are advisory: a read of those rules that passes
 `memory_instructions_locate_max_rows_to_read` names none and notes `restricted_too_broad`,
-and one that fails names none and notes `restricted_unread`, both only to a caller some
-item's list admits.
+and one that fails names none and notes `restricted_unread`, both only to a caller every
+item's list of one of the first 20 label sets with items, by namespace and set id, admits.
 
 A memory revised under a label that names other namespaces or carries items is stored in
 the namespace's derived shadow, and a line Loom wrote earlier from it follows that version:
