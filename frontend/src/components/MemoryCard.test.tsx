@@ -209,6 +209,25 @@ describe("MemoryCard protection", () => {
   });
 });
 
+// The page names no `label` in its fields: the list keeps the key on an entry that carries
+// one, whatever fields are named.
+describe("MemoryCard label", () => {
+  afterEach(() => cleanup());
+
+  // Fails if the card drops the badge of an entry whose payload holds `label`, or keeps one
+  // on an entry that holds none.
+  it("Labelled only on an entry that carries a label", async () => {
+    const card = (row: MemoryListEntry) => (
+      <MemoryCard identity={identity} entry={row} onSelect={() => {}} active={false} value="oat milk" />
+    );
+    const { rerender } = render(card({ ...entry, label: { namespaces: ["legal"], person_only: false, lapsed: [] } }));
+    expect(await screen.findByRole("img", { name: "Hidden from readers without: legal" })).toBeInTheDocument();
+    expect(screen.getByText("Labelled")).toBeInTheDocument();
+    rerender(card(entry));
+    expect(screen.queryByText("Labelled")).toBeNull();
+  });
+});
+
 describe("MemoryCard stage", () => {
   afterEach(() => cleanup());
 

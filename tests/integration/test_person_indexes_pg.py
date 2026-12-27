@@ -188,11 +188,11 @@ def _reads(person: str) -> dict[str, Read]:
         "sign-up email": (lambda: self_signup.email_in_use(None, ORG, person), {contact}),
         "sign-up names": (lambda: pg.fetchval(self_signup._HEADS_HELD, ORG, person), {owner}),
         "delegation account": (
-            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person]),
+            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person], [person]),
             {owner, grants},
         ),
         "connected account": (
-            lambda: connected_accounts.account_active(ORG, [person]),
+            lambda: connected_accounts.account_active(ORG, [person], [person]),
             {owner, grants},
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
@@ -210,7 +210,7 @@ def _reads(person: str) -> dict[str, Read]:
         ),
         "granted namespaces": (lambda: pg_grants.granted_namespaces(ORG, [person]), {grants}),
         "administered tokens": (
-            lambda: pg_service_accounts.listed_for(ORG, [person], 50),
+            lambda: pg_service_accounts.listed_for(ORG, [person], [person], 50),
             {grants},
         ),
         "JIT accounts": (lambda: jit.accounts_naming(ORG, person), {contact}),

@@ -1,8 +1,9 @@
 """The first boot's copy of the keyed records into Postgres heads, and the reconcile after
 a restore (server/memory/app/records_boot.py): a key ClickHouse holds two active records
 of keeps the newest as its head and closes the other, a row Postgres cannot store stays
-in ClickHouse, and the reconcile sends a head the projection lacks again and closes an
-active record no head holds. The statements run against both stores in
+in ClickHouse, and the reconcile sends a head the projection lacks again, sends one it
+shows with other label columns again at its version, and closes an active record no head
+holds. The statements run against both stores in
 tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
@@ -135,14 +136,69 @@ def test_the_reconcile_sends_a_missing_head_again_and_closes_what_no_head_holds(
     shown = pg_records.Prior(_row(4, "vendor:shown"), [])
     heads = {("vendor", "vendor:acme"): held, ("vendor", "vendor:shown"): shown}
     active = [_row(2, version=3), _row(3, "vendor:gone"), _row(4, "vendor:shown")]
-    stale, closing = records_boot._repairs(heads, active, {str(UUID(int=1)): 7})
-    assert stale == [(held, 7)]
+    stale, closing, relabelled = records_boot._repairs(heads, active, {str(UUID(int=1)): 7})
+    assert stale == [(held, 7)] and relabelled == []
     # Each with the head its key had, which the repair checks again under the key's lock.
     assert [(r["record_id"], r["status"], seen) for r, seen in closing] == [
         (str(UUID(int=2)), "superseded", held.record["record_id"]),
         (str(UUID(int=3)), "tombstoned", None),
     ]
     assert closing[0][0]["valid_to"] == LATER and closing[1][0]["tombstoned_at"] is not None
+
+
+_LABEL = {
+    "input_namespaces": ["finance#7"],
+    "label_set_id": 9,
+    "reach_removed": ["hr#3:default_label"],
+    "derived_from_run": "",
+}
+
+
+def test_the_reconcile_relabels_a_head_the_projection_shows_with_other_label_columns() -> None:
+    """A head the projection shows at the head's version with the defaults, as a version
+    published before this build carries them, while its writer's row carries a label: it
+    goes again at that version. One shown with its writer's label, or at an older version
+    (a publish still pending), sends nothing."""
+    drifted = pg_records.Prior(_row(1, "vendor:drifted", version=4), [], _LABEL)
+    equal = pg_records.Prior(_row(2, "vendor:equal", version=4), [], _LABEL)
+    pending = pg_records.Prior(_row(3, "vendor:pending", version=6), [], _LABEL)
+    heads = {("vendor", p.record["memory_key"]): p for p in (drifted, equal, pending)}
+    active = [
+        _row(1, "vendor:drifted", version=4),
+        _row(2, "vendor:equal", version=4) | _LABEL,
+        _row(3, "vendor:pending", version=5),
+    ]
+    stale, closing, relabelled = records_boot._repairs(heads, active, {})
+    assert (stale, closing, relabelled) == ([], [], [drifted])
+
+
+async def test_a_dry_run_counts_a_relabelled_head_among_the_heads_to_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head = pg_records.Prior(_row(1, version=4), [], _LABEL)
+
+    async def open_steps(names: list[str]) -> list[str]:
+        return []
+
+    async def keys_since(after: Any, **_k: Any) -> list[tuple[str, ...]]:
+        return [("acme", "team", "vendor", "vendor:acme")]
+
+    async def heads_of_keys(*_a: Any) -> dict[tuple[str, ...], pg_records.Prior]:
+        return {("vendor", "vendor:acme"): head}
+
+    async def projection_of_keys(*_a: Any, ch: Any) -> Any:
+        return [_row(1, version=4)], {str(UUID(int=1)): 4}
+
+    async def no_write(*a: Any) -> Any:
+        raise AssertionError("a dry run sends nothing")
+
+    monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    monkeypatch.setattr(records_copy, "head_keys_since", keys_since)
+    monkeypatch.setattr(records_copy, "projection_keys_since", keys_since)
+    monkeypatch.setattr(records_copy, "heads_of_keys", heads_of_keys)
+    monkeypatch.setattr(records_copy, "projection_of_keys", projection_of_keys)
+    monkeypatch.setattr(records_copy, "republish", no_write)
+    assert await records_boot.reconcile_after_restore(AT, apply=False, ch=None) == (1, 0)
 
 
 async def test_a_dry_run_before_the_copy_steps_passed_counts_nothing(

@@ -3491,12 +3491,13 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements on the proposals a source stated
     (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
-    and a document's, a new proposal, and a state change over the version read with its
-    read-back."""
+    and their ids, a document's, a new proposal, and a state change over the version read
+    with its read-back."""
     from server.memory.store import decision_proposals as store
 
     await store.pending_of(ORG, NS, ["k1"], ch=ch)
     await store.stored_of(ORG, NS, ["k1"], ch=ch)
+    await store.ids_of(ORG, NS, ["k1"], ch=ch)
     await store.of_document(ORG, NS, ["a.md"], ch=ch)
     proposal = store.Proposal(
         key=(NS, "loom-decisions", "-", "-", "k1"),

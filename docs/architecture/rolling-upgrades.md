@@ -22741,6 +22741,7 @@ in ClickHouse as before.
      `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
      file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
      the mixed-version gate does not check this rule.
+
 931. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
      `knowledge.source.inspect`: `imported` for a mirrored source's document, and for any
@@ -23311,7 +23312,88 @@ in ClickHouse as before.
      `tests/unit/test_probation.py` check N's side; the mixed-version gate does not check
      this rule.
 
-952. **A write over a procedure whose row holds a bookkeeping record in another shape is
+952. **Under the Postgres authority the record versions a write, a retirement, the first
+     boot's copy and `loom reconcile` publish carry their label columns, and the record
+     reads judge a record whose head stands by its writer's row** (no migration; a
+     `record.publish` payload entry added). N's record write reads its writer's memory row
+     at the key in its transaction and publishes the new record and its field rows with
+     that row's label, the op's removals added, whichever op writes the record, and the
+     closed version of the head it replaces with the label of the head's writer's row; N's
+     retirement publishes each closed version with its writer's row's label; N's first
+     boot's copy and `loom reconcile` close a ClickHouse row with its own label, and
+     `loom reconcile` sends a head again with its writer's row's, at the head's version
+     when the projection holds that version with another label. N's
+     `memory.record.history` reads the versions with `FINAL`, which keeps the row sent
+     last of a version, and N's `memory.record.query`, at present and at a past time, and
+     `memory.record.history` leave out a record whose Postgres head the request may not
+     read (`pg_records.heads_by_ids`, `hidden_heads`). The label sits beside the rows of
+     the record's entry (`label`), not in them, so N-1 decodes the rows alone and sends
+     them without it: a job N-1 publishes, its own or N's, lands with the defaults, as
+     every version a Postgres record write published before N. N's record reads leave
+     such a record out while its head stands; N-1's `memory.record.history` and
+     `memory.record.query` serve such a version to a reader a removal of the writer's row
+     leaves out. An N-1 publish loop that claims a relabel job of `loom reconcile` decodes
+     it without `label` and inserts the defaults at the same version, which `FINAL` then
+     keeps as the last insert, so a relabel holds only once no N-1 publisher runs. N's
+     decode gives each row the label it holds itself (a restamped row), else its entry's,
+     else the defaults, so the rows of a batch N's publisher sends share their columns
+     whichever build enqueued each job. N-1's publisher still refuses a batch in which a
+     restamped row carries its label columns beside bare rows, as it did before N.
+     **Rollback**: the versions N published keep their label columns, which N-1 reads;
+     N-1's next write of such a record publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
+     the mixed-version gate does not check this rule.
+
+953. **An audit row whose subject leaves a name out answers no row hash** (no migration,
+     no stored form): N's `audit.list` answers `row_hash` as `''` for a row whose answered
+     subject leaves a name, a count or an error's text out: a `namespace.label_settings`
+     row of rule 933, a copy's row answered without its source's name or counts, a
+     repository group edit or a trunk access change answered without a member or a branch,
+     and an `erasure.failed` or `erasure.abandoned` row answered with its reason cut. A
+     row answered as stored, or without its labels alone, answers the hash it stores. N-1
+     answers the stored hash of every row. While both builds serve, and after a rollback,
+     a reader of such a row is answered its hash, which covers the stored subject, by an
+     N-1 replica and `''` by an N one. No reader of an answer compares the hash of such a
+     row: the dashboard's review queue reads the `row_hash` of `memory.conflict_resolver`
+     rows, which both builds answer with the stored hash, and the `audit_verifier` worker
+     and `loom compliance verify-chain` read the stored rows. Both builds store the same
+     row, so a rollback leaves nothing behind
+     ([audit](../features/observability/audit.md#the-row)).
+     `tests/unit/test_audit_row_hash_served.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+954. **A settings call's ledger row leaves out its lists of namespaces and people, and its
+     audit row counts the namespaces** (no migration, no statement; the stored forms are
+     the `args` map of a `namespace.register` or `collection.settings_set` row of
+     `loom.agent_events`, its `_sha256`, and the `subject` of the op's row of
+     `loom.audit_log`): N marks `default_label`, `preferred_namespaces`,
+     `assistant_default_namespaces`, `attribution_opt_out_add` and
+     `attribution_opt_out_remove` `LEDGER_HIDDEN`, as rule 712 marks its fields, so N
+     builds the map of such a call and its digest without them and without every argument
+     the input does not declare, except a key the transports read and the mark of a
+     restricted namespace (`event_args.read_args`); the row of a `policy.check` call reads
+     the call it judges the same way. N-1 digests them. For a call that sends none of
+     those lists and only declared arguments both builds store the same map and digest,
+     and a call left with no other argument has no `_sha256` on N. One reader compares
+     these digests: a history rule whose leaf names `_sha256` in `args_equal`, on the gate
+     and in `policy.check`. On N two such calls that differ only in those lists or in
+     undeclared arguments are one call to such a leaf, and for a call left with no
+     `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as rule 712
+     says; for a call that sends such a list, such a leaf matches only the rows of the
+     build that judges the call, until every replica runs N and the leaf's window has
+     passed. N's audit row of either op keeps `default_label`, `preferred_namespaces` and
+     `assistant_default_namespaces` as how many namespaces each names, null for one the
+     call leaves out; N-1's keeps each as `{"chars": <n>}`, the length of the list's JSON.
+     The dashboard's Audit log words the row from other keys and shows either form in the
+     row's details. Each build writes its own rows and no build rewrites one, so a row N-1
+     wrote keeps the length or the digest, which cover the names: an audit row for as long
+     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a
+     ledger row for the window of rule 712. Rolled back, N-1 writes both again
+     ([audit](../features/observability/audit.md#what-leaves-an-audit-row)).
+     `tests/unit/test_ledger_keyed_args.py` and
+     `tests/unit/test_attribution_optout_change.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+955. **A write over a procedure whose row holds a bookkeeping record in another shape is
      refused, and `procedure.record_run` refuses a watermark that is no timestamp before
      it records its run** (no migration; no field added). The records are the ones the
      writes keep on a procedure's row: `pending_revision`, `revisions`, `rejected`,

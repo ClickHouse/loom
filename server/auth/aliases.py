@@ -21,6 +21,14 @@ the grant folds (`server.identity.store.grants`: `grants.list`, its member count
 person but let only the rows the gate reads set the person's role. Where reaching
 further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
+A reader that matches a grant row's subject against a subject's spellings takes
+them through `grant_spellings`, which leaves the reserved subject `public` to
+the public principal, or through `account_grant_spellings` where its key is
+always an account. A reader that asks the gate about an account's grants names it
+by `account_grant_subjects`, since the gate reads the name `public` as the public
+principal. A reader keyed by an account reads the account's own spellings
+(`account_spellings`): the directory ties the name `public` to an account that
+keeps it as its address too, which is another account.
 
 A person's verified aliases (`server.auth.alias_rows`: an address an org admin entered
 and the person proved by signing in with it) name the person as a verified email does,
@@ -39,11 +47,11 @@ at its TTL, while every change of an alias moves the grants watermark, which dro
 grant maps everywhere within `acl_watermark_poll_seconds` (`alias_rows.write`).
 
 Reads are cached per (org, subject) for `grant_cache_ttl_seconds` from the read's
-start, the bound other processes see a grant change within: the auth context, the
-login widening and the restricted gate each ask once per request. A change to a
-row's spellings calls `invalidate`, and a link or an unlink of an email or a
-change of an alias `invalidate_org`; each clears this process's entries only and
-bumps the org's `generation`, which other caches of the org's people key on.
+start, the bound other processes see a grant change within: the auth context and
+the restricted gate each ask once per request. A change to a row's spellings calls
+`invalidate`, and a link or an unlink of an email or a change of an alias
+`invalidate_org`; each clears this process's entries only and bumps the org's
+`generation`, which other caches of the org's people key on.
 `canonical_subject`, which picks the subject a grant is written under, reads
 the directory itself, `alias_holders` reads the persons a list of addresses, and the
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
@@ -56,7 +64,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from contextlib import nullcontext
 from typing import Any
 
@@ -64,7 +72,7 @@ from server.auth.fail_closed import note_unreadable
 from server.core.ascii_case import ascii_lower
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import account_address_refusal, has_aliases, is_public
+from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.settings.catalog import alias_max_cap
@@ -85,11 +93,95 @@ def lowered(subjects: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(s.lower() for s in subjects))
 
 
+def grant_spellings(subject: str, tied: Iterable[str]) -> list[str]:
+    """Of `tied`, the spellings a read ties to `subject`, those whose grant rows are
+    `subject`'s, in order: what a reader matches a grant row's subject against where its
+    key can be the public principal itself, as the caller of a request, the gate's subject
+    and a grant row's stored subject can. A row under `public` is the public principal's
+    alone, as the gate's grant map ranks it (`grant_cache._read`), and an account made
+    before that name was reserved ties it to its person. So `public` is left out for every
+    other subject, and the public principal's rows are those under its own subject, never
+    the ones under that person's email: `public` as its rows store it, whatever case or
+    padding `subject` spells it with. The tie itself keeps `public`: it still names the
+    person's accounts, the rows they wrote and the tokens they made, and a revocation or
+    an erasure reaches it."""
+    if is_public(subject):
+        return [PUBLIC]
+    return account_grant_spellings(tied)
+
+
+def account_grant_spellings(tied: Iterable[str]) -> list[str]:
+    """Of `tied`, the spellings of an account (`account_spellings`), those whose grant
+    rows are the account's, in order: every one but `public`, whatever the key. For a
+    reader keyed by an account and never by the public principal: a connected account's or
+    a source's owner, a delegated token's creator, a consent's person, an invitation
+    link's maker, a copy rule's owner, a subject of `direct_roles`, the creator a service
+    account inherits from, an account naming a revoked address, the person an audience or
+    an access explanation names. Such a key is `public` itself for an account stored under
+    that handle, and the rows under it are still the public principal's: the account's
+    grants are the rows under its other spellings, and with no other spelling the list is
+    empty and it holds none."""
+    return [s for s in tied if not is_public(s)]
+
+
+async def account_grant_subjects(
+    org: str, account: str, *, tied: Iterable[str] | None = None
+) -> list[str]:
+    """The subjects a reader asks the gate about (`authz.subject_grant_role`,
+    `authz.grant_role_for`, `authz.claims_reach`, `grant_cache.grant_map`) for the grants
+    of `account`, a key that is always an account and never the public principal: an
+    invitation link's maker, a source's owner, a copy rule's owner, the person an audience
+    or an access explanation names by their login handle. The gate reads the name `public`
+    as the public principal, so a key of that name is not passed to it. Any other account
+    is asked about as itself, with no read here: the gate ties its spellings as it ties a
+    caller's. The account stored under the handle `public` is asked about under each
+    address of its own rows (`account_grant_spellings`), which the gate reads as that
+    person, the rows under `public` left out; with no address the list is empty and the
+    account holds no grant. `tied` is the account's spellings where the reader read them
+    itself (`account_spellings`); else they are read here, the handle alone after a
+    failed read, which is noted."""
+    if not is_public(account):
+        return [account]
+    return account_grant_spellings(await account_spellings(org, account) if tied is None else tied)
+
+
+async def account_spellings(
+    org: str, account: str, *, fresh: bool = False, ch: object | None = None
+) -> list[str]:
+    """`account` first, then the other spellings of the account stored under that login
+    handle, for a reader keyed by an account: `subject_aliases`, or with `fresh`
+    `verified_spellings`, for every handle but `public`. The directory ties the name
+    `public` to the accounts stored under that handle and to an account that keeps
+    `public` as its address, which is another account: the spellings of the account
+    under the handle are the handle and the addresses of its own rows, read past another
+    process's write. With `fresh` a failed read raises; without, it is noted and leaves
+    the handle alone."""
+    if not is_public(account):
+        read = verified_spellings if fresh else subject_aliases
+        return await (read(org, account) if ch is None else read(org, account, ch=ch))
+    if fresh:
+        return await _own_spellings(org, account, ch)
+    return await _or_alone(org, account, lambda: _own_spellings(org, account, ch))
+
+
+async def _own_spellings(org: str, account: str, ch: object | None) -> list[str]:
+    """`account`, the handle `public`, then the addresses of the active accounts stored
+    under it, of the rows the directory ties to the name. Raises when the directory
+    cannot be read."""
+    rows, _ = await _verified_rows(org, account, ch, with_aliases=False)
+    return _tied(account, [r for r in rows if is_public(str(r.get("owner_email") or ""))])
+
+
 async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject` first, then the other spelling(s) the directory ties to it;
     the subject alone when the read fails or nothing is tied to it."""
+    return await _or_alone(org, subject, lambda: aliases_of(org, subject, ch=ch))
+
+
+async def _or_alone(org: str, subject: str, read: Callable[[], Awaitable[list[str]]]) -> list[str]:
+    """What `read` answers; `subject` alone, logged and noted, when the read fails."""
     try:
-        return await aliases_of(org, subject, ch=ch)
+        return await read()
     except Exception:
         log.warning(
             "aliases: lookup failed for %s in %s; subject stands alone",
@@ -862,11 +954,15 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 
 __all__ = [
+    "account_grant_spellings",
+    "account_grant_subjects",
     "account_handle",
+    "account_spellings",
     "alias_holder",
     "aliases_of",
     "canonical_subject",
     "generation",
+    "grant_spellings",
     "held_by_loom_principal",
     "invalidate",
     "invalidate_org",

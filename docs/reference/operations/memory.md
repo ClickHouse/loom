@@ -567,11 +567,11 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `seed` | `str` | The key sent. |
 | `seed_decision` | `DecisionRow \| None` | The seed's decision record, when the seed is a decision; else null. |
-| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop and key. |
+| `nodes` | `list[ChainNode]` | Every node shown, the seed first, then by hop, key, namespace and version. |
 | `edges` | `list[ChainEdge]` | The edges whose two ends are both shown, newest first. |
 | `suggested` | `list[ChainSuggestion]` | Pending suggestions about the shown nodes; never part of the path or its depth. |
 | `not_shown` | `int` | Keys reached that you cannot read, or that hold no live row; counted, never named. |
-| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. |
+| `cut` | `bool` | True when the walk stopped at 200 nodes a direction, or the decision leg at what the walks left of them a side, or a hop held more edges, or a node more decision links, than one read takes. |
 
 ## `memory.change_request_decide`
 

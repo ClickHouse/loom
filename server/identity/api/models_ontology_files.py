@@ -31,9 +31,9 @@ class NamespaceExportOntologyInput(ReplyResume, PerItemInput, AudienceInput):
 
     org: str
     namespace: str
-    # The document's format, yaml by default: yaml writes comments above a term (the seed's
-    # fields at export for a seed term it follows or copies, and the count of its code refs
-    # left out); json has none.
+    # The document's format, yaml by default: yaml writes comments above a term (the
+    # inherited term's fields at export for a term it follows or copies, and the count of
+    # its code refs left out); json has none.
     format: DocumentFormat = "yaml"
     # Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it,
     # which changes with every write to the term in Loom; off by default.
