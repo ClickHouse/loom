@@ -847,8 +847,8 @@ with a `coding` or `tasks` part does not list it, and `context` alone hides it
 
 `citation_prior` reorders the document hits by how many distinct callers cited each
 document ([citation credits](../architecture/read-receipts.md#citation-credits),
-[citation prior](../features/unified-search.md#citation-prior)). No listing names it; a
-call that sends it is served.
+[citation prior](../features/unified-search.md#citation-prior)). No listing names it
+([`loom_search` on `context`](#loom_search-on-context)); a call that sends it is served.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
@@ -1119,6 +1119,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 | `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 | `facet_values`        | hidden | Values listed per counted field; at most `knowledge_facet_count_max_values`.                      |
+| `citation_prior`      | hidden | Reorder the served document hits by how many distinct callers cited each document.                |
 
 #### `loom_fetch` on `context`
 

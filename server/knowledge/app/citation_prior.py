@@ -112,7 +112,7 @@ async def apply_to_models(
     hits: list[_SearchHit],
     prior: float,
     *,
-    machine_authored: MachineAuthored = "demote",
+    machine_authored: MachineAuthored,
 ) -> list[_SearchHit]:
     """`knowledge.search`'s results under the prior, served under the request's
     `machine_authored`. At 0, or with no hit, the very list given, read and copied by

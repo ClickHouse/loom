@@ -2,9 +2,9 @@
 hits, a credited hit moves and gains the match reason last, a placed hit keeps its slot
 and no hit crosses it, a demoted passage bots or agents wrote stays below the rest, an
 unread credit store and one that answers past the search's deadline keep the order with a
-note, the dumped hits of `search.query` move as the models of `knowledge.search` do, a
-read of mirrored items reads its credits as private work, and each op refuses the prior
-where it reads no credit."""
+note, `knowledge.search` names its rechecks by the order it serves, the dumped hits of
+`search.query` move as the models of `knowledge.search` do, a read of mirrored items reads
+its credits as private work, and each op refuses the prior where it reads no credit."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from server.core import errors, request_work
 from server.core.diagnostics import codes_only
 from server.core.errors import PastTimeUnsupportedError
+from server.core.read_envelope import CoverageNotes
 from server.knowledge.api.models_anchors import ReplacedByOut
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
@@ -54,6 +55,14 @@ def _hit(uri: str, score: float, *matched: str, chunk: int = 0, **over: Any) -> 
         score=score,
         **over,
     )
+
+
+async def _reordered(
+    hits: list[_SearchHit], prior: float, machine_authored: MachineAuthored = "demote"
+) -> list[_SearchHit]:
+    """`knowledge.search`'s results under the prior, by default as its default
+    `machine_authored` serves them."""
+    return await citation_prior.apply_to_models(ORG, hits, prior, machine_authored=machine_authored)
 
 
 def _lowered(hit: _SearchHit) -> _SearchHit:
@@ -93,16 +102,16 @@ async def test_a_prior_of_zero_reads_nothing_and_serves_the_very_hits(credits: A
     read = credits(AssertionError("a prior of 0 reads no credit"))
     hits = [_hit("a", 0.5), _hit("b", 0.4)]
     dumped = [h.model_dump() for h in hits]
-    assert await citation_prior.apply_to_models(ORG, hits, 0.0) is hits
+    assert await _reordered(hits, 0.0) is hits
     assert await citation_prior.apply_to_dicts(ORG, dumped, 0.0, lowered=(), within_s=1) is dumped
-    assert await citation_prior.apply_to_models(ORG, [], 0.5) == []
+    assert await _reordered([], 0.5) == []
     assert read.reads == []
 
 
 async def test_a_credited_hit_moves_and_gains_the_reason_last(credits: Any) -> None:
     read = credits({"b": 2})
     a, b, b2 = _hit("a", 0.6, "words"), _hit("b", 0.6), _hit("b", 0.3, chunk=1)
-    out = await citation_prior.apply_to_models(ORG, [a, b, b2], 0.5)
+    out = await _reordered([a, b, b2], 0.5)
     assert [(h.source_uri, h.chunk_idx) for h in out] == [("b", 0), ("b", 1), ("a", 0)]
     assert [h.matched_by for h in out] == [
         ["words", "meaning", "citation_prior"],
@@ -123,12 +132,12 @@ async def test_a_place_weighs_as_the_searchs_fusion_weighs_a_rank(
     under a k of 1 (1.4 / 3 below 1 / 2)."""
     credits({"b": 1})
     hits = [_hit("a", 0.6), _hit("b", 0.5)]
-    assert [h.source_uri for h in await citation_prior.apply_to_models(ORG, hits, 0.4)] == [
+    assert [h.source_uri for h in await _reordered(hits, 0.4)] == [
         "b",
         "a",
     ]
     monkeypatch.setattr(settings, "search_fusion_rrf_k", 1)
-    assert [h.source_uri for h in await citation_prior.apply_to_models(ORG, hits, 0.4)] == [
+    assert [h.source_uri for h in await _reordered(hits, 0.4)] == [
         "a",
         "b",
     ]
@@ -151,12 +160,12 @@ async def test_a_hit_another_step_placed_keeps_its_slot_and_carries_no_reason(
         _hit("noise", 0.1, noise=True),
     ]
     hits = [_hit("a", 0.9), _hit("z", 0.5), *placed, _hit("b", 0.4), _hit("y", 0.3)]
-    out = await citation_prior.apply_to_models(ORG, hits, 1.0)
+    out = await _reordered(hits, 1.0)
     assert [h.source_uri for h in out] == ["z", "a", "g", "lowered", "replaced", "noise", "y", "b"]
     assert all(h is p for h, p in zip(out[2:6], placed, strict=True))
     assert [items for _, items, _ in read.reads] == [[("document", NS, u) for u in "abyz"]]
     # A page of placed hits alone reads nothing: the prior cannot move any of them.
-    assert await citation_prior.apply_to_models(ORG, placed, 1.0) is placed
+    assert await _reordered(placed, 1.0) is placed
     assert len(read.reads) == 1
 
 
@@ -166,10 +175,10 @@ async def test_no_hit_crosses_a_noise_section_or_a_lowered_hit(credits: Any) -> 
     an open mark moved below it."""
     credits({"f1": 1, "f2": 1})
     close = [_hit("c1", 0.9), _hit("c2", 0.8), _hit("n1", 0.7, noise=True), _hit("f1", 0.6)]
-    out = await citation_prior.apply_to_models(ORG, close, 0.05)
+    out = await _reordered(close, 0.05)
     assert [h.source_uri for h in out] == ["c1", "c2", "n1", "f1"]
     fresh = [_hit("p1", 0.9), _hit("p2", 0.8), _lowered(_hit("lowered", 0.95)), _hit("f2", 0.6)]
-    out = await citation_prior.apply_to_models(ORG, fresh, 1.0)
+    out = await _reordered(fresh, 1.0)
     assert [h.source_uri for h in out] == ["p1", "p2", "lowered", "f2"]
 
 
@@ -188,7 +197,7 @@ async def test_a_credited_agents_passage_stays_below_peoples_passages(credits: A
     1 / 62). `search.query`, whose knowledge section always demotes, keeps them too."""
     credits({"m": 2})
     hits = _people_then_agent()
-    out = await citation_prior.apply_to_models(ORG, hits, 1.0)
+    out = await _reordered(hits, 1.0)
     assert [(h.source_uri, h.matched_by[-1]) for h in out] == [
         ("h1", "meaning"),
         ("h2", "meaning"),
@@ -199,7 +208,7 @@ async def test_a_credited_agents_passage_stays_below_peoples_passages(credits: A
     )
     assert [h["source_uri"] for h in dumped] == ["h1", "h2", "m"]
     # Under `include` the passages bots or agents wrote rank among the rest.
-    included = await citation_prior.apply_to_models(ORG, hits, 1.0, machine_authored="include")
+    included = await _reordered(hits, 1.0, "include")
     assert [h.source_uri for h in included] == ["m", "h1", "h2"]
 
 
@@ -207,7 +216,7 @@ async def test_an_unread_credit_store_keeps_the_order_and_says_so(credits: Any) 
     credits(ConnectionError("credit store away"))
     degradations.begin()
     hits = [_hit("a", 0.5), _hit("b", 0.4)]
-    assert await citation_prior.apply_to_models(ORG, hits, 0.5) is hits
+    assert await _reordered(hits, 0.5) is hits
     assert degradations.current() == ["citation_prior: order_kept (ConnectionError)"]
 
 
@@ -222,7 +231,7 @@ async def test_a_credit_read_past_its_time_keeps_the_order_and_says_so(credits: 
 async def test_no_credit_keeps_the_very_hits(credits: Any) -> None:
     credits({})
     hits = [_hit("a", 0.5), _hit("b", 0.4)]
-    assert await citation_prior.apply_to_models(ORG, hits, 0.5) is hits
+    assert await _reordered(hits, 0.5) is hits
 
 
 async def test_the_dumped_hits_move_as_the_models_do(credits: Any) -> None:
@@ -241,7 +250,7 @@ async def test_the_dumped_hits_move_as_the_models_do(credits: Any) -> None:
         _hit("e", 0.2, rerank_score=0.25, ranked_by=scored),
         _hit("f", 0.1, rerank_score=0.25, ranked_by=scored),
     ]
-    want = [h.model_dump() for h in await citation_prior.apply_to_models(ORG, models, 0.01)]
+    want = [h.model_dump() for h in await _reordered(models, 0.01)]
     lowered = {(NS, "lowered", 0)}
     got = await citation_prior.apply_to_dicts(
         ORG, [h.model_dump() for h in models], 0.01, lowered=lowered, within_s=math.inf
@@ -259,7 +268,7 @@ async def test_a_head_a_reranker_ordered_without_scores_moves_by_place(credits: 
         _hit(uri, s, ranked_by=by)
         for uri, s in zip("abcd", (0.030, 0.016, 0.033, 0.025), strict=True)
     ]
-    out = await citation_prior.apply_to_models(ORG, hits, 0.01)
+    out = await _reordered(hits, 0.01)
     assert [(h.source_uri, h.matched_by[-1]) for h in out] == [
         ("a", "meaning"),
         ("b", "meaning"),
@@ -277,13 +286,13 @@ async def test_negative_rerank_scores_move_by_place(credits: Any) -> None:
     hits = [
         _hit(uri, 0.02, rerank_score=r, ranked_by=by) for uri, r in zip("abcd", logits, strict=True)
     ]
-    assert [h.source_uri for h in await citation_prior.apply_to_models(ORG, hits, 0.01)] == [
+    assert [h.source_uri for h in await _reordered(hits, 0.01)] == [
         "a",
         "b",
         "c",
         "d",
     ]
-    out = await citation_prior.apply_to_models(ORG, hits, 1.0)
+    out = await _reordered(hits, 1.0)
     assert [h.source_uri for h in out] == ["d", "a", "b", "c"]
 
 
@@ -307,6 +316,32 @@ async def test_knowledge_search_reorders_what_it_serves(
         ("b", "citation_prior"),
         ("a", "meaning"),
     ]
+
+
+async def test_knowledge_search_names_the_rechecks_by_the_order_it_serves(
+    credits: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the coverage names the rechecks against the order before the prior: the
+    credited per-item hit b, which no recheck admitted, moves above the admitted a into the
+    one rechecked place, so the answer names it."""
+    hits = [_hit("a", 0.6, ref="doc:a"), _hit("b", 0.6, ref="doc:b")]
+
+    async def ordinary(_input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        output = KnowledgeSearchOutput(results=list(hits), embedding_model="fake")
+        output._coverage_notes.add(
+            CoverageNotes(rechecked=1, per_item_refs={"doc:a", "doc:b"}, admitted_refs={"doc:a"})
+        )
+        return output
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary)
+    credits({"b": 1})
+    asked = KnowledgeSearchInput(org=ORG, namespace=NS, query="q", recheck_permissions=1)
+    plain = await knowledge_search.handle_knowledge_search(asked)
+    assert plain.coverage is not None and plain.coverage.recheck_unavailable == []
+    primed = asked.model_copy(update={"citation_prior": 0.5})
+    out = await knowledge_search.handle_knowledge_search(primed)
+    assert [h.source_uri for h in out.results] == ["b", "a"]
+    assert out.coverage is not None and out.coverage.recheck_unavailable == ["doc:b"]
 
 
 @pytest.mark.parametrize(
