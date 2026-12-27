@@ -1057,10 +1057,11 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
     await final_check(run)
     await recheck(run, "before the seal")
     try:
-        if reason := await cell_move.configured_step(run.directory, str(cells.source.cell), org):
-            raise Refused(reason)
+        reason = await cell_move.configured_step(run.directory, str(cells.source.cell), org)
     except Refused as e:
-        raise Lifted(f"before the seal: {e}") from None
+        reason = str(e)
+    if reason:
+        raise Lifted(f"before the seal: {reason}")
     await seal(run)
     await last_pass(run)
     await recheck(run, "before the flip")
