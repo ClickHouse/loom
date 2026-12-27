@@ -168,8 +168,8 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
 
 
 async def _read(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
-    """The main vector search of the cut namespace `ns`, in no report: no row of the
-    answer comes from it, and the answer's coverage names only the namespaces it serves."""
+    """The cut namespace `ns` and the hits of its main vector search, which records in no
+    report (`SearchQuery.reports_vector_leg`)."""
     query = replace(vector_legs._search_query_for(nested, ns), reports_vector_leg=False)
     return ns, await retrieval.vector_search(query)
 

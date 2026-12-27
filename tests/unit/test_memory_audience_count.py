@@ -17,7 +17,7 @@ A defect these fail on: a cut memory served or pooled, one ranked below the page
 a cut read scored in another mode than the pool, a memory counted once per matching
 chunk, a short pool that counts less than it read, the cut namespaces' reads reported as
 the search's own work, recorded in its vector report or named in its `degraded`, a search
-for no audience that names fewer namespaces than it read, a read that failed open counted as
+for no audience naming fewer namespaces than it read, a read that failed open counted as
 whole or named in `degraded` by a private class, a slow read the page waits for without
 end, a pool check that reserves one slot for a namespace that sends two statements, a
 re-read pass that reads them again, a failed or unsent count that fails the page or
@@ -50,6 +50,9 @@ from server.memory.domain.search_types import SearchHit, SearchQuery
 from server.memory.store import embeddings
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
+from tests.unit.test_memory_vector_leg_plan import _CH as _FactLegCH
+from tests.unit.test_memory_vector_leg_plan import NS as GRAPH_NS
+from tests.unit.test_memory_vector_leg_plan import world as world  # the fixture
 
 
 def _hit(key: str, score: float) -> SearchHit:
@@ -583,6 +586,29 @@ async def test_a_search_for_no_audience_names_every_namespace_it_read(
     out = await _answered(monkeypatch, ("team", "plans", "sealed", "vault"), AudienceCut())
     assert [entry["namespace"] for entry in _vector(out)] == ["plans", "sealed", "team", "vault"]
     assert out.coverage is not None and out.coverage.withheld == {}
+
+
+async def test_the_fact_leg_of_a_cut_namespace_whose_graph_read_fails_reports_nothing(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count's read over the fact leg itself (`retrieval.vector_search`), of a cut
+    namespace whose graph serves and whose graph read fails: the scan answers its rows,
+    and neither the request's report nor its notes say how the namespace was ranked."""
+    from server.memory.app.retrieval import search as fact_leg
+
+    row = {"memory_key": "deploy_window", "memory_type": "preference", "content_excerpt": "x"}
+    ch = _FactLegCH(rows=[[{**row, "distance": 0.2, "rank_score": 0.8}]])
+    monkeypatch.setattr(fact_leg, "_default_client", lambda: ch)
+    world["fail"] = TimeoutError("past the limit")
+    nested = _ctx(planes=("fact",))
+    # The request names its key axis: the automatic choice probes the namespace's keys,
+    # a read the fake would answer with the row before the fact statement asks for it.
+    nested.input = nested.input.model_copy(update={"scope": "shared", "key_axis": False})
+    with vector_index_read.reporting() as report, degradations.scoped() as notes:
+        namespace, hits = await audience_count._read(nested, GRAPH_NS)
+    assert len(world["reads"]) == 1, "the graph was read, and the read failed"
+    assert (namespace, [h.memory_key for h in hits]) == (GRAPH_NS, ["deploy_window"])
+    assert report.ranked == {} and report.skipped == {} and notes == []
 
 
 def test_memory_search_reports_the_cut_of_the_label_scope_its_hits_are_labelled_from(
