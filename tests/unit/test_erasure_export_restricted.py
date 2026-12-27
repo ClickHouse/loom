@@ -25,8 +25,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
-# The handler's memory read, which the `exports` fixture replaces.
+# The handler's memory and audit reads, which the `exports` fixture replaces.
 _EXPORT_MEMORY = h._export_memory
+_EXPORT_AUDIT_LOG = h._export_audit_log
 
 
 @pytest.fixture
@@ -267,11 +268,13 @@ async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
 async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, monkeypatch) -> None:
     """An admin of the destination who does not read `vault` exports the ledger and audit
     rows of copies made from it. Fails when either section names `vault`, in a copy's
-    arguments, a run's answer or an audit subject, or blanks a source the caller reads."""
+    arguments, a run's answer or an audit subject, when a copy's row keeps the digest of
+    the arguments that named it, or when a source the caller reads, or the digest beside
+    it, is blank."""
     import json
 
     def ledger(op, **args):
-        return {"operation": op, "namespace": STD, "args": args}
+        return {"operation": op, "namespace": STD, "args": {**args, "_sha256": "0f" * 8}}
 
     copied = ledger("memory.copy_to", from_namespace="vault", memory_key="k")
     ran = ledger("memory.copy_rule.run", out_from_namespace="vault", rule_id="r")
@@ -292,14 +295,64 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
     out = await h.handle_erasure_export(
         ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
     )
+    # The digest of a call's arguments covers the source the call named, so it is blank
+    # beside a blank `from_namespace`; a run's call names a rule and no source.
     assert [r["args"] for r in out.agent_events.rows] == [
-        {"from_namespace": "", "memory_key": "k"},
-        {"out_from_namespace": "", "rule_id": "r"},
-        {"from_namespace": STD, "memory_key": "k"},
+        {"from_namespace": "", "memory_key": "k", "_sha256": ""},
+        {"out_from_namespace": "", "rule_id": "r", "_sha256": "0f" * 8},
+        {"from_namespace": STD, "memory_key": "k", "_sha256": "0f" * 8},
     ]
     [audited] = out.audit_log.rows
     assert json.loads(str(audited["subject"])) == {**subject, "from_namespace": ""}
     assert "vault" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_user_export_matches_the_user_id_in_the_subject_the_caller_is_answered(
+    exports, monkeypatch
+) -> None:
+    """A user's export matches the user id as a substring of an audit row's subject, and
+    a copy's row names its source only to a reader of it. The user id here is part of the
+    name of a restricted namespace the org admin holds no grant on. Fails when the row of
+    a copy from that namespace is served to that caller or takes a place on the page, or
+    when it is left out for a caller who reads the namespace."""
+    import json
+
+    def audited(n, event_type, subject):
+        return {"namespace": STD, "event_type": event_type, "ts": datetime(2026, 2, 1),
+                "request_id": f"a{n}", "subject": json.dumps(subject, sort_keys=True)}  # fmt: skip
+
+    copy = {"from_namespace": PRIV, "to_namespace": STD, "memory_key": "k"}
+    own = {"memory_key": "k", "user_id": "ops"}
+    stored = [
+        audited(0, "memory.copy_to", copy),
+        audited(1, "memory.set", own),
+        audited(2, "memory.set", own),
+    ]
+
+    async def _audit(org, needle, *, limit, shown, after, as_of):
+        return [
+            r
+            for r in stored
+            if needle in r["subject"]
+            and (after is None or store_exports.AUDIT_KEY.of(r) > tuple(after))
+        ][:limit]
+
+    monkeypatch.setattr(h, "_export_audit_log", _EXPORT_AUDIT_LOG)
+    monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
+    request = ErasureExportInput(
+        org=ORG, scope_type="user_id", scope_value="ops", requester="ops@x", section_limit=2
+    )
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(request)
+    assert [r["request_id"] for r in out.audit_log.rows] == ["a1", "a2"]
+    assert out.audit_log.next is None and PRIV not in out.model_dump_json()
+    exports[(ORG, PRIV, "ops@x")] = Role.VIEWER
+    set_current_auth(_admin(PRIV, role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(request)
+    assert [r["request_id"] for r in out.audit_log.rows] == ["a0", "a1"]
+    assert json.loads(str(out.audit_log.rows[0]["subject"])) == copy
+    assert out.audit_log.next is not None
 
 
 @pytest.mark.asyncio

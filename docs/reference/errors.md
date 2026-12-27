@@ -1458,7 +1458,7 @@ HTTP 409, raised as `server.core.errors.OrgDeleteGraceError`. 409 — `org.delet
 
 #### `ORG_EXISTS`
 
-HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a… Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.OrgExistsError`. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory"). Category `input`, retryable: no.
 
 #### `ORG_MISMATCH`
 

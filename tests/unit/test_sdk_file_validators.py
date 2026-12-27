@@ -987,3 +987,174 @@ def test_a_verified_owner_can_let_through_a_value_that_does_not_match(role):
     catalog, texts = _catalog()
     unsupported = catalog.with_sources(texts, expected_commit=_SHA)
     assert unsupported and not unsupported.shortlist(query, expected_commit=_SHA)
+
+
+def _without_section(
+    caller=_FORM, rule=_RULE, *, package='"Local checks."', extra="", mode="omitted"
+):
+    folder = _FILES[0].rsplit("/", 1)[0]
+    sources = {_FILES[0]: caller, _FILES[1]: rule}
+    if package is not None:
+        sources[folder + "/__init__.py"] = package
+    if extra:
+        sources[folder + "/rules/__init__.py"] = extra
+    if mode == "collision":
+        sources["acme/__init__.py"] = ""
+        sources["acme/rules.py"] = "GroupCode = str"
+    files = [_file(p, s) for p, s in sources.items()]
+    for row in files:
+        del row["links"]
+    if mode == "partial":
+        files[-1]["links"] = []
+    if mode == "malformed":
+        files[0]["links"] = None
+    if mode == "stale":
+        files[0]["declarations"][1]["end_line"] -= 1
+    listing = dict(
+        files=files, total=len(files), truncated=False, as_of={"commit": _SHA, "status": "fresh"}
+    )
+    cat = from_files(
+        "org",
+        "code-one",
+        listing,
+        include_links=mode != "disabled",
+        path_prefix="src/" if mode == "prefix" else "",
+    )
+    assert cat and not cat._links
+    return cat, sources
+
+
+@pytest.mark.parametrize(
+    "caller,rule,query,expected",
+    [
+        (_FORM, _RULE, _QUERY, _FILES),
+        (_FORM.replace("from acme", "from ."), _RULE, _QUERY, _FILES),
+        (_FILTER, _ACCESS, _SECOND, _FILES[::-1]),
+    ],
+)
+def test_omitted_links_can_be_checked_against_a_local_import_and_direct_constructor(
+    caller, rule, query, expected
+):
+    catalog, sources = _without_section(caller, rule)
+    reads = []
+
+    def read(commit, paths):
+        reads.append((commit, paths))
+        return sources
+
+    kw = dict(expected_commit=_SHA)
+    assert not catalog.shortlist(query, **kw)
+    local = catalog.with_sources(sources, **kw)
+    lazy = catalog.defer_sources(read, **kw)
+    assert local and lazy
+    assert not lazy.shortlist(query, expected_commit="e" * 40) and not reads
+    assert catalog.source_paths_for(query, **kw) == tuple(sources)
+    for loader in (local, lazy, lazy):
+        assert loader.shortlist(query, **kw) == expected
+    assert reads == [(_SHA, tuple(sources))]
+    assert not catalog._links
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"mode": "partial"},
+        {"mode": "malformed"},
+        {"mode": "disabled"},
+        {"mode": "prefix"},
+        {"package": None},
+        {"extra": "from other import GroupCode"},
+    ],
+)
+def test_a_partial_or_disabled_link_listing_cannot_start_a_repair(options):
+    catalog, sources = _without_section(**options)
+    kw = dict(expected_commit=_SHA)
+    assert not catalog.source_paths_for(_QUERY, **kw)
+    local = catalog.with_sources(sources, **kw)
+    assert local and not local.shortlist(_QUERY, **kw)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"mode": "stale"},
+        {"package": "from another import rules"},
+        {"package": "from another import *"},
+        {"package": "def __getattr__(key): return alternate"},
+        {"package": "rules = other"},
+        {"caller": _FORM.replace("from acme", "from other")},
+        {"caller": _FORM.replace("builtin.GroupCode()", "factory.GroupCode()")},
+        {"caller": _FORM.replace("insert(0", "insert(1")},
+        {"caller": _FORM.replace("builtin.GroupCode()", "builtin.GroupCode")},
+        {"rule": _RULE.replace("not in", "in")},
+        {"rule": _RULE.replace("'pilot'", "'remote'")},
+    ],
+)
+def test_omitted_links_still_require_the_exact_call_and_both_bodies(change):
+    catalog, sources = _without_section(**change)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "setattr(builtin, 'GroupCode', other)",
+        "delattr(builtin, 'GroupCode')",
+        "builtin.__dict__['GroupCode'] = other",
+        "vars(builtin)['GroupCode'] = other",
+        "builtin.GroupCode.__call__ = other",
+        "builtin.GroupCode = other",
+    ],
+)
+def test_an_explicit_override_can_change_the_imported_constructor(statement):
+    catalog, sources = _without_section(caller=_FORM + "\n" + statement + "\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "class Configure:\n    builtin.GroupCode = str",
+        "def install():\n    builtin.GroupCode = str\ninstall()",
+        "class Remove:\n    del builtin.GroupCode",
+        "class Update:\n    builtin.GroupCode.__call__ = alternative",
+        "def override():\n    builtin.GroupCode.FORMAT = other\noverride()",
+    ],
+)
+def test_a_nested_statement_can_replace_a_module_attribute(extra):
+    catalog, sources = _without_section(caller=_FORM + "\n" + extra + "\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_a_competing_package_blocks_only_the_absolute_import():
+    for caller, expected in ((_FORM, ()), (_FORM.replace("from acme", "from ."), _FILES)):
+        catalog, sources = _without_section(caller=caller, mode="collision")
+        local = catalog.with_sources(sources, expected_commit=_SHA)
+        assert local and local.shortlist(_QUERY, expected_commit=_SHA) == expected
+
+
+def test_a_recorded_call_ignores_an_unrelated_instance_field():
+    text = _FORM + "\nclass Other:\n    def __init__(self): self.FORMAT = 'text'\n"
+    catalog, sources = _catalog(caller=text)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == _FILES
+
+
+@pytest.mark.parametrize("target", ["caller", "validator"])
+def test_a_module_binding_can_be_replaced_from_a_setup_function(target):
+    symbol = "builtin" if target == "caller" else "GroupCode"
+    source = _FORM if target == "caller" else _RULE
+    source += f"\ndef install():\n    global {symbol}\n    {symbol} = other\ninstall()\n"
+    catalog, sources = _without_section(**{("caller" if target == "caller" else "rule"): source})
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("mapping", ["globals", "locals"])
+def test_module_dictionary_writes_can_replace_a_constructor(mapping):
+    catalog, sources = _without_section(rule=_RULE + f"\n{mapping}()['GroupCode'] = str\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)

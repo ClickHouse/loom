@@ -1036,14 +1036,20 @@ in its own org with `org.admin.add` and `org.admin.remove`; both run on the org'
 (else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
 needs an account of the org, since a row on a name nobody holds would keep the next sign-up
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
-next sign-in. `org.admin.add` and `org.admin.remove` answer `changed`: false when the
-account already was an org admin, or an earlier call had removed it, and such a call
-leaves the row as it is. The op's audit row records it, and so does the row each add and
-each removal writes through either op: `org_admin.granted` for an add and
-`org_admin.revoked` for a removal, which is where an `org.update` records it. The
-answer is the write's own: on Postgres the one statement that grants or revokes says
-whether it changed the row, and in ClickHouse the row is read under the org's lease, which
-the write is made under. A removal of an account that never was an org admin answers 404.
+next sign-in. The host makes one too, outside the role: `loom org admin add`, run with the
+configuration of the org's cell, or with no router under the ClickHouse authority with the
+deployment's, writes the row through the same add, audited in the org with actor
+`operator:<os user>`. With no router under the ClickHouse authority, `--claim` issues the
+org's owner claim instead ([with no router](cells.md#with-no-router)). Under Postgres with
+no router the command refuses both forms: that deployment keeps no org admin rows.
+`org.admin.add` and `org.admin.remove` answer `changed`: false when the account already was
+an org admin, or an earlier call had removed it, and such a call leaves the row as it is.
+The op's audit row records it, and so does the row each add and each removal writes through
+either op: `org_admin.granted` for an add and `org_admin.revoked` for a removal, which is
+where an `org.update` records it. The answer is the write's own: on Postgres the one
+statement that grants or revokes says whether it changed the row, and in ClickHouse the row
+is read under the org's lease, which the write is made under. A removal of an account that
+never was an org admin answers 404.
 A removal ends the tokens carrying `org_admin` in the org that were issued to
 the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
 process that served it, and on the others at their next revocation refresh
@@ -1856,8 +1862,9 @@ exist:
   writer's own text and is served as written, so the dashboard's **Propose to
   namespace…** states its source only when that namespace reads as `standard`.
 - A copy's source namespace is named by the same rule, whether it is restricted or not,
-  with each distinct source checked once per answer
-  (`restricted_access.named_namespaces`): `memory.copy_rule.list`'s `from_namespace`,
+  with each distinct source checked once among the rows of one read
+  (`restricted_access.named_namespaces`; a page of a user's `erasure.export` audit rows
+  takes up to eight reads for a user id): `memory.copy_rule.list`'s `from_namespace`,
   `memory.proposals`' `copied_from`, a service account's `memory.copy_rule.run` answer,
   the `from_namespace` (and a cross-promotion's `from_memory_id`) of the
   `memory.copy_rule.run`, `memory.copy_rule.set`, `memory.copy_to` and
@@ -1866,19 +1873,20 @@ exist:
   run's `out_from_namespace`), and the original's namespace a `skill.fork` ledger row
   keeps, that `erasure.export` answers, and the lineage of a `namespace.snapshot` row. Any
   other caller gets the name blank, so a blank does not tell whether the source is
-  restricted, and a check that fails withholds the name and marks the request. A preview
-  or run refused for the source says the caller cannot read the rule's source and does not
-  name it.
+  restricted, and a check that fails withholds the name and marks the request. Beside a
+  blank `from_namespace` a ledger row's `_sha256`, the digest of the call's arguments,
+  which covers the name, is blank too. A preview or run refused for the source says the
+  caller cannot read the rule's source and does not name it.
 - The namespaces of a default label are named by the same rule in the audit row of a
   label settings change (`namespace.label_settings`): `audit.list`, `erasure.export` and
   a snapshot's audit tail name in its `default_label`, before and after, only the ones
-  the caller reads, with each distinct name checked once per answer, and count the
+  the caller reads, with each distinct name checked once per read, and count the
   others in `default_label_hidden`, as `namespace.get` answers the settings
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
 - The audit rows of a document move and of a declassification name other namespaces by
-  the same rule, with each distinct name checked once per answer. A move is audited
+  the same rule, with each distinct name checked once per read. A move is audited
   twice (`knowledge.move`): by the op's own row where the documents were, which names
   where they went in `to_namespace`, and by a row where they went, which names where
   they came from in `from_namespace`. `audit.list`, `erasure.export` and a snapshot's
@@ -1890,6 +1898,14 @@ exist:
   row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
   entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
   that fails withholds the name and marks the request.
+- A user's export matches the user id in the subject its caller is answered.
+  `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
+  the id as a substring, answers each by the rules above, and serves a row only when a
+  part of its subject that the answer keeps as stored holds the id: a field's name, a
+  value the answer did not change, an item a list keeps. A row that holds the id only in
+  a name the caller is not answered is not in that caller's export and takes no place on
+  a page
+  ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -5947,20 +5963,22 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
   `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
-  `grants.create`, the `alias_id` of `person.alias_confirm`, and the lists of
+  `grants.create`, the `alias_id` of `person.alias_confirm`, the lists of
   `namespace.register` and `collection.settings_set` that name namespaces or people
   (`default_label`, `preferred_namespaces`, `assistant_default_namespaces`,
-  `attribution_opt_out_add`, `attribution_opt_out_remove`). The op's audit row holds an
-  address or a text of such a field only as a hash keyed by the root secret (a principal
-  requester, `user:<id>`, it names in clear, as it names its actor), and such a list as
-  the number of entries it names. An alias's id is an unkeyed hash of the org, the person
-  and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
-  hold that address only keyed, so the ledger leaves the id out as it does the address,
-  and the proof's audit row holds nothing of either. The ledger row has other readers and
-  a longer life than the records that hold the value: a namespace admin reads the row
-  through `erasure.export` but cannot read a crawl source's selectors, and an erasure
-  keeps the row's `_sha256` after a suite's cases are gone. A reader of the row tests no
-  guess of such a value against it. A field an op marks `LedgerWithheld`
+  `attribution_opt_out_add`, `attribution_opt_out_remove`), the `to_namespace` of
+  `knowledge.move` and the `drop_namespaces` of `governance.declassify`. The op's audit
+  row holds an address or a text of such a field only as a hash keyed by the root secret
+  (a principal requester, `user:<id>`, it names in clear, as it names its actor), such a
+  list as the number of entries it names, and names the namespace a move names or a
+  declassification drops only to a reader of it. An alias's id is an unkeyed hash of the
+  org, the person and the address (`alias_rows.alias_id`). The audit rows of the alias's
+  add and removal hold that address only keyed, so the ledger leaves the id out as it does
+  the address, and the proof's audit row holds nothing of either. The ledger row has other
+  readers and a longer life than the records that hold the value: a namespace admin reads
+  the row through `erasure.export` but cannot read a crawl source's selectors, and an
+  erasure keeps the row's `_sha256` after a suite's cases are gone. A reader of the row
+  tests no guess of such a value against it. A field an op marks `LedgerWithheld`
   holds text that a secret's screen stores masked or the `high` tier keeps from a reader
   ([Sensitivity](#sensitivity)). Where its mark withholds the text sent there, the map and
   the digest leave the field out and keep only its length, under `_withheld`, and the row
