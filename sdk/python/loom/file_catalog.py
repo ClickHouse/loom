@@ -86,11 +86,10 @@ class FileCatalog:
         if type(query) is not str or expected_commit != self.commit:
             return ()
         query = query.strip()
-        if not query or not can_use_sources(query):
+        if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
-        if self.shortlist(query, expected_commit=expected_commit):
-            return ()
-        return self.source_paths
+        paths = self.source_paths
+        return paths if paths and can_use_sources(query, paths) else ()
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str

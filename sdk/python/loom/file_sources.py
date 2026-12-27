@@ -233,13 +233,27 @@ def _source_query(query: str) -> _SourceQuery | None:
     if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
         return None
     anchor = next(iter(anchors), "")
+    if anchor and len(set(terms).difference(_terms(anchor))) < 2:
+        return None
     return _SourceQuery(parts, modifiers, terms, anchor, prose)
 
 
-def can_use_sources(query: str) -> bool:
-    # A two-stage question can use source to confirm a live preview pair
-    # even when no single-file suggestion is possible.
-    return _stages(query) is not None or _source_query(query) is not None
+def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
+    stages = _stages(query)
+    if not stages:
+        return None
+    left, right = (set(_terms(stage)) for stage in stages)
+    # Each file must support two terms and add something to the other stage.
+    if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
+        return None
+    return left, right
+
+
+def can_use_sources(query: str, paths: tuple[str, ...]) -> bool:
+    # A live pair can use source even when a single-file hint cannot.
+    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+        return True
+    return bool(_locations(query, paths[:1])) and _source_query(query) is not None
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -529,9 +543,11 @@ class SourceCatalog:
         support = score(best.doc)
         return all(support > _LEAD * score(r.doc) for r in rivals)
 
-    def _corroborated(self, pair: tuple[_Document, _Document], stages: tuple[str, str]) -> bool:
+    def _corroborated(
+        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]]
+    ) -> bool:
         """Both operations need support. An unrelated edge cannot establish a handoff."""
-        left, right = (set(_terms(stage)) for stage in stages)
+        left, right = stages
 
         def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
             hits = part & doc.positions.keys()
@@ -567,7 +583,11 @@ class SourceCatalog:
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
         catalog = self.catalog
-        if org != catalog.org or namespace != catalog.namespace or not (stages := _stages(query)):
+        if (
+            org != catalog.org
+            or namespace != catalog.namespace
+            or not (stages := _stage_terms(query))
+        ):
             return ()
         files = _checked_files(namespace, preview)
         if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:

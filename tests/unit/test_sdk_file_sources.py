@@ -796,6 +796,27 @@ _QUEUE = {
 }
 
 
+def test_source_planning_checks_that_the_live_pair_can_fit() -> None:
+    only = _catalog({_PAIR[0]: _QUEUE[_PAIR[0]]})
+    assert not only.source_paths_for(_TWO_STEPS, expected_commit=_COMMIT)
+    assert only.source_paths_for(_CHARGE, expected_commit=_COMMIT) == (_PAIR[0],)
+    catalog = _catalog(_QUEUE)
+    assert catalog.source_paths_for("Find two files. " + _TWO_STEPS, expected_commit=_COMMIT)
+    assert not catalog.source_paths_for("Find three files. " + _TWO_STEPS, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _TWO_STEPS.replace("the notification queue resume delivery", "it run"),
+        _TWO_STEPS.replace("the notification queue resume delivery", "checkout record the invoice"),
+        "Where does write_invoice retry?",
+    ],
+)
+def test_source_planning_stops_when_the_question_cannot_supply_the_terms(query: str) -> None:
+    assert not _catalog(_QUEUE).source_paths_for(query, expected_commit=_COMMIT)
+
+
 def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
     return {
         "as_of": {"status": "fresh", "commit": _COMMIT},
