@@ -269,7 +269,8 @@ class Reader:
         one for the titles under the bound and one for those at it, each of the documents
         stored where a name is hidden, none elsewhere. Raises `FieldClassesUnavailable`
         where the classes cannot be read: a list and a dry run store nothing, so they
-        serve nothing."""
+        serve nothing. The `loom.read.masked_values` counter counts the titles masked,
+        those of a call that is refused afterwards included."""
         out = [r.title for r in rows]
         documents = [i for i, r in enumerate(rows) if r.table == "loom.documents"]
         for cut in (Cut.NONE, Cut.END):

@@ -36,15 +36,17 @@ from server.knowledge.store import field_classes as field_values
 from server.memory.api.models_declassify import (
     CURSOR_MAX_CHARS,
     LISTS_DAYS_MAX,
+    GovernanceDeclassifyInput,
     GovernanceLabelledListInput,
 )
-from server.memory.app import declassify, labelled_list
+from server.memory.app import declassify, declassify_places, labelled_list
 from server.memory.store import declassify as store
 from server.operations.base import Role
 from tests.unit._field_class_world import classed_world, parties_world
 from tests.unit.principals import acting_as, principal
 
 HANDLE = labelled_list.handle_governance_labelled_list.__wrapped__  # type: ignore[attr-defined]
+DECLASSIFY = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
 
 
 @pytest.fixture
@@ -980,35 +982,132 @@ async def test_a_declared_document_is_titled_as_a_read_of_it_serves_it(
     assert [items for items, _, _ in classed.reads] == [[("team~derived", ONE)]]
 
 
+def _declared_page(
+    monkeypatch: pytest.MonkeyPatch,
+    writes: Sequence[store.Declared],
+    heads: Mapping[str, store.Head],
+) -> None:
+    """The stand-in reads of a `declared_complete` page: its `writes`, and the `heads` of
+    what they wrote."""
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[store.Declared]:
+        return list(writes)
+
+    async def write_heads(org: str, target: str, **kw: Any) -> dict[str, store.Head]:
+        return dict(heads)
+
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(store, "write_heads", write_heads)
+
+
+def _confirms(monkeypatch: pytest.MonkeyPatch, rows: Sequence[store.Selected]) -> None:
+    """The stand-in selection and writes of a declassification: it selects `rows`, and a
+    confirm rewrites each and writes its audit row and its journal record."""
+
+    async def select(org: str, target: str, selector: Any, **kw: Any) -> list[store.Selected]:
+        return list(rows)
+
+    async def written(*a: Any, **kw: Any) -> list[str]:
+        return []
+
+    async def place(org: str, target: str, row: Any, label: Any, landed: Any) -> None:
+        landed()
+
+    monkeypatch.setattr(declassify, "refuse_bots", lambda: None)
+    monkeypatch.setattr(store, "select", select)
+    monkeypatch.setattr(declassify.labels, "record_write", written)
+    monkeypatch.setattr(declassify_places, "place", place)
+    monkeypatch.setattr(declassify.audit, "emit", written)
+    monkeypatch.setattr(declassify.governance_journal, "record", written)
+
+
 async def test_a_page_whose_field_classes_cannot_be_read_serves_no_title(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a list or a dry run that titles a document answers while the org's field
-    classes cannot be read, or when a page that titles no document, or the `namespaces`
-    view, is refused for them."""
-    _holder(world, "legal", "team")
+    """Fails when a list or a dry run that titles a document, a listed one, a cited one or
+    a declared one, answers while the org's field classes cannot be read, or notes a row
+    as read before it is refused; when a page that titles no document, or the
+    `namespaces` view, is refused for them; or when a confirm, which answers no title, is
+    refused."""
+    _holder(world, "legal", "team", "cited")
+    world["reach"][("team", Role.ADMIN)] = True
     world["names"] = ReviewNames(label_namespaces=frozenset({"legal"}))
+    noted: list[store.Selected | store.Head] = []
+    for module in (labelled_list, declassify):
+        monkeypatch.setattr(module, "note_read", noted.append)
 
     async def unread(org: str) -> OrgClasses:
         raise field_masking.FieldClassesUnavailable()
 
     monkeypatch.setattr(field_masking, "org_classes", unread)
-    found: list[store.Selected] = [_document(ONE, "Plan for ACME-7")]
-    _rows_page(monkeypatch, found)
-    with pytest.raises(field_masking.FieldClassesUnavailable):
+    refused = pytest.raises(field_masking.FieldClassesUnavailable)
+    listed = _document(ONE, "Plan for ACME-7")
+    _rows_page(monkeypatch, [listed])
+    with refused:
         await HANDLE(_list("rows"))
-    with pytest.raises(field_masking.FieldClassesUnavailable):
-        await declassify._view("acme", found)
+    assert noted == []
+    with refused:
+        await declassify._view("acme", [listed])
+    assert noted == []
+    # The rows' own titles are keys: the refusal comes from the read of the cited titles.
+    _rows_page(
+        monkeypatch,
+        [_row(1, ("legal#0",), 1), _row(2, ("legal#0",), 1)],
+        cited={
+            ("team", "m1", ""): (f"knowledge:cited/{ONE}",),
+            ("team", "m2", ""): ("memory:cited/known",),
+        },
+        heads={
+            ("knowledge", "cited", ONE): _head("loom.documents", "cited", ONE, "Call with ACME-7"),
+            ("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known fact"),
+        },
+    )
+    with refused:
+        await HANDLE(_list("rows"))
+    assert noted == []
+    declared = _head("loom.documents", "team~derived", ONE, "Plan for ACME-7", "legal#0")
+    _declared_page(
+        monkeypatch,
+        [
+            store.Declared(
+                datetime(2026, 1, 2), "knowledge.upsert", "bot", "", "", ONE, "a" * 64, "r1", ()
+            )
+        ],
+        {ONE: replace(declared, label_set_id=1)},
+    )
+    with refused:
+        await HANDLE(_list("declared_complete", namespace="team"))
+    assert noted == []
 
-    found[:] = [_row(1, ("legal#0",), 1)]
-    _rows_page(monkeypatch, found)
+    memory = _row(1, ("legal#0",), 1)
+    _rows_page(monkeypatch, [memory])
     assert [r.title for r in (await HANDLE(_list("rows"))).rows] == ["title 1"]
-    assert [t.title for t in (await declassify._view("acme", found))[0]] == ["title 1"]
-    listed = (await HANDLE(_list("namespaces"))).namespaces
-    assert [(n.namespace, n.role) for n in listed] == [
+    assert [t.title for t in (await declassify._view("acme", [memory]))[0]] == ["title 1"]
+    assert noted == [memory, memory]
+    names = (await HANDLE(_list("namespaces"))).namespaces
+    assert [(n.namespace, n.role) for n in names] == [
         ("legal", "declassify"),
         ("legal", "target_admin"),
     ]
+
+    # A confirm answers no title: it rewrites the document whose dry run is refused.
+    selected = replace(listed, label_set_id=label_scope.label_identity(("legal#0",), 0))
+    world["scope"] = LabelScope(
+        targets=("team",), shadows={"team~derived": (selected.label_set_id,)}
+    )
+    _confirms(monkeypatch, [selected])
+
+    def call(**fields: Any) -> GovernanceDeclassifyInput:
+        return GovernanceDeclassifyInput(
+            org="acme", namespace="team", run="r1", drop_namespaces=["legal"], **fields
+        )
+
+    with refused:
+        await DECLASSIFY(call())
+    preview = declassify.preview_hash(call(), ["legal#0"], [selected.hashed])
+    out = await DECLASSIFY(call(dry_run=False, preview_sha256=preview))
+    assert (out.count, out.declassified, out.titles) == (1, 1, [])
+    assert noted == [memory, memory]
 
 
 async def test_a_cited_document_is_titled_by_the_classes_every_party_of_the_request_reads(
