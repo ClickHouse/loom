@@ -23961,7 +23961,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/integration/test_run_read_items_pg.py` check N; the mixed-version gate does not
      check this rule.
 
-NNN. **A stored procedure graph of more nodes or edges than a build can have written is
+972. **A stored procedure graph of more nodes or edges than a build can have written is
      read by its default and refused by a write** (no migration; no field added). N
      reads a procedure row's `graph` of more than 256 nodes or more than 66,560 edges as
      rule 939's graph its model refuses: `procedure.match` serves no `graph`,
