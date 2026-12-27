@@ -282,8 +282,7 @@ _POINTED = (
 # vectors staged and left to the lanes: a memory.set that answered before its embed inserts
 # that document itself (`set_after_answer`). Until then ClickHouse holds at most a stub of
 # it, which no search ranks, and a peer check measures its row out of reach, so no wait
-# waits for it. A search's overlay still reads it once parked, to report it
-# (`writes_parked`).
+# waits for it.
 _VECTORS_FOLLOW = f"(d.vectors_follow AND d.targets & {SEARCHED} = {SEARCH_DOC})"
 # An owed delivery a check reading ClickHouse waits for.
 _OWED_SEARCHABLE = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}"
@@ -2405,13 +2404,13 @@ _HEAD_OBJECT = (
     + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
     + ")"
 )
-# Each namespace's gap: the owed deliveries whose vectors do not follow their answer
-# (memory_deliveries_owed) and the parked ones (memory_deliveries_parked), merged by seq.
-# `owing`, the barrier's test of the namespace: whether the owed leg found a row, read
-# before the merge's bound cuts it. On a replicated ClickHouse its markers follow
-# (`_GAP_MARKERS`), each with its id in `marker`. The journal is left to `_GAP_SENT`: a
-# statement on it plans and locks every partition, so it would cost every search, most of
-# which find no gap.
+# Each namespace's gap: the owed deliveries, but those owing only a search document whose
+# vectors follow their answer (memory_deliveries_owed), and the parked ones
+# (memory_deliveries_parked), merged by seq. `owing`, the barrier's test of the namespace:
+# whether the owed leg found a row, read before the merge's bound cuts it. On a replicated
+# ClickHouse its markers follow (`_GAP_MARKERS`), each with its id in `marker`. The journal
+# is left to `_GAP_SENT`: a statement on it plans and locks every partition, so it would
+# cost every search, most of which find no gap.
 _SEARCH_GAP = f"""
 SELECT n.namespace, g.generation, due.seq, due.committed_at, due.targets, due.parked,
     due.owing, NULL::bigint AS marker

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -330,6 +331,28 @@ async def test_a_held_document_is_confirmed_with_the_send_and_one_not_built_is_n
             pg_memory.Clear(("o", "n", 2), pg_memory.SEARCH_DOC, 7, pg_memory.SEARCH_DOC, ""),
         ]
     assert lane["confirms"] == ["marked", "confirmed"]
+
+
+async def test_a_document_held_at_a_newer_copys_version_is_confirmed_with_the_send(
+    replicas: _Replicas, lane: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The document a `memory.set` stored after its answer at the version of a pin copied
+    over its row: a lane's confirm looks for it at the claim's version, and every replica
+    showing the copy's, a newer one, clears it with no marker."""
+    row = {k: v for k, v in _row("pinned", 3).items() if k not in ("scope", "embedding_model")}
+    copy = {**row, "version": 4}
+
+    async def heads(claims: list[Any], deadline: float) -> list[Any]:
+        return [replace(c, row=copy) for c in claims]
+
+    monkeypatch.setattr(pg_delivery, "_still_heads", heads)
+    lane["held"] = {pg_publish.document_key(copy): "m"}
+    for r in (0, 1):
+        replicas.land(r, "memory_embeddings", {**copy, "scope": "private", "embedding_model": "m"})
+    assert await pg_delivery._publish([_claim(row, 1, pg_memory.SEARCH_DOC)], confirm=True) == 1
+    done = pg_memory.SEARCH_DOC
+    assert lane["cleared"] == [pg_memory.Clear(("o", "n", 1), done, 7, done, "m")]
+    assert lane["confirms"] == ["confirmed"]
 
 
 # Settling markers: a lane's sweep

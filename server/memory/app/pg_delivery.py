@@ -324,12 +324,14 @@ async def _clear_published(
     replica (such as the one a `memory.set` stores after its answer); on a replicated
     ClickHouse what no confirm saw leaves its markers. A document not built (its key's head
     moved on) sent nothing and leaves no marker."""
-    held = [_held_document(c, docs.held[_key(c)]) for c in settled if _key(c) in docs.held]
+    found_documents = [
+        _held_document(c, docs.held[_key(c)]) for c in settled if _key(c) in docs.held
+    ]
     confirmed = False
-    if listing is not None and (held_rows or docs.admitted or held):
+    if listing is not None and (held_rows or docs.admitted or found_documents):
         sends = [
             ("memory", [c.row for c in held_rows]),
-            ("memory_embeddings", [*docs.admitted, *held]),
+            ("memory_embeddings", [*docs.admitted, *found_documents]),
         ]
         confirmed = await _confirmed(sends, listing)
     clears: dict[tuple[str, str, int], pg_memory.Clear] = {}

@@ -237,7 +237,7 @@ that moves it.
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, and whether its writer inserts its search document after the answer (`vectors_follow`, migration 179); deleted when the last target lands                                                                                                                                                                                                                           |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                              |
-| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request, a search document no delivery owes or one a `vectors_follow` delivery leaves to its writer, that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request, a search document no delivery owes or one a `vectors_follow` delivery leaves to its writer, that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                           |
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081); an authority migration's copy writes it at the namespace's copied heads' count and its newest version's time ([authority migration](authority-migration.md#table-classification))  |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -1431,13 +1431,14 @@ until the step, ClickHouse holds at most a stub of the document, which no search
 no wait brings a vector of the row sooner than the step. A check that measures peers by
 their vectors (a waiting write's admission, `memory.update_by_id`'s check) measures the row
 out of reach, as a check reading ClickHouse alone finds it, and a commit on the step's own
-process clears it, when it is far, by the step's vector (`pg_admission.remember`). A read
-that waits for the search tables (a `SEARCHED` barrier) passes it, and the search overlay
-leaves it out of its gap, since it has no vector to score it by, so a search neither waits
-for it nor counts it toward the overlay's cap. A row whose step never ran gets the stub the
-lanes send 2 s after its commit, which the embedding worker fills, with no verdict. A
-verdict lands through commits over the heads it read, so one whose row or peer another write
-changed first is not landed, and counts as a failed step ([a verdict reached after the
+process clears it, when it is far, by the step's vector (`pg_admission.remember`). Once the
+lanes published its row, a read that waits for the search tables (a `SEARCHED` barrier)
+passes the delivery, and the search overlay leaves it out of its gap, since it has no vector
+to score it by, so a search neither waits for it nor counts it toward the overlay's cap;
+until then both read it as any delivery owing its row. A row whose step never ran gets the
+stub the lanes send 2 s after its commit, which the embedding worker fills, with no verdict.
+A verdict lands through commits over the heads it read, so one whose row or peer another
+write changed first is not landed, and counts as a failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A lane claims each delivery under a new token and a lease of
@@ -1685,19 +1686,19 @@ ClickHouse retrieves and ranks; Postgres says what is current
   delivery that owes only a search document whose vectors follow its write's answer is left
   out, since the overlay has no vector to score it by (`pg_memory._VECTORS_FOLLOW`); a
   parked one is read, so a search reports it (`writes_parked`). The gap statement reads the
-  deliveries, merging two legs by `seq`, the owed deliveries whose vectors do not follow
-  through `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`:
-  the two predicates are disjoint and each reads its partial index, so the read needs no
-  index of its own. It reads each namespace's markers in the same snapshot, one backward
-  probe of their primary key, each with the seq and commit time of the revision it names; a
-  marked target counts as owed, and a revision both owed and marked is one row. It reads no
-  journal row, since a statement on the journal plans and locks every partition of it. Only
-  when a namespace within the cap below has a gap does the search send a second statement,
-  for the journal rows, heads and staged vectors of that gap, by the commit times the first
-  read, which prune the journal to their partitions when the statement is planned. Its
-  snapshot is later, which drops nothing the search must serve. A journal row changes only
-  by a redaction and leaves only by an erasure or the drop of its partition, and validation
-  reads the heads later still. A delivery cleared in between with no marker took its staged
+  deliveries, merging two legs by `seq`, the other owed deliveries through
+  `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`: the two
+  predicates are disjoint and each reads its partial index, so the read needs no index of
+  its own. It reads each namespace's markers in the same snapshot, one backward probe of
+  their primary key, each with the seq and commit time of the revision it names; a marked
+  target counts as owed, and a revision both owed and marked is one row. It reads no journal
+  row, since a statement on the journal plans and locks every partition of it. Only when a
+  namespace within the cap below has a gap does the search send a second statement, for the
+  journal rows, heads and staged vectors of that gap, by the commit times the first read,
+  which prune the journal to their partitions when the statement is planned. Its snapshot is
+  later, which drops nothing the search must serve. A journal row changes only by a
+  redaction and leaves only by an erasure or the drop of its partition, and validation reads
+  the heads later still. A delivery cleared in between with no marker took its staged
   vectors with it, and every replica shows the row ClickHouse serves. On a replicated
   ClickHouse the second statement also probes each revision's search-document marker by
   `seq` (`memory_unconfirmed_documents`): a clear in between that left one kept the staged

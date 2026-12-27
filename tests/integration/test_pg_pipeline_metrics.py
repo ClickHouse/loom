@@ -45,7 +45,9 @@ async def org_call(control_plane_url: str, mint_test_token: Any) -> Any:
     await pg.close_pool()
 
 
-async def test_the_memory_backlog_counts_pending_and_parked_deliveries(org_call: Any) -> None:
+async def test_the_memory_backlog_counts_pending_and_parked_deliveries(
+    org_call: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -79,12 +81,13 @@ async def test_the_memory_backlog_counts_pending_and_parked_deliveries(org_call:
         assert due.oldest_age_s is not None and due.oldest_age_s >= 3600  # this row's age
         assert (await pg_memory.backlog(0)).capped  # anything owed passes a cap of zero
         # Owing only its search document, aged from when the lanes stop waiting for its
-        # vectors. Stamped further back than any other case's row, so the oldest age is its.
+        # vectors, an hour after its commit here: aged from its commit, it would read an
+        # hour older. Stamped further back than any other case's row, it is the oldest.
+        monkeypatch.setattr(pg_memory, "STAGE_MISS_AFTER_S", 3600)
         await owe("now() + interval '1 minute'", pg_memory.SEARCH_DOC, "10 days")
         due = await pg_memory.backlog(1_000_000)
-        ten_days = 10 * 86400
-        assert due.oldest_age_s is not None
-        assert ten_days - pg_memory.STAGE_MISS_AFTER_S <= due.oldest_age_s < ten_days
+        aged = 10 * 86400 - 3600
+        assert due.oldest_age_s is not None and aged <= due.oldest_age_s < aged + 60
         await owe("'infinity'")
         parked = (await pg_memory.backlog(1_000_000)).parked
     finally:
