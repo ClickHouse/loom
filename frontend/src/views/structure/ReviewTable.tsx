@@ -188,7 +188,8 @@ function causeLine(r: PlanRow): string {
  * dialog owns the choices and sends them with Apply. With `ticks` (a starter), each add
  * row has a checkbox "Add {name}", and a refused row's starts unticked and locked. An org
  * plan's reach stands above the table, and each row's Consequence cell ends with where the
- * row's change reaches.
+ * row's change reaches. `disabled` holds the ticks and choices while an apply that sent
+ * them runs.
  */
 export function ReviewTable({
   plan,
@@ -198,6 +199,7 @@ export function ReviewTable({
   filter,
   onFilter,
   ticks,
+  disabled = false,
 }: {
   plan: OntologyPlan;
   /** A base was sent: each field shows its base value too. */
@@ -207,6 +209,7 @@ export function ReviewTable({
   filter: PlanAction | null;
   onFilter: (next: PlanAction | null) => void;
   ticks?: Ticks;
+  disabled?: boolean;
 }) {
   const [limit, setLimit] = useState(PAGE);
   const counts = new Map<PlanAction, number>();
@@ -284,7 +287,7 @@ export function ReviewTable({
                       label={docsText(`ui.structure.review.action.${r.action}`)}
                       aria-label={docsText("ui.structure.starter.tick", { name: r.name })}
                       checked={r.action === "add" && !ticks.off.has(key)}
-                      disabled={r.action === "refused"}
+                      disabled={disabled || r.action === "refused"}
                       onCheckedChange={(c) => tick(key, c === true)}
                     />
                   ) : (
@@ -318,6 +321,7 @@ export function ReviewTable({
                           value={choice ?? ("" as Resolution)}
                           onChange={(v) => choose(r, v)}
                           options={options}
+                          disabled={disabled}
                         />
                       </div>
                     )}
@@ -333,6 +337,7 @@ export function ReviewTable({
                           label={docsText("ui.structure.review.keep_loom")}
                           aria-label={docsText("ui.structure.review.keep_loom_named", { name: r.name })}
                           checked={choice === "keep_loom"}
+                          disabled={disabled}
                           onCheckedChange={(c) => choose(r, c === true ? "keep_loom" : null)}
                         />
                       </div>

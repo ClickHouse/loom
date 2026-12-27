@@ -37,14 +37,17 @@ export function confirmBulkReach(starter: string, n: number, reach: Reach | null
  *  "Apply 6 changes for 14 namespaces?", its confirm named as that primary. The reach is
  *  that of `org.plan_ontology` on the `request` the primary sends, not of the plan the
  *  review shows, which also counts unticked terms and terms kept as Loom's. Answers whether
- *  to apply the `n` changes; a failed plan throws, and nothing is asked. */
+ *  to apply the `n` changes; a failed plan throws, and nothing is asked. `signal`, aborted
+ *  as the dialog goes, stops the plan and dismisses the confirm, so none opens over another
+ *  page. */
 export async function confirmApplyReach(
   what: "file" | "starter",
   n: number,
   scope: { org: string; namespace: string },
   request: PlanRequest,
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
-  const { reach } = await planOntology(scope, request);
+  const { reach } = await planOntology(scope, request, { signal });
   const [title, label] =
     what === "file"
       ? (["ui.structure.review.reach_title", "ui.structure.review.apply"] as const)
@@ -53,5 +56,6 @@ export async function confirmApplyReach(
     title: docsCount(title, n, { reached: reachedWords(reach) }),
     message: reachMessage(reach),
     confirmLabel: docsCount(label, n),
+    signal,
   });
 }

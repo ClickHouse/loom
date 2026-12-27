@@ -1,7 +1,8 @@
 /**
  * The review table of a plan: an org plan's reach above the table, counting the namespaces
  * it reaches, and each row's Consequence cell ending with where that row's change reaches;
- * a namespace plan, which carries no reach, draws neither.
+ * a namespace plan, which carries no reach, draws neither. `disabled` holds every tick and
+ * choice while the filter chips stay usable.
  */
 import { cleanup, render, screen, within } from "../../test/rtl";
 import { afterEach, describe, expect, it } from "vitest";
@@ -99,5 +100,27 @@ describe("ReviewTable", () => {
     show(plan([ADD, CONFLICT]));
     expect(screen.queryByText(/^Reaches /)).toBeNull();
     expect(consequenceOf("invoice")).toEqual(["Extraction offers it within a minute."]);
+  });
+
+  // Fails when a tick, a conflict's choice or Keep Loom's can change while an apply that
+  // sent them runs.
+  it("holds every tick and choice while disabled, and leaves the chips usable", () => {
+    const change: PlanRow = { ...ADD, name: "customer", action: "change", by: "ann", at: CONFLICT.at };
+    render(
+      <ReviewTable
+        plan={plan([ADD, CONFLICT, change])}
+        base={false}
+        choices={new Map()}
+        onChoices={() => {}}
+        filter={null}
+        onFilter={() => {}}
+        ticks={{ off: new Set(), onChange: () => {} }}
+        disabled
+      />,
+    );
+    expect(screen.getByRole("checkbox", { name: "Add invoice" })).toBeDisabled();
+    for (const radio of screen.getAllByRole("radio")) expect(radio).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Keep Loom's customer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add, 1 terms" })).toBeEnabled();
   });
 });

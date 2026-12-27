@@ -85,8 +85,9 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * A document fault shows the faulty line in the document that holds it. With Prune ticked,
  * every plan that retires more terms than the one before asks with the count, and a no
  * unticks Prune. At the org scope Apply, busy meanwhile, plans what it sends and first
- * confirms with where that reaches. While an apply runs, Cancel and Close are disabled and
- * Escape waits for its answer, so the page always says it.
+ * confirms with where that reaches; a failed plan of that reach says nothing was applied.
+ * While an apply runs, Cancel, Close and every control that changes what it sends are
+ * disabled and Escape waits for its answer, so the page always says it.
  */
 export function ApplyFileDialog({
   scope,
@@ -111,7 +112,8 @@ export function ApplyFileDialog({
   const [filter, setFilter] = useState<PlanAction | null>(null);
   const [status, setStatus] = useState("");
   const [planError, setPlanError] = useState<unknown>(null);
-  const [applyError, setApplyError] = useState<unknown>(null);
+  // `reach`: the failure is the org apply's reach plan, a read, so nothing was applied.
+  const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [changedSince, setChangedSince] = useState(0);
   // The retire count of the plan shown with Prune ticked, which the person agreed to.
@@ -122,6 +124,13 @@ export function ApplyFileDialog({
   const summary = useRef<HTMLParagraphElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const mounted = useMounted();
+  // Aborted as the dialog goes, so a reach confirm never opens over another page.
+  const gone = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const leaving = new AbortController();
+    gone.current = leaving;
+    return () => leaving.abort();
+  }, []);
   const helpId = useId();
   const request = (over: Partial<PlanRequest> = {}): PlanRequest | null =>
     file && {
@@ -246,14 +255,17 @@ export function ApplyFileDialog({
     setBusy(true);
     setApplyError(null);
     setChangedSince(0);
+    // Until the apply is sent, only the reach plan has run: its failure applied nothing.
+    let sent = false;
     try {
       // An org apply writes in every namespace that follows the org: nothing is sent before
       // the admin saw where the rows it writes reach. It still sends the table's `expect`, so
       // a term moved since the table's plan is refused, never written unseen. Cancel returns
       // the focus to the button that asked, which stays focusable while busy.
-      const ok = !isOrgScope(scope) || (await confirmApplyReach("file", sending, scope, r));
+      const ok = !isOrgScope(scope) || (await confirmApplyReach("file", sending, scope, r, gone.current?.signal));
       if (!mounted.current) return;
       if (!ok) return setBusy(false);
+      sent = true;
       const answer = await applyRetried(scope, r, plan.expect);
       if (!mounted.current) return;
       onApplied(appliedWords(answer, where));
@@ -276,7 +288,7 @@ export function ApplyFileDialog({
         if (moved.length > 0) focusFirstRow(moved);
         return;
       }
-      setApplyError(err);
+      setApplyError({ err, reach: !sent });
       primary.current?.focus();
     }
   };
@@ -287,7 +299,7 @@ export function ApplyFileDialog({
   const after = plan ? typesAfter(plan, choices) : null;
   const fault = documentFault(planError);
   const faulty = fault?.inBase ? base : file;
-  const busyFor = fileBusySeconds(applyError);
+  const busyFor = fileBusySeconds(applyError?.err);
 
   return (
     <Modal
@@ -303,6 +315,7 @@ export function ApplyFileDialog({
             type="secondary"
             htmlType="button"
             iconLeft="upload"
+            disabled={busy}
             onClick={() => fileInput.current?.click()}
             aria-describedby={helpId}
           >
@@ -327,7 +340,13 @@ export function ApplyFileDialog({
         {file && (
           <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Button ref={baseButton} type="secondary" htmlType="button" onClick={() => baseInput.current?.click()}>
+              <Button
+                ref={baseButton}
+                type="secondary"
+                htmlType="button"
+                disabled={busy}
+                onClick={() => baseInput.current?.click()}
+              >
                 {base
                   ? docsText("ui.structure.review.base_picked", { file: base.name })
                   : docsText("ui.structure.review.base_label")}
@@ -337,6 +356,7 @@ export function ApplyFileDialog({
                   type="secondary"
                   htmlType="button"
                   aria-label={docsText("ui.structure.review.base_remove_named", { file: base.name })}
+                  disabled={busy}
                   onClick={removeBase}
                 >
                   {docsText("ui.structure.review.base_remove")}
@@ -366,11 +386,12 @@ export function ApplyFileDialog({
                 void replan(request(m === "create_only" ? { mode: m, prune: false } : { mode: m }));
               }}
               options={MODES}
+              disabled={busy}
             />
             <Checkbox
               label={docsText("ui.structure.review.prune")}
               checked={prune}
-              disabled={mode === "create_only"}
+              disabled={busy || mode === "create_only"}
               onCheckedChange={(c) => togglePrune(c === true)}
             />
           </div>
@@ -409,7 +430,7 @@ export function ApplyFileDialog({
                 }
               />
               {file && (
-                <Button type="secondary" htmlType="button" onClick={() => void replan(request())}>
+                <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void replan(request())}>
                   {docsText("ui.structure.review.retry")}
                 </Button>
               )}
@@ -422,6 +443,7 @@ export function ApplyFileDialog({
               <Checkbox
                 label={docsText("ui.structure.review.retarget", { namespace: where })}
                 checked={retarget}
+                disabled={busy}
                 onCheckedChange={(c) => {
                   setRetarget(c === true);
                   void replan(request({ retarget: c === true }));
@@ -450,21 +472,22 @@ export function ApplyFileDialog({
             onChoices={setChoices}
             filter={filter}
             onFilter={setFilter}
+            disabled={busy}
           />
         )}
         {applyError !== null && (
           <Alert
             role="alert"
             state="danger"
-            title={docsText("ui.structure.review.apply_failed")}
+            title={docsText(applyError.reach ? "ui.structure.review.reach_failed" : "ui.structure.review.apply_failed")}
             text={
               busyFor !== null
                 ? docsText("ui.structure.review.file_busy", { namespace: where, s: fmtInt(busyFor) })
-                : leaseBusy(applyError)
+                : leaseBusy(applyError.err)
                   ? docsText("ui.structure.review.lease_busy", { namespace: where })
-                  : isOpAbsent(applyError)
+                  : isOpAbsent(applyError.err)
                     ? docsText("ui.structure.files_unsupported")
-                    : errorLine(applyError)
+                    : errorLine(applyError.err, { read: applyError.reach })
             }
           />
         )}

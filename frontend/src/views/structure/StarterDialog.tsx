@@ -19,7 +19,6 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
-import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
@@ -119,9 +118,10 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, wh
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
  * terms' sources, with no call. At the org scope Add, busy meanwhile, plans the ticked
- * terms and first confirms with where they reach. While an apply runs, Cancel and Close are
- * disabled and Escape waits for its answer, so the page always says it. A viewer previews:
- * Add is unavailable with the apply op's role reason.
+ * terms and first confirms with where they reach; a failed plan of that reach says nothing
+ * was added. While an apply runs, Cancel, Close, the pickers and the ticks are disabled and
+ * Escape waits for its answer, so the page always says it. A viewer previews: Add is
+ * unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -148,13 +148,21 @@ export function StarterDialog({
   const [filter, setFilter] = useState<PlanAction | null>(null);
   const [status, setStatus] = useState("");
   const [planError, setPlanError] = useState<unknown>(null);
-  const [applyError, setApplyError] = useState<unknown>(null);
+  // `reach`: the failure is the org Add's reach plan, a read, so nothing was added.
+  const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
   const mounted = useMounted();
+  // Aborted as the dialog goes, so a reach confirm never opens over another page.
+  const gone = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const leaving = new AbortController();
+    gone.current = leaving;
+    return () => leaving.abort();
+  }, []);
   const focusSummary = useRef(false);
 
   // Move focus as the new plan appears. A later frame can take it back from Add or a radio.
@@ -222,16 +230,19 @@ export function StarterDialog({
       .rows.filter((r) => r.action === "add")
       .map(({ kind, name }) => ({ kind, name }));
     const request = { starter: label(picked), status: addAs, only };
-    const planned = latestPlan.current;
     setBusy(true);
     setApplyError(null);
+    // Until the apply is sent, only the reach plan has run: its failure added nothing.
+    let sent = false;
     try {
       // An org apply writes in every namespace that follows the org: nothing is sent before
       // the admin saw where the ticked terms reach. Cancel returns the focus to Add, which
       // stays focusable while busy.
-      const ok = !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request));
+      const ok =
+        !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request, gone.current?.signal));
       if (!mounted.current) return;
       if (!ok) return setBusy(false);
+      sent = true;
       const answer = await applyRetried(scope, request, plan.expect);
       if (!mounted.current) return;
       onApplied(addedWords(answer, label(picked), addAs, where));
@@ -241,8 +252,6 @@ export function StarterDialog({
       setBusy(false);
       const rows = refusedRows(err);
       if (rows?.length) {
-        // A plan asked for since replaces the one this apply sent.
-        if (planned !== latestPlan.current) return;
         // A term refused now, such as one whose alias another term took since the preview,
         // takes its row's place. Create-only keeps a term Loom added since (`kept`), so no
         // row comes back changed since the preview. The summary says the new counts, as
@@ -254,7 +263,7 @@ export function StarterDialog({
         setFilter(null);
         return;
       }
-      setApplyError(err);
+      setApplyError({ err, reach: !sent });
     }
   };
 
@@ -275,7 +284,8 @@ export function StarterDialog({
     const s = fileBusySeconds(err);
     if (s !== null) return docsText("ui.structure.starter.busy", { namespace: where, s: fmtInt(s) });
     if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace: where });
-    return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
+    // Any failure, a lost connection included: on a read the line never says a write may have landed.
+    return errorLine(err, { read });
   };
   const unsupported = <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />;
 
@@ -324,6 +334,7 @@ export function StarterDialog({
                 if (next) void replan(next, addAs, false);
               }}
               options={options}
+              disabled={busy}
             />
             {picked && (
               <ChoiceGroup
@@ -337,6 +348,7 @@ export function StarterDialog({
                   void replan(picked, as, false);
                 }}
                 options={STATUSES}
+                disabled={busy}
               />
             )}
           </div>
@@ -385,17 +397,20 @@ export function StarterDialog({
             filter={filter}
             onFilter={setFilter}
             ticks={{ off, onChange: setOff }}
+            disabled={busy}
           />
         )}
         {applyError !== null &&
-          (noStarters(applyError) ? (
+          (noStarters(applyError.err) ? (
             unsupported
           ) : (
             <Alert
               role="alert"
               state="danger"
-              title={docsText("ui.structure.starter.apply_failed")}
-              text={failure(applyError, false)}
+              title={docsText(
+                applyError.reach ? "ui.structure.starter.reach_failed" : "ui.structure.starter.apply_failed",
+              )}
+              text={failure(applyError.err, applyError.reach)}
             />
           ))}
       </div>
