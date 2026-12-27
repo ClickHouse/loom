@@ -174,6 +174,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "drafts definitions from an upstream query log into the review queue, no labelled "
             "table",
         ),
+        "live_promotion": (
+            "no_content",
+            "drafts named live operations from the counts of proven query shapes into the "
+            "review queue, no labelled table",
+        ),
         "knowledge_gaps": ("no_content", "groups unanswered queries into gap rows"),
         "profile_consolidation": (
             "skips_shadow",

@@ -24,6 +24,7 @@ from pathlib import Path
 from server.core import label_scope
 from server.core.governance_fields import TABLE_KEYS
 from server.core.vectors.index.classes import CLASS_INDEXES
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -165,6 +166,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
             }
         ),
         "re-derived graph link rows",
+    ),
+    ("server/memory/store/index_store.py", "insert"): (
+        frozenset({MEMORY_INDEX.index_table, MEMORY_CHUNK_INDEX.index_table}),
+        "a memory or memory chunk index's rows, copied from a batch of its base table",
     ),
     ("server/memory/store/read_receipts.py", "insert"): (
         frozenset({"loom.read_receipts", "loom.read_receipts_private"}),
