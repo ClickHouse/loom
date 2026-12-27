@@ -1850,6 +1850,8 @@ def test_a_repeated_limit_adds_no_second_change(follow_up: str, separate: bool) 
     [
         "The maximum retry count",
         "The max retry count",
+        "The retry limit for billing",
+        "The request cap for billing in production",
         "The timeout is 1 ms. The retry limit for billing",
         "The timeout is 1 ms. The request cap for billing in production",
     ],
@@ -1862,10 +1864,17 @@ async def test_a_second_limit_must_agree_with_the_first(
     first, second = (new, old) if reverse else (old, new)
     assert conflict_rules.same_content_words(first, second) is repeat
     assert conflict_rules.several_changes(first, second) is not repeat
-    env.rows[:] = [_row(_P1, "records/first", json.dumps(first), 0.001)]
-    verdict = await _check(json.dumps(second), memory_key="records/next", resolved_policy=policy)
-    assert verdict.verdict == ("duplicate" if repeat else "conflict")
-    assert verdict.review is not repeat
+    for distance in (0.001, 0.08):
+        env.rows[:] = [_row(_P1, "records/first", json.dumps(first), distance)]
+        verdict = await _check(
+            json.dumps(second), memory_key="records/next", resolved_policy=policy
+        )
+        if repeat and distance == 0.08:
+            assert verdict.verdict == "clear"
+            assert not verdict.review and not verdict.peers
+        else:
+            assert verdict.verdict == ("duplicate" if repeat else "conflict")
+            assert verdict.review is not repeat
 
 
 @pytest.mark.parametrize("station", ["5", "−5"])

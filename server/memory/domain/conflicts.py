@@ -879,7 +879,11 @@ def restates_current(a: str, b: str) -> bool:
     if left == right:
         return False
     old, new = current_claims(left, right)
-    return old == new or reading_change(old, new) == "same_current_value"
+    return (
+        old == new
+        or reading_change(old, new) == "same_current_value"
+        or _same_limit_with_summary(old, new)
+    )
 
 
 def quotes_old_value(written: str, current: str, other: str) -> bool:
@@ -1063,6 +1067,26 @@ def _repeats_limit(limit: str, reading: tuple[Decimal | str, str]) -> bool:
         _unit(limit),
         _unit(amount),
     }
+
+
+_LIMIT_SUMMARY = re.compile(rf"\.\s+(?:the\s+)?(?:new|current)\s+limit\s+is\s+({_RATE})\.?", re.I)
+
+
+def _same_limit_with_summary(a: str, b: str) -> bool:
+    """A note can repeat its final limit without repeating the denominator."""
+    if len(a) > len(b):
+        a, b = b, a
+    a = a.removesuffix(".")
+    if not b.startswith(a) or not (summary := _LIMIT_SUMMARY.fullmatch(b, len(a))):
+        return False
+    clause, _ = _inline_target(_CLAUSE_GAP.split(a)[-1])
+    field = _READING_FIELD.search(clause)
+    if not field or not _LIMIT_TERM.search(clause[: field.start()]):
+        return False
+    if not (amount := _MEASURED_VALUE.fullmatch(clause, field.end())):
+        return False
+    value = summary[1]
+    return _repeats_limit(amount[0], (_amount_number(value), _unit(value)))
 
 
 def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]] | None:
