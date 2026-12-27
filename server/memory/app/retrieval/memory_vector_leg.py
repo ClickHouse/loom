@@ -335,7 +335,8 @@ def _request_reason(q: SearchQuery) -> str:
     """Why no graph serves this request, whatever its scope's state; '' when one may."""
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
-    # The graph holds the namespace's own rows: a readable shadow's are in no partition.
+    # The graph holds the namespace's own rows: a readable shadow's are in no partition, nor
+    # are the caller's rows of a shadow's sets read on those alone (`LabelScope.own_only`).
     if label_scope.read_names(label_of(q), table=EMBEDDINGS) != [q.namespace]:
         return vi.SKIP_FILTERED
     return ""

@@ -14,7 +14,8 @@ is not loaded. The bound counts the item rows a request loaded, once a load succ
 a set that does not fit refuses itself alone; a shadow lets in at most
 `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
 form field, or as bigints from Postgres, and the statement that finds the caller's own
-sets sends its ids in such parts too, and asks once per request and writer of a set."""
+sets sends its ids in such parts too, and asks once per request and writer of a set,
+also from scopes built at once."""
 
 from __future__ import annotations
 
@@ -106,6 +107,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
             self, sql: str, params: dict[str, Any], settings: Any = None
         ) -> list[dict[str, Any]]:
             w.own_asked.append(params)
+            await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
             if w.own_fail:
                 raise ConnectionError("replica down")
             return [
@@ -427,6 +429,18 @@ async def test_the_own_set_lookup_asks_only_of_the_sets_the_request_has_not(
         second = await namespace_labels._holding_own_rows(ORG, {SHADOW: SETS[:2]})
     assert [a["ids"] for a in world.own_asked] == [[21], [22]]
     assert first == {SHADOW: []} and second == {SHADOW: [SETS[1]]}
+
+
+async def test_lookups_of_one_request_at_once_ask_of_a_writers_set_once(world: Any) -> None:
+    """Fails when two scopes of one request built at once, each lookup yielding to the
+    other, both send the statement that finds the caller's sets for the same writer."""
+    world.own_sets = {(SHADOW, 22)}
+    with per_item_scope.bound(_own("human:x")):
+        held = await asyncio.gather(
+            *(namespace_labels._holding_own_rows(ORG, {SHADOW: SETS[:2]}) for _ in "ab")
+        )
+    assert [a["ids"] for a in world.own_asked] == [[21, 22]]
+    assert held == [{SHADOW: [SETS[1]]}] * 2
 
 
 def test_a_read_of_a_set_read_on_the_readers_own_rows_counts_its_refused_items() -> None:

@@ -50,9 +50,9 @@ counts did not finish (`note_uncounted`, `counting`). A row a label scope leaves
 counted by the documents it carries (`note_rows_left_out`, `left_out_key`), which reach
 the answer of a read that counts those rows (`counting_rows`) or of any other read of the
 request that counts; a listing that serves no document counts the rows it leaves out
-themselves (`note_left_out`'s `rows`). The entry also names the caller's own profile sections that carry
-per-item entries and that the request served (`note_own_sections`): serving one is a
-per-item read, whose items the caller's later writes carry.
+themselves (`note_left_out`'s `rows`). The entry also names the caller's own profile
+sections that carry per-item entries and that the request served (`note_own_sections`):
+serving one is a per-item read, whose items the caller's later writes carry.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -181,9 +181,10 @@ class PerItemScope:
     # (`Items.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
-    # (`checking_rows`): `source_access.prepare` marks no mirror, and
-    # `namespace_labels._note_taken` notes only the sets that carry no items; the read
-    # notes what it serves.
+    # (`checking_rows`), or while a request that serves its own rows alone checks the
+    # items of the sets holding them (`namespace_labels._readable_item_sets`):
+    # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
+    # only the sets that carry no items; the read notes what it serves.
     checks_rows: bool = False
     # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
     # None for every set.

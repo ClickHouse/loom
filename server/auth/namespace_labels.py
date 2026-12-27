@@ -1566,30 +1566,32 @@ async def _holding_own_rows(
     `OWN_ACTOR_KEYS`): no other set serves such a request a row, so the items of no other
     are loaded and checked (`_per_item_sets`), and its scope reads no other. Read over
     every version of the shadows' rows, so a set a row has since left counts too, with the
-    ids in parts that each fit a form field (`ch_params.chunks`). None with no writer
-    bound, whose own rows no read finds. Under the Postgres authority, whose newest rows
-    ClickHouse may not hold yet, and when a statement fails, every set of `kept`: the check
-    still decides. A set the request already asked of for the writer is answered from its
-    memo (`ItemMemo.own_sets`), so its scopes of other targets that share a shadow ask
-    once."""
+    ids in parts that each fit a form field (`ch_params.chunks`). Nothing (an empty map)
+    with no writer bound, whose own rows no read finds. Under the Postgres authority, whose
+    newest rows ClickHouse may not hold yet, and when a statement fails, every set of
+    `kept`: the check still decides. A set the request already asked of for the writer is
+    answered from its memo (`ItemMemo.own_sets`), read and filled under the memo's lock, so
+    its scopes of other targets that share a shadow, built at once or not, ask once."""
     actor = per_item_scope.current().own_actor
     if not actor:
         return {}
     if pg.enabled():
         return kept
-    known = _memo().own_sets.setdefault((org, actor), {})
-    asked = {(shadow, s.label_set_id) for shadow, sets in kept.items() for s in sets}
-    if missing := asked - known.keys():
-        try:
-            held = await _read_own_sets(org, actor, missing)
-        except Exception as e:  # noqa: BLE001 — an unread lookup leaves every set to the check
-            log.warning("own label sets of org %s unread: %s", log_value(org), error_summary(e))
-            return kept
-        known.update((pair, pair in held) for pair in missing)
-    return {
-        shadow: [s for s in sets if known[(shadow, s.label_set_id)]]
-        for shadow, sets in kept.items()
-    }
+    memo = _memo()
+    async with memo.lock:
+        known = memo.own_sets.setdefault((org, actor), {})
+        asked = {(shadow, s.label_set_id) for shadow, sets in kept.items() for s in sets}
+        if missing := asked - known.keys():
+            try:
+                held = await _read_own_sets(org, actor, missing)
+            except Exception as e:  # noqa: BLE001 — an unread lookup leaves every set to the check
+                log.warning("own label sets of org %s unread: %s", log_value(org), error_summary(e))
+                return kept
+            known.update((pair, pair in held) for pair in missing)
+        return {
+            shadow: [s for s in sets if known[(shadow, s.label_set_id)]]
+            for shadow, sets in kept.items()
+        }
 
 
 async def _read_own_sets(
