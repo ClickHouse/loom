@@ -918,9 +918,10 @@ none of this.
   and the rest of its row key, each part prefixed by its length
   (`server/knowledge/domain/content_seal.py`). An upload's original is sealed under a key
   HKDF derives from the sealing subkey of its namespace's direct-write key and the
-  original's place, so no two originals share a key's random nonces. HKDF-SHA-256 derives
-  the two subkeys from a source key under distinct labels, so no key bytes serve two
-  algorithms.
+  original's place, its namespace and its `document_blobs` row key (the SHA-256 of its
+  bytes, its hold and its part), so no two originals share a key's random nonces.
+  HKDF-SHA-256 derives the two subkeys from a source key under distinct labels, so no key
+  bytes serve two algorithms.
 - **The speaker key** (`loom.content_speaker_keys`, one row an org): 32 random bytes
   Postgres makes and wraps under the org's newest wrap in the transaction that makes the
   org's directory row (`content_keys.make_speaker_key`). A shard's
@@ -964,15 +965,16 @@ namespace's direct-write key goes with its namespace. The retirement re-wraps th
 in every table of `content_keys.RETIRED_KEY_TABLES` under `g + 1` after its pass over
 `loom.content_keys`, `KEY_PAGE_ROWS` rows a page that no other transaction holds and then
 the held ones, waited for, before it deletes wrap `g`: a key table it left out would stop
-opening once `g` is gone. The pass keeps no cursor, since a re-wrapped row leaves the rows
-under `g` and none joins them after the claim, whose lock every statement that makes such a
-key takes shared; an index on the source keys' `(org, generation)` finds the rows left, so a
-page reads none an earlier page re-wrapped. The list holds the source keys and the speaker
-key; a table of keys under another key, such as a legal hold's, needs no re-wrap.
-`tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys` table, or a table
-a statement makes keys in under the org's newest wrap, that the list leaves out. A sealed
-row under a deleted source key stays readable to whoever holds the Postgres base backups and
-WAL from before the deletion until they expire, as for a content key.
+opening once `g` is gone. Its cursor, in the org's retirement row, is the table and the
+primary key of the last row it moved past, so each page reads a range of the primary key's
+index and none an earlier page passed; no row under `g` joins those behind it after the
+claim, whose lock every statement that makes such a key takes shared. The list holds the
+source keys and the speaker key; a table of keys under another key, such as a legal hold's,
+needs no re-wrap. `tests/unit/test_content_source_keys.py` fails on a `loom.content_*_keys`
+table, or a table a statement makes keys in under the org's newest wrap, that the list
+leaves out. A sealed row under a deleted source key stays readable to whoever holds the
+Postgres base backups and WAL from before the deletion until they expire, as for a content
+key.
 
 After a point-in-time restore of the cell's Postgres, the reconcile writes a keyless row at
 the highest number any shard head names at each address that has no row that far

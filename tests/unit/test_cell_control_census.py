@@ -562,13 +562,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A retirement's re-wraps of an org's keys on `part`, the org's loom.content_keys
     # partition: a heap page's, a key page's and one row's a delete in flight held; and on
-    # `t.table`, a table of content_keys.RETIRED_KEY_TABLES: a page's and its held rows'.
+    # `t.table`, a table of content_keys.RETIRED_KEY_TABLES: a page's, held rows or not.
     "server/erasure/store/key_retirement.py": {
         ("_heap_page", "UPDATE", "{part}"): 1,
         ("_key_page", "UPDATE", "{part}"): 1,
         ("_rewrap_row", "UPDATE", "{part}"): 1,
-        ("_table_page", "UPDATE", "{t.table}"): 1,
-        ("_table_held", "UPDATE", "{t.table}"): 1,
+        ("_table_rewrap", "UPDATE", "{t.table}"): 1,
     },
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
     # erasure reached after it was stored, and every record of a purged decision.

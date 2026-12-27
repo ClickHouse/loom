@@ -236,8 +236,8 @@ async def _step(
 async def _table_pass(
     r: Retirement, outcome: Counter[str], skipped: set[str], stop_at: float = math.inf
 ) -> None:
-    """A page of the table pass, its held rows waited for as a key page's, and once no
-    table holds a row under `r`'s generation, the end of the retirement."""
+    """A page of the table pass, its held rows waited for as a key page's, and once the
+    pass has passed every table, the end of the retirement."""
     if _stopped(stop_at):
         return
     started = await _paced()
@@ -248,11 +248,11 @@ async def _table_pass(
             outcome["retired"] += 1
         return
     outcome["table_pages"] += 1
-    if not page.only_held or _stopped(stop_at):
+    if not page.held or _stopped(stop_at):
         return
     started = await _paced()
     try:
-        _spent(await key_retirement.rewrap_held_rows(r, page.table), started)
+        _spent(await key_retirement.rewrap_held_rows(r, page), started)
     except key_retirement.LockWaited:
         outcome["rows_waited"] += 1  # a delete in flight still holds a row
         skipped.add(r.org)

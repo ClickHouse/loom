@@ -27,12 +27,13 @@ cannot be unwrapped.
    since its claim (`VACUUM FULL`, `CLUSTER`, a logical restore), which can move a row
    behind the walk's cursor: pages of `KEY_PAGE_ROWS` keys in key order, each re-wrapped
    and its held rows waited for as a heap page's.
-4. The table pass, after the walk or the key pass: the org's rows under `g` in every other
-   table of keys Postgres wraps under the org's wrap key (`content_keys.RETIRED_KEY_TABLES`),
-   `KEY_PAGE_ROWS` a page that no other transaction holds, then, once a page re-wraps none,
-   the rows held, waited for. It keeps no cursor: a re-wrapped row leaves the rows under
-   `g`, none joins them after the claim, and each table finds those left by an index (the
-   source keys' on `(org, generation)`, the speaker key's primary key on `org`).
+4. The table pass, after the walk or the key pass: every other table of keys Postgres
+   wraps under the org's wrap key (`content_keys.RETIRED_KEY_TABLES`), one after another,
+   in pages of `KEY_PAGE_ROWS` of the org's rows in primary key order, each page's rows
+   under `g` re-wrapped and its held rows waited for as a key page's. The cursor, the table
+   and the last row of the page it moved past, is a range start on the primary key, so a
+   page reads no row an earlier page passed; none under `g` joins the rows behind it after
+   the claim.
 At the end wrap `g` is deleted, and the wraps table owes a rewrite.
 
 Every statement on a table of keys runs under `EXPLAIN (ANALYZE, WAL, BUFFERS)`, which
@@ -46,7 +47,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -117,6 +118,10 @@ class Retirement:
     # where the partition the claim read `end_block` in is stored (`_file`), for a
     # heap-order org
     file: str | None
+    # The table pass's cursor: the table it is in, and the primary key past `org` of the
+    # last row it moved past there (None from the table's first row).
+    table: str | None = None
+    after: list[Any] | None = None
 
 
 async def measured(conn: Any, sql: str, *args: Any) -> Cost:
@@ -165,7 +170,7 @@ ORDER BY r.owed_since, r.org
 # The retirement in progress whose last page is oldest.
 _NEXT = f"""
 SELECT r.org, r.retiring, r.cursor_block, r.end_block, r.cursor_namespace, r.cursor_key_id,
-       r.walk_file
+       r.walk_file, r.cursor_table, r.cursor_row
 FROM loom.content_key_retirements r
 WHERE r.retiring IS NOT NULL AND {org_registry.pg_refused_sql("r.org", 1)}
 ORDER BY r.stepped_at, r.org LIMIT 1
@@ -179,7 +184,7 @@ UPDATE loom.content_key_retirements r
 SET owed_since = NULL, claimed_at = now(), stepped_at = now(),
     retiring = (SELECT max(w.generation) FROM loom.content_key_wraps w WHERE w.org = r.org),
     cursor_block = 0, end_block = NULL, walk_file = NULL, cursor_namespace = NULL,
-    cursor_key_id = NULL
+    cursor_key_id = NULL, cursor_table = NULL, cursor_row = NULL
 WHERE org = $1 AND owed_since IS NOT NULL AND retiring IS NULL
   AND EXISTS (SELECT 1 FROM loom.content_key_wraps w WHERE w.org = r.org)
 RETURNING retiring
@@ -311,40 +316,83 @@ _TABLE_REWRAP = (
 )
 
 
-def _table_page(t: RetiredKeyTable) -> str:
-    """Re-wrap up to a page of org $1's rows of `t` under generation $2 that no other
-    transaction holds, handing back how many as `loom.retire_count` (`_DONE`)."""
-    ids = ", ".join(("org", *t.ids))
+def _key_of(t: RetiredKeyTable) -> str:
+    """`t`'s primary key: `org`, then its ids."""
+    return ", ".join(("org", *t.ids))
+
+
+def _ids_bound(t: RetiredKeyTable, op: str, first: int) -> str:
+    """` AND (ids) op (...)` on the org's rows of `t`, the values `$first` on; '' for a
+    table keyed by `org` alone. The bound leaves `org` out of the row, so the planner
+    estimates it from the ids' statistics, not from `org`'s one value."""
+    if not t.ids:
+        return ""
+    values = ", ".join(f"${first + i}" for i in range(len(t.ids)))
+    return f" AND ({', '.join(t.ids)}) {op} ({values})"
+
+
+def _past(t: RetiredKeyTable, after: list[Any] | None, first: int) -> str:
+    """The table pass's condition past the row `after`, whose values are `$first` on; ''
+    from the table's first row. A table keyed by `org` alone holds one row an org, and none
+    past it."""
+    if after is None:
+        return ""
+    return _ids_bound(t, ">", first) if t.ids else " AND false"
+
+
+def _table_page_end(t: RetiredKeyTable, after: list[Any] | None) -> str:
+    """How many rows of org $1 the next page of `t` past `after` holds, and the primary key
+    past `org` of its last row as a JSON list, handed back as `loom.retire_count` (`_COUNT`)
+    and `loom.retire_end` (`_END`)."""
+    key = _key_of(t)
+    last_first = ", ".join(f"{c} DESC" for c in ("org", *t.ids))
+    return (
+        "SELECT set_config('loom.retire_count', count(*)::text, true), "
+        "set_config('loom.retire_end', coalesce((array_agg(json_build_array("
+        f"{', '.join(t.ids)}) ORDER BY {last_first}))[1]::text, ''), true) "
+        f"FROM (SELECT {key} FROM {t.table} WHERE org = $1{_past(t, after, 2)} "
+        f"ORDER BY {key} LIMIT {KEY_PAGE_ROWS}) p"
+    )
+
+
+def _in_table_page(t: RetiredKeyTable, after: list[Any] | None) -> str:
+    """The rows of org $1 under generation $2 in the page of `t` past `after` up to its last
+    row, whose values are $3 on, then those of `after`."""
+    n = len(t.ids)
+    return f"org = $1 AND generation = $2{_ids_bound(t, '<=', 3)}{_past(t, after, 3 + n)}"
+
+
+def _table_rewrap(t: RetiredKeyTable, after: list[Any] | None, lock: str) -> str:
+    """Re-wrap the rows of the page that `lock` takes: those no other transaction holds, or
+    every one, waiting for those held. `k.org = $1` keeps the update to the org's partition
+    of a partitioned table."""
     same = " AND ".join(f"k.{c} = page.{c}" for c in ("org", *t.ids))
     return (
-        f"WITH page AS (SELECT {ids} FROM {t.table} WHERE org = $1 AND generation = $2 "
-        f"LIMIT {KEY_PAGE_ROWS} FOR UPDATE SKIP LOCKED), "
-        f"done AS (UPDATE {t.table} k SET {_TABLE_REWRAP} FROM page, {_WRAPS} "
-        f"WHERE {same} AND k.generation = $2 AND {_wraps_of('$1', '$2')} RETURNING 1) "
-        "SELECT set_config('loom.retire_count', count(*)::text, true) FROM done"
+        f"WITH page AS (SELECT {_key_of(t)} FROM {t.table} "
+        f"WHERE {_in_table_page(t, after)} {lock}) "
+        f"UPDATE {t.table} k SET {_TABLE_REWRAP} FROM page, {_WRAPS} "
+        f"WHERE k.org = $1 AND {same} AND k.generation = $2 AND {_wraps_of('$1', '$2')}"
     )
 
 
-def _table_left(t: RetiredKeyTable) -> str:
-    """How many of org $1's rows of `t` are still under generation $2, handed back as
-    `loom.retire_left` (`_LEFT`)."""
+def _table_left(t: RetiredKeyTable, after: list[Any] | None) -> str:
+    """How many of the page's rows are still under the generation, which another
+    transaction holds, handed back as `loom.retire_count` (`_COUNT`)."""
     return (
-        "SELECT set_config('loom.retire_left', count(*)::text, true) "
-        f"FROM {t.table} WHERE org = $1 AND generation = $2"
+        "SELECT set_config('loom.retire_count', count(*)::text, true) "
+        f"FROM {t.table} WHERE {_in_table_page(t, after)}"
     )
 
 
-def _table_held(t: RetiredKeyTable) -> str:
-    """Re-wrap org $1's rows of `t` still under generation $2, waiting for those another
-    transaction holds: a page found only held rows left."""
-    return (
-        f"UPDATE {t.table} k SET {_TABLE_REWRAP} FROM {_WRAPS} "
-        f"WHERE k.org = $1 AND k.generation = $2 AND {_wraps_of('$1', '$2')}"
-    )
-
-
-_DONE = "SELECT current_setting('loom.retire_count')"
-_LEFT = "SELECT current_setting('loom.retire_left')"
+_COUNT = "SELECT current_setting('loom.retire_count')"
+_END = "SELECT current_setting('loom.retire_end')"
+_SKIP_HELD = "FOR UPDATE SKIP LOCKED"
+_WAIT_HELD = "FOR UPDATE"
+_TABLE_CURSOR = (
+    "UPDATE loom.content_key_retirements "
+    "SET cursor_table = $3, cursor_row = $4, stepped_at = now() "
+    "WHERE org = $1 AND retiring = $2"
+)
 
 
 @dataclass(frozen=True)
@@ -352,39 +400,54 @@ class TablePage:
     """What a page of the table pass did."""
 
     cost: Cost
-    # The table it paged; None once no table holds a row under the retired generation.
+    # The table it paged; None once the pass has passed every table.
     table: RetiredKeyTable | None = None
-    # Whether every row left there is one another transaction holds (`rewrap_held_rows`).
-    only_held: bool = False
+    # The primary key past `org` of the row the page started after (None: the table's
+    # first) and of its last row.
+    after: list[Any] | None = None
+    last: list[Any] = field(default_factory=list)
+    # How many of its rows another transaction holds under the retired generation
+    # (`rewrap_held_rows`); the cursor moves past the page once none is.
+    held: int = 0
 
 
 async def table_page(r: Retirement) -> TablePage:
-    """Re-wrap a page of `r`'s org's rows under the retired generation in the first table of
-    `content_keys.RETIRED_KEY_TABLES` that still holds one."""
+    """Re-wrap the rows under the retired generation that no other transaction holds in the
+    next page of `r`'s table pass: `KEY_PAGE_ROWS` of the org's rows past its cursor in the
+    first table of `content_keys.RETIRED_KEY_TABLES` with rows left past it."""
+    tables = content_keys.RETIRED_KEY_TABLES
+    names = [t.table for t in tables]
+    # A cursor in a table the list no longer names starts the pass again: a row re-wrapped
+    # is no longer under the generation, so nothing is re-wrapped twice.
+    start = names.index(r.table) if r.table in names else 0
     cost = Cost()
-    args = (r.org, r.retiring)
-    for t in content_keys.RETIRED_KEY_TABLES:
+    for t in tables[start:]:
+        after = r.after if t.table == r.table else None
         async with election_fence.transaction() as conn:
-            cost.add(await measured(conn, _table_page(t), *args))
-            done = int(await conn.fetchval(_DONE))
-            left = 0
-            # A page that re-wrapped some is followed by another, so it counts none.
-            if not done:
-                cost.add(await measured(conn, _table_left(t), *args))
-                left = int(await conn.fetchval(_LEFT))
-            if done or left:
-                await conn.execute(_STEPPED, *args)
-        if done or left:
-            return TablePage(cost, t, only_held=not done)
+            cost.add(await measured(conn, _table_page_end(t, after), r.org, *(after or [])))
+            if not int(await conn.fetchval(_COUNT)):
+                continue  # no row past the cursor: the next table
+            last = json.loads(await conn.fetchval(_END))
+            page = (r.org, r.retiring, *last, *(after or []))
+            cost.add(await measured(conn, _table_rewrap(t, after, _SKIP_HELD), *page))
+            cost.add(await measured(conn, _table_left(t, after), *page))
+            held = int(await conn.fetchval(_COUNT))
+            if held:
+                await conn.execute(_STEPPED, r.org, r.retiring)
+            else:
+                await conn.execute(_TABLE_CURSOR, r.org, r.retiring, t.table, last)
+        return TablePage(cost, t, after, last, held)
     return TablePage(cost)
 
 
-async def rewrap_held_rows(r: Retirement, t: RetiredKeyTable) -> Cost:
-    """Wait for the transactions holding `r`'s org's rows of `t` under the retired
-    generation, then re-wrap those still there, in a transaction of its own; a wait past
-    `ROW_LOCK_TIMEOUT` raises `LockWaited`, and the org's next pass pages the table again."""
+async def rewrap_held_rows(r: Retirement, page: TablePage) -> Cost:
+    """Wait for the transactions holding rows of `page` under `r`'s retired generation, then
+    re-wrap those still there, in a transaction of its own; a wait past `ROW_LOCK_TIMEOUT`
+    raises `LockWaited`, and the org's next pass reads the page again."""
+    assert page.table is not None
+    args = (r.org, r.retiring, *page.last, *(page.after or []))
     async with _waiting(ROW_LOCK_TIMEOUT) as conn:
-        return await measured(conn, _table_held(t), r.org, r.retiring)
+        return await measured(conn, _table_rewrap(page.table, page.after, _WAIT_HELD), *args)
 
 
 # The org's retirement row while it retires generation $2, first: before the wrap and the
@@ -394,7 +457,8 @@ _DELETE_WRAP = "DELETE FROM loom.content_key_wraps WHERE org = $1 AND generation
 _FINISHED = """
 UPDATE loom.content_key_retirements
 SET retiring = NULL, wrap_deleted_seq = $3, cursor_block = NULL, end_block = NULL,
-    walk_file = NULL, cursor_namespace = NULL, cursor_key_id = NULL, stepped_at = now()
+    walk_file = NULL, cursor_namespace = NULL, cursor_key_id = NULL, cursor_table = NULL,
+    cursor_row = NULL, stepped_at = now()
 WHERE org = $1 AND retiring = $2
 """
 
@@ -434,7 +498,14 @@ async def next_in_progress(refused: list[str]) -> Retirement | None:
     if r["cursor_key_id"] is not None:
         cursor = (r["cursor_namespace"], r["cursor_key_id"])
     return Retirement(
-        r["org"], r["retiring"], r["cursor_block"] or 0, r["end_block"], cursor, r["walk_file"]
+        r["org"],
+        r["retiring"],
+        r["cursor_block"] or 0,
+        r["end_block"],
+        cursor,
+        r["walk_file"],
+        r["cursor_table"],
+        r["cursor_row"],
     )
 
 

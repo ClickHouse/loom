@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import json
 import re
 import uuid
 from collections import Counter
@@ -240,13 +241,33 @@ def test_each_retired_tables_columns_are_in_the_migrations() -> None:
             assert re.search(rf"\b{column}\b", body), (t.table, column)
 
 
-def test_each_retired_table_finds_its_rows_under_a_generation_by_index() -> None:
-    """The table pass keeps no cursor: a table of more than one row an org has an index on
-    (org, generation), so a page reads no row an earlier page re-wrapped."""
+def test_a_table_page_reads_a_range_of_the_primary_key_past_its_cursor() -> None:
+    """The table pass pages a table by a range of its primary key from the cursor, which
+    the primary key's index serves, so a page reads no row an earlier page passed; and no
+    index of a retired table names `generation`, so a re-wrap changes no index entry."""
+    t = core_keys.RetiredKeyTable("loom.t", ("namespace", "source_id", "key_no"))
+    ids = "(namespace, source_id, key_no)"
+    order = f"ORDER BY org, namespace, source_id, key_no LIMIT {key_retirement.KEY_PAGE_ROWS}"
+    assert f"FROM loom.t WHERE org = $1 {order}" in key_retirement._table_page_end(t, None)
+    after = ["team", str(SOURCE), 2]
+    end = key_retirement._table_page_end(t, after)
+    assert f"FROM loom.t WHERE org = $1 AND {ids} > ($2, $3, $4) {order}" in end
+    page = key_retirement._table_rewrap(t, after, "FOR UPDATE")
+    assert f"generation = $2 AND {ids} <= ($3, $4, $5) AND {ids} > ($6, $7, $8) FOR" in page
+    # A table keyed by `org` alone holds one row an org: one page, and nothing past it.
+    one = core_keys.RetiredKeyTable("loom.one", ())
+    first = key_retirement._table_page_end(one, None)
+    assert "FROM loom.one WHERE org = $1 ORDER BY org LIMIT" in first
+    assert "FROM loom.one WHERE org = $1 AND false ORDER BY" in key_retirement._table_page_end(
+        one, []
+    )
+    assert "WHERE org = $1 AND generation = $2 FOR" in key_retirement._table_rewrap(
+        one, None, "FOR UPDATE"
+    )
     sql = migrated_sql()
     for t in RETIRED_KEY_TABLES:
-        if t.ids:
-            assert re.search(rf"ON {re.escape(t.table)} \(org, generation\)", sql), t.table
+        for index in re.findall(rf"CREATE [^;]*INDEX [^;]* ON {re.escape(t.table)}\b[^;]*", sql):
+            assert "generation" not in index, index
 
 
 def test_the_key_tables_hold_no_memory_content_and_say_why() -> None:
@@ -254,43 +275,42 @@ def test_the_key_tables_hold_no_memory_content_and_say_why() -> None:
         assert "wrapped key material" in PG_NO_MEMORY_CONTENT[table]
 
 
-class _PageConn:
-    """Answers each table pass read: `left` maps a table to the rows a page re-wraps and
-    the rows still under the generation after it."""
+LAST = ["team", str(SOURCE), 3]
 
-    def __init__(self, left: dict[str, tuple[int, int]]) -> None:
-        self.left = left
-        self.sent: list[str] = []
+
+class _PageConn:
+    """Answers each table pass read: `pages` maps a table to the rows of its next page past
+    the cursor and how many of them another transaction holds once the page re-wrapped the
+    rest."""
+
+    def __init__(self, pages: dict[str, tuple[int, int]]) -> None:
+        self.pages = pages
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
         self.table = ""
+        self.ended = False  # whether the last statement measured was a page's end
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        self.sent.append(sql)
+        self.sent.append((sql, args))
         if sql.startswith(key_retirement._EXPLAIN):
-            self.table = next(t for t in self.left if f" {t} " in sql)
+            self.table = next(t for t in self.pages if f" {t} " in sql)
+            self.ended = "loom.retire_end" in sql
             return '[{"Plan": {"WAL Bytes": 10, "Shared Read Blocks": 0}}]'
-        if sql == key_retirement._DONE:
-            return str(self.left[self.table][0])
-        if sql == key_retirement._LEFT:
-            return str(self.left[self.table][1])
-        return True  # the election fence
+        rows, held = self.pages[self.table]
+        if sql == key_retirement._COUNT:
+            return str(rows if self.ended else held)
+        if sql == key_retirement._END:
+            return json.dumps(LAST)
+        raise AssertionError(sql)
 
     async def execute(self, sql: str, *args: Any) -> str:
-        self.sent.append(sql)
+        self.sent.append((sql, args))
         return ""
-
-    def counted(self) -> list[str]:
-        """The tables whose rows left were counted."""
-        return [
-            t.table
-            for t in RETIRED_KEY_TABLES
-            if key_retirement._EXPLAIN + key_retirement._table_left(t) in self.sent
-        ]
 
 
 @pytest.fixture
 def page_conn(monkeypatch: pytest.MonkeyPatch) -> Any:
-    def make(left: dict[str, tuple[int, int]]) -> _PageConn:
-        conn = _PageConn(left)
+    def make(pages: dict[str, tuple[int, int]]) -> _PageConn:
+        conn = _PageConn(pages)
 
         @contextlib.asynccontextmanager
         async def transaction() -> Any:
@@ -302,48 +322,54 @@ def page_conn(monkeypatch: pytest.MonkeyPatch) -> Any:
     return make
 
 
-async def test_the_table_pass_covers_every_retired_table_and_ends_once_none_is_left(
+async def test_the_table_pass_pages_each_table_past_its_cursor_and_ends_after_the_last(
     page_conn: Any,
 ) -> None:
+    first, second = RETIRED_KEY_TABLES[:2]
+    # No row past the cursor in any table: the pass is over, and nothing was re-wrapped.
     r = Retirement("acme", 4, 0, None, None, None)
     conn = page_conn({t.table: (0, 0) for t in RETIRED_KEY_TABLES})
     page = await key_retirement.table_page(r)
-    assert page.table is None and not page.only_held
-    paged = [s for s in conn.sent if "UPDATE" in s]
-    assert [next(t.table for t in RETIRED_KEY_TABLES if f" {t.table} " in s) for s in paged] == [
-        t.table for t in RETIRED_KEY_TABLES
-    ]
-    assert page.cost.wal == 20 * len(RETIRED_KEY_TABLES)
-    # A table with rows left is paged, and the pass stops there for the turn; a page that
-    # re-wrapped rows is followed by another, so it counts none left.
-    first, second = (t.table for t in RETIRED_KEY_TABLES[:2])
-    conn = page_conn({first: (0, 0), second: (3, 0)})
+    assert page.table is None and page.cost.wal == 10 * len(RETIRED_KEY_TABLES)
+    assert not [sql for sql, _ in conn.sent if "UPDATE" in sql]
+    # A page re-wraps its rows, and with none held the cursor moves past its last row.
+    conn = page_conn({first.table: (0, 0), second.table: (1, 0)})
     page = await key_retirement.table_page(r)
-    assert (page.table, page.only_held) == (RETIRED_KEY_TABLES[1], False)
-    assert key_retirement._STEPPED in conn.sent
-    assert conn.counted() == [first]
-    # Only rows another transaction holds are left: the caller waits for them.
-    conn = page_conn({first: (0, 2), second: (0, 0)})
+    assert (page.table, page.after, page.last, page.held) == (second, None, LAST, 0)
+    assert conn.sent[-1] == (key_retirement._TABLE_CURSOR, ("acme", 4, second.table, LAST))
+    # A cursor starts the pass in its table, past its row; a page with held rows keeps it.
+    after = ["team", str(SOURCE), 1]
+    r = Retirement("acme", 4, 0, None, None, None, first.table, after)
+    conn = page_conn({first.table: (key_retirement.KEY_PAGE_ROWS, 2)})
     page = await key_retirement.table_page(r)
-    assert (page.table, page.only_held) == (RETIRED_KEY_TABLES[0], True)
+    assert (page.table, page.after, page.last, page.held) == (first, after, LAST, 2)
+    assert conn.sent[0][1] == ("acme", *after)
+    assert conn.sent[-1] == (key_retirement._STEPPED, ("acme", 4))
+    # A cursor in a later table reads no earlier one.
+    r = Retirement("acme", 4, 0, None, None, None, second.table, [])
+    conn = page_conn({second.table: (0, 0)})
+    assert (await key_retirement.table_page(r)).table is None
+    measured = [sql for sql, _ in conn.sent if sql.startswith(key_retirement._EXPLAIN)]
+    assert measured and all(f" {second.table} " in sql for sql in measured)
 
 
 @pytest.fixture
 def table_pass(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """`_table_pass`'s store calls, with a table page that finds only held rows left."""
+    """`_table_pass`'s store calls, with a table page that leaves held rows."""
     calls: list[str] = []
     table = RETIRED_KEY_TABLES[0]
 
     async def table_page(r: Retirement) -> TablePage:
         calls.append("page")
-        return TablePage(Cost(), table, only_held=True)
+        return TablePage(Cost(), table, None, LAST, held=1)
 
-    async def rewrap_held_rows(r: Retirement, t: Any) -> Cost:
-        calls.append(f"held {t.table}")
+    async def rewrap_held_rows(r: Retirement, page: TablePage) -> Cost:
+        assert page.table is not None
+        calls.append(f"held {page.table.table}")
         return Cost()
 
     async def finish(r: Retirement) -> bool:
-        raise AssertionError("the wrap goes only once no table holds a row under it")
+        raise AssertionError("the wrap goes only once the pass has passed every table")
 
     monkeypatch.setattr(key_retirement, "table_page", table_page)
     monkeypatch.setattr(key_retirement, "rewrap_held_rows", rewrap_held_rows)
@@ -352,7 +378,7 @@ def table_pass(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-async def test_a_table_page_that_found_only_held_rows_waits_for_them(
+async def test_a_table_page_that_left_held_rows_waits_for_them(
     table_pass: list[str],
 ) -> None:
     outcome: Counter[str] = Counter()
@@ -366,7 +392,7 @@ async def test_a_table_page_that_found_only_held_rows_waits_for_them(
 async def test_a_held_row_whose_wait_timed_out_leaves_the_org_to_the_next_pass(
     table_pass: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def waited(r: Retirement, t: Any) -> Cost:
+    async def waited(r: Retirement, page: TablePage) -> Cost:
         table_pass.append("waited")
         raise key_retirement.LockWaited("a lock wait past 1s")
 
@@ -382,7 +408,7 @@ async def test_a_held_row_whose_wait_timed_out_leaves_the_org_to_the_next_pass(
 def test_every_statement_on_a_retired_table_runs_measured() -> None:
     """The table pass's statements are arguments of `measured`, so the pace counts them."""
     tree = ast.parse((ROOT / "server/erasure/store/key_retirement.py").read_text())
-    builders = {"_table_page", "_table_left", "_table_held"}
+    builders = {"_table_page_end", "_table_rewrap", "_table_left"}
     measured = {
         id(n.args[1])
         for n in ast.walk(tree)
@@ -393,14 +419,15 @@ def test_every_statement_on_a_retired_table_runs_measured() -> None:
         for n in ast.walk(tree)
         if isinstance(n, ast.Call) and getattr(n.func, "id", "") in builders
     ]
-    assert len(calls) == 3 and all(id(n) in measured for n in calls)
+    assert len(calls) == 4 and all(id(n) in measured for n in calls)
 
 
 def test_every_retired_statement_rewraps_only_the_retired_generation_of_one_org() -> None:
     for t in RETIRED_KEY_TABLES:
-        page = key_retirement._table_page(t)
-        assert "WHERE org = $1 AND generation = $2" in page
-        assert "FOR UPDATE SKIP LOCKED" in page
-        held = key_retirement._table_held(t)
-        assert "k.org = $1 AND k.generation = $2" in held
-        assert "SKIP LOCKED" not in held
+        for after in (None, ["x"] * len(t.ids)):
+            page = key_retirement._table_rewrap(t, after, key_retirement._SKIP_HELD)
+            assert "WHERE org = $1 AND generation = $2" in page
+            assert "k.org = $1" in page and "k.generation = $2" in page
+            assert "FOR UPDATE SKIP LOCKED" in page
+            held = key_retirement._table_rewrap(t, after, key_retirement._WAIT_HELD)
+            assert "k.generation = $2" in held and "SKIP LOCKED" not in held

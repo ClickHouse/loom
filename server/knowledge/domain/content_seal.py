@@ -33,6 +33,8 @@ DIRECT = UUID(int=0)
 _NONCE_BYTES = 12
 _WRAP_LABEL = b"loom content shard: document key wrap"
 _SEALING_LABEL = b"loom content shard: original seal"
+# How `document_blobs.sha256` spells a digest.
+_HEX_DIGITS = "0123456789abcdef"
 
 
 class SealBroken(RuntimeError):
@@ -109,8 +111,8 @@ def unwrap(key: WrapKey, wrapped: bytes) -> DocumentKey:
 
 
 def _fields(*values: int | str | bytes) -> bytes:
-    """`values`, each prefixed by its length, so no two lists encode alike. An int takes 8
-    bytes, big-endian."""
+    """`values`, each prefixed by its length, so no two lists of the same types encode
+    alike. An int takes 8 bytes, big-endian."""
     out = b""
     for v in values:
         if isinstance(v, int):
@@ -155,9 +157,12 @@ def unseal(sealed: str, key: DocumentKey, at: bytes) -> Any:
         raise SealBroken("a sealed value did not open under its key and place") from None
 
 
-def original_place(org_id: int, ns_id: int, name: str) -> bytes:
-    """The place of an upload's original: its namespace and its object name."""
-    return _fields("document_blobs", "data", org_id, ns_id, name)
+def original_place(org_id: int, ns_id: int, sha256: str, hold_no: int, part: int) -> bytes:
+    """The place of an original in `document_blobs`: its namespace and the rest of its row
+    key, the hex SHA-256 of its bytes, its hold and its part."""
+    if len(sha256) != 64 or not all(c in _HEX_DIGITS for c in sha256):
+        raise ValueError("an original's place takes the hex SHA-256 of its bytes")
+    return _fields("document_blobs", "data", org_id, ns_id, sha256, hold_no, part)
 
 
 def _original_cipher(key: SealingKey, at: bytes) -> AESGCM:

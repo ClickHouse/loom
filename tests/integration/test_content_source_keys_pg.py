@@ -307,6 +307,41 @@ async def test_a_retirement_rewraps_the_source_keys_and_the_speaker_key_then_del
     assert await _speaker(org) == (speaker, 2)
 
 
+async def test_the_table_pass_pages_each_table_past_the_cursor_the_page_before_stored(
+    cell: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In pages of 2 rows the table pass re-wraps an org's 5 source keys in 3 pages, each
+    past the row the page before stored, then the speaker key, and the keys still open."""
+    monkeypatch.setattr(key_retirement, "KEY_PAGE_ROWS", 2)
+    org = unique_org("keys-pages")
+    for ns in "abcde":
+        await _namespace(org, ns)
+    made = await _writer(org, *((ns, DIRECT) for ns in "abcde"))
+    await _owe(org)
+    heap, _ = await key_retirement.heap_order(org)
+    assert await key_retirement.claim(org, heap)
+    cursor = "SELECT cursor_table, cursor_row FROM loom.content_key_retirements WHERE org = $1"
+    cursors = []
+    outcome: Counter[str] = Counter()
+    while (r := await key_retirement.next_in_progress([])) is not None:
+        await content_key_retire._step(r, outcome, set())
+        cursors.append(tuple(await pg.fetchrow(cursor, org)))
+    keys = "loom.content_source_keys"
+    assert cursors == [
+        (keys, ["b", str(DIRECT), 1]),
+        (keys, ["d", str(DIRECT), 1]),
+        (keys, ["e", str(DIRECT), 1]),
+        ("loom.content_speaker_keys", []),
+        (None, None),
+    ]
+    assert outcome["table_pages"] == 4 and outcome["retired"] == 1
+    assert await _generations(org) == [2] and {row[3] for row in await _rows(org)} == {2}
+    assert await _read(org, *((ns, DIRECT, 1) for ns in "abcde")) == {
+        (ns, DIRECT, 1): made[(ns, DIRECT)][1] for ns in "abcde"
+    }
+    assert (await _speaker(org))[1] == 2
+
+
 async def test_a_stand_in_table_in_the_list_is_rewrapped_and_its_keys_still_open(
     cell: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

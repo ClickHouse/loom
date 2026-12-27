@@ -39,10 +39,6 @@ END
 $$;
 -- Set on the parent once its partitions exist, which sets every one.
 ALTER TABLE loom.content_source_keys ALTER COLUMN wrapped SET STATISTICS 0;
--- The keys under each wrap generation, so a retirement's page reads only rows it re-wraps,
--- never the org's rows it re-wrapped before.
-CREATE INDEX IF NOT EXISTS content_source_keys_by_generation
-    ON loom.content_source_keys (org, generation) WHERE generation IS NOT NULL;
 
 -- `loom.content_speaker_keys`: one row per org with a content directory row, made with it: 32
 -- random bytes wrapped under the org's wrap of generation `generation`, keying the HMACs a
@@ -53,3 +49,10 @@ CREATE TABLE IF NOT EXISTS loom.content_speaker_keys (
     wrapped bytea NOT NULL CHECK (octet_length(wrapped) = 32)
 );
 ALTER TABLE loom.content_speaker_keys ALTER COLUMN wrapped SET STATISTICS 0;
+
+-- A retirement's table pass pages each table of keys in primary key order: the table it is
+-- in and the primary key, past `org`, of the last row it moved past, as a JSON list (NULL
+-- from the table's first row).
+ALTER TABLE loom.content_key_retirements
+    ADD COLUMN IF NOT EXISTS cursor_table text COLLATE "C",
+    ADD COLUMN IF NOT EXISTS cursor_row jsonb;

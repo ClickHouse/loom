@@ -639,8 +639,9 @@ instead of replacing:
   commit's unsent `record.publish` job refuses it too, while a finished one is carried);
   left behind (the source's sends, claims, enrolled workers, replays, cache counters,
   sign-in state, upstream budgets, read-your-writes marks, the governance outbox and the
-  grants to SQL users, as in the ClickHouse copy; the content directory stays behind too:
-  its rows name the source's content shards, which no pass reads); or derived
+  grants to SQL users, as in the ClickHouse copy; the content directory and the content
+  shard keys stay behind too: they name and seal the source's content shards, which no
+  pass reads); or derived
   (`task_counts`, and each org's mark in `code_repos_changes`, taken from this
   deployment's sequence so that every process reads the copied repositories). The copy
   needs the hourly partitions of the journal and of the published document copies for the

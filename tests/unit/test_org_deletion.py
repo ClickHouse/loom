@@ -219,9 +219,10 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
 async def test_the_key_batches_mark_the_org_and_count_the_key_tables_deletes() -> None:
     """The batches of keys under the org's wraps, the content keys' and the content shards',
     mark the org, as every transaction that deletes keys does, and run before the retirement
-    row's, so no key row outlives its wrap; the retirement row's batch, whose delete deletes the org's wraps, and the answer keys'
-    batch count a delete on their table of keys, so the `key_tables_rewrite` worker drops
-    the org's rows from those tables' files. A batch that deleted nothing does neither."""
+    row's, so no key row outlives its wrap; the retirement row's batch, whose delete deletes
+    the org's wraps, and the answer keys' batch count a delete on their table of keys, so
+    the `key_tables_rewrite` worker drops the org's rows from those tables' files. A batch
+    that deleted nothing does neither."""
     from server.core import content_keys
     from server.erasure.store import key_tables
 

@@ -6,6 +6,7 @@ keys")."""
 from __future__ import annotations
 
 import ast
+import hashlib
 import inspect
 import os
 from pathlib import Path
@@ -28,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DOC = bytes(range(16))
 VERSION = 1_700_000_000_000_000_000
 PLACE = cs.place("segments", "enc", 7, 11, DOC, VERSION, 3)
+PDF = hashlib.sha256(b"%PDF-1.7").hexdigest()
+ORIGINAL = cs.original_place(7, 11, PDF, 0, 0)
 
 
 def _source() -> SourceKey:
@@ -108,7 +111,6 @@ def test_the_wrap_and_the_original_sealer_never_take_the_same_key_bytes() -> Non
     source = _source()
     wrap_key, sealing_key = cs.subkeys(source)
     document = cs.new_document_key()
-    at = cs.original_place(7, 11, "uploads/a.pdf")
     for wrong in (sealing_key, source, DocumentKey(wrap_key.secret)):
         with pytest.raises(TypeError):
             cs.wrap(wrong, document)  # type: ignore[arg-type]
@@ -116,38 +118,60 @@ def test_the_wrap_and_the_original_sealer_never_take_the_same_key_bytes() -> Non
             cs.unwrap(wrong, b"\0" * 40)  # type: ignore[arg-type]
     for wrong in (wrap_key, source, DocumentKey(sealing_key.secret)):
         with pytest.raises(TypeError):
-            cs.seal_original(b"%PDF", wrong, at)  # type: ignore[arg-type]
+            cs.seal_original(b"%PDF", wrong, ORIGINAL)  # type: ignore[arg-type]
         with pytest.raises(TypeError):
-            cs.open_original(b"\0" * 40, wrong, at)  # type: ignore[arg-type]
+            cs.open_original(b"\0" * 40, wrong, ORIGINAL)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         cs.subkeys(WrapKey(source.secret))  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         cs.seal("text", SealingKey(document.secret), PLACE)  # type: ignore[arg-type]
-    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, at)
-    assert cs.open_original(sealed, sealing_key, at) == b"%PDF-1.7"
-    with pytest.raises(SealBroken):
-        cs.open_original(sealed, sealing_key, cs.original_place(7, 12, "uploads/a.pdf"))
+    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, ORIGINAL)
+    assert cs.open_original(sealed, sealing_key, ORIGINAL) == b"%PDF-1.7"
+
+
+def test_an_original_opens_only_at_its_own_row() -> None:
+    """An original's place is its `document_blobs` row key, not a name it was uploaded
+    under: another namespace, digest, hold or part does not open it."""
+    _, sealing_key = cs.subkeys(_source())
+    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, ORIGINAL)
+    other_digest = hashlib.sha256(b"%PDF-1.6").hexdigest()
+    for other in (
+        cs.original_place(7, 12, PDF, 0, 0),
+        cs.original_place(8, 11, PDF, 0, 0),
+        cs.original_place(7, 11, other_digest, 0, 0),
+        cs.original_place(7, 11, PDF, 1, 0),
+        cs.original_place(7, 11, PDF, 0, 1),
+    ):
+        with pytest.raises(SealBroken):
+            cs.open_original(sealed, sealing_key, other)
+    for not_a_digest in ("uploads/a.pdf", PDF.upper(), PDF[:-1]):
+        with pytest.raises(ValueError):
+            cs.original_place(7, 11, not_a_digest, 0, 0)
 
 
 def test_an_original_cut_short_does_not_open() -> None:
     """A truncated or empty stored object is `SealBroken`, whatever its length, as a sealed
     column is."""
     _, sealing_key = cs.subkeys(_source())
-    at = cs.original_place(7, 11, "uploads/a.pdf")
-    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, at)
+    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, ORIGINAL)
     for n in range(len(sealed)):
         with pytest.raises(SealBroken):
-            cs.open_original(sealed[:n], sealing_key, at)
+            cs.open_original(sealed[:n], sealing_key, ORIGINAL)
 
 
 def test_each_original_is_sealed_under_a_key_of_its_own() -> None:
     """The sealing subkey derives a key for each original's place, so a namespace's
     originals never share one key's random nonces."""
     _, sealing_key = cs.subkeys(_source())
-    at = cs.original_place(7, 11, "uploads/a.pdf")
-    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, at)
-    with pytest.raises(InvalidTag):
-        AESGCM(sealing_key.secret).decrypt(sealed[:12], sealed[12:], at)
+    other = cs.original_place(7, 11, hashlib.sha256(b"%PDF-1.6").hexdigest(), 0, 0)
+    sealed = cs.seal_original(b"%PDF-1.7", sealing_key, ORIGINAL)
+    nonce, body = sealed[:12], sealed[12:]
+    own = AESGCM(cs._derive(sealing_key.secret, ORIGINAL))
+    assert own.decrypt(nonce, body, ORIGINAL) == b"%PDF-1.7"
+    # Neither the subkey itself nor the key another original's place derives opens it.
+    for key in (sealing_key.secret, cs._derive(sealing_key.secret, other)):
+        with pytest.raises(InvalidTag):
+            AESGCM(key).decrypt(nonce, body, ORIGINAL)
 
 
 def test_a_wrapped_document_key_is_40_bytes_and_unwraps_only_under_its_source_key() -> None:
