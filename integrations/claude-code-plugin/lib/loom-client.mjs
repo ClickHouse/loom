@@ -8,7 +8,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -44,9 +44,10 @@ import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, par
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+import { SPOOLED_OPS, appendWrite, spoolable, startReplay, writeOutcome } from "./write-spool.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
-import { armProtection, envProtected, envRootName, keepFlag } from "./session-protection.mjs";
+import { armProtection, envProtected, envRootName, keepFlag, protectionHost } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1367,6 +1368,13 @@ function failureCode(e) {
   return e?.name === "TimeoutError" || e?.name === "AbortError" ? "TIMEOUT" : "";
 }
 
+/** What a request to `url` sends of `body`: one made on the client's own asks for
+ *  per-item content as its setting says, any other goes as given. */
+const askedBody = (url, body) =>
+  automaticCall()
+    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
+    : { body, headers: {} };
+
 /**
  * One bounded JSON request: `{ status, body, error, code }`, status 0 when no
  * response arrived (refused, reset, timed out), with `error` and `code`
@@ -1388,10 +1396,7 @@ export async function requestJson(
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
-  // A read made on the client's own asks for per-item content as its setting says.
-  const asked = automatic
-    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
-    : { body, headers: {} };
+  const asked = askedBody(url, body);
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
   try {
@@ -1452,6 +1457,18 @@ function opUrl(opName, serverUrl) {
   return `${serverUrl || configured}/v1/${opName}`;
 }
 
+// The spooled writes (lib/write-spool.mjs) whose request has not settled, by
+// Idempotency-Key. A process that exits first, the hook's unref'd exit timer
+// (scheduleExit) included, would lose them: its exit listener, added with the
+// first one, appends each to the spool, whether or not the server got it.
+const _inflight = new Map();
+let _exitListens = false;
+
+function spoolInflight() {
+  for (const { line, bearer } of _inflight.values()) appendWrite(line, { bearer }); // never throws
+  _inflight.clear();
+}
+
 /**
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
  * requestTimeoutMs() (or a tighter `timeoutMs`). A capture hook never awaits
@@ -1459,16 +1476,72 @@ function opUrl(opName, serverUrl) {
  * the host. Returns the request's answer as requestJson gives it, a promise
  * that never rejects, for a hook that reads a refusal if it comes before the
  * exit; undefined with no credential.
+ *
+ * An op in SPOOLED_OPS sent with a token that has a jti carries an
+ * Idempotency-Key, and a request that got no answer (spoolable: refused or
+ * unreachable, or past its bound, or cut off by the process's exit), or one
+ * whose 2xx is not Loom's answer (`writeOutcome`), is kept in the write spool
+ * with the headers it was sent with, to be posted again with the same key. The
+ * bound, the exit timer and the hook's wait do not change.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
   if (!bearer) return undefined; // no credential: do nothing
   const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs(), requestTimeoutMs());
-  return requestJson(opUrl(opName, serverUrl), {
-    body,
-    token: bearer,
-    timeoutMs: bound,
-    headers: { "x-request-id": `loomhook-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
+  const url = opUrl(opName, serverUrl);
+  const headers = { "x-request-id": `loomhook-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` };
+  const send = () => requestJson(url, { body, token: bearer, timeoutMs: bound, headers });
+  // A send the off-record gate holds is no write to keep.
+  const tid = SPOOLED_OPS.has(opName) ? tokenId(bearer) : "";
+  if (!tid || sendBlocked(url, body)) return send();
+  const key = randomUUID();
+  headers["Idempotency-Key"] = key;
+  // The body as sent: the setting may change before the replay, and the server
+  // refuses the key with another body.
+  const asked = askedBody(url, body);
+  const sessionId = body?.session_id ?? hookCall().payload?.session_id;
+  _inflight.set(key, {
+    // `bearer` is only what appendWrite checks the line against; it is never written.
+    bearer,
+    line: {
+      srv: serverUrl || resolveServerUrl(),
+      tid,
+      op: opName,
+      key,
+      ts_ms: Date.now(), // when it was sent: the server's record of the key runs from there
+      session_id: typeof sessionId === "string" ? sessionId : "",
+      // Where the session rule keeps this session's flag, which the replay reads.
+      client: protectionHost(hookCall().payload),
+      root: envRootName(),
+      // What requestJson adds to this request, taken now: the replay sends it again.
+      headers: {
+        ...hookCall().headers,
+        ...toolsetHeaders(),
+        ...asked.headers,
+        ...hookNameHeaders(_hookScript.getStore()),
+        ...hookLineHeaders(),
+        ...headers,
+      },
+      body: asked.body,
+    },
+  });
+  if (!_exitListens) {
+    _exitListens = true;
+    process.on("exit", spoolInflight);
+  }
+  return send().then((res) => {
+    try {
+      const entry = _inflight.get(key);
+      _inflight.delete(key);
+      if (!entry) return res;
+      const answered = res.status >= 200 && res.status < 300 ? writeOutcome(res, entry.line) : "";
+      if (spoolable(res) || answered === "keep") appendWrite(entry.line, { bearer });
+      // The server took the write: what waited for it can go now.
+      else if (answered === "sent") startReplay({ srv: entry.line.srv, tid });
+    } catch {
+      /* the answer goes to the caller whatever the spool did */
+    }
+    return res;
   });
 }
 

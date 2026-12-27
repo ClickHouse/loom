@@ -51,8 +51,10 @@ import {
 } from "./loom-client.mjs";
 import { pluginVersion } from "./server-version.mjs";
 import {
+  claimFile,
+  fileLines,
+  ownFiles,
   readJsonFile,
-  readPrivateFile,
   removeFile,
   tmpStatePath,
   writeJsonFile,
@@ -142,15 +144,6 @@ function spoolPath(head, tmp) {
   return tmpStatePath("code-events", key, { ext: LINES_EXT, tmp });
 }
 
-/** The lines of `file`, [] when it is missing or not ours. */
-function fileLines(file) {
-  try {
-    return readPrivateFile(file).split("\n").filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
 /** A spool line as {raw, line}, null when it does not parse as one. */
 function parsed(raw) {
   try {
@@ -161,42 +154,8 @@ function parsed(raw) {
   }
 }
 
-/** This user's regular files in `tmp` whose name matches one of `res`, as
- *  {name, file, st}, from one listing: a link, a hard link or another user's
- *  file is left alone. */
-function ownFiles(tmp, ...res) {
-  let names = [];
-  try {
-    names = fs.readdirSync(tmp);
-  } catch {
-    return [];
-  }
-  return names.flatMap((name) => {
-    if (!res.some((re) => re.test(name))) return [];
-    const file = path.join(tmp, name);
-    try {
-      const st = fs.lstatSync(file);
-      return st.isFile() && st.nlink === 1 && (UID === null || st.uid === UID) ? [{ name, file, st }] : [];
-    } catch {
-      return [];
-    }
-  });
-}
-
-/** Take `file` for this process by renaming it to a claim of its own; the
- *  claim's path, "" when another process took it first. */
-function claim(file, tmp) {
-  const to = tmpStatePath("code-events-claim", `${file}|${process.pid}|${randomBytes(8).toString("hex")}`, {
-    ext: LINES_EXT,
-    tmp,
-  });
-  try {
-    fs.renameSync(file, to);
-    return to;
-  } catch {
-    return "";
-  }
-}
+/** Take `file` for this process (lib/tmp-state.mjs claimFile) as a code-events claim. */
+const claim = (file, tmp) => claimFile(file, { kind: "code-events-claim", ext: LINES_EXT, tmp });
 
 /** Append `lines` ({raw}) to their spool, best effort. */
 function reappend(head, lines, tmp) {

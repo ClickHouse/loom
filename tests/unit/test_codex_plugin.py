@@ -161,8 +161,8 @@ def test_codex_reports_the_run_s_turn_and_wait_from_loom_run() -> None:
 def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
     """A script the Claude Code plugin runs is either wired for Codex or the
     Codex hooks.json says why it is not (loom-usage)."""
-    # the detached flushers are started by hooks, never by the host
-    flushers = {"loom-flush", "loom-code-events-flush"}
+    # the detached flushers and the write replayer are started by hooks, never by the host
+    flushers = {"loom-flush", "loom-code-events-flush", "loom-write-replay"}
     claude_scripts = {p.stem for p in (CLAUDE / "hooks").glob("loom-*.mjs")} - flushers
     codex_hooks = (CODEX / "hooks" / "hooks.json").read_text()
     wired = set(re.findall(r"hooks/(loom-[a-z-]+)\.mjs\" \w+ codex", codex_hooks))

@@ -598,6 +598,40 @@ The bounds above hold
 inside those processes, and for Codex and a hand-wired client, which start
 each script themselves.
 
+An `observe.record` or `cost.record_turns` request that gets no answer (the
+connection is refused or unreachable, the bound passes first, the hook process
+exits first, or a proxy in front of a stopped server answers 502, 503 or 504
+with no Loom error), a 5xx the server marks retryable, or a 2xx that is not
+Loom's answer (cut off, or a proxy's own) is kept for a replay:
+the hook appends it to an owner-only spool file in the temporary directory,
+`loom-write-spool-<hash>.writes.jsonl`, one for each server and token. A line
+holds the body as sent, redacted before it left the hook, and the headers except
+the token and any cookie. A session off the record, or one that saw a mirrored
+answer, writes none, and a token with no `jti` has no spool. A spool keeps at most 2,000 writes or 8 MiB; the write that
+passes a limit cuts it to 90% of both, the oldest dropped first, though the
+newest write stays if it fits alone. A line is never sent once it is 24 hours
+old, and it leaves the disk at the next replay or session start after that, and
+usually at the next append. A detached
+`loom-write-replay` process posts the spool at a session start, or when a later
+`observe.record` or `cost.record_turns` is stored, each write with the
+`Idempotency-Key` of its first send, so a write the server kept but did not
+answer is stored once. It stops at the first answer that says to retry, which
+includes a server configuration it has not finished, and keeps the rest. A write
+the server refuses for good is dropped. So is a usage write it answers without
+recording, which also ends the replay. A write whose 2xx
+is not Loom's answer waits for the next replay. A replay also drops every write it took
+of this server and token whose session is off the record or has seen a mirrored
+answer, one it did not post included. A write whose cited run the server does not know is sent once
+more without the citation. A usage write waits while `LOOM_USAGE` is off. A write
+waits for the token that sent it: when a renewed token has another `jti`, the
+write expires unsent. A server URL with an `@` in it, as one
+with a user or password has, has no spool.
+Each post of the replay may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that
+is longer, within the replay's one minute. No hook waits for the spool and no
+bound above changes.
+`loom doctor --client` shows what waits and what was dropped
+(`client:write-spool`).
+
 The one path that needs a response body — the SessionStart primer — is still
 hard-bounded by the same `AbortSignal` and degrades to "no primer" on any
 failure. Measured behaviour of a script started on its own against an
