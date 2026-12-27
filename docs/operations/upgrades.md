@@ -881,7 +881,7 @@ leaves nothing behind.
 A content write that draws on documents of an access-mirrored source is stored labelled
 with those documents, or kept in its writer's own scope
 ([outcomes](../architecture/labels.md#outcomes)), once every live process runs
-migrations 435, 439 and 457. Until then it answers 503 `OVERLOADED`, reason
+migrations 435, 439 and 463. Until then it answers 503 `OVERLOADED`, reason
 `rollout_incomplete`, and stores nothing.
 
 A process below migration 435 records no per-item read, nor lets any process of its

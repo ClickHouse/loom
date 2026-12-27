@@ -21172,7 +21172,7 @@ in ClickHouse as before.
      `derived_rows`, `decisions` and `added_rows` (false or `"own"` serves no per-item
      row); N-1's ignores the field and serves the per-item rows its checks admit. A
      write stores a label that carries items only once every live process runs that
-     migration too (rule 920). A row stored in a mirror can exist while N-1 runs, and
+     migration too (rule 928). A row stored in a mirror can exist while N-1 runs, and
      N-1 has no gate: a confirmation sent to an N-1 replica counts such a row as any
      derived row. The new answer and status fields (`mirrors[].derived`
      on the preview, `mirror_lines[].derived` on `erasure.status`, `mirror_lines` on
