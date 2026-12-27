@@ -23894,16 +23894,20 @@ def test_a_declassification_s_audit_row_names_only_the_dropped_namespaces_its_re
         assert r.status_code == 200, r.text[:300]
     acl_change_adopted()
 
+    def bot(name: str, *namespaces: str) -> str:
+        return mint_test_token(
+            org=org, namespaces=list(namespaces), roles=["writer"], subject=f"sa:{name}-{tag}"
+        )
+
     # A bot's run reads K and J, so the memory it writes in T under the run is stored
     # apart, labelled with both.
-    bot = mint_test_token(org=org, namespaces=[t, k, j], roles=["writer"], subject=f"sa:bot-{tag}")
     run, note = f"run-{tag}", {"org": org, "agent": "a", "memory_key": "plan"}
-    for read in (k, j):
-        # `labels: []`: the bot read nothing first.
+    for n, read in enumerate((k, j)):
+        # `labels: []`: a writer of this namespace alone, which read nothing first.
         seed = {**note, "namespace": read, "value": f"The {read} plan.", "labels": []}
-        seeded = _past_own_pace(control_plane_url, bot, "memory.set", seed)
+        seeded = _past_own_pace(control_plane_url, bot(f"seed{n}", read), "memory.set", seed)
         assert seeded.status_code == 200, seeded.text[:300]
-    under = {"Authorization": f"Bearer {bot}", "X-Loom-Run-Id": run}
+    under = {"Authorization": f"Bearer {bot('bot', t, k, j)}", "X-Loom-Run-Id": run}
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
         begun = c.post(
             "/v1/run.begin",
