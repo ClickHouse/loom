@@ -49,7 +49,7 @@ against a local git origin, a stub gh, the CLI from this repository and a stub L
      retarget, which would retire every term the file does not list. Once an apply records
      a commit, a plan or apply of such a file fails as soon as Loom holds a term the file
      does not list that a prune would change (one the file dropped, or one added in Loom),
-     until its `scope` is set.
+     until its `scope` is set or `ONTOLOGY_PRUNE` is turned off.
 3. Add the repository variable `LOOM_BASE_URL`, the server (the jobs refuse to run without
    it). A repository holds one copy of the template, so one vocabulary file: a second copy
    would share the apply's concurrency group `ontology-apply`, the plan comment and the
@@ -216,7 +216,8 @@ so it resolves one term per input. For more, run the printed command, or push a 
 commit whose message, or the body of the pull request that merges it, holds one
 `Loom-Ontology:` line per term. A term in both inputs keeps Loom's version. A refused term
 is fixed in the file and pushed again; a prune refused for the file's `scope`, by setting
-`scope` or setting `ONTOLOGY_PRUNE` to false, as the summary says.
+`scope` to the tokens' org and `LOOM_NAMESPACE` or setting `ONTOLOGY_PRUNE` to false, as the
+summary says.
 
 The run that later applies the commit edits the failed run's comment to "Applied and
 recorded `3f2a1c9e4b7d`", as it does such a comment on every pull request whose commit it
