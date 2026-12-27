@@ -3,11 +3,12 @@ maps to the namespace it mirrors, read as a decision with sequential consistency
 namespace the request cannot reach admits none of its items, one that cannot be verified
 makes the whole answer unverified, the gate is asked about every namespace at once, and
 the items left are checked by one read plan, in bounded batches, as a fetch of a mirror's
-copy by its address checks it; for a count, by a plan that serves no copy. The plan takes
-no collection limit: under a clamped scope, the admitted items of a collection whose limit
-refuses the caller are answered apart, as clamped, and a failed read of the limits fails
-the check. What a disclosure reads of the items (`sources_of`) reads their documents in
-statements that each fit one form field."""
+copy by its address checks it; for a count, by a plan that serves no copy and admits no
+copy past its source's recheck age. The plan takes no collection limit: under a clamped
+scope, the admitted items of a collection whose limit refuses the caller are answered
+apart, as clamped, and a failed read of the limits fails the check. What a disclosure
+reads of the items (`sources_of`) reads their documents in statements that each fit one
+form field."""
 
 from __future__ import annotations
 
@@ -43,12 +44,17 @@ class _Plan:
         self.asked_discoverable: list[Any] = []
         # The items were checked as a count's (`check_left_out`).
         self.left_out = False
+        # Copies past their source's recheck age, which only a live recheck serves.
+        self.aged: set[ItemRef] = set()
 
     def discoverable(self, item: Any) -> bool:
         self.asked_discoverable.append(item)
         return ItemRef(item.document["namespace"], item.document["source_uri"]) not in (
             self.undiscoverable
         )
+
+    def past_age(self, item: Any) -> bool:
+        return ItemRef(item.document["namespace"], item.document["source_uri"]) in self.aged
 
     async def check(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> list[Any]:
         assert chunks is False
@@ -321,3 +327,13 @@ async def test_a_plan_for_a_count_that_could_not_be_read_answers_unverified(worl
     with label_scope.counting_items():
         assert await item_check.check(ORG, [E1]) is None
     assert world.plan.batches == []
+
+
+async def test_a_check_for_a_count_admits_no_copy_past_its_recheck_age(world: Any) -> None:
+    """A count asks no source live, so a copy past its source's recheck age, which only a
+    live recheck serves, is not admitted; a serving check leaves it to the plan's live
+    recheck. Fails when a count admits an item every serving read of it would refuse."""
+    world.plan.aged = {E2}
+    with label_scope.counting_items():
+        assert await item_check.check(ORG, [E1, E2]) == admitted(E1)
+    assert await item_check.check(ORG, [E1, E2]) == admitted(E1, E2)

@@ -1089,9 +1089,9 @@ fn memory_instructions_plan() {
         "memory.instructions_plan:copied"
     );
     assert_eq!(
-        encoded["private"],
+        encoded["restricted"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "memory.instructions_plan:private"
+        "memory.instructions_plan:restricted"
     );
     assert_eq!(
         encoded["reason"],

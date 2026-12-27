@@ -12,9 +12,9 @@ close in meaning to a file line are listed, not added: an embedding cannot tell 
 from a contradiction. Agents read the file as trusted, so a memory whose text was copied from
 outside Loom is never written into it: the plan names it in `copied`, for a person to review
 and write again as their own. Nor is a memory whose label carries items, which only some
-readers may open: the plan reads none, names those it left out in `private` to a caller every
-item's list admits, and leaves as the file holds it a line whose memory's current version
-moved to such a label.
+readers may open: the plan reads none, names those it left out in `restricted` to a caller
+every item's list admits, and leaves as the file holds it a line whose memory's current
+version moved to such a label.
 
 It writes nothing. The answer is line edits of the target as received, the new text and a
 diff; the client applies them to its own file while that file still hashes to
@@ -53,12 +53,12 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_instructions import (
     MAX_FILE_BYTES,
-    PRIVATE_MAX,
+    RESTRICTED_MAX,
     InstructionCopied,
     InstructionEdit,
     InstructionLine,
-    InstructionPrivate,
     InstructionRefusal,
+    InstructionRestricted,
     InstructionsPlanInput,
     InstructionsPlanOutput,
     PlanReason,
@@ -546,33 +546,38 @@ class _Planner:
             key: ref for key, ref in self.refs.items() if _identity(self.org, ref) not in hidden
         }
 
-    async def name_private(self) -> None:
+    async def name_restricted(self) -> None:
         """Name the repository's rules the plan leaves out because their label carries items
-        (`private`), only to a caller every item's list admits, and none that carries a
+        (`restricted`), only to a caller every item's list admits, and none that carries a
         removal the caller does not hold (`namespace_labels.scope_with_items`): id, key and
         namespace, never an item, and in no count. A caller no list admits, a namespace
         token among them, gets none, and a count_only plan, which names no entry, reads
-        nothing. As for the locate, a rule filed under another user is not this plan's."""
+        nothing. As for the locate, a rule filed under another user is not this plan's. The
+        names are advisory, since the plan adds no such rule either way: a read past the
+        locate ceiling or one that fails names none and notes it."""
         if self.input.count_only:
             return
         label = await namespace_labels.scope_with_items(self.org, self.namespaces)
         if not label.per_item:
             return
         try:
-            with traced("instructions.private"):
+            with traced("instructions.restricted"):
                 found = await store.locate_per_item_keys(
                     self.org,
                     label,
                     self.tag,
                     user_id=self.input.user_id,
                     scope=self.scope,
-                    cap=PRIVATE_MAX,
+                    cap=RESTRICTED_MAX,
                 )
         except LocateTooBroad as e:
-            degradations.partial(_PLAN, "private_too_broad", e)
+            degradations.partial(_PLAN, "restricted_too_broad", e)
             return
-        self.out.private = [
-            InstructionPrivate(memory_id=memory_id, key=key, namespace=target_of(shadow))
+        except Exception as e:  # noqa: BLE001 — advisory names; the plan stands without them
+            degradations.partial(_PLAN, "restricted_unread", e)
+            return
+        self.out.restricted = [
+            InstructionRestricted(memory_id=memory_id, key=key, namespace=target_of(shadow))
             for shadow, key, memory_id in found
         ]
 
@@ -765,10 +770,15 @@ class _Planner:
         with traced("instructions.moved"):
             stored = await label_heads_by_identity_keys(list(moved))
             sets = await namespace_labels.shadow_sets(self.org, {k[1] for k in stored})
-        for key, row in stored.items():
-            items = {s.label_set_id: s.item_set_id for s in sets[key[1]].sets}
-            if items.get(int(row["label_set_id"] or 0), True):
-                self.moved.add(moved[key])
+        items = {
+            shadow: {s.label_set_id: s.item_set_id for s in held.sets}
+            for shadow, held in sets.items()
+        }
+        self.moved.update(
+            moved[key]
+            for key, row in stored.items()
+            if items[key[1]].get(int(row["label_set_id"] or 0), True)
+        )
 
     async def read_out_of_date(self) -> None:
         """Which named, pool and cited memories are out of date: one read per namespace
@@ -1432,7 +1442,7 @@ async def _pass(p: _Planner) -> InstructionsPlanOutput | None:
     p.find_cited()
     if not await p.read_heads():
         return None
-    await p.name_private()
+    await p.name_restricted()
     await p.read_moved()
     await p.read_out_of_date()
     p.judge_all()

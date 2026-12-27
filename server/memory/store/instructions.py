@@ -142,14 +142,7 @@ async def locate_repo_keys(
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
     sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
-    ceiling = settings.memory_instructions_locate_max_rows_to_read
-    try:
-        with statement_ceilings(max_rows_to_read=ceiling):
-            rows = await (ch or _default_client()).query_all(sql, params)
-    except Exception as e:
-        if error_code(e) == TOO_MANY_ROWS_CODE:
-            raise LocateTooBroad from e
-        raise
+    rows = await _query_located(sql, params, ch)
     return [
         Located(
             namespace=str(r["namespace"]),
@@ -235,16 +228,23 @@ async def locate_per_item_keys(
     sql = _LOCATE_PER_ITEM_SQL.replace("/*scope*/", scope_and(scope, params)).replace(
         "/*sets*/", " OR ".join(sets)
     )
+    rows = await _query_located(sql, params, ch)
+    return [(str(r["namespace"]), str(r["memory_key"]), str(r["head_id"])) for r in rows]
+
+
+async def _query_located(
+    sql: str, params: dict[str, Any], ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    """A locate's rows, read under `memory_instructions_locate_max_rows_to_read`; raises
+    `LocateTooBroad` past it."""
+    ceiling = settings.memory_instructions_locate_max_rows_to_read
     try:
-        with statement_ceilings(
-            max_rows_to_read=settings.memory_instructions_locate_max_rows_to_read
-        ):
-            rows = await (ch or _default_client()).query_all(sql, params)
+        with statement_ceilings(max_rows_to_read=ceiling):
+            return await (ch or _default_client()).query_all(sql, params)
     except Exception as e:
         if error_code(e) == TOO_MANY_ROWS_CODE:
             raise LocateTooBroad from e
         raise
-    return [(str(r["namespace"]), str(r["memory_key"]), str(r["head_id"])) for r in rows]
 
 
 # In sort-key order, so a cut past the cap is the same rows every time, and each namespace

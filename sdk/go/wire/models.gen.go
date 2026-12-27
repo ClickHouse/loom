@@ -12228,13 +12228,6 @@ type InstructionMarker struct {
 	LoadedBy *[]string `json:"loaded_by,omitempty"`
 }
 
-// InstructionPrivate is a model used by Loom operations.
-type InstructionPrivate struct {
-	MemoryID  string `json:"memory_id"`
-	Key       string `json:"key"`
-	Namespace string `json:"namespace"`
-}
-
 // InstructionRef is a model used by Loom operations.
 type InstructionRef struct {
 	Repo            string  `json:"repo"`
@@ -12251,6 +12244,13 @@ type InstructionRefusal struct {
 	MemoryID string  `json:"memory_id"`
 	Reason   string  `json:"reason"`
 	Detail   *string `json:"detail,omitempty"`
+}
+
+// InstructionRestricted is a model used by Loom operations.
+type InstructionRestricted struct {
+	MemoryID  string `json:"memory_id"`
+	Key       string `json:"key"`
+	Namespace string `json:"namespace"`
 }
 
 // InstructionsPlanInput is a model used by Loom operations.
@@ -12274,31 +12274,31 @@ type InstructionsPlanInput struct {
 
 // InstructionsPlanOutput is a model used by Loom operations.
 type InstructionsPlanOutput struct {
-	IgnoredArgs      *[]string             `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string    `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                 `json:"mirrored,omitempty"`
-	Degraded         *[]string             `json:"degraded,omitempty"`
-	Audience         Optional[string]      `json:"audience,omitempty"`
-	Repo             string                `json:"repo"`
-	TargetPath       string                `json:"target_path"`
-	BaseSHA256       string                `json:"base_sha256"`
-	Edits            *[]InstructionEdit    `json:"edits,omitempty"`
-	NewText          Optional[string]      `json:"new_text,omitempty"`
-	Diff             *string               `json:"diff,omitempty"`
-	Added            *[]InstructionLine    `json:"added,omitempty"`
-	Updated          *[]InstructionLine    `json:"updated,omitempty"`
-	Removed          *[]InstructionLine    `json:"removed,omitempty"`
-	AlreadyStated    *[]InstructionLine    `json:"already_stated,omitempty"`
-	Close            *[]InstructionLine    `json:"close,omitempty"`
-	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
-	Copied           *[]InstructionCopied  `json:"copied,omitempty"`
-	Private          *[]InstructionPrivate `json:"private,omitempty"`
-	Reason           *string               `json:"reason,omitempty"`
-	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
-	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
-	Unavailable      *[]string             `json:"unavailable,omitempty"`
-	Notes            *[]string             `json:"notes,omitempty"`
-	LinesAfter       *int64                `json:"lines_after,omitempty"`
+	IgnoredArgs      *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                    `json:"mirrored,omitempty"`
+	Degraded         *[]string                `json:"degraded,omitempty"`
+	Audience         Optional[string]         `json:"audience,omitempty"`
+	Repo             string                   `json:"repo"`
+	TargetPath       string                   `json:"target_path"`
+	BaseSHA256       string                   `json:"base_sha256"`
+	Edits            *[]InstructionEdit       `json:"edits,omitempty"`
+	NewText          Optional[string]         `json:"new_text,omitempty"`
+	Diff             *string                  `json:"diff,omitempty"`
+	Added            *[]InstructionLine       `json:"added,omitempty"`
+	Updated          *[]InstructionLine       `json:"updated,omitempty"`
+	Removed          *[]InstructionLine       `json:"removed,omitempty"`
+	AlreadyStated    *[]InstructionLine       `json:"already_stated,omitempty"`
+	Close            *[]InstructionLine       `json:"close,omitempty"`
+	Refused          *[]InstructionRefusal    `json:"refused,omitempty"`
+	Copied           *[]InstructionCopied     `json:"copied,omitempty"`
+	Restricted       *[]InstructionRestricted `json:"restricted,omitempty"`
+	Reason           *string                  `json:"reason,omitempty"`
+	RefusedNamespace *string                  `json:"refused_namespace,omitempty"`
+	Scanned          *InstructionsScanned     `json:"scanned,omitempty"`
+	Unavailable      *[]string                `json:"unavailable,omitempty"`
+	Notes            *[]string                `json:"notes,omitempty"`
+	LinesAfter       *int64                   `json:"lines_after,omitempty"`
 }
 
 // InstructionsScanned is a model used by Loom operations.

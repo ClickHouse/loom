@@ -39232,7 +39232,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
     copied: NotRequired[list["InstructionCopied"]]
-    private: NotRequired[list["InstructionPrivate"]]
+    restricted: NotRequired[list["InstructionRestricted"]]
     reason: NotRequired[
         Literal[
             "",
@@ -39316,7 +39316,7 @@ class InstructionCopied(TypedDict, total=False):
     reason: NotRequired[str]
 
 
-class InstructionPrivate(TypedDict, total=False):
+class InstructionRestricted(TypedDict, total=False):
     "A rule the plan left out because it drew on items only some readers may open."
 
     memory_id: Required[str]

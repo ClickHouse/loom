@@ -4951,7 +4951,8 @@ class MemorySettings(BaseModel):
     # ---- instruction files ----
     # Rows of loom.memory one locate statement of memory.instructions_sync or
     # memory.instructions_plan may read; past it the statement finds nothing and the answer
-    # notes locate_too_broad, or private_too_broad for the rules the plan names in private.
+    # notes locate_too_broad, or restricted_too_broad for the rules the plan names in
+    # restricted.
     memory_instructions_locate_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=10_000_000, ge=1
     )

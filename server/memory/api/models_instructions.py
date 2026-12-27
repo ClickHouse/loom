@@ -34,8 +34,8 @@ from server.operations.reply_shape import ReplyChars
 MARKER_PATTERN = r"^loom:[0-9a-f]{12}\.[0-9a-f]{8}$"
 # A file's text in the plan, in UTF-8 bytes.
 MAX_FILE_BYTES = 262_144  # not a setting: the generated wire schema holds it
-# The private rules a plan names.
-PRIVATE_MAX = 20  # not a setting: the generated wire schema holds it
+# The restricted rules a plan names.
+RESTRICTED_MAX = 20  # not a setting: the generated wire schema holds it
 
 
 class InstructionFile(BaseModel):
@@ -184,7 +184,7 @@ class InstructionCopied(BaseModel):
     reason: str = ""
 
 
-class InstructionPrivate(BaseModel):
+class InstructionRestricted(BaseModel):
     """A rule the plan left out because it drew on items only some readers may open.
     Named only to a caller every item's list admits, with no item and no rule text."""
 
@@ -274,7 +274,7 @@ class InstructionsPlanOutput(AudienceEcho):
     copied: list[InstructionCopied] = Field(default_factory=list)
     # The repository's rules left out because they drew on items only some readers may
     # open, at most 20: named only to a caller every item's list admits, and in no count.
-    private: list[InstructionPrivate] = Field(default_factory=list, max_length=PRIVATE_MAX)
+    restricted: list[InstructionRestricted] = Field(default_factory=list, max_length=RESTRICTED_MAX)
     # Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories,
     # none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated.
     reason: PlanReason = ""

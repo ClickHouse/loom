@@ -634,11 +634,11 @@ def _admitted(
 
 
 @pytest.mark.parametrize("admitted", [True, False])
-async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
+async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admits(
     world: World, monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
     """The plan reads no memory whose label carries items: a caller every item's list
-    admits gets those of the repository's rules named in `private`, with no text and in no
+    admits gets those of the repository's rules named in `restricted`, with no text and in no
     count; any other caller, a namespace token among them, gets none. Fails when such a
     rule is added, counted, or named to a caller a list leaves out."""
     _label_scope(monkeypatch, shadows={SHADOW: (1, 2)}, per_item={SHADOW: frozenset({2})})
@@ -650,30 +650,39 @@ async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
     world.memory(3, ns=SHADOW, label_set_id=2, located=False, user_id="u9")
     out = await plan()
     assert asked == [["P"]] and added_ids(out) == [mid(1)]
-    named = [(p.memory_id, p.key, p.namespace) for p in out.private]
+    named = [(r.memory_id, r.key, r.namespace) for r in out.restricted]
     assert named == ([(mid(2), "rules/k2", "P")] if admitted else [])
-    assert world.private_reads == ([{SHADOW: {2}}] if admitted else [])
+    assert world.restricted_reads == ([{SHADOW: {2}}] if admitted else [])
     assert out.scanned.repo_tagged == 1 and out.copied == []
     assert "release branch" not in out.model_dump_json()
 
 
-async def test_a_private_read_past_the_locate_ceiling_names_none_and_says_so(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("error", "noted"),
+    [
+        (LocateTooBroad("Code: 158. DB::Exception: Limit for rows exceeded"), "too_broad"),
+        (TimeoutError("read timed out"), "unread"),
+    ],
+    ids=["past-the-locate-ceiling", "failed"],
+)
+async def test_a_restricted_read_that_cannot_answer_names_none_and_says_so(
+    world: World, monkeypatch: pytest.MonkeyPatch, error: Exception, noted: str
 ) -> None:
-    """Past `memory_instructions_locate_max_rows_to_read` the read of the rules left out for
-    their items names none and the answer notes private_too_broad; the plan goes on."""
+    """Past `memory_instructions_locate_max_rows_to_read`, or when it fails, the read of the
+    rules left out for their items names none and the answer notes restricted_too_broad or
+    restricted_unread; the plan goes on, since it adds no such rule either way."""
     _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
     _admitted(monkeypatch, {SHADOW: frozenset({2})})
     world.memory(1)
     world.memory(2, ns=SHADOW, label_set_id=2, located=False)
 
-    async def too_broad(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
-        raise LocateTooBroad("Code: 158. DB::Exception: Limit for rows exceeded")
+    async def fails(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+        raise error
 
-    monkeypatch.setattr(world, "locate_per_item_keys", too_broad)
+    monkeypatch.setattr(world, "locate_per_item_keys", fails)
     out = await plan()
-    assert (out.private, added_ids(out)) == ([], [mid(1)])
-    assert any("private_too_broad" in note for note in degradations.current())
+    assert (out.restricted, added_ids(out)) == ([], [mid(1)])
+    assert any(f"restricted_{noted}" in note for note in degradations.current())
 
 
 @pytest.mark.parametrize(
@@ -687,7 +696,7 @@ async def test_a_rule_on_items_the_callers_removals_leave_out_is_not_named(
     world: World, monkeypatch: pytest.MonkeyPatch, removals: dict[str, Any]
 ) -> None:
     """A rule whose newest version carries a removal the caller does not hold reads for
-    the caller as for no list's member. Fails when `private` names a rule the caller's own
+    the caller as for no list's member. Fails when `restricted` names a rule the caller's own
     reads leave out, which tells it that such a rule exists."""
     _label_scope(monkeypatch, shadows={SHADOW: (2,)}, per_item={SHADOW: frozenset({2})})
     _admitted(monkeypatch, {SHADOW: frozenset({2})}, **removals)
@@ -695,7 +704,7 @@ async def test_a_rule_on_items_the_callers_removals_leave_out_is_not_named(
     world.memory(2, ns=SHADOW, label_set_id=2, located=False, reach_removed=["N#0:everyone"])
     world.memory(3, ns=SHADOW, label_set_id=2, located=False)
     out = await plan()
-    assert [p.memory_id for p in out.private] == [mid(3)]
+    assert [r.memory_id for r in out.restricted] == [mid(3)]
 
 
 @pytest.mark.parametrize(

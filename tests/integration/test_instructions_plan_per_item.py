@@ -4,12 +4,12 @@ HTTP on a server that requires a token (`per_item_world`).
 The two rows of `eng~derived` carry the copy `P`, whose list names x and l, and are tagged
 for one repository as rules a person stated. The plan adds neither and counts neither, for
 anyone: an instruction file reaches readers no item's list was checked for. It names both
-in `private`, by key and id with the namespace they belong to, for x, whom every item's list
-admits, and for none of r, whom the list leaves out, and bot b, whom the label's entries
+in `restricted`, by key and id with the namespace they belong to, for x, whom every item's
+list admits, and for none of r, whom the list leaves out, and bot b, whom the label's entries
 admit. Checking `P`'s list reads no item, so no answer is marked `mirrored`. Once one row is
 disclosed (stored again under the label of its entries alone, as a disclosure drops a
 labelled row's items in place), every caller's plan proposes it as any team rule, and only
-the other is named private to x.
+the other is named restricted to x.
 
 Two more keys go the same way: one bot w keeps for x, named to x only when the plan is for
 x, and one whose line the sent file holds, revised in run w0 so its version under `eng` is
@@ -82,28 +82,28 @@ async def _set(w: PerItemWorld, key: str, value: str, *, run: bool, **body: obje
     return str((await w.ok("w", "memory.set", sent, **headers))["memory_id"])
 
 
-async def test_rules_on_items_are_named_private_only_to_whom_every_list_admits(
+async def test_rules_on_items_are_named_restricted_only_to_whom_every_list_admits(
     per_item: PerItemWorld,  # noqa: F811
 ) -> None:
     w = per_item
     await _tag(w)
     body = {"repo": TAG, "namespaces": [ENG], "client": "claude-code", "files": []}
     named = await _plan(w, "x", body)
-    assert sorted(p["key"] for p in named["private"]) == sorted(ROWS)
-    assert {p["namespace"] for p in named["private"]} == {ENG}
+    assert sorted(r["key"] for r in named["restricted"]) == sorted(ROWS)
+    assert {r["namespace"] for r in named["restricted"]} == {ENG}
     assert (named["added"], named["scanned"]["repo_tagged"]) == ([], 0)
     for who in ("r", "b"):
         out = await _plan(w, who, body)
-        assert (out["private"], out["added"], out["scanned"]["repo_tagged"]) == ([], [], 0), who
+        assert (out["restricted"], out["added"], out["scanned"]["repo_tagged"]) == ([], [], 0), who
         assert out["reason"] == named["reason"]
     assert not any(text in str(named) for text in ROWS.values())
 
     plain = label_identity(w.entries, 0)
     await w.plain(plain)
     await _relabel(w, "pricing", plain)
-    for who, private in (("x", ["roadmap"]), ("r", []), ("b", [])):
+    for who, restricted in (("x", ["roadmap"]), ("r", []), ("b", [])):
         out = await _plan(w, who, body)
-        assert [p["key"] for p in out["private"]] == private, who
+        assert [r["key"] for r in out["restricted"]] == restricted, who
         assert [a["key"] for a in out["added"]] == ["pricing"], (who, out)
         assert out["scanned"]["repo_tagged"] == 1, who
 
@@ -137,13 +137,13 @@ async def test_a_kept_rule_is_named_to_its_user_and_a_moved_line_stays(
         "files": [{"path": "AGENTS.md", "text": text}],
     }
     team = {*ROWS, "standup"}
-    for who, user_id, private in (
+    for who, user_id, restricted in (
         ("x", "-", team),
         ("x", "x", team | {"discounts"}),
         ("r", "x", set()),
         ("b", "x", set()),
     ):
         out = await _plan(w, who, body | {"user_id": user_id})
-        assert {p["key"] for p in out.get("private", [])} == private, (who, user_id)
+        assert {r["key"] for r in out.get("restricted", [])} == restricted, (who, user_id)
         lines = [out.get(k, []) for k in ("added", "updated", "removed", "edits")]
         assert (lines, out.get("new_text")) == ([[], [], [], []], None), (who, out)

@@ -62,15 +62,17 @@ keeps a memory's class.
 
 An instruction file reaches every reader of the repository, whom no item's list was checked
 for, so the plan never reads a memory whose label carries items only some readers may open,
-whoever calls. It names the repository's rules left out so in `private`, at most 20, with
+whoever calls. It names the repository's rules left out so in `restricted`, at most 20, with
 their id, key and namespace, only to a caller every item's list admits; it counts them
 nowhere, and a caller any item's list leaves out, a namespace token included, gets none. The
-lists are checked as a count checks them, which reads no item, so the answer is never marked
-`mirrored: true` for it. A rule is judged by its current version, and one that carries a
-removal the caller does not hold is not named, as the caller's own reads leave it out. A
-read of those rules that passes `memory_instructions_locate_max_rows_to_read` names none and
-notes `private_too_broad`. A line Loom wrote earlier whose memory was revised under such a
-label stays as the file holds it, for every caller.
+lists are checked as a count checks them, which reads no item and asks no source live: the
+answer is never marked `mirrored: true` for it, and an item past its source's recheck age
+admits no caller. A rule is judged by its current version, and one that carries a removal
+the caller does not hold is not named, as the caller's own reads leave it out. The names
+are advisory: a read of those rules that passes `memory_instructions_locate_max_rows_to_read`
+names none and notes `restricted_too_broad`, and one that fails names none and notes
+`restricted_unread`. A line Loom wrote earlier whose memory was revised under such a label
+stays as the file holds it, for every caller.
 
 ## The marker
 
@@ -232,7 +234,7 @@ Ask the agent to put Loom's rules for the repository into its instruction file. 
   rule from your private namespace, which anyone who reads the repository will see;
 - prints an `x Left out <key> (<id>): <reason>` line for each memory in `copied`, so you
   can review it and write it again with `memory.set` to make it a rule, and one for each
-  rule in `private`, whose text the plan never reads.
+  rule in `restricted`, whose text the plan never reads.
 
 Then say, in the same session or a later one:
 

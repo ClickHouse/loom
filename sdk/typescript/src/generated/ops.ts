@@ -22374,7 +22374,7 @@ export interface InstructionCopied {
   reason?: string;
 }
 
-export interface InstructionPrivate {
+export interface InstructionRestricted {
   memory_id: string;
   key: string;
   namespace: string;
@@ -22412,7 +22412,7 @@ export interface MemoryInstructionsPlanOutput {
   close?: InstructionLine[];
   refused?: InstructionRefusal[];
   copied?: InstructionCopied[];
-  private?: InstructionPrivate[];
+  restricted?: InstructionRestricted[];
   reason?: "" | "no_namespace" | "not_readable" | "no_repo_tagged_memories" | "none_eligible" | "no_room" | "only_close" | "all_stated";
   refused_namespace?: string;
   scanned?: InstructionsScanned;

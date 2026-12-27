@@ -16,9 +16,10 @@ request's clamp refuses are answered apart (`label_scope.ItemsChecked.clamped`),
 reader's own rows that carry them are still read. For a count that serves no item
 (`label_scope.counts_items`), the plan binds the sources it would serve without marking
 the request as one that read a mirror, and checks the items as a read that counts what it
-leaves out checks them (`ReadPlan.check_left_out`). The check is installed by
-`server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
-request.
+leaves out checks them (`ReadPlan.check_left_out`); it asks no source live, so a copy
+past its source's recheck age, which only a live recheck serves, is not admitted
+(`ReadPlan.past_age`). The check is installed by `server.wiring` and run by
+`namespace_labels.items_admitted`, once per distinct item per request.
 
 A write drawn from per-item reads asks which of its target's readers every item's list
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
@@ -115,7 +116,11 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
         )
         if plan.failed or plan.unread:
             return None
-        admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
+        admitted.update(
+            ItemRef(a.document["namespace"], a.document["source_uri"])
+            for a in found
+            if not (counted and plan.past_age(a))
+        )
     refused = await source_access.refused_collections(
         org, sorted({owners[i.mirror] for i in admitted})
     )

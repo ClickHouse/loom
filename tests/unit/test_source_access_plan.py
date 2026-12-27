@@ -846,6 +846,32 @@ async def test_an_item_check_for_a_count_admits_by_the_list_and_marks_no_mirror_
     assert world["bag"].mirror_marked
 
 
+@pytest.mark.parametrize(("recheck_after_s", "counted"), [(60, False), (600, True)])
+async def test_an_item_check_for_a_count_admits_no_copy_past_its_recheck_age(
+    world, monkeypatch, recheck_after_s, counted
+):
+    """A count asks no source live, so a copy whose source's listing is older than the
+    source's recheck age, which only a live recheck serves, is not admitted, after the
+    plan's scope refresh as before it. Fails when a count admits an item every serving
+    read of it would refuse."""
+    item = ItemRef(MIRROR, URI)
+    world["sources"].return_value = [
+        {"namespace": "docs", "source_id": SID, "recheck_after_s": recheck_after_s}
+    ]
+    world["listings"].return_value = [
+        {"namespace": MIRROR, "source_id": SID, "started_at": NOW - timedelta(seconds=120)}
+    ]
+    asked = AsyncMock(side_effect=AssertionError("a count asks no source"))
+    monkeypatch.setattr(app.documents, "page_documents", asked)
+    owners = AsyncMock(return_value={("acme", MIRROR): "docs"})
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    with label_scope.counting_items():
+        found = await item_check.check("acme", [item])
+    assert found == (frozenset({item}) if counted else frozenset())
+    asked.assert_not_awaited()
+
+
 async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
     world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
     with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):

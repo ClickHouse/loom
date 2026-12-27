@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -216,7 +217,21 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
     assert ceilings == [{"max_rows_to_read": 1234}] * 2
 
 
-async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate() -> None:
+async def _locate_repo_keys(ch: RecordingCH) -> object:
+    return await store.locate_repo_keys(ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=ch)
+
+
+async def _locate_per_item_keys(ch: RecordingCH) -> object:
+    label = LabelScope(("P",), per_item={"P~derived": frozenset({21})})
+    return await store.locate_per_item_keys(
+        ORG, label, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
+    )
+
+
+@pytest.mark.parametrize("locate", [_locate_repo_keys, _locate_per_item_keys])
+async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate(
+    locate: Callable[[RecordingCH], Awaitable[object]],
+) -> None:
     def too_many(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("Limit for rows (controlled by 'max_rows_to_read') exceeded", 158)
 
@@ -224,13 +239,9 @@ async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate()
         raise server_error("Table loom.memory does not exist", 60)
 
     with pytest.raises(LocateTooBroad):
-        await store.locate_repo_keys(
-            ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=RecordingCH().on("FROM", too_many)
-        )
+        await locate(RecordingCH().on("FROM", too_many))
     with pytest.raises(Exception, match="does not exist"):
-        await store.locate_repo_keys(
-            ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=RecordingCH().on("FROM", other)
-        )
+        await locate(RecordingCH().on("FROM", other))
 
 
 # ---- a memory's refs on memory.get and memory.get_by_id

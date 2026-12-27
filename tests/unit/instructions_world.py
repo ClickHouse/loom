@@ -107,7 +107,7 @@ class World:
         default_factory=list
     )
     # The label sets each read of the rules left out for their items asked for.
-    private_reads: list[dict[str, set[int]]] = field(default_factory=list)
+    restricted_reads: list[dict[str, set[int]]] = field(default_factory=list)
 
     def memory(
         self,
@@ -221,7 +221,7 @@ class World:
         tagged `tag`, filed under the team or `user_id` and stored under one of their
         shadow's sets, less those its removal entries leave out (judged as `admits` judges
         a fetched row of the shadow's target)."""
-        self.private_reads.append({s: set(ids) for s, ids in label.per_item.items()})
+        self.restricted_reads.append({s: set(ids) for s, ids in label.per_item.items()})
         return [
             (r.namespace, r.memory_key, str(r.memory_id))
             for r in self.heads.values()
