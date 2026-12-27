@@ -86,7 +86,7 @@ export function useTrunkWriterReason(
   return useCallback(
     (ns: string) => {
       if (trunk === "" || ns !== trunk) return writerReason(ns);
-      if (role === null && roleGap({ role, rows, loading }, whoami, trunk)) return null;
+      if (roleGap({ role, rows, loading }, whoami, trunk)) return null;
       return role !== null && canWrite(role) ? null : needsRole("writer", repository, whoami, role, true);
     },
     [writerReason, whoami, role, rows, loading, trunk, repository],
