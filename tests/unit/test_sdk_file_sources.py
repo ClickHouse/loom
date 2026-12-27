@@ -2235,3 +2235,22 @@ def test_request_openings_cannot_authorize_a_new_linked_answer(subject: str) -> 
     ):
         assert local is not None
         assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("stem", "target", "opening"),
+    [("store", "storefront", "Please"), ("graph", "graphics", "Can you")],
+)
+def test_request_openings_cannot_turn_the_command_verb_into_a_declaration(
+    stem: str, target: str, opening: str
+) -> None:
+    sources = {f"src/{stem}.py": "def find(): pass\n", "src/handler.py": f"def {target}(): pass\n"}
+    catalog = _catalog(sources)
+    query = f"{opening} find {target}"
+    for local in (
+        catalog,
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local is not None
+        assert not local.shortlist(query, expected_commit=_COMMIT)

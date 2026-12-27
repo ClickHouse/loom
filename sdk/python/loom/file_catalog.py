@@ -229,9 +229,7 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        # Preserve the original declaration and anchor checks. Only the
-        # topic matcher needs the command to distinguish a subject from a destination.
-        answer = _locations(query, match(self._modules, command_text(query))) or _locations(
+        answer = _locations(query, match(self._modules, query)) or _locations(
             query, connected(query, (), self._owners, self._links)
         )
         # A lowercase request can match the filename of the contract itself.
