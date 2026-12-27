@@ -2059,7 +2059,8 @@ which the next call sends unlisted. Over MCP the `derivation_required` refusal n
 A label can carry per-item entries: the mirrored documents its row was derived from, each
 named by its mirror and source URI (`label_scope.ItemRef`). Such a row is served only to a
 request that every item's current access list admits, as a read of the item's mirror
-admits its copy.
+admits its copy. [Per-item labels](per-item-labels.md) states why, what the protection
+covers and the alternatives not taken.
 
 The items of a label are stored once per distinct set in `label_item_sets`, one row per
 set and item, under the set's id (`label_scope.item_set_id`, the id of its item keys,
@@ -3736,3 +3737,5 @@ the namespace ([upgrades](../operations/upgrades.md)).
 - [Sharing](sharing.md): grants, collections and reading for an audience.
 - [Storage layout](storage-layout.md), [rolling upgrades](rolling-upgrades.md).
 - [Security](security.md): the gate and restricted namespaces.
+- [Per-item labels](per-item-labels.md): the design of per-item entries and the alternatives
+  not taken.

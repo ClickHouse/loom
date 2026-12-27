@@ -849,6 +849,7 @@ server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1              
 server/memory/app/retrieval/memory_vector_leg.py::peer_keys::1                         full_answer_fallback  # a failed read of the graph or the clusters a write's conflict read takes its candidates from: the read ranks the scope by its scan, in full, as it does with no index
 server/memory/app/retrieval/pool.py::_set_chunk_rows::1                                full_answer_fallback  # a failed read beside stage 2: the read after the legs takes its keys, and notes set_chunks_dropped when it fails too
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
+server/memory/app/rows_left_out.py::note_total_left_out::1                             fail_closed  # a listing's total of the rows its scope leaves out, unread: no row is counted and the answer's include_per_item entry names no count
 server/memory/app/run_feedback.py::record_report::1                                    write  # a usage label of a run's report: its failure is logged and left out of the close's event counts
 server/memory/app/run_reads.py::durability_shape::1                                    telemetry  # Health's probe of the run record's storage shape: unread, it reports none and keeps that for the hour
 server/memory/app/run_reads.py::identity::1                                            write  # the run record's reader columns: an unread reader names the token's subject alone; the answer is whole

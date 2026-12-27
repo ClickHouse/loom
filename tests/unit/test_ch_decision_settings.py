@@ -3706,7 +3706,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # A placement decides on its target read again under the decision's lease, and a new
     # proposal supersedes the pending ones this reads.
     "decision placement target": lambda c: decision_lineage_write._reread(
-        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0)
+        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD), ()
     ),
     "pending proposals a placement supersedes": lambda c: decision_lineage_write._pending(
         "acme", _DECISION

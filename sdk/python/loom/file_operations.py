@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import LocationPair, paired_locations, sentences
+from loom.file_intent import LocationPair, paired_locations
 from loom.file_links import Link
 from loom.file_options import (
     GoLoader,
@@ -34,8 +34,24 @@ if TYPE_CHECKING:
     from loom.file_options import _Decl
 
 _Terms = Callable[[str], Iterator[bytes]]
-_ASK = re.compile(r"(?:(?:show|find|locate) (?:me )?)?where (.+?),? and (?:where|how) (.+)")
+_NOUN = r"[a-z]+(?: [a-z]+)?"
+_OWNER = r"(?:an?|the) ([a-z]+)"
+_READ = r"(?:can (?:still )?)?(?:look up|access|see|find|resolve)"
+_LOOKUP = re.compile(
+    rf"(?:i|we) {_READ} {_OWNER}'s ({_NOUN}) (?:from|through|via|in) (?:the|its) parent"
+)
+_PARENT = re.compile(rf"the parent {_READ} {_OWNER}'s ({_NOUN})")
+_SHARES = re.compile(rf"{_OWNER} shares (?:the |its |an? )?({_NOUN}) with (?:its|the) parent")
+_POSSESSIVE = re.compile(rf"{_OWNER} (?:uses|shares) (?:the |its )?(parent|source)'s ({_NOUN})")
+_SAME = re.compile(rf"{_OWNER} uses the same ({_NOUN})(?: as (?:its|the) (parent|source))?")
 _STORE = re.compile(r"is (?:an? |the )?([a-z]+) (?:attached|stored|added|registered|appended)")
+_LINK = re.compile(
+    r"is (?:the|that|this) (?:link|connection|association) (?:set up|established|made|created)"
+)
+_CREATION = re.compile(
+    rf" (?:when|as) (?:{_OWNER} is (?:created|built|initialized)"
+    rf"|(?:i|we|you) (?:create|build|initialize) {_OWNER})$"
+)
 _CHECK = re.compile(
     r"([a-z]+)ing (?:the |an? )?([a-z]+) (?:checks|validates|compares) "
     r"(?:the )?([a-z]+(?: [a-z]+)?)"
@@ -96,48 +112,67 @@ def _comparison(pair: LocationPair) -> _Request | None:
     return _Request(action, False, added, existing, "report", diagnostic, True)
 
 
+def _forwarded(report: str, fields: str) -> tuple[str, str, str] | None:
+    """A lookup from the parent and a shared field describe the same link."""
+    shared, contrast, own = report.partition(" but has its own ")
+    if contrast and own.removeprefix("list of ") not in fields.split(" and "):
+        return None
+    if use := _POSSESSIVE.fullmatch(shared):
+        return use[1], use[2], use[3]
+    if same := _SAME.fullmatch(shared):
+        return same[1], same[3] or "", same[2]
+    for pattern in (_SHARES, _LOOKUP, _PARENT):
+        if match := pattern.fullmatch(shared):
+            return match[1], "parent", match[2]
+    return None
+
+
 def _request(query: str) -> _Request | None:
     if (
-        (pair := paired_locations(query))
-        and not _OTHER_INTENT.search(query)
-        and not _ordered_anchors(query)
-    ):
-        if match := _comparison(pair):
-            return match
-    parts = sentences(query)
-    if (
-        not 1 <= len(parts) <= 2
+        not (pair := paired_locations(query))
         or _ordered_anchors(query)
         or _OTHER_INTENT.search(query)
-        or re.search(r"[^a-zA-Z’' ,.?]|\b[A-Z]{2,}\b", query)
     ):
         return None
-    report = parts[0].lower if len(parts) == 2 else ""
-    mentioned = set(re.findall("[a-z]+", report))
-    ask = _ASK.fullmatch(parts[-1].action.lower())
-    if (
-        not ask
-        or (report and parts[0].asked)
-        or _OTHER.search(" ".join((report, *ask.groups())))
-        or not (result := _RESULT.fullmatch(ask[2]))
+    if match := _comparison(pair):
+        return match
+    report, first, second = (part.lower() for part in pair)
+    if re.search(r"[^a-zA-Z’' ,.?]|\b[A-Z]{2,}\b", query) or not first.startswith("where "):
+        return None
+    first = first.removeprefix("where ")
+    creation = _CREATION.search(first)
+    if creation:
+        first = first[: creation.start()]
+    second = re.sub(r"^how |^where ", "", second)
+    if second.endswith(" copied over"):
+        second = second.removesuffix(" over")
+    if _OTHER.search(" ".join((report, first, second))) or not (
+        result := _RESULT.fullmatch(second)
     ):
         return None
     subject = re.sub(r"^(?:the |an? |its )?", "", result[1] or result[2])
-    if ownership := re.match(r"([a-z]+)'s ", subject):
-        if ownership[1] not in mentioned:
-            return None
+    ownership = re.match(r"([a-z]+)'s ", subject)
+    if ownership:
         subject = subject[ownership.end() :]
-    if not re.fullmatch(r"[a-z]+(?: [a-z]+| and [a-z]+(?: [a-z]+s)?)?", subject):
+    if not re.fullmatch(rf"{_NOUN}(?: and {_NOUN})?", subject):
         return None
     effect = re.sub("ied$", "y", result[3])
-    if store := _STORE.fullmatch(ask[1]):
-        owner = re.match(r"(?:the|an?) ([a-z]{4,}) ", report)
-        if owner:
-            item = store[1]
-            if item == "child" and "parent" in mentioned:
-                item = "it"
-            return _Request(owner[1], True, item, report, effect, subject)
-    if check := _CHECK.fullmatch(ask[1]):
+    if (store := _STORE.fullmatch(first)) or (creation and _LINK.fullmatch(first)):
+        if not (shared := _forwarded(report, subject)):
+            return None
+        entry, source, field = shared
+        if ownership and ownership[1] != source:
+            return None
+        if creation and (creation[1] or creation[2]) != entry:
+            return None
+        item = store[1] if store else "it"
+        if item == "child" and source == "parent":
+            item = "it"
+        return _Request(entry, True, item, field, effect, subject)
+    if not creation and (check := _CHECK.fullmatch(first)):
+        mentioned = set(re.findall("[a-z]+", report))
+        if ownership and ownership[1] not in mentioned:
+            return None
         if report and not {check[2], check[3].split()[0]} <= mentioned:
             return None
         return _Request(check[1], False, check[2], check[3], effect, subject)
@@ -202,7 +237,7 @@ class Operation(NamedTuple):
             return False
         context = set(terms(req.context))
         if self.stored:
-            if not self.inputs <= context:
+            if self.inputs != context or any(not list(terms(w)) for w in req.context.split()):
                 return False
         elif not context & self.inputs or context - self.inputs - self.fields:
             return False
@@ -215,6 +250,8 @@ class Operation(NamedTuple):
         # in the same function cannot supply a missing part of the name.
         matches = []
         for noun in req.fields.split(" and "):
+            if any(not list(terms(w)) for w in noun.split()):
+                return False
             words = set(terms(noun))
             sites = {idx for idx, field in enumerate(self.copies) if words and words <= field}
             if len(sites) != 1:
@@ -378,17 +415,35 @@ def _overwritten(fn: Node, check: Node, new: str, old: str) -> bool:
     return False
 
 
-def _writes_input(step: Node, new: str, old: str) -> bool:
-    for write in _nodes(step, "assignment_statement"):
-        for lhs in _items(write.child_by_field_name("left")):
-            dest = _text(lhs)
-            if (
-                old == dest
-                or old.startswith(dest + ".")
-                or dest.startswith((old + ".", old + "[", new + ".", new + "["))
+def _write_paths(step: Node) -> Iterator[str]:
+    """Follow only the storage operand. A size or index expression is a read."""
+    for write in _nodes(step, "assignment_statement", "call_expression"):
+        if write.type == "call_expression":
+            if _child(write, "function") not in ("clear", "copy", "delete", "append"):
+                continue
+            targets = _items(write.child_by_field_name("arguments"))[:1]
+        else:
+            targets = _items(write.child_by_field_name("left"))
+        for target in targets:
+            fields = []
+            while target.type in (
+                "selector_expression",
+                "parenthesized_expression",
+                "slice_expression",
+                "index_expression",
             ):
-                return True
-    return False
+                if target.type == "selector_expression":
+                    fields.append(_child(target, "field"))
+                target = _items(target)[0]
+            if target.type == "identifier":
+                yield ".".join((_text(target), *reversed(fields)))
+
+
+def _writes_input(step: Node, new: str, old: str) -> bool:
+    return any(
+        dest in (new, old) or old.startswith(dest + ".") or dest.startswith((old + ".", new + "."))
+        for dest in _write_paths(step)
+    )
 
 
 def _checked(fn: Node, helper: str) -> Iterator[tuple[str, str, bool]]:
@@ -491,6 +546,21 @@ def _diagnostic(fn: Node, check: Node, terms: _Terms) -> str:
     return message
 
 
+def _allocated(init: Node, source: str, *, appending: bool) -> bool:
+    """An append loop starts empty. A direct copy needs room for every element."""
+    values = _items(init.child_by_field_name("right"))
+    if len(values) != 1 or _child(values[0], "function") != "make":
+        return False
+    args = _items(values[0].child_by_field_name("arguments"))
+    size = f"len({source})"
+    return (
+        len(args) in (2, 3)
+        and args[0].type == "slice_type"
+        and _text(args[1]) == ("0" if appending else size)
+        and (len(args) == 2 or _text(args[2]) == size)
+    )
+
+
 def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
     """Check the actual operands of the named operation on the returned value."""
     steps = _body(fn)
@@ -500,16 +570,29 @@ def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
         return "report", _diagnostic(fn, steps[0], terms)
     verbs = _spelling(_child(fn, "name"))
     src, dest = _child(steps[0], "right"), _child(steps[0], "left")
+    result = _child(fn, "result")
     if (
         not verbs
         or steps[0].type != "short_var_declaration"
         or not dest.isidentifier()
         or not src.isidentifier()
-        or _child(fn, "parameters") != f"({src} {_child(fn, 'result')})"
+        # Assigning a pointer would overwrite the input at the first allocation.
+        or not result.isidentifier()
+        or _child(fn, "parameters") != f"({src} {result})"
         or _text(steps[-1]) != "return " + dest
-        or _rebound(fn, verbs[0])
+        or _rebound(fn, verbs[0], "make", "len")
     ):
         return None
+    # The struct copy shares each slice with the input until its own allocation.
+    first_write: dict[str, Node] = {}
+    for step in steps[1:-1]:
+        if _rebound(step, src) or next(_nodes(step, "return_statement", "defer_statement"), None):
+            return None
+        for path in _write_paths(step):
+            if path in (src, dest) or path.startswith(src + "."):
+                return None
+            if path.startswith(dest + "."):
+                first_write.setdefault(path, step)
     fields: list[str] = []
     siblings = {_text(node) for node in _nodes(fn, "field_identifier")}
     for init, step in pairwise(steps[1:-1]):
@@ -517,9 +600,13 @@ def _effect(fn: Node, terms: _Terms) -> tuple[str, str] | None:
         if fields and _escapes([step], dest, siblings):
             return None
         field = re.fullmatch(rf"{dest}\.(\w+(?:\.\w+)*)", _child(init, "left"))
-        if not field or not _child(init, "right").startswith("make([]"):
+        if not field:
             continue
         target, source = dest + "." + field[1], src + "." + field[1]
+        if first_write.get(target) != init or not _allocated(
+            init, source, appending=step.type == "for_statement"
+        ):
+            continue
         if _text(step) != f"{verbs[0]}({target}, {source})":
             if step.type != "for_statement" or len(_body(step)) != 1:
                 continue

@@ -289,6 +289,17 @@ argument the op does not declare but a key the transports read
 can be tested against offline, until ledger retention removes it
 ([rule 712](../../architecture/rolling-upgrades.md#the-rules)).
 
+The same mark keeps two namespace names out of a ledger row and its digest: the namespace
+a `knowledge.move` call sends its documents to (`to_namespace`) and the namespaces a
+`governance.declassify` call drops (`drop_namespaces`). Each row is filed under the
+namespace the call addresses, whose admin may read none of them, and the audit row of each
+call names them only to a reader of them ([reading the trail](#reading-the-trail)). A
+copy's ledger row keeps its source in `from_namespace`, which `erasure.export` answers
+blank to a caller who does not read the source; beside a blank `from_namespace` it answers
+`_sha256` as `''`, since the digest covers the name. A move's or a declassification's row
+an earlier build wrote keeps a digest that covers the names, until ledger retention
+removes it ([rule 979](../../architecture/rolling-upgrades.md#the-rules)).
+
 ## The row
 
 `loom.audit_log` is a `MergeTree` partitioned by month and ordered by
@@ -848,8 +859,10 @@ async with Agent(org="acme", namespace="support", agent="auditor") as admin:
 
 An erasure keeps the audit trail, including its own audit row; the residue census does not
 require `loom.audit_log` to be empty. For a `user_id` scope the export matches `subject` by
-substring, since the table has no `user_id` column. See
-[retention and erasure](../memory/retention-and-erasure.md).
+substring, since the table has no `user_id` column, and serves a row only when a part of
+its subject the caller is answered as stored holds the user id: a row that holds the id
+only in a name the caller does not read is not in that caller's export. See
+[retention and erasure](../memory/retention-and-erasure.md#exporting-what-loom-holds).
 
 ## Settings
 
