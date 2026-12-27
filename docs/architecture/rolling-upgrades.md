@@ -23227,7 +23227,7 @@ in ClickHouse as before.
      namespace incomplete, and once N-1 stops N rebuilds the rows with their removals and
      tombstones a link retracted after N-1's tail.
 
-948. **A large document namespace's coded copy is clustered for its graph, and a
+949. **A large document namespace's coded copy is clustered for its graph, and a
      namespace admin chooses what a search reads while its graph cannot serve** (no
      migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
      change: `knowledge.vector_search_set` takes `fallback` and no longer needs
