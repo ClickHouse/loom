@@ -147,14 +147,47 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         sdk_class="LabelRefused",
         carries=("namespaces",),
     ),
-    # Its body names its own step, which says how long the write's reads attribute it.
+    # Each body names the step of its `cause` (`errors.PerItemLabelOverLimitError`): a row
+    # is keyed by code and reason, so this step, for a body without one, names both remedies.
     *_rows(
         "per_item_label_over_limit",
         status=422,
         code="VALIDATION_FAILED",
-        next_step="Start a new run only for work unrelated to the restricted items read.",
+        next_step="For a write, start a new run only for work unrelated to the restricted "
+        "items read; for a share, open the memory in the dashboard and use Publish or "
+        "Request publication, and the row stays kept.",
         sdk_class="LabelRefused",
         carries=("cause", "next_step"),
+    ),
+    *_rows(
+        "audience_person_entry",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Keep the row in its person's own scope.",
+        sdk_class="LabelRefused",
+    ),
+    # The second sentence of the refusal's message, so the MCP text says it once.
+    *_rows(
+        "disclosure_incomplete",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Preview again and confirm with every item it names.",
+        sdk_class="LabelRefused",
+    ),
+    *_rows(
+        "disclosure_not_allowed",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="Publish from the dashboard where you hold the rights, else keep the row in "
+        "your own scope or use Request publication in the memory drawer.",
+    ),
+    *_rows(
+        "no_publisher",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Name a target that a holder of the declassify role writes, or ask a "
+        "collection admin to give that role to someone on the items' lists who writes the "
+        "target.",
     ),
     *_rows(
         "preview_required",

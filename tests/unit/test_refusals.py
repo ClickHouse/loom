@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args, get_type_hints
 
 import pytest
 
@@ -18,7 +18,9 @@ from server.auth.bearer import unavailable_reason
 from server.auth.jwt import BotFlagsPending
 from server.core.errors import (
     CLASS_BY_CODE,
+    DisclosureIncompleteError,
     LoomServerError,
+    PerItemLabelOverLimitError,
     ReplyBudgetTooSmallError,
     classified,
     error_class,
@@ -31,6 +33,7 @@ from server.core.refusals import (
     Refusal,
     next_step_for,
 )
+from server.memory.api.models_labels import Withheld
 from server.transport.mcp_refusals import refusal_text
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -329,6 +332,20 @@ def row_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> li
     return out
 
 
+def withheld_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> list[str]:
+    """The reasons a stored write names in `withheld` whose row disagrees with their raise
+    sites: a 200 answers them, so one has a row only while an error class still refuses
+    another call with it."""
+    listed = {row.reason for row in rows}
+    out = []
+    for reason in get_args(Withheld.model_fields["reason"].annotation):
+        if reason in listed and reason not in sites:
+            out.append(f"{reason}: a 200 withheld reason has a refusal row")
+        elif reason in sites and reason not in listed:
+            out.append(f"{reason}: refused with no refusal row")
+    return out
+
+
 def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
     """The rows whose code no SDK maps to a class: a code neither `CLASS_BY_CODE` nor the
     errors reference names, or one Ruby's generated class table lacks (the SDKs generate
@@ -441,6 +458,23 @@ def test_a_row_no_error_class_raises_fails(sites: dict[str, set[Site]]) -> None:
     assert row_mismatches((replace(seeded, oauth="invalid_target"),), sites) == []
 
 
+def test_a_withheld_reason_has_a_row_only_while_a_call_is_refused_with_it(
+    sites: dict[str, set[Site]],
+) -> None:
+    """A copy of a row that carries items is still refused `derived_from_mirror`, the word
+    a stored write names in `withheld`; nothing is refused `per_item_label_too_wide`."""
+    assert withheld_mismatches(REFUSALS, sites) == []
+    assert any(s.cls == "DerivedFromMirrorError" for s in sites["derived_from_mirror"])
+    seeded = replace(REFUSALS_BY_REASON["derived_from_mirror"], reason="per_item_label_too_wide")
+    assert withheld_mismatches((*REFUSALS, seeded), sites) == [
+        "per_item_label_too_wide: a 200 withheld reason has a refusal row"
+    ]
+    dropped = tuple(r for r in REFUSALS if r.reason != "derived_from_mirror")
+    assert withheld_mismatches(dropped, sites) == [
+        "derived_from_mirror: refused with no refusal row"
+    ]
+
+
 def test_an_unmapped_row_fails() -> None:
     seeded = Refusal("seeded", 422, "NOPE", retryable=False, next_step="x.")
     assert unmapped((seeded,)) == [
@@ -478,6 +512,40 @@ def test_each_derivation_reason_has_its_own_step() -> None:
     assert "mirror" not in steps["derivation_unknown"] + steps["label_too_wide"]
     assert "run" not in steps["derived_from_mirror"] + steps["label_too_wide"]
     assert "declassify" not in steps["derivation_unknown"] + steps["derived_from_mirror"]
+
+
+@pytest.mark.parametrize(
+    "cause", get_args(get_type_hints(PerItemLabelOverLimitError.__init__)["cause"])
+)
+def test_an_over_limit_body_keeps_the_step_of_its_cause(cause: str) -> None:
+    """The row is keyed by code and reason, never `cause`: the error's own step reaches the
+    HTTP body and the MCP text once, and the row's never does."""
+    row = REFUSALS_BY_REASON["per_item_label_over_limit"]
+    err = PerItemLabelOverLimitError(cause=cause)
+    detail = err.to_detail()
+    body = classified(detail, err.status_code)
+    step = detail["next_step"]
+    assert body["next_step"] == step != row.next_step
+    assert refusal_text(body) == (
+        f"VALIDATION_FAILED (per_item_label_over_limit): {detail['message']} Next: {step}"
+    )
+    assert not re.search(r"\d", step), cause
+
+
+def test_an_over_limit_body_without_a_step_gets_a_writes_and_a_shares() -> None:
+    row = REFUSALS_BY_REASON["per_item_label_over_limit"]
+    body = classified(_body(row, cause="kept_limit"), row.status)
+    assert body["next_step"] == row.next_step
+    assert "For a write" in row.next_step and "for a share" in row.next_step
+
+
+def test_a_step_the_message_already_says_is_said_once() -> None:
+    err = DisclosureIncompleteError(2)
+    body = classified(err.to_detail(), err.status_code)
+    assert body["next_step"] == REFUSALS_BY_REASON["disclosure_incomplete"].next_step
+    text = refusal_text(body)
+    assert text == f"VALIDATION_FAILED (disclosure_incomplete): {body['message']}"
+    assert text.endswith(body["next_step"])
 
 
 def test_retry_step_reads_the_wait() -> None:

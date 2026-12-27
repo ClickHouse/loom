@@ -13,9 +13,10 @@ module ClickHouse
     end
 
     # A write refused for the label the server would store it under (derivation_required,
-    # derivation_unknown, derived_from_mirror, label_too_wide, per_item_label_over_limit):
-    # nothing was stored. namespaces names the namespaces the write read, as the body lists
-    # them; [] when it names none.
+    # derivation_unknown, derived_from_mirror, label_too_wide, per_item_label_over_limit,
+    # audience_person_entry, disclosure_incomplete): nothing was stored. namespaces names
+    # the namespaces the write read, as the body lists them; [] for a refusal that names
+    # none, as the per-item and disclosure refusals name no item and no namespace.
     class LabelRefused < ValidationFailed
       def namespaces
         listed = detail["namespaces"]

@@ -161,9 +161,11 @@ export class SecretRefused extends ValidationError {}
 /**
  * 422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would store
  * it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
- * `label_too_wide`, `per_item_label_over_limit`): nothing was stored. `namespaces` names the
- * namespaces the write read, as the body lists them; empty when it names none. A
- * `per_item_label_over_limit` body names its `cause` and `next_step` in `detail`.
+ * `label_too_wide`, `per_item_label_over_limit`, `audience_person_entry`,
+ * `disclosure_incomplete`): nothing was stored. `namespaces` names the namespaces the write
+ * read, as the body lists them; empty for a refusal that names none, as the per-item and
+ * disclosure refusals name no item and no namespace. A `per_item_label_over_limit` body
+ * names its `cause` and the `next_step` of that cause in `detail`.
  */
 export class LabelRefused extends ValidationError {
   get namespaces(): readonly string[] {
