@@ -475,7 +475,8 @@ async def copy_ch_unit(
     returns its fingerprint. A unit C1 changed during its read lands as read and stays
     unrecorded, for the next pass or the delta after the hold (None). C2 holding other
     rows than the attempt read or sent is tried again, and the `ATTEMPTS`th raises
-    `CopyFailed`."""
+    `CopyFailed`. A staged table's staging table must exist (`create_staging`, once a
+    pass)."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
     unit = f"{table.name}/{p}"
@@ -513,7 +514,7 @@ async def copy_ch_unit(
 
 async def _write(target: Any, table: ChTable, move: Move, p: str, block: Any, token: str) -> int:
     """Insert `block` into partition `p` of C2's table, through the run's staging table
-    when the table is `staged` (`copy_ch_table` creates it); returns the rows written."""
+    when the table is `staged` (`create_staging` creates it); returns the rows written."""
     if not table.staged:
         return int(await target.insert_native(table.target, table.columns, block, token=token))
     staging = table.staging(move.owner)
