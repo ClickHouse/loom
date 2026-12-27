@@ -23,6 +23,7 @@ from server.code.app.index import dependent_pages, ingest, ingest_parse
 from server.code.app.index import dependents as d
 from server.code.app.index.denylist import Denylist
 from server.code.app.index.dependent_pages import Scan, target_batches
+from server.code.app.unit_risk import CallerMove
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads_active
 from server.settings import settings
@@ -237,6 +238,9 @@ def _owed(repo: _Repo) -> dict[str, Any]:
     return dict(json.loads(str(row.get("detail") or "{}")).get("paths") or {})
 
 
+_MOVE = CallerMove("target", (), (("calls", "caller", "target", "src/a.cpp", 3),))
+
+
 def _fakes(missing: set[str] | None = None):
     seen: list[tuple[str, dict[str, Any]]] = []
 
@@ -246,6 +250,8 @@ def _fakes(missing: set[str] | None = None):
     class _S:
         skipped = False
         edges_new, edges_tombstoned, misses_new, misses_tombstoned = 2, 1, 0, 1
+        caller_moves = [_MOVE]
+        call_sources = ["caller"]
 
     async def ingest_file(repo, org, ns, *, path, source, commit_sha, **kw):
         seen.append((path, kw))
@@ -956,6 +962,8 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
         )
     )
     assert (res.reingested, res.skipped, res.errors) == (1, 1, 1)
+    # the re-extracted file's edge moves, for the commit's risk refresh
+    assert (res.caller_moves, res.call_sources) == ([_MOVE], ["caller"])
 
 
 def test_drain_pending_respects_budget_and_writes_the_rest_back() -> None:

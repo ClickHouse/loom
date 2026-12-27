@@ -21,15 +21,9 @@ table that removes it:
   function symbols (a symbol-shaped search serves symbol units, id =
   symbol_id).
 - `refresh_for_commit` — the ingest's write: the commit's changed files and the files whose
-  amp or callees its edge diffs moved (a caller's rows to a target that appeared or went, or
-  that went from all paired with compiler rows to one unpaired, or back:
-  `amp_moved_targets`; a caller whose `calls` rows changed, in every file holding its id),
-  capped, built in the weekly pass's rounds (the reached set is a path-only read, and a set
-  past one round keeps its symbols). The other files its calls reach keep their rows and
-  stamps, since no edge a row is built from moved for them. A target with more than 1,000
-  caller rows (`risk.CALLERS_LIMIT`) is the exception: the capped read keeps rows by tier,
-  confidence, path and line, so an edit that moves none of its callers can still change
-  which callers it counts, and the weekly pass catches it.
+  amp or callees its edge diffs moved (`amp_moved_targets`), capped, built in the weekly
+  pass's rounds (the reached set is a path-only read, and a set past one round keeps its
+  symbols). The other files keep their rows and stamps.
 - `refresh_namespace` — the weekly pass's write, with churn
   and the tested set read once for the namespace. It is resumable and
   budgeted: one statement reads the newest stamp per path
@@ -47,11 +41,13 @@ table that removes it:
 
 An edited unit is a new key (chunk ids are content-addressed), so it misses the table until
 its ingest writes the row: freshness for the unit's own edit is one ingest cycle by
-construction, as it is for a unit whose callers or callees a commit's edge diffs moved, a
-deleted file's rows included. The max-age bound covers what moves a row outside those diffs,
-which the weekly pass refreshes: churn (the PR backfill), the tested flag (the test map), a
-compiler-tier index landing, the edges a commit's dependents re-resolve, a reached file past
-the commit's cap, and a target past the 1,000-row caller cap.
+construction, as it is for a unit whose callers or callees the edge diffs of a commit and of
+its dependents step moved. The max-age bound covers the rest, which the weekly pass
+refreshes: churn (the PR backfill), the tested flag (the test map), a compiler-tier index
+landing, the edges a later dependents drain or the closure repair writes, a reached file
+past the commit's cap, and a target with more than 1,000 caller rows (`risk.CALLERS_LIMIT`),
+whose capped read keeps rows by tier, confidence, path and line, so an edit that moves none
+of its callers can still change which it counts.
 """
 
 from __future__ import annotations
@@ -85,7 +81,7 @@ logger = logging.getLogger("loom.code_unit_risk")
 TABLE = "code_unit_risk"
 # paths a commit's refresh may reach through the symbols whose amp or callees it moved
 # (changed files always run)
-COMMIT_CALLEE_PATHS_MAX = 200
+COMMIT_REACHED_PATHS_MAX = 200
 # the weekly builder's round: paths built, staged and inserted together; the chunk-span
 # read takes the round in one statement
 BUILD_PATHS_PER_ROUND = 200
@@ -460,7 +456,7 @@ async def commit_paths(
     changed_paths: list[str],
     symbol_ids: list[str],
     *,
-    max_callee_paths: int = COMMIT_CALLEE_PATHS_MAX,
+    max_reached_paths: int = COMMIT_REACHED_PATHS_MAX,
 ) -> list[str]:
     """The files a commit's refresh covers: its changed files, then the files defining
     `symbol_ids` (the targets whose amp it moved and the callers whose callees it moved),
@@ -472,13 +468,11 @@ async def commit_paths(
     changed = set(paths)
     ids = [s for s in dict.fromkeys(symbol_ids) if s]
     reached = (await repo.symbol_paths_by_ids(org, ns, ids)) if ids else set()
-    return paths + sorted(reached - changed)[:max_callee_paths]
+    return paths + sorted(reached - changed)[:max_reached_paths]
 
 
 class CallerMove(NamedTuple):
-    """One caller's parser rows to one target in a file, on either side of a commit's edge
-    diff: the target's symbol id, and the rows' sites (`scip_site`) before the write and
-    after it (`ingest_reconcile.note_amp_moves`)."""
+    """One caller's parser rows to one target in a file (`ingest_reconcile.note_risk_moves`)."""
 
     target: str
     before: tuple[ScipSite, ...]
@@ -489,32 +483,40 @@ async def amp_moved_targets(
     repo: CodeRepo, org: str, ns: str, moves: Sequence[CallerMove]
 ) -> list[str]:
     """The targets whose amp a commit's edge diffs moved. Amp counts the distinct names that
-    call a target after `prefer_scip_edges` drops each parser row whose site a compiler row
-    holds, so a caller's parser rows to a target add its name when one of them is unpaired.
-    A move changes that when its rows appear or go, or when they go from all paired to one
-    unpaired, or back. The compiler tier is indexed at its own pace, so an edit can move a
-    row onto or off a compiler row's line, or add or remove a second call beside a paired
-    one. One read of the compiler rows of the files whose moves hold rows on both sides, 100
-    paths a statement, and none for a commit without such a move.
+    call a target after `prefer_scip_edges` drops each parser row sharing its site
+    (`scip_site`) with a compiler row read for the target's file, so a caller's parser rows
+    to a target add its name while one of them is unpaired. A move counts its target when
+    that flips, an empty side being all paired: its rows came or went, an edit moved a call
+    onto or off a line the compiler tier (indexed at its own pace) still holds, or added or
+    removed a call beside a paired one.
 
-    The site is `prefer_scip_edges`' own pairing key (`scip_site`): a change to what it
-    pairs on changes this rule with it. The risk read selects no revision or call ranges, so
-    `_separate_call` never keeps a paired parser row there."""
+    A compiler row to the target pairs in every file holding the target. One to another id
+    pairs only where that file holds the other id too, which these rows do not say, so a
+    move with such a site counts its target. One read of the moved files' compiler rows,
+    100 paths a statement, none when no move changed its sites. The risk read selects no
+    revision or call ranges, so `_separate_call` never keeps a paired parser row there."""
     from server.code.store.index import scip_site
 
-    kept = [m for m in moves if m.before and m.after]
-    paths = sorted({site[3] for m in kept for site in m.before + m.after})
+    changed = [m for m in moves if m.before != m.after]
+    paths = sorted({site.path for m in changed for site in m.before + m.after})
     compiler = await repo.live_edges_for_paths(org, ns, paths, "scip") if paths else {}
-    held = {scip_site(r) for rows in compiler.values() for r in rows}
+    bound: dict[ScipSite, set[str]] = {}
+    for rows in compiler.values():
+        for r in rows:
+            bound.setdefault(scip_site(r), set()).add(str(r["to_symbol_id"]))
 
-    def counts(sites: tuple[ScipSite, ...]) -> bool:
-        return any(site not in held for site in sites)
+    def unpaired(target: str, sites: tuple[ScipSite, ...]) -> bool:
+        return any(target not in bound.get(site, ()) for site in sites)
+
+    def unsure(target: str, sites: tuple[ScipSite, ...]) -> bool:
+        return any(site in bound and target not in bound[site] for site in sites)
 
     return sorted(
         {
             m.target
-            for m in moves
-            if not (m.before and m.after) or counts(m.before) != counts(m.after)
+            for m in changed
+            if unsure(m.target, m.before + m.after)
+            or unpaired(m.target, m.before) != unpaired(m.target, m.after)
         }
     )
 
@@ -528,10 +530,9 @@ async def refresh_for_commit(
     caller_moves: Sequence[CallerMove],
     call_sources: Sequence[str],
 ) -> int:
-    """Rows for a commit's files and the files whose amp or callees its edge diffs moved:
-    the files defining the targets `amp_moved_targets` finds in `caller_moves`, and those
-    holding `call_sources`, the callers whose `calls` rows the diffs wrote or replaced
-    (`ingest_reconcile.note_amp_moves`). Returns the rows written. Raises to the caller (the
+    """Rows for a commit's files and the files whose amp or callees its edge diffs moved: the
+    files holding the targets `amp_moved_targets` counts or a caller in `call_sources`
+    (`ingest_reconcile.note_risk_moves`). Returns the rows written. Raises to the caller (the
     ingest records, never fails the commit — its index rows are durable already). The paths
     go through the weekly pass's rounds (`BUILD_PATHS_PER_ROUND`): a commit's set is one
     round almost always (changed files + up to 200 reached), and a larger one — a 500-file

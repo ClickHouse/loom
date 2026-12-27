@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import ingest, ingest_headers, ingest_stats
+from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.unit_risk import CallerMove
 from server.settings import settings
 
@@ -121,6 +122,47 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
     assert stats.call_sources == ["s1"]
     # a file with no contract row writes nothing to that table
     assert stats.contracts_tombstoned == 0
+
+
+class _Refuse:
+    def refusal(self, path: str, source: bytes) -> str:
+        return "excluded: vendored path"
+
+
+def test_a_file_the_denylist_now_refuses_hands_its_calls_to_the_risk_refresh() -> None:
+    """The denylist refusal tombstones the file as a delete does, through either reader."""
+    move = CallerMove("s9", (("calls", "f", "g", PATH, 4),), ())
+    stats = asyncio.run(
+        ingest.ingest_file(
+            _Repo(),  # type: ignore[arg-type]
+            "o",
+            "n",
+            path=PATH,
+            source=b"int f();",
+            commit_sha="a" * 40,
+            embedding_model="m",
+            denylist=_Refuse(),  # type: ignore[arg-type]
+        )
+    )
+    assert (stats.excluded, stats.caller_moves, stats.call_sources) == (
+        "excluded: vendored path",
+        [move],
+        ["s1"],
+    )
+    too_large = BlobTooLarge(PATH, 10**9, "b" * 40, 10**6, b"int f();")
+    stats = asyncio.run(
+        ingest.record_oversize(
+            _Repo(),  # type: ignore[arg-type]
+            "o",
+            "n",
+            path=PATH,
+            too_large=too_large,
+            commit_sha="a" * 40,
+            embedding_model="m",
+            denylist=_Refuse(),  # type: ignore[arg-type]
+        )
+    )
+    assert (stats.caller_moves, stats.call_sources) == ([move], ["s1"])
 
 
 def test_a_deleted_file_takes_its_contract_rows_before_its_file_row() -> None:

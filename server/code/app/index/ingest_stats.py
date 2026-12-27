@@ -67,7 +67,7 @@ class FileIngestStats:
     header_paths: tuple[str, ...] = ()
     headers_read: int = 0
     # What the commit's risk refresh reads from the edge stage
-    # (`ingest_reconcile.note_amp_moves`).
+    # (`ingest_reconcile.note_risk_moves`).
     caller_moves: list[CallerMove] = field(default_factory=list)
     call_sources: list[str] = field(default_factory=list)
 

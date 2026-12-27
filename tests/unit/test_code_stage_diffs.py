@@ -154,8 +154,8 @@ async def test_write_edge_diff_inserts_new_keys_and_tombstones_gone_ones() -> No
 async def test_a_call_moved_down_keeps_its_caller_pair() -> None:
     """An edit above a call moves its row to another line: the row is written again and the
     old one retired, but no target gained or lost a caller name. Both sites go to the risk
-    refresh, which counts the target only when the compiler rows pair one side and not the
-    other. A row of another kind than a caller's moves no amp."""
+    refresh, which counts the target only when one side's rows are all paired with compiler
+    rows and the other's are not. A row of another kind than a caller's moves no amp."""
     read, used = _edge("read", 2), _edge("Type", 3)
     used.edge_kind = "uses_type"
     first = _Repo()

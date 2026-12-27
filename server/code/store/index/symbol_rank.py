@@ -7,7 +7,7 @@ handlers and tests can feed these fixtures directly.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.domain.index.test_conventions import TS_TEST_VARIANT
 
@@ -75,14 +75,18 @@ def _separate_call(row: dict[str, Any], peers: list[dict[str, Any]]) -> bool:
     return not wanted.issubset(covered)
 
 
-# (edge_kind, bare caller name, bare target name, path, line)
-ScipSite = tuple[str, str, str, str, int]
+class ScipSite(NamedTuple):
+    edge_kind: str
+    caller: str  # bare name
+    target: str  # bare name
+    path: str
+    line: int
 
 
 def scip_site(row: dict[str, Any]) -> ScipSite:
     """The key `prefer_scip_edges` pairs a parser row with a compiler row on. The commit's
     risk refresh reads it too (`unit_risk.amp_moved_targets`), so both change together."""
-    return (
+    return ScipSite(
         str(row.get("edge_kind", "")),
         _bare_name(str(row["from_qualified_name"])),
         _bare_name(str(row["to_qualified_name"])),

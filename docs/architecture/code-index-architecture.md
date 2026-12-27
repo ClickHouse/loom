@@ -1929,10 +1929,9 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 | `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
 
 A commit's ingest rewrites the risk rows of its changed files and of the files whose caller
-counts or callee lists its edge changes moved (`unit_risk.refresh_for_commit`). The other
-rows keep their stamp until the weekly pass rewrites them, before
-`code_unit_risk_max_age_s`, which bounds what moves a row outside a commit's edge changes:
-churn, the test map, a compiler-tier index, the edges of re-resolved dependents.
+counts or callee lists its edge changes moved (`unit_risk.refresh_for_commit`). Every other
+row is rewritten by the weekly pass within `code_unit_risk_max_age_s`; the unit-risk module
+docstring names what moves a row between those passes.
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the

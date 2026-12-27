@@ -472,7 +472,7 @@ async def write_edge_diff(
     stats.edges_tombstoned = len(edge_tombstones)
     replaced = [row for ekey, row in existing_edge_keys.items() if ekey not in kept]
     stored = edge_rows + [existing_edge_keys[ekey] for ekey in kept]
-    note_amp_moves(stats, existing_edges, stored, edge_rows + replaced)
+    note_risk_moves(stats, existing_edges, stored, edge_rows + replaced)
     await repo.insert_rows("code_edges", edge_rows + edge_tombstones)
 
 
@@ -480,20 +480,19 @@ def _caller_group(r: dict[str, Any]) -> tuple[str, str, str]:
     return (str(r["edge_kind"]), str(r["from_qualified_name"]), str(r["to_symbol_id"]))
 
 
-def note_amp_moves(
+def note_risk_moves(
     stats: FileIngestStats,
     before: list[dict[str, Any]],
     after: list[dict[str, Any]],
     moved: list[dict[str, Any]],
 ) -> None:
-    """What the commit's risk refresh needs from this file's edge diff. `caller_moves`
-    (`CallerMove`): for each caller-kind (edge kind, caller name, target) whose rows the
-    diff wrote or replaced, the sites of its rows before the write and after it.
+    """What the commit's risk refresh needs from this file's edge diff. `caller_moves`: for
+    each caller-kind (edge kind, caller name, target) with a row the diff wrote or replaced,
+    the sites of its rows before the write and after it (`unit_risk.amp_moved_targets`).
     `call_sources`: the callers of the `calls` rows it wrote or replaced, whose callee lists
-    those rows feed in every file that holds the caller's id (a header holding its source's
-    ids). `before` and `after` are the file's stored rows on either side of the write; a
-    group with no moved row has the same rows on both sides and cannot move its target's
-    amp. A deleted file passes its rows as `before` and `moved`."""
+    those rows feed in every file holding the caller's id (a header holding its source's
+    ids). `before` and `after` are the file's stored rows on either side of the write. A
+    deleted file passes its rows as `before` and `moved`."""
     touched = {
         _caller_group(r) for r in moved if str(r["edge_kind"]) in CALLER_KINDS and r["to_symbol_id"]
     }
@@ -512,7 +511,7 @@ def note_amp_moves(
         {
             str(r["from_symbol_id"])
             for r in moved
-            if r["edge_kind"] == "calls" and r["from_symbol_id"]
+            if str(r["edge_kind"]) == "calls" and r["from_symbol_id"]
         }
     )
 
