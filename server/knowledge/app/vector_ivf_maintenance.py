@@ -97,6 +97,15 @@ tier, written by a release before this one or while the centroids could not be r
 are moved into their nearest cluster once they reach `vector_ivf_target_cluster_rows`,
 as the build's rewrite moves them.
 
+**A derived shadow** (`naming.shadow_of`) keeps its clusters under its target's scope
+`derived` (`shadow_clusters`), trained within its label sets, and takes its own clusters
+lease. Every erasure that reaches its copy rows, every one its `recentre` row records
+and every user erasure that finds it serving or building where the user wrote a
+document drops them under that lease before the rows go (`drop_shadow_clusters`): its
+target's `generation/documents/derived` row names none, and every centroid of the scope
+is deleted, so reads take the shadow's label sets whole and its build trains again. No
+split or assignment runs in a shadow.
+
 The counts land in the namespace's `maintenance` row (`fresh_rows`, `oversized`), which
 the status reads; the `generation` row has writers outside the lease, which a count
 written there could put back. A namespace whose method is neither `ivf` nor `hnsw` is
@@ -121,7 +130,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from server.core import leases, org_registry
+from server.core import leases, naming, org_registry
 from server.core.ch import decision_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
@@ -573,6 +582,8 @@ async def _erase_in(
     async with clusters_lease(org, namespace, wait_s=ERASURE_WAIT_SECONDS) as mine:
         if not mine:
             raise leases.LeaseBusy(lease_name(org, namespace))
+        if naming.is_shadow(namespace):
+            return await _erase_shadow(org, namespace, delete, models or (), due)
         spent = _hold_budget()
         serving, detail = await generation_row(org, namespace)
         if models is None:
@@ -615,6 +626,50 @@ async def _erase_in(
         if read:
             await vector_recentre.settle(org, namespace, due)
         return deleted
+
+
+async def _erase_shadow(
+    org: str,
+    shadow: str,
+    delete: DeleteRows,
+    models: Sequence[str],
+    due: vector_recentre.Due,
+) -> int:
+    """`_erase_in` of a derived shadow, under its clusters lease: its clusters dropped
+    (`drop_shadow_clusters`) before its erased rows of `models` go, and the clusters its
+    `recentre` row recorded (`due`) settled. The rows deleted."""
+    await drop_shadow_clusters(org, shadow)
+    deleted = 0
+    for model in models:
+        deleted += await delete(shadow, model)
+    await vector_recentre.settle(org, shadow, due)
+    return deleted
+
+
+async def drop_shadow_clusters(org: str, shadow: str) -> None:
+    """Drop a derived shadow's clusters, under its clusters lease: its target's
+    `generation/documents/derived` row names no generation, so reads take the shadow's
+    label sets whole once the state they read is that row's, and every centroid of the
+    scope is deleted, of any model and generation, on every replica before it returns,
+    so the build's next hold of the lease finds its generation gone and trains again
+    (`shadow_clusters`). The rows stay under their cluster ids, which a whole read of
+    a set reads."""
+    target, scope = methods.state_address(shadow)
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
+    )
+    if rows and (rows[0]["value"] or rows[0]["detail"]):
+        await index_state.write_slot(
+            DOCUMENT_INDEX,
+            org,
+            target,
+            methods.SHADOW_GENERATION_SLOT,
+            "",
+            detail="{}",
+            actor=DOCUMENT_INDEX.actor,
+        )
+    if await vector_centroids.generation_span(org, target, _CLASS, scope) != (0, 0):
+        await vector_centroids.delete_other_generations(org, target, _CLASS, scope, generation=0)
 
 
 async def _keep_only(org: str, namespace: str, generation: int) -> None:
@@ -891,8 +946,9 @@ async def clear_namespaces(org: str, namespaces: Sequence[str], delete: DeleteNa
     """For a namespace erasure no legal hold narrows: each namespace's copy rows, every
     one of its document centroids, its `generation` and `maintenance` rows and the
     clusters its `recentre` row records, under its clusters lease, so no split or
-    assignment writes one back. The rows deleted. LeaseBusy as for
-    `recentre_and_delete`."""
+    assignment writes one back; a derived shadow's clusters, which its target holds, are
+    dropped (`drop_shadow_clusters`), so its build writes none back. The rows deleted.
+    LeaseBusy as for `recentre_and_delete`."""
     with _erasure_statements():
         deleted = 0
         for ns in sorted(set(namespaces)):
@@ -900,6 +956,8 @@ async def clear_namespaces(org: str, namespaces: Sequence[str], delete: DeleteNa
                 if not mine:
                     raise leases.LeaseBusy(lease_name(org, ns))
                 due = await vector_recentre.due_in(org, ns)
+                if naming.is_shadow(ns):
+                    await drop_shadow_clusters(org, ns)
                 deleted += await delete(ns)
                 await _keep_only(org, ns, 0)
                 await _write_generation_row(org, ns, 0, {})

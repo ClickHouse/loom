@@ -10,8 +10,9 @@ documents scope reads while its graph cannot serve (`fallback`), or both. A scop
 conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
 them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
 conversations also take `derived`, the namespace's derived shadow, whose rows a reader
-reads by their label set: it takes a scan alone (`derived_refusal`), and memory's follows
-the memory scan of its fact statement, which no set writes (`READ_ONLY`).
+reads by their label set: it takes no graph (`derived_refusal`), the documents scope
+takes clusters trained within its label sets besides a scan, and memory's follows the
+memory scan of its fact statement, which no set writes (`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -157,21 +158,17 @@ MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
 NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
 
 # The scope of a namespace's derived shadow: the rows written from reads of other
-# namespaces, each read only by a reader its label set admits. Its rows are scanned, a
-# document shadow's through the coded copy by the reader's label sets as key ranges: a
-# graph would rank them before that per-reader predicate, and no build clusters them. A
-# memory search ranks a shadow's memories in the statement that ranks the namespace's,
-# by its own scan, so memory's takes no set.
+# namespaces, each read only by a reader its label set admits. A document shadow's rows
+# are read through the coded copy by the reader's label sets as key ranges, scanned or
+# through clusters trained within each label set: a graph would rank them before that
+# per-reader predicate. A memory search ranks a shadow's memories in the statement that
+# ranks the namespace's, by its own scan, so memory's takes no set.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
     "A derived shadow takes no graph: its rows are read through a per-reader label "
-    "predicate, which a graph cannot apply. Use an exact or compressed scan "
-    "(docs/architecture/vector-index-methods.md)."
-)
-DERIVED_UNCLUSTERED: Final = (
-    "A derived shadow takes no IVF in this release: no build clusters its rows, so it is "
-    "read by an exact or compressed scan."
+    "predicate, which a graph cannot apply. Use an exact or compressed scan, or IVF on "
+    "documents (docs/architecture/vector-index-methods.md)."
 )
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "
@@ -183,14 +180,14 @@ MEMORY_SHADOW_FIXED: Final = (
     "ranks the namespace's own; this scope has no method to set."
 )
 DERIVED_NO_FALLBACK: Final = (
-    "A derived shadow takes no graph, so it has no fallback to set: its rows are always "
-    "read by an exact or compressed scan."
+    "A derived shadow takes no graph, so it has no fallback to set: its rows are read by "
+    "an exact or compressed scan, or through clusters within its label sets."
 )
 # The methods a derived shadow's scope does not take, each with the reason and the
-# sentence a set of it is refused with.
+# sentence a set of it is refused with. A class that serves no `ivf` refuses it on the
+# scope as on any other (`unavailable`).
 DERIVED_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
     vi.HNSW: (REASON_LABEL_PREDICATE, LABEL_PREDICATE),
-    vi.IVF: ("method_unavailable", DERIVED_UNCLUSTERED),
 }
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
@@ -623,9 +620,9 @@ def fallback_refusal(cls: VectorClass, scope: str) -> str | None:
 def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] | None:
     """The `reason` and the sentence a set of the scope `derived` to `requested` is
     refused with: `no_derived_scope` for a class no derived shadow holds rows of,
-    `label_predicate` for a graph, `method_unavailable` for clusters; None for a scan,
-    `brute_force` or `default`, which is the scope's scan, and for no method, each of
-    which memory's scope then refuses as read-only (`READ_ONLY`)."""
+    `label_predicate` for a graph; None for a scan, clusters, `brute_force` or
+    `default`, which is the scope's scan, and for no method, each of which memory's scope
+    then refuses as read-only (`READ_ONLY`)."""
     if cls not in SHADOWED_CLASSES:
         return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
     return DERIVED_REFUSALS.get(requested) if requested else None

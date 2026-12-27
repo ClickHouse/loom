@@ -33,7 +33,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.methods import Scan
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.app import copy_freshness, coverage_tally, shadow_copy
+from server.knowledge.app import copy_freshness, coverage_tally, shadow_clusters, shadow_copy
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -1389,7 +1389,10 @@ async def _copy_where(
     then takes the keys the chunks' scope selects. The namespaces' own rows alone, or with
     `shadows_only` their readable shadows' alone, read by the label sets the reader holds
     there as key ranges of the copy (`access_sets.shadow_ranges`) beside the label
-    condition the copy rows carry the columns of, which decides."""
+    condition the copy rows carry the columns of, which decides. A shadow that serves
+    clusters (`shadow_clusters.routed`) has each clustered set the reader holds read
+    within the clusters the query routes to, unless the request asks for brute force or
+    has a filter, which could leave its probed clusters short of the page."""
     keyed = bool(_uncarried_filters(q)[0])
     where, bound = await _common_where(
         q, copy=True, shadows_only=shadows_only, targets_only=not shadows_only
@@ -1402,7 +1405,12 @@ async def _copy_where(
             label_scope.reads_shadows(scope, q.namespaces),
             capped=scope.capped,
         )
-        if ranges := copy_repo.shadow_ranges_sql(pairs, whole, params):
+        probed: list[tuple[str, int, int]] = []
+        if pairs and q.query_vec and not q.brute_force and not filtered(q):
+            pairs, probed = await shadow_clusters.routed(
+                q.org, pairs, q.query_vec, model=q.embedding_model
+            )
+        if ranges := copy_repo.shadow_ranges_sql(pairs, whole, params, clusters=probed):
             where = [*where, ranges]
     return where, keyed
 

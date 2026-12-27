@@ -71,8 +71,13 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store import steps_index_vectors
+from server.knowledge.app import (
+    shadow_clusters,
+    vector_index_discovery,
+    vector_index_upgrade,
+    vector_method_move,
+)
 from server.knowledge.app import vector_index_build as build
-from server.knowledge.app import vector_index_discovery, vector_index_upgrade, vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
@@ -91,7 +96,8 @@ S = index_state.sql(DOCUMENT_INDEX)
 # `maintenance`, `generation` and `clusters` rows. The same statement reads the `clusters`
 # rows of the builds in flight (`build.pass_flights`) and the rows the `ivf` pass reads
 # when a namespace's method is `hnsw` (`vector_ivf_build._PASS_SLOTS`), which then reads
-# the copy rows of those namespaces alone, none of which has a clusters build here.
+# the copy rows of those namespaces alone, none of which has a clusters build here, and
+# the targets' rows of their derived shadows' clusters (`shadow_clusters.SLOTS`).
 _UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
 _UPKEEP_SLOT_NAMES = {"generation", "maintenance", "clusters"}
 _READ_SLOT_NAMES = _UPKEEP_SLOT_NAMES | {methods.TABLE_SLOT}
@@ -531,6 +537,8 @@ class _CH:
             return [self._neighbour(scope, k) for k in [k for k in kept if k != own][: p["k"]]]
         if sql in (budget.CACHE_BYTES, budget.CACHE_BYTES_ALL_REPLICAS):
             return [{"replica": "ch-1", "bytes": self.cache_used}]
+        if sql == _UPKEEP_SLOTS and set(p["slots"]) == set(shadow_clusters.SLOTS):
+            return []  # no shadow is clustered
         if sql == _UPKEEP_SLOTS:
             assert set(p["slots"]) <= _READ_SLOT_NAMES
             return []  # an `hnsw` build holds none of the clusters' slots
@@ -4472,7 +4480,7 @@ async def test_a_graph_build_row_with_no_reset_asks_for_nothing(
 async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> None:
     """No namespace's method is `hnsw`: the pass is one read of the state table, and
     once an hour a read of the graph tables' and the staging table's partitions, beside
-    the upkeep's read of its own rows."""
+    the shadows' clusters' read of their targets' rows and the upkeep's of its own."""
     ch.method(vi.BRUTE_FORCE, scope=(ORG, "plain"))
     ch.rows[(ORG, "plain")]["build"] = vi.OFF
     now = 1_000_000.0
@@ -4492,7 +4500,7 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
             pass_context.clear()
         assert _build_statements(ch) == expected
         slots = [set(p["slots"]) for _, sql, p, _ in ch.calls if sql == _UPKEEP_SLOTS]
-        assert slots == [_UPKEEP_SLOT_NAMES]
+        assert slots == [set(shadow_clusters.SLOTS), _UPKEEP_SLOT_NAMES]
         # The cursor names the last sweep: a pass that does not sweep sets none, and
         # the supervisor keeps the one it holds.
         assert ctx.cursor == ("" if len(expected) == 1 else str(int(now)))

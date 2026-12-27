@@ -901,7 +901,8 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # The deletes of a namespace's `ivf` builds, its documents'
-    # (`server/knowledge/app/vector_ivf_build.py`) and its memories'
+    # (`server/knowledge/app/vector_ivf_build.py`), a derived shadow's
+    # (`server/knowledge/app/shadow_clusters.py`) and its memories'
     # (`server/memory/app/vector_ivf_build.py`): their rewrites', prunes' and memory's
     # upkeep.
     "vector_index.ivf_build": PathRule(

@@ -1070,6 +1070,30 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_centroids.delete_generations_below(ORG, NS, "documents", "", generation=3, ch=ch)
 
 
+async def _shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a derived shadow's clusters (`shadow_clusters`): its copy rows by
+    label set and cluster, a recall check's sample of one set, and the set's nearest rows
+    within the ranges a reader of that set alone reads, exact over set 0 and the set, or
+    codes first over set 0 and the set's probed clusters."""
+    from server.knowledge.store import vector_copy as C
+
+    shadow = shadow_of(NS)
+    await C.set_sizes(ORG, shadow, model=MODEL, ch=ch)
+    await C.set_recall_sample(ORG, shadow, model=MODEL, set_id=3, vectors=10, of=100, seed=1, ch=ch)
+    exact = c["exact"]
+    await C.shadow_nearest(
+        ORG,
+        shadow,
+        model=MODEL,
+        vector=[0.5] * 8,
+        count=11,
+        pairs=[(shadow, 0), (shadow, 3)] if exact else [(shadow, 0)],
+        clusters=() if exact else [(shadow, 3, 0), (shadow, 3, 5)],
+        exact=exact,
+        ch=ch,
+    )
+
+
 async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of a memory coded copy, `loom.memory_ivf` or `loom.memory_chunk_ivf`
     (`copy`): a search's candidates of the probed clusters, codes first and at full
@@ -5838,6 +5862,12 @@ def cases() -> list[Case]:
         Case("vector_index", "server.knowledge.store.vector_index", _vector_index, {}),
         Case("vector_copy", "server.knowledge.store.vector_copy", _vector_copy, {}),
         Case("vector_copy.split", "server.knowledge.store.vector_copy", _vector_copy_split, {}),
+        Case(
+            "vector_copy.shadow_clusters",
+            "server.knowledge.store.vector_copy",
+            _shadow_clusters,
+            {"exact": (False, True)},
+        ),
         Case(
             "memory_vector_copy",
             "server.memory.store.vector_copy",

@@ -1977,6 +1977,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
             "server.knowledge.app.vector_copy_state._write",
+            "server.knowledge.app.shadow_clusters.run_once",
             "server.knowledge.app.vector_ivf_maintenance.run_once",
         ),
     ),

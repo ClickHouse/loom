@@ -25788,6 +25788,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       so a rollback needs no step. `tests/unit/test_insights_reports.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1036. **A derived shadow's documents scope takes `ivf`, clustered within its label sets,
+      once every live process runs migration 490** (migration 490, a gate with no
+      statement; no setting, no wire field added or removed). N clusters a shadow's copy
+      rows within each of their label sets: the target's `build/documents/derived`,
+      `generation/documents/derived` and `recentre/documents/derived` rows and its
+      centroids of the scope `derived` hold the clusters, and the rows of a clustered set
+      move to cluster ids of that set's run. N-1 reads a `derived` row of `ivf` as a
+      method it does not serve (`method_not_served`) and ranks the shadow's copy rows by
+      their scan within the ranges of set 0 and of each label set the reader holds,
+      every cluster id of a set included, so it serves the rows N serves, by a scan;
+      N-1 writes a shadow's copy rows in the fresh tier, which N's routed read of each
+      set reads. N-1's erasure deletes a shadow's copy rows and leaves the centroids
+      under its target, means of vectors it erased, and its delete outside the clusters
+      lease would record a clustered shadow's clusters under the shadow's own name, where
+      no state row may be written, and fail. So a set of `ivf` on the scope waits for
+      every live process to run 490 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), answering
+      `rollout_incomplete` until then, and N's index worker trains, moves and serves no
+      shadow's clusters while a process below 490 is live (`shadow_clusters.run_once`).
+      A rollback to N-1 after a shadow was clustered needs a step first: set the scope
+      back to a scan and let N's index worker retire the clusters (the `generation` row
+      names none, then every centroid of the scope is deleted), since N-1's erasure
+      would leave them and its deletes of that shadow's rows would fail.
+      `tests/unit/test_shadow_clusters.py` and
+      `tests/unit/test_vector_search_derived_scope.py` check N's side, and
+      `tests/integration/test_derived_shadow_methods.py` and
+      `tests/integration/test_cross_principal_leakage.py` its reads; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

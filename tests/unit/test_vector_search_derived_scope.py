@@ -3,16 +3,17 @@
 (`server/knowledge/app/vector_search_option.py`) and as `methods.method_from` resolves
 it for a read of the shadow.
 
-A defect these fail on: a graph or clusters accepted for a shadow, whose rows a graph
-ranks before the per-reader label predicate and no build clusters; a `derived` scope
-taken for a class no shadow holds rows of; a memory set accepted that no memory
-statement reads, or a memory scope that reports another scan than the fact statement's;
-a slot written under the shadow's reserved name, or a build queued for a scan; a
-fallback set or shown for a shadow, which takes no graph; a shadow that reads the
-namespace-wide row or the class default, either of which can name a graph; a status that
-leaves out the scope of a class the shadow holds rows of, reads the shadow's tables in a
-statement of their own beside the namespace's, shows a viewer its rows or refusals, or
-leaves a memory count running once another has failed.
+A defect these fail on: a graph accepted for a shadow, whose rows a graph ranks before
+the per-reader label predicate, or clusters accepted on a class whose copy holds no
+shadow's rows, or before every live process drops a shadow's clusters on an erasure; a
+`derived` scope taken for a class no shadow holds rows of; a memory set accepted that no
+memory statement reads, or a memory scope that reports another scan than the fact
+statement's; a slot written under the shadow's reserved name, or a build queued for a
+scan, or none for clusters; a fallback set or shown for a shadow, which takes no graph; a
+shadow that reads the namespace-wide row or the class default, either of which can name a
+graph; a status that leaves out the scope of a class the shadow holds rows of, reads the
+shadow's tables in a statement of their own beside the namespace's, shows a viewer its
+rows or refusals, or leaves a memory count running once another has failed.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from typing import Any
 import pytest
 
 from server.core import naming
-from server.core.errors import ValidationError
+from server.core.errors import OverloadedError, ValidationError
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
@@ -42,6 +43,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusOutput,
 )
 from server.knowledge.app import vector_search_option as option
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import vector_index_build as memory_build
@@ -167,13 +169,13 @@ async def test_a_graph_is_refused_for_a_shadow_with_the_label_predicate(
     assert world.written == []
 
 
-@pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
-async def test_clusters_are_refused_for_a_shadow_no_build_clusters(world: World, cls: str) -> None:
+async def test_clusters_are_refused_for_a_conversations_shadow(world: World) -> None:
+    """No copy of that class holds a shadow's rows, so no build clusters them."""
     for dry_run in (True, False):
         with pytest.raises(ValidationError) as refused:
-            await _set(vi.IVF, cls, dry_run=dry_run)
+            await _set(vi.IVF, "conversations", dry_run=dry_run)
         assert refused.value.extra["reason"] == "method_unavailable"
-        assert refused.value.message == rules.DERIVED_UNCLUSTERED
+        assert refused.value.message == rules.unavailable("conversations", vi.IVF)
     assert world.written == []
 
 
@@ -195,6 +197,48 @@ async def test_a_shadow_takes_no_fallback(world: World, asked: dict[str, str]) -
     assert world.written == []
     scopes = _scopes(await _status(vector_class="documents"), "documents")
     assert scopes[""].fallback is not None and scopes[DERIVED_SCOPE].fallback is None
+
+
+async def test_clusters_are_set_on_a_documents_shadow_after_their_dry_run(world: World) -> None:
+    """The dry run states the shadow's own rows and writes nothing; the set queues the
+    build of the target's scope `derived`, then writes its method row, both under the
+    target's name, and the scope serves `ivf` as one cluster until a generation serves."""
+    world.shadowed = frozenset({"documents"})
+    world.shadow_chunks = 42
+
+    dry = await _set(vi.IVF, dry_run=True)
+
+    assert dry.dry_run.method == vi.IVF and not dry.changed
+    assert world.written == []
+    answer = await _set(vi.IVF)
+
+    assert world.wrote() == [
+        (NS, methods.SHADOW_BUILD_SLOT, vi.QUEUED),
+        (NS, methods.SHADOW_METHOD_SLOT, vi.IVF),
+    ]
+    derived = _scopes(answer, "documents")[DERIVED_SCOPE]
+    assert (derived.configured, derived.serving, derived.source) == (vi.IVF, vi.IVF, "override")
+    held = methods.method_from(
+        index_state.SlotValues({(NS, methods.SHADOW_METHOD_SLOT): vi.IVF}), SHADOW, "documents"
+    )
+    assert (held.serving, held.generation, held.reason) == (vi.IVF, 0, None)
+
+
+async def test_clusters_on_a_shadow_wait_for_every_process_to_drop_them_on_an_erasure(
+    world: World,
+) -> None:
+    """A process below the migration deletes a shadow's copy rows on an erasure and
+    leaves its centroids: the set waits for it, and its dry run is answered."""
+    world.shadowed = frozenset({"documents"})
+    world.fleet_runs = vector_copy.SHADOW_CLUSTERS_MIGRATION - 1
+    with pytest.raises(OverloadedError) as refused:
+        await _set(vi.IVF)
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+    assert (await _set(vi.IVF, dry_run=True)).changed is False
+    assert (await _set("exact")).changed is True
+    world.fleet_runs = vector_copy.SHADOW_CLUSTERS_MIGRATION
+    assert (await _set(vi.IVF)).changed is True
 
 
 @pytest.mark.parametrize("cls", sorted(set(VECTOR_CLASSES) - SHADOWED_CLASSES))
@@ -356,10 +400,7 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     assert memory.scopes[-1].reason == rules.REASON_MEMORY_SCAN
     assert conversations[DERIVED_SCOPE].rows == 12
     for derived in (memory.scopes[-1], conversations[DERIVED_SCOPE]):
-        assert derived.refused == {
-            vi.HNSW: rules.LABEL_PREDICATE,
-            vi.IVF: rules.DERIVED_UNCLUSTERED,
-        }
+        assert derived.refused == {vi.HNSW: rules.LABEL_PREDICATE}
 
 
 def _derived_finding(cls: str, serving: str) -> list[watch_store.SlotRow]:

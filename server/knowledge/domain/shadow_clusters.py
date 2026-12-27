@@ -1,0 +1,186 @@
+"""The clusters of a derived shadow's coded copy, trained within its label sets.
+
+A shadow's copy rows (`loom.chunk_ivf`, `namespace` the shadow) carry their chunk's label
+set in `set_id`, the column after the model in the copy's sort key, and their cluster in
+`cid`, the column after it: so a label set is a key range of the copy, and each of its
+clusters a key range inside it. A label set that holds at least the class's scan
+threshold of rows takes clusters of its own (`plan`), trained on its own rows and given
+one run of the generation's cluster ids, each set's run after the one before; every
+other set, and set 0, which holds the rows no writer stamped, takes none, and a read
+takes it whole. A row moves only into a cluster of its own set's run, so no cluster
+holds rows of two sets.
+
+A read routes the query within each label set the reader holds (`ranges`): the set's
+fresh tier (`cid` 0, where every writer puts a shadow's rows), the ids a training left
+empty and the set's clusters nearest the query, clamped as a namespace's are
+(`ivf.probe_ids`); the sets it does not hold are read in no range. The recall check
+reads a sampled vector of a set the same way, beside an exact scan of set 0 and that set,
+the rows the label predicate gives a reader of that set.
+
+Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final
+
+import numpy as np
+
+from server.core.vectors.index import ivf
+
+# The key of a `generation` or `build` row's detail that holds each clustered set's run
+# of cluster ids, as [set id, first id, last id] triples in set order.
+SETS: Final = "sets"
+
+
+@dataclass(frozen=True)
+class SetRun:
+    """The cluster ids of one label set's clusters: `first` to `last`, both held."""
+
+    set_id: int
+    first: int
+    last: int
+
+    @property
+    def clusters(self) -> int:
+        return self.last - self.first + 1
+
+    def holds(self, cid: int) -> bool:
+        return self.first <= cid <= self.last
+
+
+def plan(
+    sizes: Mapping[int, int], *, min_rows: int, target_rows: int, dim: int, first: int
+) -> list[SetRun]:
+    """The run of cluster ids each label set of `sizes` (rows by set id) takes, in set
+    order from the id `first`: a set of at least `min_rows` rows, the class's scan
+    threshold, takes as many clusters as `ivf.clusters_for` gives its rows, at least
+    two; set 0, every smaller set and one of one cluster take none."""
+    runs: list[SetRun] = []
+    at = first
+    for set_id in sorted(sizes):
+        rows = sizes[set_id]
+        if not set_id or rows < min_rows:
+            continue
+        k = ivf.clusters_for(rows, target_rows, dim)[0]
+        if k < 2:
+            continue
+        runs.append(SetRun(set_id, at, at + k - 1))
+        at += k
+    return runs
+
+
+def runs_of(held: object) -> list[SetRun]:
+    """The runs a row's detail holds under `SETS`; none for a detail that holds none, or
+    holds what is not one."""
+    if not isinstance(held, list):
+        return []
+    try:
+        return [SetRun(int(s), int(a), int(b)) for s, a, b in held]
+    except (TypeError, ValueError):
+        return []
+
+
+def detail_of(runs: Iterable[SetRun]) -> list[list[int]]:
+    """`runs` as a row's detail holds them under `SETS`."""
+    return [[r.set_id, r.first, r.last] for r in runs]
+
+
+@dataclass(frozen=True)
+class ShadowClusters:
+    """One serving generation of a shadow's clusters, as a read routes by it: each
+    clustered label set's centroids, and the probes the build's check settled on (0 for
+    the setting's)."""
+
+    generation: int
+    by_set: Mapping[int, ivf.Centroids]
+    probes: int = 0
+
+
+def by_set(
+    generation: int,
+    ids: np.ndarray,
+    matrix: np.ndarray,
+    rows: Mapping[int, int],
+    runs: Sequence[SetRun],
+    *,
+    fresh: Mapping[int, int] | None = None,
+) -> dict[int, ivf.Centroids]:
+    """Each run's centroids out of one generation (`ids` ascending, a row of `matrix`
+    each), with the rows each cluster held when it was trained (`rows`) and the set's
+    fresh tier (`fresh`, rows by set id): the centroids a read and an assignment of that
+    set route by. A run the generation holds no id of is left out."""
+    ids = np.asarray(ids, dtype=np.uint32)
+    out: dict[int, ivf.Centroids] = {}
+    for run in runs:
+        lo, hi = np.searchsorted(ids, [run.first, run.last + 1])
+        if lo == hi:
+            continue
+        held_ids, held = ids[lo:hi], np.asarray(matrix)[lo:hi]
+        sizes = {int(c): int(rows.get(int(c), 0)) for c in held_ids}
+        out[run.set_id] = ivf.Centroids(
+            generation=generation,
+            matrix=held,
+            ids=held_ids,
+            sizes={**sizes, 0: int((fresh or {}).get(run.set_id, 0))},
+            band=0,
+            empty=ivf.empty_ids(held_ids, held),
+        )
+    return out
+
+
+def ranges(
+    pairs: Sequence[tuple[str, int]],
+    clusters: Mapping[str, ShadowClusters],
+    vector: Sequence[float],
+    *,
+    probes: int,
+    scan_rows: int,
+) -> tuple[list[tuple[str, int]], list[tuple[str, int, int]]]:
+    """The key ranges a read of the (shadow, set id) `pairs` reads where `clusters`
+    holds a shadow's serving clusters: a pair of a clustered set becomes the (shadow, set,
+    cluster) ranges of the clusters `vector` routes to within that set
+    (`ivf.probe_ids`, at the larger of `probes` and the probes the build settled on, cut
+    at `scan_rows`); every other pair, set 0 among them, stays whole."""
+    whole: list[tuple[str, int]] = []
+    probed: list[tuple[str, int, int]] = []
+    for shadow, set_id in pairs:
+        held = clusters.get(shadow)
+        cents = held.by_set.get(int(set_id)) if held is not None else None
+        if held is None or cents is None:
+            whole.append((shadow, set_id))
+            continue
+        cids, _cut = ivf.probe_ids(vector, cents, max(probes, held.probes), scan_rows)
+        probed += [(shadow, int(set_id), int(c)) for c in cids]
+    return whole, probed
+
+
+def by_run[R: Mapping[str, Any]](
+    rows: Sequence[R], runs: Mapping[int, SetRun]
+) -> list[tuple[SetRun, list[R]]]:
+    """The rows of a rewrite batch whose label set takes clusters (`runs`, by set id),
+    grouped by that set in the order they came; the rows of any other set, which no
+    cluster takes, are left out."""
+    groups: dict[int, list[R]] = {}
+    for row in rows:
+        set_id = int(row["set_id"])
+        if set_id in runs:
+            groups.setdefault(set_id, []).append(row)
+    return [(runs[set_id], held) for set_id, held in groups.items()]
+
+
+def sample_shares(runs: Sequence[SetRun], sizes: Mapping[int, int], total: int) -> dict[int, int]:
+    """How many of a recall check's `total` sampled vectors each clustered set gives, by
+    its rows in `sizes`, at least one each while `total` lasts, so a small set is
+    checked as well as a large one is."""
+    held = [(r.set_id, int(sizes.get(r.set_id, 0))) for r in runs if sizes.get(r.set_id, 0)]
+    if not held or total <= 0:
+        return {}
+    rows = sum(n for _, n in held)
+    shares = {s: max(1, total * n // rows) for s, n in held}
+    while sum(shares.values()) > max(total, len(shares)):
+        largest = max(shares, key=lambda s: shares[s])
+        shares[largest] -= 1
+    return shares

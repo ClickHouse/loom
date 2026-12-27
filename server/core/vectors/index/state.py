@@ -1383,9 +1383,11 @@ async def write_report_slots(
 
 
 def _refuse_shadow(namespace: str) -> None:
-    """A derived shadow is never indexed or clustered, and its copy rows are its own: with
-    no state, no index or cluster holds one of its rows, so none mixes into its target's.
-    Its target holds what is kept of it (`methods.state_address`)."""
+    """A derived shadow keeps no state under its own name, and its copy rows are its own:
+    no index or cluster of its target's holds one of its rows, so none mixes into its
+    target's. Its target holds what is kept of it under the scope `derived`
+    (`methods.state_address`), its clusters' rows among them, which are trained within
+    its label sets (`server/knowledge/app/shadow_clusters.py`)."""
     if naming.is_shadow(namespace):
         raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
 

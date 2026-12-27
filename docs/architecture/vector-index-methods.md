@@ -329,20 +329,19 @@ documents scope reads while its graph cannot serve), at least one of the two, an
 none of a method's refusals (`method_unavailable`, `not_eligible` and the budget's). It
 refuses, in this order, and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------ | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `nothing_to_set`                        | the set names neither a method nor a fallback                                                                                                                                                                                                                                                                                                                                           |
-| 422    | `invalid_scope`                         | the scope is not one of the class's (a `derived` scope aside), or it is `mirror` on a namespace with no live access mirror                                                                                                                                                                                                                                                              |
-| 422    | `mirror_remedy`                         | the scope is `mirror` and the method `hnsw` or `ivf`: mirrored sources take no graph or cluster index in this release                                                                                                                                                                                                                                                                   |
-| 422    | `no_derived_scope`                      | the scope is `derived` and the class is not `documents`, `memory` or `conversations`, the classes a derived shadow holds rows of                                                                                                                                                                                                                                                        |
-| 422    | `label_predicate`                       | the scope is `derived` and the method `hnsw`: a graph cannot apply the per-reader label predicate a shadow's rows are read through                                                                                                                                                                                                                                                      |
-| 422    | `method_unavailable`                    | the scope is `derived` and the method `ivf`, whose rows no build clusters                                                                                                                                                                                                                                                                                                               |
-| 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes, `mirror` with any other method, or memory's `derived` with a fallback alone or any method but `hnsw` and `ivf`, whose memories the fact statement ranks by its own scan: it has no method to set                                                                                                       |
-| 422    | `fallback_not_offered`                  | the set names a fallback for any class but documents, whose scopes take the exact path, or for the scope `derived`, which takes no graph                                                                                                                                                                                                                                                |
-| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                                                                          |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                                                                                             |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                                 |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------ | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `nothing_to_set`                        | the set names neither a method nor a fallback                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 422    | `invalid_scope`                         | the scope is not one of the class's (a `derived` scope aside), or it is `mirror` on a namespace with no live access mirror                                                                                                                                                                                                                                                                                                                                                                                  |
+| 422    | `mirror_remedy`                         | the scope is `mirror` and the method `hnsw` or `ivf`: mirrored sources take no graph or cluster index in this release                                                                                                                                                                                                                                                                                                                                                                                       |
+| 422    | `no_derived_scope`                      | the scope is `derived` and the class is not `documents`, `memory` or `conversations`, the classes a derived shadow holds rows of                                                                                                                                                                                                                                                                                                                                                                            |
+| 422    | `label_predicate`                       | the scope is `derived` and the method `hnsw`: a graph cannot apply the per-reader label predicate a shadow's rows are read through                                                                                                                                                                                                                                                                                                                                                                          |
+| 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes, `mirror` with any other method, or memory's `derived` with a fallback alone or any method but `hnsw` and `ivf`, whose memories the fact statement ranks by its own scan: it has no method to set                                                                                                                                                                                                                           |
+| 422    | `fallback_not_offered`                  | the set names a fallback for any class but documents, whose scopes take the exact path, or for the scope `derived`, which takes no graph                                                                                                                                                                                                                                                                                                                                                                    |
+| 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                                                                                                                                                                                                                 |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                                                                                                                                                     |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), for documents `ivf` on the scope `derived`, below the one from which every erasure drops a shadow's clusters (490), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -626,19 +625,21 @@ shadow through its target, never by its reserved name, and the scope's slots are
 target's (`method/<class>/derived`): `methods.method_from` reads a shadow's method there
 (`methods.state_address`), so no slot is written under a shadow's name.
 
-The scope takes a scan alone. A graph ranks a namespace's rows of every reader and would
-leave out rows the label predicate admits or propose rows it refuses, so `hnsw` is
-refused with `label_predicate`. No build clusters a shadow's rows: the documents copy
-holds them sorted by their label set, the memory copies hold only the rows of scopes
-built as `ivf`, and conversations have none. So `ivf` is refused with
-`method_unavailable`. A scope with no `method` row reads the scan of the table a search
-reads its rows from (`methods.shadow_scan`): `codes_first` for conversations, whose
-column carries codes, and for documents the scan of the coded copy, `codes_first` where
-it is coded. It reads its scan whatever the class default and the namespace-wide row,
-which can name a graph; a stored graph or clusters a newer build may write serve that
-scan (`method_not_served`). A set queues no build (`methods.Switch.builds`): the scan
-serves at once. With no graph the scope has no fallback either: a set that names one is
-refused with `fallback_not_offered`, and its status carries none.
+The scope takes a scan, and on documents clusters trained within its label sets
+([the shadow's clusters](#the-shadows-clusters)). A graph ranks a namespace's rows of
+every reader and would leave out rows the label predicate admits or propose rows it
+refuses, so `hnsw` is refused with `label_predicate`. Conversations serve no `ivf`, so it
+is refused there with `method_unavailable`. A scope with no `method` row reads the scan
+of the table a search reads its rows from (`methods.shadow_scan`): `codes_first` for
+conversations, whose column carries codes, and for documents the scan of the coded
+copy, `codes_first` where it is coded. It reads its scan whatever the class default and
+the namespace-wide row, which can name a graph; a stored graph a newer build may write
+serves that scan (`method_not_served`). A set of a scan queues no build
+(`methods.Switch.builds`): the scan serves at once. A set of `ivf` queues the build of
+the target's `build/documents/derived` row, and waits for every live process to run
+migration 490 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`). With no graph
+the scope has no fallback either: a set that names one is refused with
+`fallback_not_offered`, and its status carries none.
 
 Memory's scope takes no set (`scope_not_settable`, reason `memory_scan`): a memory search
 ranks a shadow's memories in the fact statement that ranks the namespace's own, whatever a
@@ -716,6 +717,55 @@ unfilled (`shadow_copy.unmark`), since the copy it publishes holds no shadow's r
 that stamp, such as one a pass under way goes on with, copied the rows behind its place
 into the copy the publication replaced: its row is stale, so no search reads it, and the
 next fill walks it again from the start.
+
+### The shadow's clusters
+
+A documents shadow whose scope `derived` is set to `ivf` is clustered within its label
+sets (`server/knowledge/app/shadow_clusters.py`, `domain/shadow_clusters.py`). A label
+set of the shadow's copy that holds the scan threshold of rows
+(`vector_method_threshold_documents`) takes clusters of its own, as many as
+`vector_ivf_target_cluster_rows` gives its rows, trained on a sample of its own rows; set
+0 and every smaller set take none, and a read takes them whole. The sets' clusters are
+one generation of the target's centroids of the scope `derived`
+(`vector_centroids`), each set's a run of ids above every cluster id the copy holds, in
+set order, and a row moves only into a cluster of its own set's run, so no cluster holds
+two sets' rows. The build's row is the target's `build/documents/derived`, the
+generation a search routes by is named in its `generation/documents/derived` row with
+each set's run (`sets`), the probes and each set's fresh tier, and the clusters a delete
+outside the lease took rows from are recorded on its `recentre/documents/derived` row:
+no state row is written under the shadow's name.
+
+The build runs in the index worker's pass, after the `ivf` builds and before the
+clustered copies' upkeep, once the shadow's copy is filled for the serving model. It
+trains each set under the shadow's clusters lease, moves each clustered set's rows into
+its nearest cluster of the set's run as the documents build moves a namespace's, moves
+each centroid to the mean of the rows its id holds, and checks recall@10 of the routed
+read of a sample of each set's rows (`vi.RECALL_SAMPLE_VECTORS` over the sets, at least
+one each) against the exact neighbours among the rows the label predicate gives a reader
+of that set alone: set 0 and the set. Below the floor (`vi.RECALL_FLOOR_METHOD`) the
+probes double up to the clusters of the widest set; it fails there, counted for
+`LoomVectorBuildFailed` under the copy, and begins again a day later. Rows move only
+while the `generation` row names no generation and has named none for the search hold
+(`build.unread_after_ms`), so a read that routes by the clusters served before misses no
+moved row; a ready shadow begins again once a set not clustered reaches the threshold or
+a clustered set's fresh tier outgrows its clusters, from the hourly look. A writer puts
+a shadow's rows in the fresh tier (`cid` 0), which every routed read of a set reads.
+
+A search of a filled shadow whose method is `ivf` and whose row names a generation reads
+set 0 whole and each clustered set the reader holds within the set's fresh tier, its
+emptied clusters and the clusters nearest the query, clamped at the scan threshold
+(`shadow_clusters.routed`), beside the label condition, which decides; a set the reader
+does not hold is read in no range. Brute force, a filter, an unread state or centroids,
+and a shadow with no generation read the sets whole. An erasure that reaches the
+shadow's copy rows, a user erasure that finds the shadow serving or building where the
+user wrote a document, and a recorded delete an erasure finds, drop the shadow's
+clusters under its lease before its rows go (`vector_ivf_maintenance.drop_shadow_clusters`):
+the `generation` row names none and every centroid of the scope is deleted, and the
+build trains again. A recorded delete otherwise moves each centroid to the mean of the
+rows its id holds, as a new generation with the same ids. A target whose shadow's method
+is set off `ivf` has its generation named in no row and, once no read routes by it, its
+centroids deleted and its build row emptied. Nothing of it runs while a process below
+migration 490 is live ([rolling upgrades](rolling-upgrades.md), the rule of migration 490).
 
 ## The upgrade
 

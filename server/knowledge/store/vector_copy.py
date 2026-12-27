@@ -1205,20 +1205,160 @@ _WHOLE_SHADOWS = "namespace IN {whole_shadows:Array(String)}"
 
 
 def shadow_ranges_sql(
-    pairs: Sequence[tuple[str, int]], whole: Sequence[str], params: dict[str, Any]
+    pairs: Sequence[tuple[str, int]],
+    whole: Sequence[str],
+    params: dict[str, Any],
+    *,
+    clusters: Sequence[tuple[str, int, int]] = (),
 ) -> str:
     """The term of a read of the copy's shadow rows that keeps it to the key ranges
-    `pairs` and the shadows `whole` read whole, bound in `params`; '' for neither. The
-    read's label condition is a term of its own: the ranges only prune."""
+    `pairs`, the (shadow, set id, cluster) ranges `clusters` of the clustered label sets
+    a query routes to (`shadow_clusters.ranges`) and the shadows `whole` read whole,
+    bound in `params`; '' for none. The read's label condition is a term of its own: the
+    ranges only prune."""
     terms = []
     if pairs:
         in_ranges, bound = _key_ranges(pairs, "shadow_ranges")
         params.update(bound)
         terms.append(in_ranges)
+    if clusters:
+        in_clusters, bound = ch_params.one_of(
+            "(namespace, set_id, cid)",
+            [(ns, int(s), int(c)) for ns, s, c in clusters],
+            "shadow_clusters",
+            of="Tuple(String, UInt64, UInt32)",
+        )
+        params.update(bound)
+        terms.append(in_clusters)
     if whole:
         params["whole_shadows"] = list(whole)
         terms.append(_WHOLE_SHADOWS)
     return f"({' OR '.join(terms)})" if terms else ""
+
+
+# --- A derived shadow's clusters, trained within its label sets ---
+
+# The copy rows of each label set and cluster of a shadow: what plans its clusters, and
+# the fresh tier and the clusters' rows a read clamps its probes by.
+SET_SIZES: Final = (
+    f"SELECT set_id, cid, count() AS n FROM {COPY_TABLE} WHERE {_NS} GROUP BY set_id, cid"
+)
+# A training sample of one label set's vectors, as `SAMPLE_COPY` picks a namespace's.
+SAMPLE_SET: Final = (
+    f"SELECT cid, CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND set_id = {{set:UInt64}} AND length(embedding) = {{dim:UInt32}} "
+    f"AND {_LIVE_COPY} AND {_SAMPLED} LIMIT {{n:UInt32}}"
+)
+# The stored vectors of one label set a recall check searches for, the picked rows of
+# the smallest hashes, as `RECALL_SAMPLE` picks a namespace's.
+SET_RECALL_SAMPLE: Final = (
+    "SELECT source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND set_id = {{set:UInt64}} AND hidden = 0 "
+    f"AND {_LIVE_COPY} AND {_SAMPLED} "
+    "ORDER BY cityHash64(source_uri, chunk_idx, doc_version, {seed:UInt64}) LIMIT {n:UInt32}"
+)
+_SHADOW_NEAREST = (
+    "SELECT source_uri, chunk_idx, doc_version, "
+    f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND hidden = 0 AND {_LIVE_COPY} AND <ranges> "
+    "ORDER BY distance ASC LIMIT {k:UInt32}"
+)
+
+
+async def set_sizes(
+    org: str, shadow: str, *, model: str, ch: _CHClient | None = None
+) -> dict[int, dict[int, int]]:
+    """The shadow's copy rows of `model` by label set, then by cluster, the fresh tier
+    (0) among them."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_SIZES,
+            params=_ns(org, shadow, model),
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    out: dict[int, dict[int, int]] = {}
+    for r in rows:
+        out.setdefault(int(r["set_id"]), {})[int(r["cid"])] = int(r["n"])
+    return out
+
+
+async def sample_set(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    dim: int,
+    set_id: int,
+    rows: int,
+    of: int,
+    seed: int,
+    ch: CHClient | None = None,
+) -> np.ndarray:
+    """Up to `rows` of the `of` copy vectors of `dim` values of one label set of the
+    shadow, picked by their key's hash under `seed`, as float16 rows."""
+    params = {"set": set_id, "seed": seed, "of": max(of, rows, 1), "take": rows, "n": rows}
+    vectors, _cids = await _sampled(
+        SAMPLE_SET, {**_ns(org, shadow, model), **params}, rows=rows, dim=dim, ch=ch
+    )
+    return vectors
+
+
+async def set_recall_sample(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    set_id: int,
+    vectors: int,
+    of: int,
+    seed: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[Key, list[float]]]:
+    """Up to `vectors` stored vectors of the `of` rows of one label set of the shadow a
+    recall check searches for, each with its key: twice as many picked as kept, as
+    `recall_sample` picks."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            SET_RECALL_SAMPLE,
+            params={
+                **_ns(org, shadow, model),
+                "set": set_id,
+                "seed": seed,
+                "of": max(of, 1),
+                "take": 2 * vectors,
+                "n": vectors,
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return [(_key(r), r["v"]) for r in rows]
+
+
+async def shadow_nearest(
+    org: str,
+    shadow: str,
+    *,
+    model: str,
+    vector: Sequence[float],
+    count: int,
+    pairs: Sequence[tuple[str, int]],
+    clusters: Sequence[tuple[str, int, int]] = (),
+    exact: bool = False,
+    ch: _CHClient | None = None,
+) -> dict[Key, float]:
+    """The `count` live, shown copy rows of the shadow nearest `vector` within the key
+    ranges `pairs` and `clusters` (`shadow_ranges_sql`), by key with their distance: at
+    full precision for `exact`, the exact scan a recall check measures against, else
+    codes first as a search ranks the copy."""
+    params: dict[str, Any] = {**_ns(org, shadow, model), "q": list(vector), "k": count}
+    term = shadow_ranges_sql(pairs, (), params, clusters=clusters)
+    settings = vector_search_settings(
+        limit=count, quantized=False if exact else None, table=COPY_TABLE
+    )
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            f"{_SHADOW_NEAREST.replace('<ranges>', term)} {settings}", params=params
+        )
+    return {_key(r): float(r["distance"]) for r in rows}
 
 
 # The copy rows one range of a shadow's walk lacks (`copy_fill`), copied as a chunk write

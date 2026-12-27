@@ -1424,8 +1424,9 @@ async def test_a_taken_versions_rows_go_in_order_their_documents_rows_last(
     assert seen["purges"] == [({"doc": [1]}, {"pass_id": "e", "actor": label_reach.ERASURE_ACTOR})]
     seen["copies"].clear()
     await label_reach._erase_versions("acme", "e", "c~derived", {"doc": (1,)}, sleep=seen["sleep"])
-    # A derived shadow has no copy: only a row found there moves a cluster.
-    assert seen["copies"][0][1]["whole"] == ()
+    # A derived shadow's clusters, trained within its label sets, go whole: the erasure
+    # drops them (`vector_ivf_maintenance.drop_shadow_clusters`).
+    assert seen["copies"][0][1]["whole"] == ["c~derived"]
 
 
 async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(

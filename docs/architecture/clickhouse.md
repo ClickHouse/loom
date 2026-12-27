@@ -2500,7 +2500,10 @@ chunks alone. A namespace whose method is `ivf` is read through its clusters
 of another width (code 190), so a chunk whose write carried no vector (a stub,
 `embedding_dim` 0) has no copy row. A derived shadow's chunks have copy rows too, which a
 search reads by the reader's label sets once the shadow's copy is filled, and scans the
-chunks before ([the shadow's copy](vector-index-methods.md#the-shadows-copy)).
+chunks before ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
+documents shadow whose scope `derived` says `ivf` is read through clusters trained within
+each label set, in the same key ranges
+([the shadow's clusters](vector-index-methods.md#the-shadows-clusters)).
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
