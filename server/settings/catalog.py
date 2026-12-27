@@ -1143,6 +1143,12 @@ class AuthSettings(BaseModel):
     # label, what the public or everyone in the org reaches). A wider label is refused
     # (label_too_wide) rather than stored for almost nobody.
     write_label_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
+    # Restricted items a write's label may carry and stay labelled for the target's readers;
+    # past it the write is kept for its person or its writer alone. Read at write time only.
+    write_label_max_items: Annotated[int, LIVE] = Field(default=64, ge=1, le=512)
+    # Restricted items a kept row's label may carry; past it the write is refused
+    # (per_item_label_over_limit). Read at write time only.
+    kept_label_max_items: Annotated[int, LIVE] = Field(default=4_096, ge=512, le=4_096)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -3775,6 +3781,13 @@ class KnowledgeSettings(BaseModel):
     # fewer rows with a next_cursor. ClickHouse-only reads the namespace whole.
     knowledge_corrections_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
 
+    # ---- citation checks ----
+    # Rows a draft's citation check may read in one namespace to find the documents a bare
+    # link names; past it, a link that is no document's address reads `over_budget`.
+    knowledge_citation_link_rows_read: Annotated[int, LIVE] = Field(
+        default=2_000_000, ge=100_000, le=100_000_000
+    )
+
     # ---- chunking ----
     # Tokens of the serving embedder in one window of a prose document, context included;
     # at most the embedder's limit less 10% (docs/architecture/chunking.md).
@@ -4645,6 +4658,18 @@ class LiveSettings(BaseModel):
     # Distinct values of one admin-selected column that join its table's schema card. A
     # column with more is left out of the index. Zero turns the value index off.
     live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
+    # Run the live_promotion worker, which proposes the statement shapes past the
+    # live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts
+    # already proposed can still be reviewed.
+    live_promotion_enabled: bool = True
+    # Proven-query runs of one statement shape on a live source, within
+    # live_promotion_window_days, before Loom proposes the shape as a named operation for
+    # a namespace admin to approve.
+    live_promotion_min_runs: Annotated[int, LIVE] = Field(default=10, ge=1, le=1_000_000)
+    # Distinct people among those runs before the shape is proposed.
+    live_promotion_min_principals: Annotated[int, LIVE] = Field(default=3, ge=1, le=100_000)
+    # Days of proven queries the live_promotion worker counts.
+    live_promotion_window_days: Annotated[int, LIVE] = Field(default=14, ge=1, le=365)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -10286,7 +10311,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # more. A reference into a restricted namespace other than the request's own adds
     # that namespace's audit-row wait, which this handler makes, not the transport's
     # gate; the budget absorbs it. Priced with bench/knowledge_citations_cost.py; the
-    # larger call is the `bulk` shape below.
+    # larger call is the `bulk` shape below, and a draft that reads memory or looks a link
+    # up by source link is the `draft` shape.
     "knowledge.citations.check": 300,
     # The live document and the catalog rows, and with sample_rows the first rows of the
     # first 20 datasets: three reads, the last about 20 ms (a key range a dataset).
@@ -11392,7 +11418,17 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # ClickHouse authority, four under the Postgres authority, for up to four namespaces),
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
-    "knowledge.citations.check": {"bulk": 750},
+    # "draft": a draft (`text`) that reads memory or looks links up by source link, read in
+    # the request's namespace alone: up to 50 memory reads one after another, each of the
+    # cited version from the key's version history with its head and bounds, about the
+    # reads of a memory.history call (4,000 ms at memory.history's 80 ms each; memory.get's
+    # 25 ms prices a read of the head alone), two head reads and the lookup by source link,
+    # which reads up to `knowledge_citation_link_rows_read` rows (500 ms together at the
+    # default), and the quoted documents' comparison at the `bulk` bound (750 ms). A draft
+    # that does neither is priced as the structured form. The history policy's ask before
+    # each memory read and the audit-row wait of a memory read of a `high` value are waits
+    # the budget does not price. Not measured.
+    "knowledge.citations.check": {"bulk": 750, "draft": 5250},
     # "plan": an answer that serves a change plan, which adds one quote check of at most
     # 50 citations under the caller's token and a read of each item's target row: a get,
     # a cancel that rejects a plan, an open that resumes a correction holding one and a
@@ -11537,6 +11573,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
     # its anchors and marks; skill.decide's figure. Not measured.
     "knowledge.draft_decide": {"publish": 600},
+    # "live_operation": a page holding pending proposed live operations, whose golden
+    # parameters are read four live sources at a time (`proven.SERVED_SOURCES_AT_ONCE`):
+    # for each, up to four reads (its registration, the label scope, the newest keys of
+    # the drafts' statement shapes and those records), about memory.get's 25 ms each.
+    # Priced as two such rounds on the list's 80 ms, so it assumes the page's drafts name
+    # at most eight live sources; each four more add a round. Not measured.
+    "learnings.list": {"live_operation": 300},
     # "org_wide": an org admin's rollup under the Postgres authority: one aggregate over
     # the org's candidates of the kinds it counts, an index-only scan (of
     # `learning_candidates_org_kind` for one kind, `learning_candidates_by_kind` for
@@ -11546,8 +11589,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 365 ms after 10,000 counter updates and decisions with autovacuum off.
     "learnings.quality": {"org_wide": 400},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
-    # text: that op's 250 ms on the review's 150 ms. Not measured.
-    "learnings.review": {"rewrite": 400},
+    # text: that op's 250 ms on the review's 150 ms. "live_operation": a proposed live
+    # operation's promote, which holds `live.source.set_spec` and `live.source.approve`, its
+    # golden check included: those ops' 1,000 ms and 65,000 ms on the review's 150 ms.
+    # "live_operation_reject": its reject, which reads its live source's registration and
+    # two specs and may withdraw the pending spec under the registration lease: about ten
+    # statements of memory.get's 25 ms on the review's 150 ms. Not measured.
+    "learnings.review": {"live_operation": 66150, "live_operation_reject": 400, "rewrite": 400},
     # "code_links": a served row names an indexed repository, so the code links of the rows
     # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
     # the op's largest shape it can follow: "audited" here, the base budget for memory.list,

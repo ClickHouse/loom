@@ -241,6 +241,8 @@ Authentication, tokens and identity providers.
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
 | `LOOM_LABELS_TOKEN_RUN_WINDOW_S` | `int` | `28800` | live | Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts. |
 | `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
+| `LOOM_WRITE_LABEL_MAX_ITEMS` | `int` | `64` | live | Restricted items a write's label may carry and stay labelled for the target's readers; past it the write is kept for its person or its writer alone. Read at write time only. |
+| `LOOM_KEPT_LABEL_MAX_ITEMS` | `int` | `4096` | live | Restricted items a kept row's label may carry; past it the write is refused (per_item_label_over_limit). Read at write time only. |
 
 ### Timeouts, budgets and caches
 
@@ -1250,6 +1252,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_CORRECTIONS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole. |
 
+### Citation checks
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_CITATION_LINK_ROWS_READ` | `int` | `2000000` | live | Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`. |
+
 ### Chunking
 
 | Variable | Type | Default | Live | Meaning |
@@ -1499,6 +1507,10 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
 | `LOOM_LIVE_VALUE_INDEX_MAX_VALUES` | `int` | `1000` | live | Distinct values of one admin-selected column that join its table's schema card. A column with more is left out of the index. Zero turns the value index off. |
+| `LOOM_LIVE_PROMOTION_ENABLED` | `bool` | `True` |  | Run the live_promotion worker, which proposes the statement shapes past the live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts already proposed can still be reviewed. |
+| `LOOM_LIVE_PROMOTION_MIN_RUNS` | `int` | `10` | live | Proven-query runs of one statement shape on a live source, within live_promotion_window_days, before Loom proposes the shape as a named operation for a namespace admin to approve. |
+| `LOOM_LIVE_PROMOTION_MIN_PRINCIPALS` | `int` | `3` | live | Distinct people among those runs before the shape is proposed. |
+| `LOOM_LIVE_PROMOTION_WINDOW_DAYS` | `int` | `14` | live | Days of proven queries the live_promotion worker counts. |
 | `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none. |
 
 ## Mcp

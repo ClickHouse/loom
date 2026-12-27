@@ -896,10 +896,12 @@ async def org_groups(
     emails: frozenset[str],
     *,
     capped: bool = True,
+    named: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]]]:
     """The membership rows of the `wanted` (mirror, source id, group) triples, read in one
     statement with each source's over-cap row unless not `capped` (a bot's read, which no
-    cap names), and the rows `group_cap.admission` judges them as. A source that
+    cap names), and the rows `group_cap.admission` judges them as; with `named`, each row
+    says which of `emails` it names (`store.named_group_members`). A source that
     `declared` holds as declaring `group_evidence: org` reads the org identity source's
     rows instead of its own (`as_declared`): a group entry matches the directory group of
     its stable id, or, where the directory is declared authoritative, one of the groups it
@@ -919,7 +921,8 @@ async def org_groups(
         by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
         routes = evidence_routes(by_org, authoritative, by_email)
         asked = sorted({*asked, *rows_of((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
-    rows = await store.group_members(org, asked, emails)
+    read = store.named_group_members if named else store.group_members
+    rows = await read(org, asked, emails)
     declaring = {(t[0], t[1]) for t in by_org}
     return as_declared(rows, routes, declaring), group_rows(wanted)
 
