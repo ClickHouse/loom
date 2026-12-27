@@ -1,9 +1,11 @@
 """Every statement that makes a chunk live writes its vector copy row and its index row
 first.
 
-Each chunk row that carries a vector has a row in `loom.chunk_ivf`, the narrow coded
-copy of its vector (`server/knowledge/domain/vector_copy.py`), whatever its namespace's
-search method, except in a derived shadow, which a search only scans
+Each chunk row no erasure stamped, of a model the copies are for, whose write carried a
+vector the copy can hold, though the row may store it empty, has a row in
+`loom.chunk_ivf`, the narrow coded copy of its vector
+(`server/knowledge/domain/vector_copy.py`, which says when a copy is complete), whatever
+its namespace's search method, except in a derived shadow, which a search only scans
 (`vector_copy.holds`). A namespace whose document graph is asked for (its method is
 `hnsw`, or it follows the class default `hnsw` and a set or the build's discovery queued
 its graph: `domain.asks_graph`) also has a row in its graph table for each live chunk of
@@ -25,9 +27,10 @@ the process's cached centroids; any other row the fresh tier (`cid` 0), which ev
 probes, so a row is found by the first read after its write either way.
 
 Every write takes its copy rows, with no gate: the runner applies the migration
-`VECTORS_IN_COPY_MIGRATION` only once every copy is complete, and the build before this
-one, which serves beside it during a rolling upgrade, erases the copy too. A restore
-writes no copy row: the copy keeps the rows of retired versions.
+`VECTORS_IN_COPY_MIGRATION` only after it completed every copy no back-fill had
+(`vector_copy`), and the build before this one, which serves beside it during a rolling
+upgrade, erases the copy too. A restore writes no copy row: the copy keeps the rows of
+retired versions.
 
 Once every live replica of every deployment runs `VECTORS_IN_COPY_MIGRATION`
 (`vectors_dropped`), a chunk of a namespace that drops its vector

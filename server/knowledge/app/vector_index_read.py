@@ -116,12 +116,14 @@ holds a withheld copy is scanned, since only the keyed read leaves those rows ou
 failed statement, or a page short of rows the copy still held, is answered by the
 namespace's own scan, codes first where it reads so, and so are the searches of those
 namespaces for `INDEX_SKIP_SECONDS` after; each reports them skipped with `failed`.
-Every copy is complete (`vector_copy_state`), an embedding rebuild's among them, which
-publishes a copy it filled, so a statement short of its candidates holds every row of
-its copies the request may see. A namespace whose `copy/documents` row records no
-`total` of the request's model is ranked by its scan, which reads its copy too. A
-namespace read through its copy is named as the copy's scan reads, and `brute_force` in
-`vector_methods`.
+Every copy is complete (`vector_copy`: a row for each chunk row no erasure stamped, a
+retired version's too, of a model the copies are for, whose write carried a vector the
+copy can hold, though the chunk row may store it empty), an embedding rebuild's among
+them, which publishes a copy it filled, so a statement short of its candidates holds
+every row of its copies the request may see. A namespace whose `copy/documents` row
+records no `total` of the request's model is ranked by its scan, which reads its copy
+too. A namespace read through its copy is named as the copy's scan reads, and
+`brute_force` in `vector_methods`.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.

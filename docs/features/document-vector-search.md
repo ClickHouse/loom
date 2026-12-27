@@ -491,14 +491,15 @@ loom knowledge vector-search set default --namespace docs --apply
 
 ## The coded copy
 
-Each document chunk that carries a vector has a row in `loom.chunk_ivf`, a narrow copy
-of its vector under the Quantized codec, beside its key, identity, labels and hidden
-flag. That row is where the vector is stored: `loom.chunks` keeps the vector of an
-access mirror's and a derived shadow's chunks alone, and a derived shadow, which no
-search of its own reads, has no copy row. A write stores the copy row first, and a write
-whose copy row cannot be stored stores nothing and answers a retryable 503
-(`BACKEND_UNAVAILABLE`). Deletes, purges, erasure and the chunks' retention remove the
-copy rows with their chunks
+Each document chunk of the serving model that carries a vector has a row in
+`loom.chunk_ivf`, a narrow copy of its vector under the Quantized codec, beside its key,
+identity, labels and hidden flag. Once every server process of every deployment runs a
+release with migration 441, that row is where the vector is stored: a write keeps in
+`loom.chunks` the vector of an access mirror's and a derived shadow's chunks alone, and
+a derived shadow, which no search of its own reads, has no copy row. A write stores the
+copy row first, and a write whose copy row cannot be stored stores nothing and answers a
+retryable 503 (`BACKEND_UNAVAILABLE`). Deletes, purges, erasure and the chunks' retention
+remove the copy rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
 
 ## Searches read the copy
@@ -506,7 +507,7 @@ copy rows with their chunks
 A search scores the vectors of every namespace but a readable derived shadow in their
 copy rows, codes first where the copy's column is coded, and reads only the hits' rows
 from `loom.chunks`; a readable shadow's chunks are scored beside, and the two lists merge
-by distance
+by distance, while an access mirror's per-item read ranks its chunks' own vectors
 ([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
 A namespace whose method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its

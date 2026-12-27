@@ -174,8 +174,9 @@ def test_generated_rows_have_the_columns_the_row_builder_writes() -> None:
 def test_a_loaded_chunk_takes_its_copy_row_first_and_no_vector_outside_a_mirror(
     namespace: str, kept: bool
 ) -> None:
-    # A search reads every namespace's vectors from the copy: a load without copy rows
-    # would be searched as empty, and one whose chunks kept their vectors would be held
+    # A search's scans read every namespace's vectors but a derived shadow's from the copy,
+    # a mirror's too, whose chunks keep theirs for its per-item read: a load without copy
+    # rows would be searched as empty, and one whose chunks kept their vectors would be held
     # to the bytes of two full copies.
     store = _Store({})
     ds.insert_rows(store, namespace, "SELECT 1")

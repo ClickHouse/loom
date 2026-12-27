@@ -1176,9 +1176,9 @@ within 14 days. A restored duplicate is a duplicate of its canonical again, back
 back `active`.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
-A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
-consolidation run. A merging call asks the model again, so its merges can differ from the
-preview.
+A `dry_run` call makes the same LLM call per cluster, writes no memory, and records no
+consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
+its merges can differ from the preview.
 
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:

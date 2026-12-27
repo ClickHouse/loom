@@ -4,7 +4,12 @@ mark: at `"own"`, the default, and at `False` a knowledge search serves no mirro
 and counts the one the reader's list admits, which a knowledge reader warns of once; at
 `True` it serves the copy to that reader alone. A previous release's SDK, which sends
 neither, is still served the copy. LangChain's knowledge retriever, which needs the
-`langchain` extra, reads the same way when an application or a model's tool calls it."""
+`langchain` extra, reads the same way when an application or a model's tool calls it.
+
+A search that served the copy is a read of it: the reader's personal agent token then
+writes into the namespace, which a reader the copy's list leaves out reads too, and the
+write is kept in the reader's own scope. After a search that served no copy the write is
+stored for every reader of the namespace."""
 
 from __future__ import annotations
 
@@ -162,29 +167,153 @@ def _previous_build(client: str) -> str:
     return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
 
 
+async def _earlier_search(
+    client: httpx.AsyncClient, copy: _Copy, token: str
+) -> tuple[list[str], dict[str, Any] | None]:
+    """`token`'s knowledge search as a previous release's SDK sends it, with no
+    `include_per_item` and no mark: the hits' text and the answer's per-item entry."""
+    response = await client.post(
+        "/v1/knowledge.search",
+        json={
+            "org": copy.org,
+            "namespace": copy.namespace,
+            "agent": "reader",
+            "query": copy.secret,
+            "namespace_scope": "this",
+        },
+        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": _previous_build("loom-py")},
+    )
+    assert response.status_code == 200, response.text[:400]
+    answer = response.json()
+    return [hit["content"] for hit in answer["results"]], _per_item(answer)
+
+
 async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
     """A previous release's SDK sends no `include_per_item` and no mark: its knowledge
     search is an earlier client's read, served every copy the caller's list admits."""
     async with _mirrored_copy("sdk-per-item-earlier") as copy:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
-            response = await client.post(
-                "/v1/knowledge.search",
-                json={
-                    "org": copy.org,
-                    "namespace": copy.namespace,
-                    "agent": "reader",
-                    "query": copy.secret,
-                    "namespace_scope": "this",
-                },
-                headers={
-                    "Authorization": "Bearer " + copy.owner,
-                    "X-Loom-SDK": _previous_build("loom-py"),
-                },
-            )
-        assert response.status_code == 200, response.text[:400]
-        answer = response.json()
-        assert copy.secret in [hit["content"] for hit in answer["results"]]
-        assert _per_item(answer) == _entry(None, "admitted", "own", 0)
+            found, entry = await _earlier_search(client, copy, copy.owner)
+        assert copy.secret in found
+        assert entry == _entry(None, "admitted", "own", 0)
+
+
+async def _grant_readers(copy: _Copy) -> None:
+    """The owner's writer grant on the namespace, which the owner's agent token takes,
+    and the outsider's viewer grant: a reader of the namespace the copy's list leaves
+    out."""
+    from server.core.ch import get_client
+    from tests.integration._resources import grant_row, grant_rows
+
+    rows = [
+        grant_row(copy.org, copy.namespace, "source-owner", "writer"),
+        grant_row(copy.org, copy.namespace, "outsider", "viewer"),
+    ]
+    await grant_rows(get_client(), [{**row, "revoked_at": None} for row in rows])
+
+
+async def _agent_token(client: httpx.AsyncClient, copy: _Copy) -> str:
+    """A personal agent token of the copy's owner, made from a new sign-in session as
+    `loom token create --personal` makes one, so its reads and writes go under a writer
+    identity no other read of the case shares."""
+    from server.auth.jwt import mint_token
+
+    signed_in = mint_token(
+        "source-owner",
+        copy.org,
+        [copy.namespace],
+        ["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+        session_id=f"sign-in-{uuid4().hex}",
+        first_party=True,
+    )
+    response = await client.post(
+        "/v1/me/personal_tokens.create",
+        json={"name": f"agent-{uuid4().hex[:8]}", "namespaces": [copy.namespace], "ttl_days": 1},
+        headers={"Authorization": "Bearer " + signed_in},
+    )
+    assert response.status_code == 200, response.text[:400]
+    return str(response.json()["token"])
+
+
+async def _write_after(
+    client: httpx.AsyncClient, copy: _Copy, token: str, key: str
+) -> dict[str, Any] | None:
+    """`token`'s `memory.set` of `key` into the namespace, made right after its search:
+    the answer's `withheld`, None for a write stored for every reader. A stored write is
+    read by the outsider; a kept one is not, even asked under its person."""
+    body = {"org": copy.org, "namespace": copy.namespace, "agent": "reader", "memory_key": key}
+    response = await client.post(
+        "/v1/memory.set",
+        json={**body, "value": "The east archive opens at nine."},
+        headers={"Authorization": "Bearer " + token},
+    )
+    assert response.status_code == 200, response.text[:400]
+    withheld: dict[str, Any] | None = response.json()["withheld"]
+    kept_in = withheld["kept_in"] if withheld else {"user_id": "-"}
+    assert kept_in is not None, withheld  # a labelled write is kept in no scope
+    read = await client.post(
+        "/v1/memory.get",
+        json={**body, "user_id": kept_in["user_id"]},
+        headers={"Authorization": "Bearer " + copy.outsider},
+    )
+    assert read.status_code == 200, read.text[:400]
+    assert read.json()["found"] is (withheld is None), read.text[:400]
+    return withheld
+
+
+def _kept_for_the_owner(copy: _Copy) -> dict[str, Any]:
+    return {"namespace": copy.namespace, "user_id": "source-owner"}
+
+
+async def test_a_write_after_an_automatic_search_is_kept_when_it_served_the_copy() -> None:
+    """The owner's personal agent searches through `automatic_read`, then writes into the
+    namespace. At `True` the search served the copy, a read of it, so the write is kept
+    under the owner's user; at `"own"` and `False` it served none, and the write is
+    stored for every reader of the namespace."""
+    from loom import Agent
+
+    async with _mirrored_copy("sdk-per-item-write") as copy:
+        await _grant_readers(copy)
+        async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
+            for setting, served in ((True, True), ("own", False), (False, False)):
+                token = await _agent_token(client, copy)
+                async with Agent(
+                    org=copy.org,
+                    namespace=copy.namespace,
+                    agent="reader",
+                    base_url=copy.base,
+                    api_key=token,
+                    automatic_per_item=setting,
+                ) as agent:
+                    answer = await agent.automatic_read(
+                        "knowledge.search", {"query": copy.secret, "namespace_scope": "this"}
+                    )
+                found = [hit["content"] for hit in answer["results"]]
+                assert (copy.secret in found) is served, setting
+                withheld = await _write_after(client, copy, token, f"archive-hours-{setting}")
+                if served:
+                    assert withheld is not None, setting
+                    assert withheld["reason"] == "derived_from_mirror", withheld
+                    assert withheld["kept_in"] == _kept_for_the_owner(copy), withheld
+                else:
+                    assert withheld is None, (setting, withheld)
+
+
+async def test_a_write_after_a_previous_release_s_search_is_kept_for_its_person() -> None:
+    """A previous release's SDK is served the copy, and that read attributes the write
+    the same token makes after it: kept under the owner's user."""
+    async with _mirrored_copy("sdk-per-item-earlier-write") as copy:
+        await _grant_readers(copy)
+        async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
+            token = await _agent_token(client, copy)
+            found, _ = await _earlier_search(client, copy, token)
+            assert copy.secret in found
+            withheld = await _write_after(client, copy, token, "archive-hours")
+        assert withheld is not None
+        assert withheld["reason"] == "derived_from_mirror", withheld
+        assert withheld["kept_in"] == _kept_for_the_owner(copy), withheld
 
 
 async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(

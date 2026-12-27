@@ -16969,7 +16969,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      empties the copy and deletes those rows with its `generation` rows (rule 694),
      so the upgrade that follows copies every namespace again; one below 363 empties
      the trained centroids (rule 698). A build that runs migration 441 has no back-fill
-     and finds every copy complete (rule 881).
+     and finds every copy complete for the models the copies are for (rule 881).
 
 723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
      N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
@@ -21500,15 +21500,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
-881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
-     reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
+881. **A document chunk's vector is stored in `loom.chunk_ivf` alone, outside an access
+     mirror and a derived shadow, once every replica reads it there**
+     (`441_chunk_vectors_in_copy.sql`, no statement;
      `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
      runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
-     stamped, a retired version's too, of every namespace that holds chunk vectors and
-     has no `ready` copy of their model (`prechecks.copy_backfill_complete`, which reads
-     the `copy/documents` rows N-1's back-fill writes, in Postgres under the Postgres
-     authority). A coded copy takes vectors of its codec's width alone, so a chunk vector
-     of another width, an earlier model's that no search of the serving model reads, is
+     stamped, a retired version's too, of every namespace but a derived shadow that holds
+     chunk vectors of a model the copies are for (the models the `ready` rows name, or
+     every model while none does) and has no `ready` copy of that model
+     (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
+     back-fill writes, in Postgres under the Postgres authority). A coded copy takes
+     vectors of its codec's width alone, so a chunk vector of another width, an earlier
+     model's that no search of the serving model reads, is
      left out and counted in the run's output. An N-1 that writes copy rows serves on
      meanwhile, and a key its back-fill copies too is read once. An erasure N-1 runs
      waits for no statement of the fill, which records no start
@@ -21517,12 +21520,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      copy step, the saga's final census, which counts `loom.chunk_ivf`, fails the saga on
      that row so its next run deletes it, and the census of `loom erasure-re-verify`
      counts one written after that. Only an unreleased build has the back-fill. From 1.4,
-     whose builds keep no copy, the runner copies every chunk vector, and nothing serves
-     meanwhile, so no chunk is written without its copy row and no erasure runs: the
-     first release after 1.4 is a full stop. N reads the vectors of every namespace but a
+     whose builds keep no copy, the runner copies every chunk vector no erasure stamped
+     that the copy can hold, a retired version's too, and nothing serves meanwhile, so no
+     chunk is written without its copy row and no erasure runs: the first release
+     after 1.4 is a full stop. N reads the vectors of every namespace but a
      derived shadow from the copy, whatever its row says, as N-1 reads every
      `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
-     erases the copy too. N stores a chunk of a namespace whose vector is in the copy
+     erases the copy too. One read of N is the exception: an access mirror's per-item
+     read ranks its chunks' own vectors, which a mirror keeps. N stores a chunk of a
+     namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
      shadow) with an empty `embedding` beside its width only while
      `instances.fleet_at_cached` says every live replica of every deployment runs
@@ -21535,10 +21541,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      pads an empty one to the coded width (`placeholders.PAD_WHEN_CODED`). A copy of
      chunks N sends past the gate reads the vectors from the copy rows of the chunks it
      copies (`vector_copy.keyed_copy_sql`), which N-1 wrote too. An embedding rebuild
-     N-1 publishes leaves the copy empty, and N reads every namespace's vectors there,
-     so the upgrade keeps N-1 from running one past migration 441: the runner refuses
-     every migration while a model change is pending (`boot.migrations_fence`), and N
-     neither acknowledges a model change nor runs its steps until
+     N-1 publishes leaves the copy empty, and N reads the vectors of every namespace but
+     a derived shadow there, so the upgrade keeps N-1 from running one past migration
+     441: the runner refuses every migration while a model change is pending
+     (`boot.migrations_fence`), and N neither acknowledges a model change nor runs its
+     steps until
      `instances.fleet_at_cached` says every live replica runs migration 441
      (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
      for every participant, runs none once an N process enrolled, which it does before

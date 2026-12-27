@@ -562,8 +562,9 @@ NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
 # each with its rows: every namespace but a derived shadow (which the copy never holds,
-# `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
-# that carry a vector. The daily count of the copies reads these namespaces, and the
+# `vector_copy.holds`) holding chunk rows of the model bound as `{model:String}` whose
+# write carried a vector, though the row may store it empty, that no erasure stamped, a
+# retired version's too. The daily count of the copies reads these namespaces, and the
 # upgrade's fill copies the same ones (`prechecks.copy_backfill_complete`), so the
 # statement is one constant. It reads narrow columns only: no vector.
 COPY_NAMESPACES: Final = (

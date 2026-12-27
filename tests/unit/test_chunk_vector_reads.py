@@ -51,7 +51,7 @@ _INDEX_FILL = (
 )
 _CLEAR = (
     "the clear pass's count, a partition at a time, of the chunk rows that still carry a "
-    "vector their copy holds: it reads no vector's values"
+    "vector the chunk row need not keep: it reads no vector's values"
 )
 _KEYED_SHADOW = (
     "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
@@ -203,7 +203,9 @@ def _server_readers() -> frozenset[tuple[str, str]]:
 
 def test_every_read_of_a_chunks_vector_is_listed_with_its_reason() -> None:
     """Fails on a statement that reads `embedding` from `loom.chunks` and is not listed:
-    every namespace but a derived shadow reads its vectors from its copy."""
+    every read of a namespace's vectors takes them from its copy, but for the reads of a
+    derived shadow, which has none, an access mirror's per-item read, and the upgrade's
+    fill, which copies them into the copy before migration 441."""
     unlisted = sorted(_server_readers() - ALLOWED.keys())
     assert unlisted == [], "read the vector from the copy, or list the statement with why"
     assert all(ALLOWED.values())

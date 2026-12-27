@@ -32,10 +32,11 @@ class EmbeddingSurface:
 # Two vectors in one row (memory text and key) are deliberately separate entries.
 EMBEDDING_SURFACES = (
     EmbeddingSurface("categories", "embedding", "reembed"),
-    # The narrow coded copy of `chunks` vectors, where every document chunk's vector but
-    # an access mirror's and a derived shadow's is read. Its twin carries no live row: each
-    # page of the `chunks` rebuild writes the copy rows of its new vectors into it
-    # (`COPY_TWINS`), and publication refuses until it holds one for each.
+    # The narrow coded copy of `chunks` vectors, where a document chunk's vector is read
+    # in every namespace but a derived shadow, save by an access mirror's per-item read.
+    # Its twin carries no live row: each page of the `chunks` rebuild writes the copy rows
+    # of its new vectors into it (`COPY_TWINS`), and publication refuses until it holds one
+    # for each.
     EmbeddingSurface("chunk_ivf", "embedding", "derive_copy"),
     # The index table for document vectors: copies of `chunks` vectors under a vector
     # index of one width. It gets no twin and no re-embedding: publication empties it
