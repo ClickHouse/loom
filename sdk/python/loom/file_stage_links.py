@@ -220,6 +220,7 @@ class _Module(NamedTuple):
     children: set[str]
     types: dict[str, set[str]]
     functions: dict[str, Node]
+    structs: dict[str, Node]
     facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
 
 
@@ -255,7 +256,7 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
     if _conditional(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
-    result = _Module({}, set(), {}, {}, {})
+    result = _Module({}, set(), {}, {}, {}, {})
     for item in _items(root):
         if item.type == "use_declaration":
             use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))
@@ -274,6 +275,8 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
             name = _text(item.child_by_field_name("name"))
             if _verified(item, rows.get(scope + name), path):
                 result.types[name] = set()
+                if item.type == "struct_item":
+                    result.structs[name] = item
                 if item.type == "enum_item" and (body := item.child_by_field_name("body")):
                     result.types[name].update(
                         _text(v.child_by_field_name("name"))

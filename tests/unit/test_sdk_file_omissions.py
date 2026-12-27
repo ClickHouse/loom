@@ -1,0 +1,252 @@
+"""A suffix can be checked before the parser constructs a value without it."""
+
+import sys
+
+import pytest
+
+from tests.unit.test_sdk_file_stage_links import _HEAD, _catalog
+
+_ROOT = """mod scan;
+mod codec;
+pub struct Record { key: Key }
+pub struct StampDetails { raw: Tag }
+"""
+_READ = """use crate::{Record, StampDetails};
+
+fn stamp_value(s: &str) -> Result<(StampDetails, &str), Fault> {
+    let (raw, rest) = tag(s)?;
+    Ok((StampDetails { raw }, rest))
+}
+
+fn parse_record(source: &str) -> Result<(Record, &str), Fault> {
+    let (key, tail) = key_value(source)?;
+    let tail = if tail.starts_with('#') {
+        let tail = &tail[1..];
+        let (stamp, tail) = stamp_value(tail)?;
+        if stamp.is_empty() {
+            return Err(Fault::Empty);
+        }
+        tail
+    } else { tail };
+    let record = Record { key };
+    Ok((record, tail))
+}
+"""
+_CASE = "A record with a stamp suffix parses successfully, but the record I get back has no stamp details. Where is the suffix checked and where is the result assembled without it?"
+_OTHER = "A record parses with a stamp suffix, but the returned record lacks stamp details. Where is the suffix validated, and where is the record built without it?"
+_SHORT = "Where does the parser validate the stamp suffix but omit it from the returned record?"
+_PATH = "src/scan.rs"
+_SRC = {
+    "src/lib.rs": _ROOT,
+    _PATH: _READ,
+    "src/codec.rs": "pub fn serialize(r: Record) -> String { r.key.to_string() }\n",
+}
+
+
+def _select(q=_CASE, text=_READ, *, stale="", compiler="", edits=None, answer=False):
+    src = (_SRC | {_PATH: text}) | (edits or {})
+    catalog = _catalog(src, stale=stale, compiler=compiler)
+    local = catalog.with_sources(src, expected_commit=_HEAD)
+    lazy = catalog.defer_sources(lambda *args: src, expected_commit=_HEAD)
+    assert local and lazy
+    assert not catalog.shortlist(q, expected_commit=_HEAD)
+    if answer:
+        assert catalog.source_paths_for(q, expected_commit=_HEAD)
+    for method in (local.shortlist, lazy.shortlist):
+        assert not method(q, expected_commit="f" * 40)
+        assert method(q, expected_commit=_HEAD) == ((_PATH,) if answer else ())
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _CASE,
+        _OTHER,
+        _SHORT,
+        _SHORT.replace("validate", "check"),
+        _OTHER.replace("validated", "checked").replace("built", "constructed"),
+    ],
+)
+@pytest.mark.parametrize("inline", [False, True])
+def test_both_proven_sites_can_be_in_one_file(q, inline):
+    body = (
+        _READ.replace("let record = Record { key };\n    Ok((record,", "Ok((Record { key },")
+        if inline
+        else _READ
+    )
+    _select(q, body, answer=True)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("stamp_value(tail)?", "other(tail)?"),
+        ("stamp_value(tail)?", "stamp_value(source)?"),
+        ("stamp_value(tail)?", "stamp_value(tail).unwrap()"),
+        ("tail.starts_with", "source.starts_with"),
+        ("tail.starts_with", "false && tail.starts_with"),
+        ("tail.starts_with", "tail.ends_with"),
+        ("StampDetails, &str", "Other, &str"),
+        ("StampDetails, &str", "StampDetails, u32"),
+        ("let (stamp, tail)", "let (mark, tail)"),
+        ("let (stamp, tail)", "let (stamp, rest)"),
+        ("stamp.is_empty()", "tail.is_empty()"),
+        ("stamp.is_empty()", "!stamp.is_empty()"),
+        ("stamp.is_empty()", "stamp.is_empty() && false"),
+        ("let tail = &tail[1..]", "let tail = &tail[3..]"),
+        ("let tail = &tail[1..]", "let stamp_value = other; let tail = &tail[1..]"),
+        ("let (key, tail)", "let stamp_value=other; let (key, tail)"),
+        ("let (key, tail)", "return Err(Fault::Empty); let (key, tail)"),
+        ("if stamp.is_empty()", "save(stamp); if stamp.is_empty()"),
+        ("if stamp.is_empty()", "let copy = stamp; if stamp.is_empty()"),
+        ("return Err(Fault::Empty);", "log(stamp);"),
+        ("return Err(Fault::Empty);", "return Err(Fault::Invalid(stamp));"),
+        ("        tail\n", "        stamp\n"),
+        ("} else { tail }", "} else { source }"),
+        ("let record =", "stash!(tail); let record ="),
+        ("let record =", "let extra = stamp; let record ="),
+        ("Record { key }", "Record { key, stamp }"),
+        ("Record { key }", "Record { key, stamp: other }"),
+        ("Record { key }", "Record { key, ..other }"),
+        ("Ok((record,", "Ok((earlier,"),
+        ("Ok((record,", "let record = other; Ok((record,"),
+        ("fn stamp_value", "#[cfg(test)]\nfn stamp_value"),
+        ("fn parse_record", "#[cfg(test)]\nfn parse_record"),
+    ],
+)
+def test_an_unused_word_or_unverified_branch_cannot_prove_omission(a, b):
+    assert a in _READ
+    _select(text=_READ.replace(a, b))
+
+
+@pytest.mark.parametrize("name", ["stamp_value", "parse_record", "StampDetails", "Record"])
+@pytest.mark.parametrize("tier", ["stale", "compiler"])
+def test_all_participants_have_current_boundaries(name, tier):
+    _select(**{tier: name})
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        _CASE.replace("stamp details", "record details"),
+        _CASE.replace("stamp details", "stamp text"),
+        _CASE.replace("stamp suffix", "format suffix"),
+        _CASE.replace("parses successfully", "fails to parse"),
+        _CASE.replace("assembled without", "assembled with"),
+        _CASE.replace("record I", "message I"),
+        _CASE.replace("has no", "includes"),
+        _CASE.replace("record", "number"),
+        _CASE.replace("checked", "defined"),
+        _CASE.replace("the suffix", "the prefix"),
+        _CASE.replace("suffix checked", "stamp checked"),
+        _OTHER.replace("record built", "schema built"),
+        _OTHER.replace("returned record", "returned file"),
+        _SHORT.replace("omit", "use"),
+        _SHORT.replace("stamp", "key"),
+        _SHORT.replace("returned record", "returned file"),
+        _SHORT + " Which tests cover this?",
+        _CASE.replace("where is the result", "in which two files is the result"),
+        _CASE.replace("the result", "the other result"),
+    ],
+)
+def test_requested_roles_must_agree(q):
+    _select(q)
+
+
+def test_competing_code_and_unknown_modules_do_not_select(monkeypatch):
+    _select(edits={"src/lib.rs": _ROOT.replace("mod scan;", "#[cfg(old)]\nmod scan;")})
+    _select(edits={"src/codec.rs": _READ})
+    _select(edits={"src/scan/mod.rs": _READ})
+    _select(edits={"src/lib.rs": _ROOT.replace("key: Key", "key: Key, stamp: StampDetails")})
+    monkeypatch.setitem(sys.modules, "tree_sitter_rust", None)
+    _select()
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("tag(s)?", 'tag("always valid")?'),
+        ("tag(s)?", "tag(s.trim())?"),
+        ("{ raw }, rest", "{ raw }, s"),
+        ("let (raw, rest) = tag(s)?;", "let raw = Tag::empty(); let rest = s;"),
+        ("let (raw, rest) = tag(s)?;", "let (raw, rest) = tag(s)?; let raw=Tag::empty();"),
+        ("let (raw, rest) = tag(s)?;", "let (raw, rest) = tag(s)?; let rest=s;"),
+        ("{ raw }", "{ raw: other }"),
+        (
+            "let tail = if",
+            "let guard = if tail.starts_with('#') { return Err(Fault::Empty); } else { () }; let tail = if",
+        ),
+        (
+            "let tail = if",
+            "let (key,tail) = if tail.starts_with('#') { return Ok((Record { key },tail)); } else { (key,tail) }; let tail = if",
+        ),
+        (
+            "let tail = if",
+            "let (key,tail) = if tail.starts_with('#') { return Err(Fault::Empty); } else { (key,tail) }; let tail = if",
+        ),
+        ("let tail = if", "let meta:Option<Key>=None; let tail = if meta.is_some() &&"),
+        ("let tail = if", "let key=tail; let tail = if"),
+        ("let tail = if", "let key=source; let tail = if"),
+        ("let tail = if", "let key=other; let tail = if"),
+        ("let tail = if", "let wrong = save(tail); let tail = if"),
+        ("let tail = if", "let tail = if None.is_some() &&"),
+        ("let tail = if", "let tail = if false_value.is_some() &&"),
+        ("let (stamp, tail)", "let (mut stamp, tail)"),
+        (
+            "let (stamp, tail) = stamp_value(tail)?;",
+            "let (stamp, tail) = stamp_value(tail)?; stamp = empty();",
+        ),
+    ],
+)
+def test_suffix_reader_and_other_bindings_must_preserve_data_flow(a, b):
+    assert a in _READ
+    _select(text=_READ.replace(a, b))
+
+
+@pytest.mark.parametrize("field", ["raw", "stamp_details", "r#stamp", "stamp_value", "copy"])
+def test_a_field_can_capture_the_suffix_before_the_block(field):
+    read = _READ.replace(
+        "let tail = if", f"let {field} = tail.trim_start_matches('#').to_owned(); let tail = if"
+    ).replace("Record { key }", "Record { key, " + field + " }")
+    _select(
+        text=read, edits={"src/lib.rs": _ROOT.replace("key: Key", f"key: Key, {field}: String")}
+    )
+
+
+@pytest.mark.parametrize("q", [_CASE, _SHORT])
+def test_extra_owner_disqualifies_the_request_even_with_a_warm_catalog(q):
+    _select(q, edits={"src/codec.rs": "pub struct Record { key: Key, stamp: StampDetails }\n"})
+
+
+@pytest.mark.parametrize("decoration", ["", "#[cfg(test)]\n"])
+def test_even_a_second_unsupported_reader_of_the_same_kind_can_compete(decoration):
+    alternative = (
+        "use crate::Record;\n"
+        + decoration
+        + "fn old(x:&str)->Result<(Record,&str), Fault> { unimplemented!() }\n"
+    )
+    _select(edits={"src/codec.rs": alternative})
+
+
+def test_a_direct_conversion_and_multiple_fields_can_link():
+    src = (
+        _READ.replace(
+            "let (raw, rest) = tag(s)?;",
+            "let (buf,rest)=read_tag(s,Part::Stamp)?; let raw = unsafe { Tag::from_buffer(buf) };",
+        )
+        .replace("let tail = if", "let (kind,tail) = group(tail)?; let tail = if")
+        .replace("Record { key }", "Record { key, kind }")
+    )
+    _select(
+        text=src,
+        edits={"src/lib.rs": _ROOT.replace("key: Key", "key: Key, kind: Kind")},
+        answer=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("tier", "caller"), [("stale", "other_value"), ("compiler", "other_record")]
+)
+def test_unverified_rivals_count_too(tier, caller):
+    duplicate = _READ.replace("parse_record", "other_record").replace("stamp_value", "other_value")
+    _select(edits={"src/codec.rs": duplicate}, **{tier: caller})
