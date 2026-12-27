@@ -198,6 +198,10 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
     await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callers", with_revision=True, with_sites=True
+    )
+    await repo.compiler_calls_at_sites(ORG, NS, [("src/Core/Settings.cpp", 10)])
+    await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, ordered=False
     )
     await repo.edges_for_symbols(

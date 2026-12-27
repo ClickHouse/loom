@@ -9,6 +9,7 @@ import pytest
 from server.code.api.models_symbol import CodeCallersInput
 from server.code.app.symbol import graph
 from server.code.store.index import CodeRepo
+from server.core.errors import BACKEND_NOT_NOW
 
 _SHA = "7" * 40
 _PATH = "api.go"
@@ -190,13 +191,16 @@ async def test_other_owner_at_the_same_span_makes_the_target_ambiguous(monkeypat
 
 
 @pytest.mark.parametrize("method", ["compiler_calls_at_sites", "scip_stale_paths"])
-async def test_optional_checks_keep_the_ordinary_evidence_when_unavailable(monkeypatch, method):
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionError, *BACKEND_NOT_NOW])
+async def test_optional_checks_keep_the_ordinary_evidence_when_unavailable(
+    monkeypatch, method, failure
+):
     from server.observability import degradations
 
     notes = []
     monkeypatch.setattr(degradations, "partial", lambda *args: notes.append(args))
     repo = _Repo(_edge(), _edge("scip", target="Item"))
-    getattr(repo, method).side_effect = TimeoutError()
+    getattr(repo, method).side_effect = failure("store unavailable")
     assert await _walk(monkeypatch, repo)
     assert len(notes) == 1 and notes[0][0] == "code_index"
     getattr(repo, method).side_effect = PermissionError()

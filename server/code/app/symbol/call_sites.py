@@ -9,7 +9,7 @@ from typing import Any
 from server.code.domain.anchor import bare_name
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbol_rank import call_ranges
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BACKEND_NOT_NOW
 from server.observability import degradations
 
 _Row = dict[str, Any]
@@ -98,7 +98,7 @@ async def reconcile_callers(
         if not blocked:
             return rows
         stale = await repo.scip_stale_paths(org, ns, sorted(set(blocked.values())))
-    except (TimeoutError, BackendUnavailableError, OverloadedError) as exc:
+    except (*BACKEND_NOT_NOW, TimeoutError, ConnectionError) as exc:
         degradations.partial("code_index", "caller_site_check_unavailable", exc)
         return rows
     return [r for i, r in enumerate(rows) if i not in blocked or blocked[i] in stale]
