@@ -88,7 +88,12 @@ def _memory(fake: _FakeMemory, **kw: Any) -> LoomCrewMemory:
 def test_it_is_a_crewai_memory_with_no_local_store() -> None:
     memory = _memory(_FakeMemory())
     assert isinstance(memory, Memory)
-    assert getattr(memory, "_storage", None) is None  # no local store, embedder or LLM
+    # Reading the storage property can create the backend. Check the private fields directly.
+    storage = {name for name in Memory.__private_attributes__ if "storage" in name}
+    assert storage
+    assert memory.__pydantic_private__ is not None
+    for name in storage:
+        assert memory.__pydantic_private__.get(name) is None, name
 
 
 def test_recall_searches_loom_and_returns_matches() -> None:
