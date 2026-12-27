@@ -3,8 +3,8 @@ both modes: the one code.refresh and the Postgres-mode ingest pass hold while th
 entry's rows and `loom code ship` takes to read them. The backfill holds it from before it
 resolves the head until its `--workers` processes have closed; the heal from before it
 fetches and resolves the head to its end. Under ClickHouse alone a lease store that does not
-answer leaves the run to go on without it, as code.refresh does; in Postgres mode the run
-stops."""
+answer leaves the run to go on without it, as code.refresh does, unless the backfill builds a
+first index, whose pin and cursor the worker shares; in Postgres mode the run stops."""
 
 from __future__ import annotations
 
@@ -113,8 +113,9 @@ def test_a_backfill_writes_under_the_entrys_refresh_lease(
         (True, leases.LeaseBusy(_NAME)),
         (False, leases.LeaseBusy(_NAME)),
         (True, leases.LeaseUnavailable(_NAME)),
+        (False, leases.LeaseUnavailable(_NAME)),
     ],
-    ids=["busy-postgres", "busy-clickhouse", "unavailable-postgres"],
+    ids=["busy-postgres", "busy-clickhouse", "unavailable-postgres", "unavailable-first-index"],
 )
 def test_a_lease_it_cannot_take_stops_the_backfill_before_any_write(
     monkeypatch: pytest.MonkeyPatch,
@@ -135,10 +136,11 @@ def test_a_lease_it_cannot_take_stops_the_backfill_before_any_write(
     assert f"the refresh lease {_NAME}" in capsys.readouterr().err
 
 
-def test_under_clickhouse_alone_a_backfill_goes_on_when_the_lease_store_does_not_answer(
+def test_a_backfill_beside_a_watermark_goes_on_when_the_lease_store_does_not_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    store.state["git_head"] = "e" * 40
     monkeypatch.setattr(pg, "enabled", lambda: False)
     _refused(monkeypatch, leases.LeaseUnavailable(_NAME))
     assert _backfill() == 0

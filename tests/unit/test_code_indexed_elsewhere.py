@@ -424,7 +424,7 @@ async def test_refresh_reindex_and_add_branch_refuse_an_externally_indexed_entry
     async def refreshed(**kw: Any) -> list[Any]:
         return []
 
-    async def a_pass(org: str = "", namespace: str = "") -> None:
+    async def a_pass(org: str = "", namespace: str = "", **_: Any) -> None:
         started.append("pass")
 
     async def a_remote_job(*args: Any, **kw: Any) -> str:

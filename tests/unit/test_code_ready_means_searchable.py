@@ -873,24 +873,36 @@ def test_a_pass_whose_plan_missed_the_watermark_leaves_the_finished_index_alone(
     assert len(calls) == done and repo.state[bs.STAGE_KEY] == "ready"
 
 
+@pytest.mark.parametrize("store_answers", [True, False], ids=["lease-busy", "store-silent"])
 def test_a_refresh_cannot_re_pin_the_first_index_while_a_slice_runs(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, store_answers: bool
 ) -> None:
     """ClickHouse alone, the poller's first slice indexes b.cpp at A before it writes its
     cursor. A refresh at B that re-pinned the index then would pair that cursor with B's
     tree: the next slice would take b.cpp and c.cpp at B and publish B with a.cpp
     resolved by the edge pass alone. The slice holds the entry's refresh lease, so the
-    refresh waits, and every file of the published commit is indexed at it."""
+    refresh waits, and every file of the published commit is indexed at it. A refresh
+    whose lease store did not answer runs its pass without the lease, and that pass takes
+    the lease for the slice itself: held by the poller, the slice waits."""
     import contextlib
     from collections.abc import AsyncIterator
 
+    from server.code.app import ingest as refresh
     from server.code.app.index import gitrepo, ingest_pass
     from server.code.app.index import ingest as ing
     from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
     from server.core import leases
+    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
 
     a, b = "a" * 40, "b" * 40
     trees = {a: ["b.cpp", "c.cpp"], b: ["a.cpp", "b.cpp", "c.cpp"]}
+    repo = _Repo()
+    leg = ingest_pass._bootstrap_leg
+    # the refresh's pass: its commits plan the first index at B
+    _wire_run(
+        monkeypatch, [_cfg()], {NS: RepoPass(_cfg(), repo, b, "", True, bootstrap=True)}, _Clock()
+    )
+    monkeypatch.setattr(ingest_pass, "_bootstrap_leg", leg)
     _wire(monkeypatch, [], _Real())
     held: set[str] = set()
 
@@ -916,18 +928,30 @@ def test_a_refresh_cannot_re_pin_the_first_index_while_a_slice_runs(
         if not kw.get("edges_only"):
             indexed.append((kw["commit_sha"], kw["path"]))
             if len(indexed) == 1:  # a refresh at B arrives while b.cpp is indexed at A
-                with contextlib.suppress(leases.LeaseBusy):
-                    async with cluster_lease(f"code_refresh:{ORG}/{NS}"):
-                        await bs.first_index_head(_cfg(), repo, b)
+                if store_answers:
+                    with contextlib.suppress(leases.LeaseBusy):
+                        async with cluster_lease(f"code_refresh:{ORG}/{NS}"):
+                            await bs.first_index_head(_cfg(), repo, b)
+                else:
+                    lease = await refresh._take_lease(ORG, NS)
+                    taken = refresh._held_taken(asyncio.Lock(), lease)
+                    await refresh._one_refresh(ORG, NS, taken, leased=lease is not None)
         return SimpleNamespace(embedded=0, embed_stubs=0, error="")
 
+    async def silent(name: str, **_k: Any) -> None:
+        raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
+
+    async def record(_outcomes: Any) -> None:
+        return None
+
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    monkeypatch.setattr(leases, "take", silent)
+    monkeypatch.setattr(ingest_pass, "_record_tier_health", record)
     monkeypatch.setattr(gitrepo, "ls_tree", ls_tree)
     monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
     monkeypatch.setattr(ing, "ingest_file", ingest_file)
     monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 1)
     monkeypatch.setattr(ingest_pass, "git_text_source", lambda *_a: contextlib.nullcontext())
-    repo = _Repo()
     for tip in (a, *[b] * 7):  # until the index is published
         plan = RepoPass(_cfg(), repo, tip, "", True, bootstrap=True)
         budget = SimpleNamespace(stop_after=None)

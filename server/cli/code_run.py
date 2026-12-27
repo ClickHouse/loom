@@ -124,13 +124,16 @@ def _local_entry(cfg: Any) -> Any:
     return cfg
 
 
-async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+async def _held_refresh_lease(
+    stack: contextlib.AsyncExitStack, org: str, ns: str, *, confirmed: bool = False
+) -> bool:
     """The entry's refresh lease, held on `stack` until it closes, for a command that writes
     the entry's rows, so no other holder (`refresh_lease_name`) indexes the entry beside it
     and `loom code ship` reads none of them between a round's build and its insert. The
     command waits for it as long as an ingest pass may hold it. False, said on stderr, when
-    it stayed held, or in Postgres mode when the store did not answer; under ClickHouse
-    alone the command then goes on without it, as code.refresh does. Once the lease is lost
+    it stayed held, or when the store did not answer in Postgres mode or with `confirmed`
+    (a first index, whose pin and cursor only a holder writes); under ClickHouse alone the
+    command otherwise goes on without it, as code.refresh does. Once the lease is lost
     the stack's block is cancelled and LeaseLost raised (`_refresh_lease_lost`)."""
     from server.code.app.index.entry_lock import entry_lease_ttl_s
     from server.code.app.ingest import refresh_lease_name
@@ -154,7 +157,7 @@ async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: st
         print(f"the refresh lease {name} stayed held: run the command again", file=sys.stderr)
         return False
     except leases.LeaseUnavailable as e:
-        if pg.enabled():
+        if pg.enabled() or confirmed:
             print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
             return False
         print(

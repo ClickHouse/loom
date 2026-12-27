@@ -161,12 +161,15 @@ def test_every_entrys_commits_run_before_any_bootstrap_slice_before_any_walk(
     assert result.budget_s == 675.0
 
 
-@pytest.mark.parametrize("refresh", [False, True], ids=["poller", "code.refresh"])
+@pytest.mark.parametrize(
+    "refresh", ["", "leased", "unleased"], ids=["poller", "code.refresh", "unleased-refresh"]
+)
 def test_a_first_index_slice_holds_the_entry_s_refresh_lease(
-    monkeypatch: pytest.MonkeyPatch, refresh: bool
+    monkeypatch: pytest.MonkeyPatch, refresh: str
 ) -> None:
     """ClickHouse alone, the poller takes the entry's refresh lease for a slice, which a
-    code.refresh of the entry already holds; the walk takes none."""
+    code.refresh of the entry already holds; a refresh whose lease store did not answer
+    takes it too. The walk takes none."""
     import contextlib
     from collections.abc import AsyncIterator
 
@@ -188,9 +191,44 @@ def test_a_first_index_slice_holds_the_entry_s_refresh_lease(
         yield None
 
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
-    asyncio.run(w.run_pass("o", "code-b") if refresh else w.run_pass())
+    leased = refresh == "leased"
+    asyncio.run(w.run_pass("o", "code-b", leased=leased) if refresh else w.run_pass())
     assert "bootstrap:code-b" in order
-    assert taken == ([] if refresh else ["code_refresh:o/code-b"])
+    assert taken == ([] if leased else ["code_refresh:o/code-b"])
+
+
+@pytest.mark.parametrize("refresh", [False, True], ids=["poller", "unleased-refresh"])
+def test_a_slice_whose_lease_store_does_not_answer_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, refresh: bool
+) -> None:
+    """With no watermark only a holder of a confirmed refresh lease writes the first
+    index's pin or cursor: a store that does not answer fails the slice, never runs it."""
+    import contextlib
+    from collections.abc import AsyncIterator
+
+    from server.code.app.index import sandbox
+    from server.core import leases
+
+    monkeypatch.setattr(sandbox, "_available", True)  # a self-registered entry is served
+    b = _cfg("code-b", source="registry")
+    plans = {"code-b": ingest_budget.RepoPass(b, object(), "h", "", True, bootstrap=True)}
+    order = _wire_run(monkeypatch, [b], plans, _Clock())
+    recorded: dict[tuple[str, str, str], str] = {}
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, **_k: Any) -> AsyncIterator[None]:
+        raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
+        yield None
+
+    async def record(outcomes: Any) -> None:
+        recorded.update(outcomes)
+
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    monkeypatch.setattr(w, "_record_tier_health", record)
+    result = asyncio.run(w.run_pass("o", "code-b") if refresh else w.run_pass())
+    assert "bootstrap:code-b" not in order
+    assert recorded[("o", "code-b", "ingest")]
+    assert any("LeaseUnavailable" in e for e in result.errors)
 
 
 def test_a_slice_whose_lease_is_held_elsewhere_leaves_the_entry_s_tier_health(

@@ -932,7 +932,9 @@ commit walk then takes what the branch gained meanwhile. Each slice holds the en
 refresh lease, as a code.refresh and `loom code backfill` do while they write the index,
 so no other builder re-pins the commit while a slice pairs its cursor with that commit's
 tree: in Postgres mode the pass holds it for the entry, and under ClickHouse alone the
-poller takes it for the slice. Each slice first reads the
+poller, and a code.refresh whose lease store did not answer, take it for the slice. A
+slice whose lease cannot be confirmed does not run, and a backfill before the watermark
+refuses to start without the lease. Each slice first reads the
 watermark sequentially and runs nothing once it is written, so a plan read from a replica
 behind the last slice does not start the index again. The pin's `detail` holds the path
 prefixes listed at that commit, so the cursor names the files it counted. Every full

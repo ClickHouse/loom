@@ -58,7 +58,7 @@ def _passes(monkeypatch: pytest.MonkeyPatch, ran: list[str], *, fails: bool = Fa
     """An ingest pass that records itself in `ran`, and raises with `fails`."""
     import server.code.app.index.ingest_pass as worker_mod
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         ran.append("pass")
         if fails:
             raise RuntimeError("the fetch failed")
@@ -113,7 +113,7 @@ async def test_refresh_runs_pass_scoped_to_addressed_namespace(
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
     calls: list[tuple[str, str]] = []
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         calls.append((org, namespace))
         return CodeIngestResult(head="abc123")
 
@@ -134,7 +134,7 @@ async def test_refresh_empty_identity_defaults_to_scalar_namespace(
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
     calls: list[tuple[str, str]] = []
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         calls.append((org, namespace))
         return CodeIngestResult(head="abc123")
 
@@ -152,7 +152,7 @@ async def test_refresh_breadcrumb_leaves_out_fields_the_caller_left_empty(
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
     _FakeCodeRepo.written.clear()
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         return CodeIngestResult(head="abc123")
 
     import server.code.app.index.ingest_pass as worker_mod
@@ -176,7 +176,7 @@ async def test_a_refresh_another_replica_runs_is_already_running(
     monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
     calls: list[str] = []
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         calls.append(namespace)
         return CodeIngestResult()
 
@@ -313,7 +313,7 @@ async def test_the_refresh_lease_is_released_after_the_pass(
     monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         assert list(ch.keys) == ["code_refresh:clickhouse/code-clickhouse"]
         return CodeIngestResult()
 
@@ -322,6 +322,36 @@ async def test_the_refresh_lease_is_released_after_the_pass(
     monkeypatch.setattr(worker_mod, "run_pass", _fake_run_pass)
     out = await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
     assert out.triggered is True and ch.keys == {}
+
+
+@pytest.mark.parametrize("store_answers", [True, False], ids=["leased", "store-silent"])
+async def test_a_refresh_tells_its_pass_whether_it_holds_the_lease(
+    monkeypatch: pytest.MonkeyPatch, store_answers: bool
+) -> None:
+    """ClickHouse alone, a refresh whose lease store did not answer still runs its pass,
+    which then takes the lease for a first-index slice itself (`run_pass(leased=False)`)."""
+    from server.core import leases
+
+    async def silent(name: str, **_: Any) -> None:
+        raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
+
+    if store_answers:
+        monkeypatch.setattr("server.core.ch.get_client", lambda: FakeLockTable())
+    else:
+        monkeypatch.setattr(leases, "take", silent)
+    monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
+    monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
+    passes: list[bool] = []
+
+    async def _fake_run_pass(org: str = "", namespace: str = "", *, leased: bool) -> Any:
+        passes.append(leased)
+        return CodeIngestResult()
+
+    import server.code.app.index.ingest_pass as worker_mod
+
+    monkeypatch.setattr(worker_mod, "run_pass", _fake_run_pass)
+    await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
+    assert passes == [store_answers]
 
 
 async def test_a_refresh_whose_lease_is_lost_stops_its_pass(
@@ -334,7 +364,7 @@ async def test_a_refresh_whose_lease_is_lost_stops_its_pass(
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
     finished: list[str] = []
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         ch.keys["code_refresh:clickhouse/code-clickhouse"]["holder"] = "other-replica"
         await asyncio.sleep(3)
         finished.append(namespace)
@@ -362,7 +392,7 @@ async def test_a_refresh_releases_its_lease_once(monkeypatch: pytest.MonkeyPatch
         releases.append(self.name)
         await release(self)
 
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _fake_run_pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         return CodeIngestResult()
 
     import server.code.app.index.ingest_pass as worker_mod

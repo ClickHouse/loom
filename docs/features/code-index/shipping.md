@@ -82,9 +82,9 @@ cancels it at `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. The backfill and the heal hol
 entry's refresh lease from the build to the insert, and so does the pass in Postgres mode;
 the read takes that lease. In Postgres mode only a path written within five minutes before
 the read, a margin for clock skew, is sent again. Under ClickHouse alone the pass takes no
-lease, nor does a backfill or a heal whose lease store does not answer, and a read can fall
-between the two, so a path written within twice that cap (30 minutes by default) before a
-read is sent again by the next delta. Nothing caps a backfill or heal round, so this covers
+lease, nor does a heal, or a backfill beside a watermark, whose lease store does not
+answer, and a read can fall between the two, so a path written within twice that cap (30
+minutes by default) before a read is sent again by the next delta. Nothing caps a backfill or heal round, so this covers
 such a run only while each round is shorter than twice the cap; a longer round can insert
 rows that the next deltas skip, and a run with `--complete` sends them. A path this instance
 no longer holds is sent as deleted. With the serving entry at this instance's head and

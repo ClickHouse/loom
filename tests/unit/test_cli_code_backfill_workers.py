@@ -14,6 +14,7 @@ starts three interpreters and takes a few seconds. Two workers cut 1000 files ev
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import dataclasses
 import functools
@@ -403,6 +404,14 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     bootstrap.record_backfill_stamps = _noop
     code_backfill._Run.open = classmethod(_open)  # type: ignore[method-assign,assignment]
     if not opts.get("is_worker"):
+        # A first index runs only under a confirmed refresh lease: one held at once.
+        from server.core import leases
+
+        @contextlib.asynccontextmanager
+        async def held(*_a: object, **_k: object) -> Any:
+            yield None
+
+        leases.cluster_lease = held  # type: ignore[assignment]
         # The workers this command starts run `_worker`, which stubs them the same way.
         worker = functools.partial(_worker, log, {**opts, "is_worker": True})
         pool._worker_main = worker  # type: ignore[assignment]

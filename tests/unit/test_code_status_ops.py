@@ -1171,7 +1171,7 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
         async def set_state(self, org, ns, key, value, detail=""):
             written.append((ns, key, detail))
 
-    async def _pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+    async def _pass(org: str = "", namespace: str = "", **_: Any) -> CodeIngestResult:
         return CodeIngestResult()
 
     async def _no_lease(org: str, ns: str) -> None:

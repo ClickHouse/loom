@@ -833,8 +833,13 @@ resolves the head to its end. Each waits for it up to the `code_ingest` deadline
 a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
 exits 75 while it writes. Under ClickHouse alone the pass takes the lease for a slice of a
 first index only, without waiting: a slice of an entry held elsewhere waits for the next
-pass, and a lease store that does not answer fails that entry's slice in the pass. When the lease store does not answer, the run stops in Postgres
-mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
+pass, and a lease store that does not answer fails that entry's slice in the pass. A
+refresh whose lease store does not answer runs its pass without the lease, and that pass
+takes the lease for a first-index slice as the poller does. When the lease store does not
+answer, the run stops in Postgres mode, and under ClickHouse alone a backfill of an entry
+with no watermark stops too: before the watermark the worker shares its pinned commit and
+cursor, which only a holder of the lease writes. A heal, and a backfill beside a watermark,
+go on without the lease under ClickHouse alone, as a refresh does. A run that
 loses the lease before its last write stops with exit 1; run it again to resume. A backfill
 that loses it while its `--workers` processes retire, as they drain their last writes, waits
 for them: it keeps its exit and says so, unless one of them exits non-zero for a reason

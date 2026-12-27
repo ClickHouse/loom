@@ -63,16 +63,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger("loom.workers.code_ingest")
 
 
-async def run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
+async def run_pass(org: str = "", namespace: str = "", *, leased: bool = False) -> CodeIngestResult:
     """One ingest pass. With org+namespace, only that configured repo runs
     (the code.refresh trigger addresses a single namespace); without, every
-    configured repo runs (the poller cadence)."""
+    configured repo runs (the poller cadence). `leased`: the caller holds the addressed
+    entry's refresh lease; a pass that holds none takes it for each first-index slice."""
     from server.code.domain.index.repos import derived_once
 
     result = CodeIngestResult()
     with record_pass("code_ingest") as rec:
         with derived_once():  # each entry is asked whether it is restricted
-            await _run(result, org, namespace)
+            await _run(result, org, namespace, refresh_leased=leased)
         # Only when the pass ran to its end: a cancelled pass may have lost its lease. In
         # Postgres mode a pass that is not a code.refresh recorded the tier health of each
         # entry it held a lease for under that lease (`_give_up`).
@@ -157,7 +158,9 @@ def selected_repos(org: str = "", namespace: str = "") -> list[Any]:
     return repos
 
 
-async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> None:
+async def _run(
+    result: CodeIngestResult, org: str = "", namespace: str = "", *, refresh_leased: bool = False
+) -> None:
     """One pass over the selected entries, in this order: every entry's new commits (the
     watermark is the cursor, written per commit) → the bootstrap slices owed → the queued
     dependents of each entry that has them (`_drain_leg`) → the walk (retiring the paths an
@@ -199,9 +202,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
     if not pg.enabled() or (org and namespace):
-        # A code.refresh holds the entry's refresh lease already; the poller takes it for
-        # a first index's slice alone (`_leased_slice`).
-        await _serve(result, budget, repos, starts, None, lease_slices=not (org and namespace))
+        # A code.refresh that confirmed the entry's refresh lease holds it already; the
+        # poller, and a refresh whose lease store did not answer, take it for a first
+        # index's slice alone (`_leased_slice`).
+        await _serve(result, budget, repos, starts, None, lease_slices=not refresh_leased)
         return
     # In Postgres mode the pass runs each entry under its refresh lease, and the mirror
     # sweep keeps the mirrors of the entries it serves until it ends.
@@ -499,10 +503,12 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
 
 async def _leased_slice(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """`_bootstrap_leg` under the entry's refresh lease, taken without waiting, for a pass
-    that holds none: ClickHouse alone, not a code.refresh. A code.refresh and `loom code
-    backfill` hold that lease while they write the index, and either can re-pin the first
-    index's commit (`first_index_head`): one that did so while a slice ran would pair the
-    slice's cursor with another tree. An entry held elsewhere waits for the next pass."""
+    that holds none: ClickHouse alone, the poller or a code.refresh whose lease store did
+    not answer. A code.refresh and `loom code backfill` hold that lease while they write
+    the index, and either can re-pin the first index's commit (`first_index_head`): one
+    that did so while a slice ran would pair the slice's cursor with another tree. An
+    entry held elsewhere waits for the next pass; a store that does not answer fails the
+    slice (LeaseUnavailable, an error of the pass), which never runs without the lease."""
     from server.code.app.ingest import refresh_lease_name
 
     name = refresh_lease_name(plan.cfg.org, plan.cfg.namespace)

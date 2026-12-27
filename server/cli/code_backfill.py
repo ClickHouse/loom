@@ -540,7 +540,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if not await _held_refresh_lease(stack, org, ns):
+    first = await _no_watermark(repo, org, ns)
+    if not await _held_refresh_lease(stack, org, ns, confirmed=first):
         return 1
 
     repair = _is_repair(args)
@@ -1323,6 +1324,13 @@ async def _backfill_batch_rounds(
                 count_unwritten(counters, reads.unwritten)
             if reads.unwritten:
                 return
+
+
+async def _no_watermark(repo: Any, org: str, ns: str) -> bool:
+    """Whether the entry has no `git_head`: the worker then shares a run's pinned commit
+    and cursor, so the run writes only under a confirmed refresh lease."""
+    with sequential_reads():
+        return not await repo.get_state(org, ns, "git_head")
 
 
 async def _first_index_commit(
