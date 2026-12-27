@@ -124,6 +124,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.clients._checked_access import Credential
 from server.code.app.index.pass_budget import PassBudget
+from server.core import instances
 from server.core.ch import sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -276,6 +277,9 @@ class _Turn:
     # none (`documents.publications_owed`): a head not in ClickHouse yet was not among
     # them, so the turn vouches for no list.
     owed: Literal["parked", "owed", ""] = ""
+    # A team's copies in the mirror name the team as their list's origin: only once every
+    # live process reads the key, since an older build reads a list holding it as unread.
+    origins: bool = False
 
     @property
     def mirrored(self) -> bool:
@@ -366,11 +370,13 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
 async def _read_copies(t: _Turn) -> None:
     """A full turn, and every turn of a source in the mirror, whose lists it refreshes,
     reads every copy, a source in the mirror once it has asked whether a publication is
-    owed (`t.owed`); an incremental one counts them by team and data set, and reads a
-    page's copies as it reaches them (`_priors`)."""
+    owed (`t.owed`) and whether its lists may name their team (`t.origins`); an
+    incremental one counts them by team and data set, and reads a page's copies as it
+    reaches them (`_priors`)."""
     if t.mirrored:
         suffix = mirror_uri_suffix(t.src.source_id)
         t.owed = await documents.publications_owed(t.src.org, t.src.mirror, suffix)
+        t.origins = await instances.fleet_at_cached(access_list.LIST_ORIGIN_MIGRATION)
     if t.every:
         # A replica behind the last turn would hide a copy or show an older list.
         with sequential_reads():
@@ -882,13 +888,17 @@ def _list_of(t: _Turn, container: str) -> access_list.AccessList:
     """The access list of a copy of `container` in the mirror: `anyone` for a copy of a
     visible public team or of another data set; a private team's members as this turn
     read them, unread when they could not be read or were not asked for; unread for a
-    team the turn cannot see or no longer knows, which admits nobody."""
+    team the turn cannot see or no longer knows, which admits nobody. A team's list names
+    the team as its origin (`origins`)."""
     if container in LINEAR_DATA_SETS:
         return access_list.AccessList(anyone=True)
     entry = t.teams.get(container)
     if entry is None or entry["status"] == TEAM_NOT_VISIBLE:
         return access_list.UNREAD
-    return kind.access_for(bool(entry["private"]), t.members.get(container))
+    access = kind.access_for(bool(entry["private"]), t.members.get(container))
+    if not t.origins or access.unread:
+        return access
+    return replace(access, origin=kind.team_origin(t.org_id, container))
 
 
 def _fetch_failed(t: _Turn, f: dict[str, Any], e: linear.LinearError) -> str:

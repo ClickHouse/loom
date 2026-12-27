@@ -14491,6 +14491,8 @@ export interface KnowledgeSourceAddInput {
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
+  /** Who reads the copies, chosen when the source is added and kept by every update. `namespace`: every reader of the namespace. `mirrored`: each copy is read only b */
+  access?: "namespace" | "mirrored" | null;
   /** Crawl only: delegation identity and explicit people or groups; default none. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
@@ -15107,6 +15109,8 @@ export interface KnowledgeSourceSync {
   comments_cut?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote without their comments, because the store refused or failed to list them; e */
   comments_unread?: number;
+  /** A mirrored source: the embedded parts with their own access the last sync pass's writes left out of their items' copies, each in place of a line that names no c */
+  parts_left_out?: number;
   /** notion only: the blocks the pages the last sync pass wrote left out, summed by block type (child_database, file, pdf, audio, ...); a page's own count is its cop */
   skipped_blocks?: Record<string, number>;
   /** The credential-shaped values the last sync pass masked in the documents it wrote (`[secret removed: <kind>]`), a link that lost a credential's signature counted */

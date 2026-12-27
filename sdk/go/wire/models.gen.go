@@ -14500,6 +14500,7 @@ type KnowledgeSourceAddInput struct {
 	Config             Optional[map[string]json.RawMessage]   `json:"config,omitempty"`
 	Include            Optional[[]string]                     `json:"include,omitempty"`
 	CredentialMode     *string                                `json:"credential_mode,omitempty"`
+	Access             Optional[string]                       `json:"access,omitempty"`
 	CrawlOptions       Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
 	Credential         *string                                `json:"credential,omitempty"`
 	MineDecisions      Optional[bool]                         `json:"mine_decisions,omitempty"`
@@ -15691,6 +15692,7 @@ type KnowledgeSourceSync struct {
 	TooLarge                      *int64                                  `json:"too_large,omitempty"`
 	CommentsCut                   *int64                                  `json:"comments_cut,omitempty"`
 	CommentsUnread                *int64                                  `json:"comments_unread,omitempty"`
+	PartsLeftOut                  *int64                                  `json:"parts_left_out,omitempty"`
 	SkippedBlocks                 *map[string]int64                       `json:"skipped_blocks,omitempty"`
 	SecretsMasked                 *int64                                  `json:"secrets_masked,omitempty"`
 	SecretsHeld                   *int64                                  `json:"secrets_held,omitempty"`

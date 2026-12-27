@@ -24792,6 +24792,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_rederive.py` and `tests/unit/test_decision_removal.py` check
      N's side; the mixed-version gate does not check this rule.
 
+998. **A list's origin and a shared source added per item** (`496_list_origin_gate.sql`,
+     no statement; `access_list.LIST_ORIGIN_MIGRATION`). N-1 reads an access list that
+     holds `origin` as unread, so a mirror copy whose list holds it would admit nobody on
+     N-1; and N-1 takes no `access` on `knowledge.source.add`, so it names the field in
+     `ignored_args` and stores a source holding its own credential for every reader of
+     the namespace. N therefore does neither until every live process reports the
+     migration (`machines.fleet_at` for an add, `instances.fleet_at_cached` for a turn):
+     before then a tracker source's turn writes each team's list without the team as its
+     origin, and an add with `access: mirrored` and a shared credential answers 503
+     `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, and stores nothing;
+     its `dry_run`, which stores nothing, does not wait.
+     A connected or crawl add stores `mirrored` by its mode on both builds and does not
+     wait. Both builds name an `access` sent to `knowledge.source.update` in
+     `ignored_args` and change nothing, so neither moves a registered source between the
+     namespace and its mirror. A newer CLI's `add --access mirrored` against an N-1
+     replica is stored for every reader of the namespace, and the CLI prints that the
+     field was not applied, with the `remove` that takes the source away with its
+     documents, and exits 1. The first turn after the mark writes each team copy's list
+     again with its origin, with no new embedding. A rollback keeps the rows: a copy
+     whose list holds an origin admits nobody on N-1 until N-1's next turn writes its
+     list again without it. The key names an upstream container and holds no content.
+     N also stamps a mirrored Drive copy that keeps its comments with the metadata key
+     `source_parts_inline`, which N-1 ignores. A rollback leaves a source added per item
+     mirrored on N-1, which runs it as any shared mirrored Drive source: with
+     `include_comments` its turns write a file's comments for every reader of the file
+     and its list refresh widens such a copy; a copy N-1 wrote carries no mark, so once
+     N runs again its refresh reads it as one without comments until its file changes.
+     `tests/unit/test_access_list.py`, `tests/unit/test_knowledge_source_add_access.py`
+     and `tests/unit/test_linear_teams_turn.py` check N's side; the mixed-version gate's
+     `list_origin_waits_for_the_fleet` checks the refusal.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

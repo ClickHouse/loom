@@ -1386,6 +1386,7 @@ class Scenario:
         self.required_receipts_wait_for_the_fleet()
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
+        self.list_origin_waits_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
         self.evidence_pack_waits_for_the_fleet()
         self.assigned_retention_waits_for_the_fleet()
@@ -4836,6 +4837,59 @@ class Scenario:
                 "knowledge.source.remove",
                 {**scope, "name": "gate-lists", "confirm": "gate-lists"},
             )
+
+    def list_origin_waits_for_the_fleet(self) -> None:
+        """N refuses a drive add with `access: mirrored` and a shared credential 503
+        `OVERLOADED` `rollout_incomplete` with a 30-second retry while N-1 serves: N-1
+        takes no `access` on an add and would store such a source for every reader of the
+        namespace. The add sends a placeholder credential, so the fleet gate is the one
+        refusal before the probe, and once the base build stops N takes it to its probe,
+        which refuses the credential with a 422. Nothing is stored either way. A deployment
+        that serves no mirrored source refuses the add 422 `mirrored_sources_off` first,
+        which is printed and not judged. A base build that carries the gate migration is no
+        such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_list_origin_gate.sql")):
+            print("  skip  access=mirrored on a drive add: N-1 stores it per item")
+            return
+        op = "knowledge.source.add"
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        add = {
+            **scope,
+            "name": "gate-drive",
+            "kind": "gdrive",
+            "items": [{"type": "folder", "id": "gate-folder"}],
+            "credential": "{}",
+            "access": "mirrored",
+        }
+        status, detail = self.answer("N", op, add)
+        if (status, detail.get("reason")) == (422, "mirrored_sources_off"):
+            print("  note  N serves no mirrored source: the add's fleet gate is not reached")
+            return
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N refuses a drive add with access=mirrored while N-1 serves {refused}",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.answer("N", op, add)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            status, detail = self.answer("N", op, add)
+            self.check(
+                status == 422 and detail.get("code") != "OVERLOADED",
+                "N takes a drive add with access=mirrored to its probe once N-1 has stopped "
+                f"({status} {detail.get('code')})",
+            )
+        finally:
+            base.start()
+        listed = self.call("N", "knowledge.source.list", scope)
+        self.check(
+            all(s.get("name") != "gate-drive" for s in listed.get("sources") or []),
+            "N stores no drive source of a refused add with access=mirrored",
+        )
 
     def person_sources_wait_for_the_fleet(self) -> None:
         """N refuses a person erasure whose scope names an upstream id, 503 `OVERLOADED`

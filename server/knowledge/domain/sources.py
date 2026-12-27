@@ -35,6 +35,7 @@ from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.native_proof import NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.settings import settings
@@ -398,6 +399,13 @@ DEFAULT_IDENTITY_KIND = "person"
 # `KnowledgeSource.access`: who a source's documents are shown to.
 NAMESPACE_ACCESS = "namespace"  # every reader of the namespace
 MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's mirror
+
+
+def mirror_capable(kind: str) -> bool:
+    """Whether a source of the native `kind` holding its own credential may be added with
+    MIRRORED_ACCESS: the release's conformance run proves the kind keeps each item's
+    permission list (`document_permissions`)."""
+    return "document_permissions" in NATIVE_PROVEN.get(kind, frozenset())
 
 
 @dataclass(frozen=True)
@@ -2194,6 +2202,9 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A mirrored source's: the embedded parts with their own access, such as comments
+    # some readers of their file cannot open, the last turn's writes left out.
+    "parts_left_out": int,
     # A page store's: the blocks the pages the last turn wrote left out, by type.
     "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
@@ -2785,6 +2796,7 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
+    "mirror_capable",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

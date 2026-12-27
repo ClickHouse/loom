@@ -390,9 +390,17 @@ async def _refresh_lists(
     lists_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
     for start in range(0, len(copies), REWRITE_BATCH):
         batch = copies[start : start + REWRITE_BATCH]
+        by_uri = {c["source_uri"]: c for c in batch}
         held = {c["source_uri"]: c["access_json"] for c in batch}
         revision = {c["source_uri"]: c["source_revision"] for c in batch}
         held |= await documents.committed_lists(src.org, src.mirror, list(held))
+        # A copy whose newest commit ClickHouse has not published may hold parts its read
+        # does not show yet.
+        unpublished = (
+            await documents.heads_owed_at(src.org, src.mirror, list(held))
+            if src.credential_mode == "shared"
+            else set()
+        )
         changed: dict[str, access_list.AccessList] = {}
         try:
             for uri in held:
@@ -406,14 +414,23 @@ async def _refresh_lists(
                     # the full interval do not wait on a source's lists fitting one turn.
                     stopped_at = stopped_at or uri
                     continue
-                access = (
+                read = (
                     access_list.UNREAD if f is None else await _source_access(src, token, f, result)
                 )
-                stored = access_list.from_json(held[uri])
+                stored, access = access_list.from_json(held[uri]), read
                 if f is not None and revision[uri] != str(f.get("modifiedTime") or ""):
                     # The copy is behind the file: its text was shared under the old
                     # list, so only a narrowing reaches it; the content write widens.
                     access = access_list.common(stored, access)
+                if f is not None and (by_uri[uri].get("parts_inline") or uri in unpublished):
+                    # The copy may hold the file's comments, placed for the lists it was
+                    # written with: while some reader of the file may not read them, only
+                    # who reads both reads it, and the file is fetched again, whose write
+                    # places them for the new lists.
+                    comments = drive_access(src, f.get("permissions"), comments=True)
+                    if not access_list.same_readers(comments, read):
+                        access = access_list.common(access, comments)
+                        by_uri[uri][sync.REFETCH_KEY] = "1"
                 if stored != access:
                     changed[uri] = access
         except _Refused:
@@ -436,12 +453,13 @@ async def _source_access(
 
 
 def drive_access(
-    src: KnowledgeSource, permissions: list[dict[str, Any]] | None
+    src: KnowledgeSource, permissions: list[dict[str, Any]] | None, *, comments: bool = False
 ) -> access_list.AccessList:
     """Who reads the source's copy of a file whose permission list is `permissions`
-    (`unread` when the store gave none): the list, which a connected source reads through
-    its owner's own account, so the owner too (`access_list.owned_by`)."""
-    access = access_list.from_drive_permissions(permissions)
+    (`unread` when the store gave none), or with `comments` the file's comments: the list,
+    which a connected source reads through its owner's own account, so the owner too
+    (`access_list.owned_by`)."""
+    access = access_list.from_drive_permissions(permissions, comments=comments)
     if src.credential_mode != "connected":
         return access
     return access_list.owned_by(access, src.owner_subject)

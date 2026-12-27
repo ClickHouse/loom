@@ -3193,6 +3193,8 @@ async def _copy_rows(
         # A tracker copy's team or data set, and an issue's comment count.
         f"{_CONTAINER} AS source_container, "
         "toString(JSONExtractInt(metadata, 'source_comment_count')) AS comment_count, "
+        # The embedded parts a mirrored copy's text holds (`source_fields.PARTS_INLINE_KEY`).
+        "JSONExtractString(metadata, 'source_parts_inline') AS parts_inline, "
         # The strip rules that removed text from the copy, joined by commas (no rule id
         # holds one).
         "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
@@ -3248,6 +3250,7 @@ async def _with_liveness(
             "stripped_by": str(r.get("stripped_by") or ""),
             "document_id": str(r.get("document_id") or ""),
             "comment_count": str(r.get("comment_count") or "0"),
+            "parts_inline": str(r.get("parts_inline") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
             "stored_item_sha256": Sections.item_for(

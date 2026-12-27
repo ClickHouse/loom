@@ -2170,6 +2170,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    parts_left_out: int = Field(
+        default=0,
+        description="A mirrored source: the embedded parts with their own access the last "
+        "sync pass's writes left out of their items' copies, each in place of a line that "
+        "names no content: a Drive file's comments (`kind_options.include_comments`) where "
+        "some readers of the file cannot open them. 0 otherwise.",
+    )
     skipped_blocks: dict[str, int] = Field(
         default_factory=dict,
         description="notion only: the blocks the pages the last sync pass wrote left out, "
@@ -3642,6 +3649,16 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         description=(
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
+    )
+    access: Literal["namespace", "mirrored"] | None = Field(
+        None,
+        description="Who reads the copies, chosen when the source is added and kept by every "
+        "update. `namespace`: every reader of the namespace. `mirrored`: each copy is read "
+        "only by the readers its upstream permission list admits, through the namespace's "
+        "mirror; with a shared credential only for a kind whose release proves it keeps each "
+        "item's permissions (422 capability_missing otherwise). Left out: `namespace`, or "
+        "what the credential mode or the kind's private options set. A connected or crawl "
+        "source is always `mirrored` (BAD_CONFIG for another value).",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export

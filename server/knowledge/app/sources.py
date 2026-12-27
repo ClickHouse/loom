@@ -304,6 +304,17 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
 _MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
+# A connected or crawl source's mode keeps its copies in the mirror, read per item.
+_ACCESS_BY_MODE = (
+    "access: a connected or crawl source is always mirrored, each copy read by the readers "
+    "its upstream list admits; send access mirrored or leave it out"
+)
+# A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
+# item's permission list.
+_CAPABILITY_MISSING = (
+    "access: mirrored needs a kind whose conformance run proves document_permissions, and "
+    "{kind}'s does not; leave access out to add it for every reader of the namespace"
+)
 _CARD_AFTER_ADD = (
     "description, tags, item_descriptions, item_tags and authority are set with "
     "knowledge.source.update once the source is added"
@@ -3203,7 +3214,11 @@ async def _add_admitted(
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
     _require_boards_within(kind, items)
-    if input.repo.strip() and input.credential_mode != "shared":
+    if input.credential_mode != "shared" and input.access not in (None, domain.MIRRORED_ACCESS):
+        raise BadConfigError(_ACCESS_BY_MODE, reason="access")
+    if input.repo.strip() and (
+        input.credential_mode != "shared" or input.access == domain.MIRRORED_ACCESS
+    ):
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
@@ -3322,9 +3337,11 @@ async def _add_shared(
     await require_source_admin(input.org, input.namespace)
     private = domain.private_access(kind, options)
     attendees = _recording_attendees(input, kind)
-    # Member access keeps each copy in the namespace's mirror, for the channel's or the
-    # team's current members, and a participants audience each meeting's for its attendees.
-    mirrored = private == "members" or attendees
+    per_item = _per_item_add(input, kind)
+    # Per-item access keeps each copy in the namespace's mirror for the readers its
+    # upstream list admits, member access for the channel's or the team's current
+    # members, and a participants audience each meeting's for its attendees.
+    mirrored = per_item or private == "members" or attendees
     choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
@@ -3353,7 +3370,7 @@ async def _add_shared(
         stored = {**config, "backfill_days": backfill} if kind == "slack" else config
         await source_gates.require_fleet(
             max(
-                source_gates.gate_of(kind, items, options, stored),
+                source_gates.gate_of(kind, items, options, stored, access=input.access),
                 source_gates.credential_gate(kind, input.credential),
             )
         )
@@ -3432,6 +3449,22 @@ async def _add_shared(
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
     return out
+
+
+def _per_item_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
+    """Whether a shared add asks for its copies to be read per item (`access: mirrored`),
+    before any store request: refused with `capability_missing` for a kind whose release
+    does not prove it keeps each item's permission list (`domain.mirror_capable`), and as
+    `mirror_refusal` says while mirrored sources are off or sign-in is not required."""
+    if input.access != domain.MIRRORED_ACCESS:
+        return False
+    if not domain.mirror_capable(kind):
+        raise BadConfigError(_CAPABILITY_MISSING.format(kind=kind), reason="capability_missing")
+    if refused := mirror_refusal(
+        "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
+    ):
+        raise refused
+    return True
 
 
 async def _land_add(

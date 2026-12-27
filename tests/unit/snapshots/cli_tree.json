@@ -59162,6 +59162,7 @@
                 "profile",
                 "name",
                 "kind",
+                "access",
                 "link",
                 "item",
                 "item_json",
@@ -59347,6 +59348,24 @@
                "type": null,
                "required": false,
                "help": "The source kind: gdrive, github, linear, notion, recording or slack; recording when --config is given and --kind is not",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--access"
+               ],
+               "dest": "access",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "namespace",
+                "mirrored"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive). Left out: namespace, or what the kind's private options set",
                "metavar": null
               },
               {
@@ -66421,7 +66440,7 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
+             "help": "Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace unless added with --access mirrored; a namespace admin may declare its upstream rate (knowledge.source.add).",
              "metavar": "add"
             },
             {

@@ -1797,6 +1797,8 @@ class _Lists:
         self.written: list[dict[str, access_list.AccessList]] = []
         self.unwritten: set[str] = set()
         self.listings: list[datetime] = []
+        # Whether every process reads a list's origin, so team lists name their team.
+        self.origins = False
 
     async def record_listing(
         self, org: str, namespace: str, source_id: str, name: str, started: datetime
@@ -1827,6 +1829,14 @@ def lists(world: _World, monkeypatch: pytest.MonkeyPatch, draw_scope: Any) -> _L
         return {}
 
     monkeypatch.setattr(source_sync_linear_teams.documents, "committed_lists", _committed)
+    fleet = source_sync_linear_teams.instances.fleet_at_cached
+
+    async def _fleet_at(migration: int) -> bool:
+        if migration == access_list.LIST_ORIGIN_MIGRATION:
+            return found.origins
+        return await fleet(migration)
+
+    monkeypatch.setattr(source_sync_linear_teams.instances, "fleet_at_cached", _fleet_at)
     return found
 
 
@@ -1882,6 +1892,32 @@ def test_a_source_in_the_mirror_keeps_each_private_team_s_issues_for_its_members
     teams = result.kind_state[kind.TEAMS_STATE]
     assert teams[sec]["status"] == kind.TEAM_OK and teams[sec]["acl_state"] == "ok"
     assert "acl_state" not in teams[eng]
+
+
+def test_a_team_s_copies_name_their_team_as_origin_once_every_process_reads_it(
+    world: _World, tracker: FakeTracker, lists: _Lists
+) -> None:
+    """Fails when a team's list names its team while an older build, which reads a list
+    holding the key as unread, still runs, or when the mark's first turn does not write
+    the lists again without embedding."""
+    eng, sec = tracker.team(1, "ENG"), tracker.team(2, "SEC", visibility="private")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, sec, updated=11)
+    member = tracker.member(sec, 1)
+    world.sources = [_mirrored(_team(eng), _team(sec))]
+    _turn(world)
+    assert _list(world, 1).origin == _list(world, 2).origin == ""
+    upserts = len(world.upserts)
+    lists.origins = True
+    _turn(world)
+    assert len(world.upserts) == upserts  # no new embedding
+    assert _list(world, 1) == access_list.AccessList(
+        anyone=True, origin=kind.team_origin(ORG_ID, eng)
+    )
+    assert _list(world, 2) == access_list.AccessList(
+        emails=(member,), origin=kind.team_origin(ORG_ID, sec)
+    )
+    assert kind.team_origin(ORG_ID, sec) == f"linear://{ORG_ID}/team/{sec}"
 
 
 def test_a_member_who_leaves_is_dropped_from_the_list_without_writing_the_issue_again(

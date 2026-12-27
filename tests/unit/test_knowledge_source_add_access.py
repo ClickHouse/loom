@@ -1,0 +1,159 @@
+"""A shared source's `access` on add (server/knowledge/app/sources.py): a kind whose
+release proves it keeps each item's permission list may be added per item, once every
+live process reads a list's origin; any other kind is refused before any store request, a
+connected or crawl source takes only mirrored, and an update keeps what the add chose.
+
+A defect these fail on: a shared tracker or chat source stored mirrored with no proof its
+lists are kept, a per-item add stored while an older build would keep it for every reader
+of the namespace, a per-item add taken with mirrored sources off or without sign-in, and
+an update that switches who reads a source's copies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from server.auth import machines
+from server.core.errors import LoomServerError
+from server.knowledge.api.models_sources import KnowledgeSourceAddInput, KnowledgeSourceUpdateInput
+from server.knowledge.app import sources as app
+from server.knowledge.domain import access_list
+from server.knowledge.domain import sources as domain
+from server.settings import settings
+from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+
+ROLLOUT = ("OVERLOADED", "rollout_incomplete", 30)
+KEY = (ORG, NS, "design-decks")
+
+
+@pytest.fixture
+def fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The fleet reads a call makes; every live process runs `at` and the ones below it."""
+    state: dict[str, Any] = {"at": access_list.LIST_ORIGIN_MIGRATION, "asked": []}
+
+    async def _fleet_at(ch: Any, migration: int) -> bool:
+        state["asked"].append(migration)
+        return migration <= state["at"]
+
+    monkeypatch.setattr(machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    return state
+
+
+@pytest.fixture
+def per_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirrored sources on and sign-in required, as a per-item add needs."""
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+
+
+def _refusal(call: Any) -> dict[str, Any]:
+    with pytest.raises(LoomServerError) as e:
+        asyncio.run(call)
+    return e.value.to_detail()
+
+
+def test_a_drive_source_added_per_item_is_kept_in_the_mirror(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    out = asyncio.run(app.handle_knowledge_source_add(_add(access="mirrored")))
+    src = fake.rows[KEY]
+    assert src.access == domain.MIRRORED_ACCESS and domain.mirror_synced(src)
+    assert out.access_rule is not None
+    assert out.access_rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
+    assert access_list.LIST_ORIGIN_MIGRATION in fleet["asked"]
+
+
+@pytest.mark.parametrize("access", [None, "namespace"])
+def test_a_drive_source_added_without_per_item_access_is_read_by_the_namespace(
+    fake: _Store, fleet: dict[str, Any], access: str | None
+) -> None:
+    """Fails when an add that does not ask for per-item access is stored mirrored, or
+    waits for the build that reads a list's origin."""
+    asyncio.run(app.handle_knowledge_source_add(_add(access=access)))
+    assert fake.rows[KEY].access == domain.NAMESPACE_ACCESS
+    assert access_list.LIST_ORIGIN_MIGRATION not in fleet["asked"]
+
+
+def test_a_per_item_add_waits_for_every_process_and_its_dry_run_does_not(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    """Fails when a per-item add is stored while an older build, which reads no `access`
+    on add, would keep the source for every reader of the namespace."""
+    fleet["at"] = access_list.LIST_ORIGIN_MIGRATION - 1
+    refused = _refusal(app.handle_knowledge_source_add(_add(access="mirrored")))
+    assert (refused["code"], refused["reason"], refused["retry_after_s"]) == ROLLOUT
+    assert fake.rows == {} and fake.probes == []
+    out = asyncio.run(app.handle_knowledge_source_add(_add(access="mirrored", dry_run=True)))
+    assert out.dry_run and fake.rows == {}
+    assert out.access_rule is not None
+    assert out.access_rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
+
+
+def test_a_kind_whose_release_does_not_prove_its_lists_is_refused_per_item(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    """Fails when a shared tracker source is stored mirrored though no release proves it
+    keeps each issue's permission list, or the refusal waits for a probe."""
+    sent = _add(
+        name="tracker",
+        kind="linear",
+        config=None,
+        items=[{"type": "workspace"}],
+        credential="lin_api_unit-test-key",
+        access="mirrored",
+    )
+    refused = _refusal(app.handle_knowledge_source_add(sent))
+    assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "capability_missing")
+    assert "linear" in refused["message"]
+    assert fake.rows == {} and fake.probes == []
+    assert domain.mirror_capable("gdrive")
+    for kind in ("linear", "slack", "notion", "recording", "github"):
+        assert not domain.mirror_capable(kind), kind
+
+
+@pytest.mark.parametrize(
+    ("switch", "signed_in"), [(False, True), (True, False)], ids=["switch-off", "auth-off"]
+)
+def test_a_per_item_add_needs_mirrored_sources_and_sign_in(
+    fake: _Store,
+    fleet: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+    signed_in: bool,
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", switch)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: signed_in)
+    refused = _refusal(app.handle_knowledge_source_add(_add(access="mirrored")))
+    assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+    assert fake.rows == {} and fake.probes == []
+
+
+def test_a_connected_source_takes_no_namespace_access(fake: _Store, fleet: dict[str, Any]) -> None:
+    """Fails when a connected source, whose copies are always read per item, is taken with
+    `access: namespace` as if every reader of the namespace read them."""
+    sent = _add(credential_mode="connected", access="namespace")
+    refused = _refusal(app.handle_knowledge_source_add(sent))
+    assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", "access")
+    assert fake.rows == {} and fake.probes == []
+
+
+def test_a_per_item_source_takes_no_repository_tag(
+    fake: _Store, fleet: dict[str, Any], per_item: None
+) -> None:
+    refused = _refusal(app.handle_knowledge_source_add(_add(access="mirrored", repo="acme/app")))
+    assert refused["code"] == "BAD_CONFIG" and "repo" in refused["message"]
+    assert fake.rows == {}
+
+
+def test_an_update_takes_no_access() -> None:
+    """Fails when an update may switch who reads a source's copies: the add's choice holds
+    for the source's life, and a sent `access` is named in `ignored_args`."""
+    assert "access" not in KnowledgeSourceUpdateInput.model_fields
+    assert "access" in KnowledgeSourceAddInput.model_fields
+    with pytest.raises(ValueError):
+        _add(access="members")

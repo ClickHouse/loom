@@ -31,6 +31,7 @@ from server.knowledge.app import (
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.domain import access_list, failures
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+from server.knowledge.domain.parts import PLACEHOLDER
 from server.knowledge.domain.sources import MIRRORED_ACCESS, home, mirror_uri
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirror_store
@@ -38,6 +39,7 @@ from server.settings import settings
 from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_sync import (
+    ATTESTED,
     DOC1,
     DOCS,
     FOLDER,
@@ -47,6 +49,7 @@ from tests.unit.test_knowledge_source_sync import (
     REV1,
     REV2,
     T0,
+    _comment,
     _detail,
     _file,
     _Rolling,
@@ -1380,3 +1383,124 @@ def test_refresh_lists_compares_each_list_with_the_committed_head_a_batch_at_a_t
     assert read == [["b", "c"], ["d", "e"]]
     assert written == [{"d": access_list.UNREAD, "e": ann}]
     assert unwritten == {"busy"}
+
+
+# ---- comments, a part with its own readers ------------------------------------------------
+
+COMMENTERS = [
+    {"type": "user", "role": "writer", "emailAddress": "ann@example.com"},
+    {"type": "user", "role": "commenter", "emailAddress": "bob@example.com"},
+]
+VIEWER = {"type": "user", "role": "reader", "emailAddress": "vic@example.com"}
+
+
+def _with_comments(world: Any, permissions: list[dict[str, Any]]) -> Any:
+    """A mirrored source that takes comments, after the turn that wrote its one file,
+    shared as `permissions`, with one comment."""
+    src = _mirrored(
+        config={"folder_ids": [FOLDER], "include": ["docs"]},
+        kind_options={**ATTESTED, "include_comments": True},
+    )
+    world.files = [_file("doc1", DOCS, REV1, permissions=permissions)]
+    world.comments["doc1"] = [_comment("Ann Lee", REV1, "Ship it after the review.")]
+    _turn(world, src)
+    for doc in world.docs.values():
+        doc["revision"] = 4  # the stored row's revision, which its chunks record
+    return src
+
+
+def _stored_list(world: Any) -> access_list.AccessList:
+    [doc] = world.docs.values()
+    return access_list.from_json(doc["access_json"])
+
+
+def test_a_mirrored_copy_keeps_comments_every_reader_of_the_file_may_read(
+    world: Any, mirror: Any
+) -> None:
+    _with_comments(world, COMMENTERS)
+    [(written, _)] = world.upserts
+    assert "Ship it after the review." in written.content
+    assert PLACEHOLDER not in written.content
+    [doc] = world.docs.values()
+    assert doc["metadata"]["source_parts_inline"] == "comments"
+    assert _own(world)["parts_left_out"] == 0
+
+
+def test_a_mirrored_copy_leaves_out_comments_a_viewer_may_not_read(world: Any, mirror: Any) -> None:
+    """Fails when a viewer, whom Drive shows no comment, reads one in the copy, or the
+    copy keeps any of the comments' text."""
+    _with_comments(world, [*COMMENTERS, VIEWER])
+    [(written, _)] = world.upserts
+    assert "Ship it" not in written.content
+    assert written.content.endswith(f"\n\n{PLACEHOLDER}\n")
+    assert _stored_list(world).emails == ("ann@example.com", "bob@example.com", "vic@example.com")
+    [doc] = world.docs.values()
+    assert "source_parts_inline" not in doc["metadata"]
+    detail = _own(world)
+    assert (detail["parts_left_out"], detail["comments_cut"]) == (1, 0)
+
+
+@pytest.mark.parametrize("change", ["viewer-added", "commenter-made-viewer"])
+def test_a_copy_keeping_its_comments_is_narrowed_and_fetched_again(
+    world: Any, mirror: Any, change: str
+) -> None:
+    """Fails when a list refresh lets a reader who may not read a file's comments read the
+    copy that holds them, a demotion that leaves the file's own list as it was included,
+    or the copy waits for its file's next change to be read by its viewers again."""
+    src = _with_comments(world, COMMENTERS)
+    if change == "viewer-added":
+        world.files[0]["permissions"] = [*COMMENTERS, VIEWER]
+        readers = ("ann@example.com", "bob@example.com", "vic@example.com")
+        # Who reads both the file and its comments already read the copy.
+        narrowed: list[tuple[str, ...]] = []
+    else:
+        world.files[0]["permissions"] = [COMMENTERS[0], {**COMMENTERS[1], "role": "reader"}]
+        readers = ("ann@example.com", "bob@example.com")
+        narrowed = [("ann@example.com",)]
+    _turn(world, src)
+    # The list refresh first takes only who reads both the file and its comments.
+    assert [access_list.from_json(r["access_json"]).emails for r in mirror["rewrites"]] == (
+        narrowed
+    )
+    # Then the same turn fetches the file again and writes it for its new lists.
+    first, again = (inp for inp, _ in world.upserts)
+    assert again.source_uri == first.source_uri
+    assert "Ship it" not in again.content and PLACEHOLDER in again.content
+    assert _stored_list(world).emails == readers
+    [doc] = world.docs.values()
+    assert "source_parts_inline" not in doc["metadata"]
+
+
+def test_a_copy_without_its_comments_takes_a_wider_list_with_no_fetch(
+    world: Any, mirror: Any
+) -> None:
+    """Fails when a copy that holds no comment is kept from a reader the file's list now
+    admits, or fetched again for it."""
+    src = _with_comments(world, [*COMMENTERS, VIEWER])
+    other = {"type": "user", "role": "reader", "emailAddress": "dee@example.com"}
+    world.files[0]["permissions"] = [*COMMENTERS, VIEWER, other]
+    _turn(world, src)
+    assert len(world.upserts) == 1
+    [row] = mirror["rewrites"]
+    assert "dee@example.com" in access_list.from_json(row["access_json"]).emails
+
+
+def test_a_copy_whose_commit_is_unpublished_is_read_as_keeping_its_comments(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a refresh trusts a read older than the copy's newest commit, which may
+    hold comments the read does not show."""
+    src = _with_comments(world, [*COMMENTERS, VIEWER])
+    [uri] = world.docs
+
+    async def _owed(org: str, namespace: str, uris: Any) -> set[str]:
+        return {uri} & set(uris)
+
+    monkeypatch.setattr(documents, "heads_owed_at", _owed)
+    _turn(world, src)
+    [row] = mirror["rewrites"]
+    assert access_list.from_json(row["access_json"]).emails == (
+        "ann@example.com",
+        "bob@example.com",
+    )
+    assert len(world.upserts) == 2

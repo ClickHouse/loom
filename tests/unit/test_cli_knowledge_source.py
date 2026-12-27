@@ -44,7 +44,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"app_key_file": None, "app_id": None, "installation_id": None}
     base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"mining": None, "paused": None, "read_again": []}
+    base |= {"mining": None, "paused": None, "read_again": [], "access": None}
     base |= {"mining_budget": None, "quiet_period": None, "mining_select": [], "mining_exclude": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False, "config": None}
@@ -357,6 +357,49 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assert run_source([*assign, "--access", "mirrored", "--dry-run"]) == 1
     err = capsys.readouterr().err
     assert "access" in err and "run the assignment again" not in err
+
+
+def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when an add sends `access` it was not given, or namespace access, which an
+    older server would name in `ignored_args` of an add it stored as asked."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source(add) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "namespace"]) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "mirrored"]) == 0
+    assert calls[-1][1]["access"] == "mirrored"
+
+
+def test_an_add_whose_access_was_not_applied_prints_the_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an older server's add, stored for every reader of the namespace, exits
+    0, or prints no line saying so and no removal that takes the source and its documents
+    away in the run's namespace and org, since no update changes who reads a source."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["access"]})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--access", "mirrored"]
+    assert run_source(add) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [
+        "not applied by this server: access; the server stored the source without it",
+        cli._ACCESS_NOT_ADDED,
+    ]
+    removal = shlex.split(lines[2])
+    assert removal[:4] == ["loom", "knowledge", "source", "remove"]
+    assert removal[removal.index("--namespace") + 1] == "docs"
+    assert removal[removal.index("--org") + 1] == "acme"
+    assert removal[removal.index("--confirm") + 1] == "decks"
+    assert "--delete-documents" in removal and "--token" not in removal
+    assert len(lines) == 3
+    # A dry run stored nothing: it asks for the add again after the upgrade.
+    assert run_source([*add, "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "try again after the upgrade" in err and "remove" not in err
 
 
 def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
