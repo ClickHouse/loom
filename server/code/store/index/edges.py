@@ -38,6 +38,31 @@ INHERITS_WRITTEN_PAGE = 100_000
 # not a setting: the symbol ids one `edges_for_symbols` or `call_edges_among` statement binds
 EDGE_READ_IDS_MAX = 500
 
+# `code_edges.tier`'s Enum8 values, which its ORDER BY sorts on: the compiler tier first
+_TIER_RANK = {"treesitter": 1, "scip": 2}
+
+
+def ordered_edges(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """`rows` in the order `edges_for_symbols` sorts them with neither `first_paths` nor
+    `own_first`, cut to `limit`. The two symbol ids close that order, so a read of some ids
+    answers with the first `limit` of a complete read of more ids, kept to its own. Python
+    orders strings by code point, which is the byte order of their UTF-8 that ClickHouse
+    sorts by."""
+    return sorted(
+        rows,
+        key=lambda r: (
+            -_TIER_RANK[r["tier"]],
+            -r["confidence"],
+            r["path"],
+            r["line"],
+            r["to_qualified_name"],
+            r["from_qualified_name"],
+            r["to_symbol_id"],
+            r["from_symbol_id"],
+        ),
+    )[:limit]
+
+
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
 # namespace. Only the compiler tier writes edges to names the index does not define, so
 # only its targets are looked up: they come from the `by_from` projection for the
