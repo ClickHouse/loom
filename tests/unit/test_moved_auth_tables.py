@@ -323,6 +323,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:find": "pg:server.auth.pg_scim.find",
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
+        "server/auth/scim.py:inactive": "pg:server.auth.pg_scim.inactive",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
         "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
