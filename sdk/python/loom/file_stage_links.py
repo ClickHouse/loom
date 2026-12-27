@@ -70,6 +70,7 @@ _DECIDE = re.compile(
     rf"what does {_ROLE} use to (?:decide|determine) whether to (?:compare|check) {_DETAIL}"
 )
 _Key = tuple[str, str]
+_Variant = tuple[bytes, bytes, bytes]
 
 
 class _Request(NamedTuple):
@@ -83,7 +84,8 @@ class _Request(NamedTuple):
 class Stage(NamedTuple):
     path: str
     words: frozenset[tuple[bytes, bytes]]
-    decisions: frozenset[tuple[bytes, bytes, bytes]]
+    stored: frozenset[_Variant]
+    decisions: frozenset[tuple[_Variant, bytes]]
 
 
 def _compares(text: str, roles: tuple[str, str]) -> bool:
@@ -231,6 +233,7 @@ def stage_paths(
         return ()
     a, b = digest(request.left), digest(request.right)
     pairs = set()
+    verified = not request.decision
     for (owner, role), left in stages.items():
         if role != request.first or (owner, request.second) not in stages:
             continue
@@ -240,12 +243,16 @@ def stage_paths(
         shared = left.words & right.words
         if not {a, b} <= {word for word, _ in shared}:
             return ()
-        if request.decision:
+        # Several owners can forward to the same files. One must supply
+        # both the stored variant and the decision on that exact field.
+        if not verified:
             enums = [enum for word, enum in shared if word == a]
-            if len(enums) != 1 or (a, enums[0], b) not in right.decisions:
-                return ()
+            verified = len(enums) == 1 and any(
+                variant[:2] == (a, enums[0]) and (variant, b) in right.decisions
+                for variant in left.stored
+            )
         pairs.add((left.path, right.path))
-    return _locations(query, next(iter(pairs))) if len(pairs) == 1 else ()
+    return _locations(query, next(iter(pairs))) if verified and len(pairs) == 1 else ()
 
 
 def _text(node: Node | None) -> str:
@@ -494,7 +501,7 @@ def _linked(
     formals = _text(target.child_by_field_name("parameters"))[1:-1].split(", ")
     if expected != [p.partition(": ")[2] for p in formals]:
         return None
-    return _evidence(key, receiver, mod, root, digest)
+    return _evidence(key, receiver, owner, mod, root, digest)
 
 
 def _optional_fields(node: Node, left: str, right: str) -> set[str]:
@@ -522,69 +529,212 @@ def _optional_fields(node: Node, left: str, right: str) -> set[str]:
     return fields
 
 
+def _steps(fn: Node) -> list[Node]:
+    body = fn.child_by_field_name("body")
+    return list(_items(body)) if body else []
+
+
+def _variant(value: str, field: str, digest: Callable[[str], bytes]) -> _Variant:
+    enum, word = value.split("::")
+    # Bind the exact variant and field across files, even if two names stem alike.
+    return digest(_root(word)), digest(enum), digest(field + ":" + word)
+
+
+def _switch(mod: _Module, key: str, seen: set[str]) -> tuple[str, Node, str, str] | None:
+    """Find a switch at the entry or one direct call on the original operands."""
+    params = _text(mod.functions[key].child_by_field_name("parameters"))
+    args = re.fullmatch(r"\((\w+): &\w+, (\w+): &\w+\)", params)
+    if not args or args[1] == args[2]:
+        return None
+    left, right = args.groups()
+    for _ in range(2):
+        fn = mod.functions[key]
+        steps = _steps(fn)
+        if len(steps) != 1 or _text(fn.child_by_field_name("return_type")) != "bool":
+            return None
+        expr = steps[0]
+        if expr.type == "expression_statement":
+            branch = expr.named_children[0]
+            return (key, branch, left, right) if branch.type == "match_expression" else None
+        # The left operand must succeed before any other checks can run.
+        if expr.type == "binary_expression" and _text(expr.child_by_field_name("operator")) == "&&":
+            first = expr.child_by_field_name("left")
+            if not first:
+                return None
+            expr = first
+        call = re.fullmatch(rf"(\w+)\({left}, {right}\)", _text(expr))
+        if not call or call[1] not in seen or call[1] not in mod.facts[key][1]:
+            return None
+        key = call[1]
+        if params != _text(mod.functions[key].child_by_field_name("parameters")):
+            return None
+    return None
+
+
 def _decisions(
-    mod: _Module, seen: set[str], digest: Callable[[str], bytes]
-) -> frozenset[tuple[bytes, bytes, bytes]]:
+    mod: _Module, key: str, seen: set[str], digest: Callable[[str], bytes]
+) -> frozenset[tuple[_Variant, bytes]]:
     """Bind a variant to its own comparison helper, not a sibling match arm."""
+    if not (switch := _switch(mod, key, seen)):
+        return frozenset()
+    name, branch, left, right = switch
+    arms = branch.child_by_field_name("body")
+    subject = re.fullmatch(rf"{left}\.(\w+)", _text(branch.child_by_field_name("value")))
+    if not arms or not subject:
+        return frozenset()
+    params = _text(mod.functions[name].child_by_field_name("parameters"))
+    taken: set[str] = set()
     found = set()
     remaining = 32
     checked: dict[str, set[str]] = {}
-    for name in seen:
-        words, calls = mod.facts[name]
-        if not calls or not any(enum for _, enum in words):
+    for arm in _items(arms):
+        pattern = _text(arm.child_by_field_name("pattern"))
+        if not re.fullmatch(r"\w+::\w+(?: \| \w+::\w+)*", pattern):
+            break
+        variants = set(pattern.split(" | ")) - taken
+        taken.update(variants)
+        value = _text(arm.child_by_field_name("value"))
+        call = re.fullmatch(rf"(\w+)\({left}, {right}\)", value)
+        if not call or call[1] not in mod.facts[name][1] or call[1] not in seen:
             continue
-        fn = mod.functions[name]
-        params = _text(fn.child_by_field_name("parameters"))
-        args = re.fullmatch(r"\((\w+): &\w+, (\w+): &\w+\)", params)
-        body = fn.child_by_field_name("body")
-        if not args or not body or _text(fn.child_by_field_name("return_type")) != "bool":
+        target = mod.functions[call[1]]
+        if params != _text(target.child_by_field_name("parameters")):
             continue
-        left, right = args.groups()
-        steps = list(_items(body))
-        if left == right or len(steps) != 1 or steps[0].type != "expression_statement":
-            continue
-        branch = steps[0].named_children[0]
-        arms = branch.child_by_field_name("body")
-        if not arms or branch.type != "match_expression":
-            continue
-        subject = re.fullmatch(r"(\w+)\.\w+", _text(branch.child_by_field_name("value")))
-        if not subject or subject[1] != left:
-            continue
-        taken: set[str] = set()
-        for arm in _items(arms):
-            pattern = _text(arm.child_by_field_name("pattern"))
-            if not re.fullmatch(r"\w+::\w+(?: \| \w+::\w+)*", pattern):
-                break
-            variants = set(pattern.split(" | ")) - taken
-            taken.update(variants)
-            value = _text(arm.child_by_field_name("value"))
-            call = re.fullmatch(r"(\w+)\((\w+), (\w+)\)", value)
-            if not call or call.groups()[1:] != (left, right):
-                continue
-            if call[1] not in calls or call[1] not in seen:
-                continue
-            target = mod.functions[call[1]]
-            if params != _text(target.child_by_field_name("parameters")):
-                continue
-            if call[1] not in checked:
-                checked[call[1]] = _optional_fields(target, left, right)
-            remaining -= len(checked[call[1]]) * len(variants)
-            if remaining < 0:
-                return frozenset()
-            for variant in variants:
-                enum, word = variant.split("::")
-                for field in checked[call[1]]:
-                    if (field, "") in mod.facts[call[1]][0]:
-                        found.add((digest(_root(word)), digest(enum), digest(_root(field))))
+        if call[1] not in checked:
+            checked[call[1]] = _optional_fields(target, left, right)
+        remaining -= len(checked[call[1]]) * len(variants)
+        if remaining < 0:
+            return frozenset()
+        for variant in variants:
+            for field in checked[call[1]]:
+                if (field, "") in mod.facts[call[1]][0]:
+                    found.add((_variant(variant, subject[1], digest), digest(_root(field))))
     return frozenset(found)
 
 
+def _constructed(mod: _Module, key: str, seen: set[str]) -> tuple[Node, list[Node]] | None:
+    """Find the returned literal, possibly the first result of a partial parse."""
+    fn = mod.functions[key]
+    steps = _steps(fn)
+    if not steps:
+        return None
+    tail = steps.pop()
+    if tail.type == "struct_expression":
+        return tail, steps
+    result = re.fullmatch(r"Ok\((\w+)\)", _text(tail))
+    source = re.fullmatch(r"\((\w+): &str\)", _text(fn.child_by_field_name("parameters")))
+    if not result or not source:
+        return None
+    for i, step in enumerate(steps):
+        parse = re.fullmatch(
+            rf"let \({result[1]}, \w+(?:, \w+)?\) = (\w+)\({source[1]}\)\?;", _text(step)
+        )
+        if not parse or parse[1] not in seen or parse[1] not in mod.facts[key][1]:
+            continue
+        if any(re.search(rf"\b{result[1]}\b", _text(s)) for s in steps[i + 1 :]):
+            return None
+        helper = _steps(mod.functions[parse[1]])
+        if len(helper) < 2 or not mod.facts[parse[1]][0]:
+            return None
+        success = re.fullmatch(r"Ok\(\((\w+), \w+(?:, \w+)?\)\)", _text(helper.pop()))
+        bind = helper.pop()
+        if (
+            success
+            and bind.type == "let_declaration"
+            and _text(bind.child_by_field_name("pattern")) == success[1]
+            and (literal := bind.child_by_field_name("value"))
+            and literal.type == "struct_expression"
+        ):
+            return literal, helper
+    return None
+
+
+def _local_variants(steps: list[Node]) -> dict[str, str]:
+    """A local can be initialized directly or set by a guarded assignment."""
+    values: dict[str, str] = {}
+    mutable = set()
+    for step in steps:
+        if step.type != "let_declaration":
+            continue
+        if init := re.fullmatch(r"let (\w+) = (\w+::\w+);", _text(step)):
+            values[init[1]] = init[2]
+        pattern = _text(step.child_by_field_name("pattern"))
+        if pair := re.fullmatch(r"\(mut (\w+), \w+\)", pattern):
+            mutable.add(pair[1])
+    if not values and not mutable:
+        return {}
+    bindings: Counter[str] = Counter()
+    blocked = set()
+    pending = steps.copy()
+    while pending:
+        node = pending.pop()
+        if node.type in ("closure_expression", "macro_invocation") or node.type.endswith("_item"):
+            continue
+        if pattern_node := node.child_by_field_name("pattern"):
+            bindings.update(re.findall(r"\w+", _text(pattern_node)))
+        if node.type == "reference_expression" and any(
+            child.type == "mutable_specifier" for child in node.named_children
+        ):
+            blocked.add(_text(node.child_by_field_name("value")))
+        if node.type == "assignment_expression":
+            name = _text(node.child_by_field_name("left"))
+            value = _text(node.child_by_field_name("right"))
+            block = node.parent.parent if node.parent else None
+            if (
+                name not in mutable
+                or not re.fullmatch(r"\w+::\w+", value)
+                or not block
+                or not block.parent
+                or block.parent.type != "if_expression"
+                or block.named_child_count != 1
+                or values.get(name, value) != value
+            ):
+                blocked.add(name)
+            else:
+                values[name] = value
+        pending.extend(node.named_children)
+    return {n: v for n, v in values.items() if bindings[n] == 1 and n not in blocked}
+
+
+def _stored(
+    mod: _Module, key: str, seen: set[str], owner: str, digest: Callable[[str], bytes]
+) -> frozenset[_Variant]:
+    if not (result := _constructed(mod, key, seen)):
+        return frozenset()
+    literal, steps = result
+    fields = literal.child_by_field_name("body")
+    if not fields or fields.named_child_count > 32:
+        return frozenset()
+    if _text(literal.child_by_field_name("name")) != owner:
+        return frozenset()
+    assigned = _local_variants(steps)
+    values = set()
+    for item in _items(fields):
+        if item.type == "shorthand_field_initializer":
+            field = value = _text(item)
+        elif item.type == "field_initializer":
+            field = _text(item.child_by_field_name("field"))
+            value = _text(item.child_by_field_name("value"))
+        else:
+            return frozenset()
+        variant = assigned.get(value, value)
+        if re.fullmatch(r"\w+::\w+", variant):
+            values.add(_variant(variant, field, digest))
+    return frozenset(values)
+
+
 def _evidence(
-    key: str, receiver: str, mod: _Module, root: _Module, digest: Callable[[str], bytes]
+    key: str,
+    receiver: str,
+    owner: str,
+    mod: _Module,
+    root: _Module,
+    digest: Callable[[str], bytes],
 ) -> Stage | None:
     """Check the target and at most two same-module calls beyond it."""
     seen = set()
     words = set()
+    has_variant = False
     todo = [key]
     for _ in range(3):
         following: list[str] = []
@@ -602,9 +752,15 @@ def _evidence(
                     mod.imports.get(enum) == "crate::" and word in root.types.get(enum, set())
                 ):
                     words.add((digest(_root(word)), digest(enum)))
+                    has_variant |= bool(enum)
             following.extend(calls)
         todo = following
-    return Stage("src/" + receiver + ".rs", frozenset(words), _decisions(mod, seen, digest))
+    return Stage(
+        "src/" + receiver + ".rs",
+        frozenset(words),
+        _stored(mod, key, seen, owner, digest) if has_variant else frozenset(),
+        _decisions(mod, key, seen, digest) if has_variant else frozenset(),
+    )
 
 
 ModuleLoader = Callable[[str], _Module | None]
