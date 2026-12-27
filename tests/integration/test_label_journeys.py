@@ -17,7 +17,9 @@ hooks write a note labelled with what the session read and a rule a teammate rea
 
 Skips without LOOM_CH_HOST and on a server that does not require sign-in; the coding
 session also skips without node and git on PATH and under the Postgres authority, whose
-working-memory head the ClickHouse read of the stored note does not reach.
+working-memory head the ClickHouse read of the stored note does not reach. The plugin's
+hooks declare no session protection, so the coding session is marked `undeclared` and runs
+before any mirror is made on its database (`_session_protection`).
 """
 
 from __future__ import annotations
@@ -362,6 +364,17 @@ def _session(url: str, org: str, token: str, home: str, read: str, tmp: Path) ->
     return out
 
 
+def _searched(s: Session, namespaces: list[str], nonce: str) -> dict[str, Any]:
+    """The reply to the session's search of `namespaces`, sent again until it holds `nonce`
+    or a minute passes: the last reply, which the caller judges."""
+    deadline = time.monotonic() + 60.0
+    while True:
+        reply = s.search_reply(namespaces)
+        if nonce in json.dumps(reply) or time.monotonic() >= deadline:
+            return reply
+        time.sleep(0.5)
+
+
 def _stored_note(ch_client: Any, note: dict[str, Any]) -> list[tuple[Any, ...]]:
     """The live rows of the block of the sent note `note`, once one landed: (namespace,
     input_namespaces, derived_from_run)."""
@@ -379,6 +392,9 @@ def _stored_note(ch_client: Any, note: dict[str, Any]) -> list[tuple[Any, ...]]:
     return rows
 
 
+# The plugin's hooks declare no session protection: the case needs a deployment without the
+# mirror latch, and runs before any mirror is made (`_session_protection`).
+@pytest.mark.undeclared
 def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants(
     control_plane_url: str,
     reach: Reach,
@@ -389,9 +405,8 @@ def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants
     url, r = control_plane_url, reach
     if not shutil.which("node") or not shutil.which("git"):
         pytest.skip("the plugin session needs node and git on PATH")
-    health = httpx.get(f"{url}/v1/health", timeout=30.0, trust_env=False)
-    assert health.status_code == 200, health.text
-    if health.json()["storage_authority"] == "postgres":
+    health = httpx.get(f"{url}/v1/health", timeout=30.0, trust_env=False).json()
+    if health.get("storage_authority") == "postgres":
         pytest.skip("the stored note is read from ClickHouse")
     # A: the namespace the teammate reads too; R: one only the engineer reads; K: granted to
     # the engineer and not named by the token.
@@ -444,17 +459,18 @@ def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants
         assert len(names) == len(set(names)), names
         assert names.count("loom_search") == names.count("loom_op") == 1, names
 
-        # Step 3: a search of A, R, K and a name nobody registered answers from A and R,
-        # counts two unread, and names neither K nor the unknown name.
-        def searched() -> tuple[dict[str, Any], str] | None:
-            answer, text = s.search([a_ns, r_ns, k_ns, unknown])
-            return (answer, text) if all(n in text for n in nonces.values()) else None
-
-        found = wait_until(searched, max_wait=60.0, description="hits of A and R")
-        assert found is not None
-        answer, text = found
-        assert answer["namespaces_unread_count"] == 2, answer
-        assert k_ns not in text and unknown not in text
+        # Step 3: a search of A, R, K and a name nobody registered answers from the listed
+        # namespace it names first, counts two unread, and names neither K nor the unknown
+        # name, with A first and with R first. The memory search reads the names in the
+        # request's order, and a close match in the first ends it before the second.
+        for first, second in ((a_ns, r_ns), (r_ns, a_ns)):
+            reply = _searched(s, [first, second, k_ns, unknown], nonces[first])
+            text = json.dumps(reply)
+            assert reply["result"].get("isError") is not True, reply
+            assert nonces[first] in text, text
+            answer = reply["result"]["structuredContent"]
+            assert answer["namespaces_unread_count"] == 2, answer
+            assert k_ns not in text and unknown not in text
 
         # Step 4: the joined repository is read; the restricted one the token does not name
         # answers as a name nobody registered, byte for byte once the name is put in place.
@@ -482,7 +498,8 @@ def test_a_coding_agent_session_reads_and_writes_within_the_engineers_own_grants
     ]
     assert all(body["derived_from_run"] == run for body in sent), sent
     note = sent[-1]
-    assert _stored_note(ch_client, note) == [(shadow_of(a_ns), [r_ns], run)]
+    # The stored label names R with its incarnation; the write's answer names R alone.
+    assert _stored_note(ch_client, note) == [(shadow_of(a_ns), [f"{r_ns}#0"], run)]
     block = {k: note[k] for k in ("org", "namespace", "agent", "block_key")}
     assert _ok(url, token, "working_memory.get", block)["found"] is True
     assert _ok(url, teammate, "working_memory.get", block)["found"] is False

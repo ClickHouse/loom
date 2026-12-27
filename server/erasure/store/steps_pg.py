@@ -138,6 +138,7 @@ from server.erasure.domain.scopes import (
 from server.erasure.store import memory_names, pg_spellings
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
+    ERASED_ANSWER,
     ERASED_RELEASED,
     ERASED_SAVED,
     ERASED_SAVED_EMBEDDINGS,
@@ -178,7 +179,7 @@ from server.memory.domain.sealed_memory import key_sql
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.settings import settings
 from server.tasks.domain import outbox
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 log = logging.getLogger(__name__)
@@ -4069,13 +4070,14 @@ _DELETE_TASKS = (
     "RETURNING status = 'in_progress' AS leased"
 )
 # A user's tasks are the reminders whose brief names one of their accounts and the
-# questions addressed to them in the brief or posted by their token. Both kinds are
-# reserved, so the kind alone finds them: read through tasks_reminders_questions, a page at
-# a time, and matched here as `predicates.PERSON_TASKS` matches them. The kinds are written
-# into the statements, so the partial index serves their generic plans.
+# questions addressed to them in the brief, posted by their token or kept for them, and the
+# step blanks an answer kept for them on another question. Both kinds are reserved, so
+# the kind alone finds them: read through tasks_reminders_questions, a page at a time, and
+# matched here as `predicates.PERSON_TASK_ROWS` matches them. The kinds are written into
+# the statements, so the partial index serves their generic plans.
 _PERSON_TASKS = (
-    "SELECT task_id, kind, brief, from_subject FROM loom.tasks WHERE org = $1 "
-    f"AND kind IN ('{REMINDER_KIND}', '{QUESTION_KIND}')"
+    "SELECT task_id, kind, brief, from_subject, readers, outcome, updated_at FROM loom.tasks "
+    f"WHERE org = $1 AND kind IN ('{REMINDER_KIND}', '{QUESTION_KIND}')"
 )
 # The first page and the next ones are separate statements, as for _TASK_PAGE: an optional
 # cursor would be a filter under a generic plan, which reads every row before it again.
@@ -4095,40 +4097,67 @@ async def _task_pages(conn: Any, first: str, following: str, *keys: Any) -> Asyn
         page = await conn.fetch(following, *keys, limit, page[-1]["task_id"])
 
 
-def _brief_value(brief: str, key: str) -> Any:
+def _json_value(text: str, key: str) -> Any:
     try:
-        return json.loads(brief).get(key)
+        return json.loads(text).get(key)
     except (ValueError, AttributeError):
         return None
 
 
 def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
-    """Whether a reminder or question task (its `kind`, `brief` and `from_subject`) names
-    the user under one of their lower-cased `spellings`: a reminder whose brief names one of
-    their accounts, a question addressed to them or posted by their token."""
+    """Whether a reminder or question task (its `kind`, `brief`, `from_subject` and
+    `readers`) names the user under one of their lower-cased `spellings`: a reminder whose
+    brief names one of their accounts, a question addressed to them, posted by their token
+    or kept for them."""
     wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
 
     def names(row: Mapping[str, Any]) -> bool:
         if row["kind"] == REMINDER_KIND:
-            accounts = _brief_value(row["brief"], "accounts")
+            accounts = _json_value(row["brief"], "accounts")
             return isinstance(accounts, list) and any(
                 a in wanted for a in accounts if isinstance(a, str)
             )
         if row["from_subject"].lower() in wanted:
             return True
-        addressed = _brief_value(row["brief"], "addressed_to")
+        if not wanted.isdisjoint(row.get("readers") or ()):
+            return True
+        addressed = _json_value(row["brief"], "addressed_to")
         return isinstance(addressed, str) and addressed in actors
 
     return names
 
 
-async def _person_tasks(conn: Any, org: str, spellings: Sequence[str]) -> list[UUID]:
-    """The ids of the org's tasks that name one of the user's `spellings`."""
-    names = names_the_user(spellings)
+def answer_kept_for(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether a question (its `kind` and `outcome`) holds an answer kept for the user
+    under one of their lower-cased `spellings` (`KEPT_FOR`), as
+    `predicates.QUESTION_KEPT_FOR` matches it."""
+    wanted = frozenset(spellings)
+
+    def kept(row: Mapping[str, Any]) -> bool:
+        if row["kind"] != QUESTION_KIND or KEPT_FOR not in row["outcome"]:
+            return False
+        kept_for = _json_value(row["outcome"], KEPT_FOR)
+        return isinstance(kept_for, str) and kept_for.lower() in wanted
+
+    return kept
+
+
+async def _person_tasks(
+    conn: Any, org: str, spellings: Sequence[str]
+) -> tuple[list[UUID], list[Any]]:
+    """The ids of the org's tasks that name one of the user's `spellings`
+    (`names_the_user`), and the rows of the other questions that hold an answer kept for
+    one of them (`answer_kept_for`)."""
+    names, kept = names_the_user(spellings), answer_kept_for(spellings)
     found: list[UUID] = []
+    answered: list[Any] = []
     async for page in _task_pages(conn, _PERSON_PAGE, _PERSON_NEXT_PAGE, org):
-        found += [r["task_id"] for r in page if names(r)]
-    return found
+        for r in page:
+            if names(r):
+                found.append(r["task_id"])
+            elif kept(r):
+                answered.append(r)
+    return found, answered
 
 
 async def _delete_tasks(conn: Any, org: str, ids: Sequence[UUID]) -> tuple[int, bool]:
@@ -4167,6 +4196,11 @@ async def delete_pg_tasks_by_namespace(org: str, namespace: str | Sequence[str])
     return removed
 
 
+# An answer kept for an erased user, blanked in place by id (`predicates.ERASED_ANSWER`):
+# the question stays answered.
+_BLANK_KEPT_ANSWERS = (
+    "UPDATE loom.tasks SET outcome = $3 WHERE org = $1 AND task_id = ANY($2::uuid[])"
+)
 # The tasks that hold a line kept for one of a user's spellings (`predicates.KEPT_LINE`),
 # read through tasks_per_item: the step blanks the line's texts and its holder in place,
 # and the task stays, with its state and every other text.
@@ -4207,23 +4241,28 @@ async def _count_kept_tasks(conn: Any, org: str, spellings: Sequence[str]) -> in
 
 
 async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
-    """The reminder tasks whose brief names the user under any of their `spellings` and the
-    questions addressed to them or posted by their token, in every namespace of the org,
-    page by page, then the lines kept for the user on other tasks, blanked. The tasks'
-    events stay: they hold no brief and no question text. An event kept for the user that
-    the outbox has not sent may still be on its way to ClickHouse: the step waits the
-    insert bound before its mark then, so `tasks.delete`, after it, blanks the event."""
+    """The reminder and question tasks that name the user under any of their `spellings`
+    (`names_the_user`), in every namespace of the org, page by page, then the answers kept
+    for the user on other questions (`answer_kept_for`) and the lines kept for them on
+    other tasks, blanked. The tasks' events stay: they hold no brief and no question text.
+    An event kept for the user that the outbox has not sent may still be on its way to
+    ClickHouse: the step waits the insert bound before its mark then, so `tasks.delete`,
+    after it, blanks the event."""
     if pg.unstorable(org):
         return 0
     names = [s for s in spellings if not pg.unstorable(s)]
     removed = 0
     limit = settings.pg_erasure_page_rows
     async with pg.dedicated(session_class="long") as conn:
-        found = await _person_tasks(conn, org, names)
+        found, answered = await _person_tasks(conn, org, names)
         for start in range(0, len(found), limit):
             removed += (await _delete_tasks(conn, org, found[start : start + limit]))[0]
         async with conn.transaction():
             await pg.bound_lock_waits(conn)
+            if answered:
+                ids = [r["task_id"] for r in answered]
+                blanked = await conn.execute(_BLANK_KEPT_ANSWERS, org, ids, ERASED_ANSWER)
+                removed += int(blanked.split()[-1])
             removed += int((await conn.execute(_SCRUB_KEPT_TASKS, org, names)).split()[-1])
         unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
     if unsent:
@@ -5874,8 +5913,15 @@ async def _scope_tasks(
     `spellings` or hold a line kept for one of them, with the events kept for one of them
     that the outbox has not sent."""
     if scope_type != "namespace":
-        named = len(await _person_tasks(conn, org, spellings))
-        return {"pg:loom.tasks": named + await _count_kept_tasks(conn, org, spellings)}
+        from server.erasure.store import mutations
+
+        named, answered = await _person_tasks(conn, org, spellings)
+        # An answer kept for them counts up to the second the erasure was recorded in, as a
+        # kept line does (`_count_kept_tasks`).
+        before = mutations.recorded() + timedelta(seconds=1)
+        blanks = sum(r["updated_at"] < before for r in answered)
+        kept = await _count_kept_tasks(conn, org, spellings)
+        return {"pg:loom.tasks": len(named) + blanks + kept}
     tasks = await conn.fetchval(
         "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",
         org,

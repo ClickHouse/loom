@@ -893,13 +893,13 @@ async def first_versions(
     return {str(r["rid"]): int(r["first_version"]) for r in rows}
 
 
-# Every version each writer holds of its key, with its content hash, over the sort key's
-# prefix: the stamps the key's records are matched to
+# Every version each writer holds of its key, with its content hash and its actor, over the
+# sort key's prefix: the stamps the key's records are matched to
 # (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
 # Each version is a row of its own, read under the request's label condition.
 _WRITER_VERSIONS = """
 SELECT agent, user_id, session_id, memory_key, version,
-  toStringCutToZero(content_sha256) AS sha
+  toStringCutToZero(content_sha256) AS sha, actor
 FROM loom.memory_versions
 WHERE org = {org:String}
   AND /*label*/
@@ -916,9 +916,9 @@ async def writer_versions(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str, str, str], list[Version]]:
     """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
-    key that writer holds, with its content hash, in no order, bound a slice at a time; a
-    slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
-    listed twice."""
+    key that writer holds, with its content hash and actor, in no order, bound a slice at a
+    time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
+    twice is listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
     sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
     rows = await query_all_sliced(
@@ -927,7 +927,9 @@ async def writer_versions(
     out: dict[tuple[str, str, str, str], list[Version]] = {}
     for r in rows:
         writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        out.setdefault(writer, []).append(Version(int(r["version"]), str(r["sha"])))
+        out.setdefault(writer, []).append(
+            Version(int(r["version"]), str(r["sha"]), str(r["actor"] or ""))
+        )
     return out
 
 

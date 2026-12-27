@@ -1608,15 +1608,16 @@ def _set_speaker_counts(
 
 
 async def _derived_fields(
-    op: str, org: str, counts: Mapping[str, Mapping[str, int]]
+    op: str, org: str, counts: Mapping[str, Mapping[str, int]], *, named: bool = False
 ) -> dict[str, speaker_derived.DerivedFields]:
     """The derived rows of each person erasure (erasure id -> its saga's counts) for the
-    caller; when their held documents cannot be read, the saga's counts alone, noted in
-    `degraded`: an answer never fails on holds."""
+    caller, with `named` the held documents still waiting named too; when their held
+    documents cannot be read, the saga's counts alone, noted in `degraded`: an answer
+    never fails on holds."""
     if not counts:
         return {}
     try:
-        return await speaker_derived.status_fields(org, counts)
+        return await speaker_derived.status_fields(org, counts, named=named)
     except Exception as e:  # noqa: BLE001 — an answer never fails on holds
         log.warning("%s: held derived documents unread: %s", op, type(e).__name__)
         degradations.partial(op, "held_derived_unread", e)
@@ -1665,10 +1666,11 @@ async def _set_derived_fields(
     fixed lines: only once its saga ran `speaker.derived`."""
     out.held_sentence = HELD_SENTENCE
     out.derived_line = DERIVED_LINE
-    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts})
+    found = await _derived_fields("erasure.status", org, {out.erasure_id: counts}, named=True)
     fields = found[out.erasure_id]
     _set_derived_counts(out, fields)
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
+    out.held_derived_total = fields.held_total
 
 
 async def _set_added_fields(

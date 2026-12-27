@@ -811,6 +811,24 @@ async def test_a_document_before_the_item_floor_with_no_copy_is_not_fetched() ->
     assert "a" not in server.copies
 
 
+async def test_a_document_fetched_before_the_item_floor_with_no_copy_is_not_sent() -> None:
+    """Fails when a document with no copy that its listing names with no time, or with a
+    time at or after the claim's floor, is sent once its fetch answers a time before the
+    floor: the server stores nothing of it, so the put would be answered `unchanged` at
+    every turn and spend the turn's documents. Fails too when one that holds a copy is not
+    sent."""
+    upstream, server = _four(), _Server()
+    upstream.modified = {"b": "2026-07-01T00:00:00+00:00"}  # listed after the floor
+    server.item_floor = "2026-06-01T00:00:00.000Z"  # after the time every fetch answers
+    server.hold("c", "r-before", "text c before")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["a", "b", "c", "d"]
+    assert [put["document_id"] for put in server.sent("put")] == ["c"]
+    assert report.kept_out == 3 and sorted(server.copies) == ["c"]
+
+
 async def test_a_claim_without_an_item_floor_fetches_every_document() -> None:
     """Fails when a server that names no floor, a build before it, has a document kept
     out by its listed time."""

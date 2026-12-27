@@ -49,6 +49,7 @@ def caller_redaction_reason(reason: str) -> str:
 class Version(NamedTuple):
     version: int
     content_sha256: str
+    actor: str = ""  # who wrote it; '' where the read takes none
 
 
 def later_copies(history: Sequence[Version], version: int, *, live: int | None) -> list[int]:

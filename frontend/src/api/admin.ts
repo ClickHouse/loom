@@ -1265,8 +1265,11 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
-  /** Held derived documents still waiting for their hold's release, where you administer. */
+  /** Held derived documents still waiting for their hold's release, where you administer:
+   *  the first 500 by namespace and address. */
   held_derived?: { namespace: string; source_uri: string }[] | null;
+  /** Every one of them, listed or not. */
+  held_derived_total?: number | null;
   /** The same words on every person receipt. */
   held_sentence?: string | null;
   derived_line?: string | null;

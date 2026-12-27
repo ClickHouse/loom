@@ -70,14 +70,20 @@ _NUMBER_RE = re.compile(
 # A graph name can have dots on either side of :: (lib.Job::Job.run).
 # Keep :: mandatory and take each part whole so a malformed name cannot cite its prefix.
 _IDENTIFIER = r"(?:[^\W\d]|\$)[\w$]*+"
+# A repository-root package starts with /. and a module can contain hyphens.
+# Neither spelling belongs in a member after the scope separator.
+_NAME_SCOPE = rf"(?:/\.)?{_IDENTIFIER}(?:\.{_IDENTIFIER}|-[\w$]++)*+"
 _NAME_PART = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*+"
-_OPERATOR = r"operator\s*(?:\[\]|\(\)|[^\s\w(]{1,3})"
+# An ordinary method named operator can end a sentence or an inline code span.
+_OPERATOR = (
+    r"operator[ \t]*+(?:\[\]|\(\)|->\*?|<=>|<<=?|>>=?|\+\+|--|&&|\|\||[+\-*/%&|^<>=!]=?|[~,])"
+)
 # A leading diff marker can precede a name. A sign inside a path cannot.
 _NAME_START = r"(?<![\w$:>./\\@])(?<!\S[+-])"
 _NAME_END = r"(?![\w$:]|\.[\w$])"
 # Not from a destructor part's name (`::~Foo`): a start there rescans the chain.
 _NAME_RE = re.compile(
-    rf"{_NAME_START}(?<!::~)(?P<name>{_NAME_PART}(?:::(?:{_OPERATOR}|~?{_NAME_PART}))+){_NAME_END}"
+    rf"{_NAME_START}(?<!::~)(?P<name>{_NAME_SCOPE}(?:::(?:{_OPERATOR}|~?{_NAME_PART}))+){_NAME_END}"
 )
 _FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 # A bare filename — no directory — carries a narrower extension list than `_PATH`: `t.c`
@@ -95,7 +101,7 @@ _BARE_LOC_RE = re.compile(
 )
 _BASENAME_RE = re.compile(
     rf"`(?P<path>[A-Za-z_][\w.+\-]{{2,}}\.(?:{_BARE_EXTS}))`"
-    rf"|{_NAME_START}(?P<test>[^\W\d]\w*+\.py)(?:::[^\W\d]\w*+)++{_NAME_END}(?!\()"
+    rf"|{_NAME_START}(?P<test>[^\W\d]\w*+(?:[.-]\w++)*\.py)(?:::[^\W\d]\w*+)++{_NAME_END}(?!\()"
 )
 # A function by the repository's naming rules: lower-camel with at least one
 # capital (`getClientExitCode`, `sumMap`, `arrayAUCPR`) inside backticks, with
@@ -497,7 +503,7 @@ def _names(
             or (text.startswith(".", m.end()) and _name_mark(text, m.end() + 1))
         ):
             continue
-        name = m.group("name").replace(" ", "")
+        name = m.group("name").replace(" ", "").replace("\t", "")
         head = name.split("::", 1)[0]
         if head in EXTERNAL_SCOPES:
             if name not in seen_external:
