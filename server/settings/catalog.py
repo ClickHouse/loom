@@ -4004,12 +4004,23 @@ class KnowledgeSettings(BaseModel):
     # namespace marked after a retried or lost count write
     # (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_interval_seconds: int = Field(default=86_400, ge=600)
-    # Seconds the recount waits after it reads a namespace before it writes the corrections:
-    # longer than a content writer's batch takes from its first row insert to its head
-    # insert. A namespace whose heads changed within this of the read, or whose counts
-    # changed since it, keeps its mark for the next pass. At most 600, so the wait fits in
-    # the recount worker's 900 s deadline.
+    # Seconds before the next recount pass when a pass leaves a namespace marked: one too
+    # large for a pass, or a term range whose two reads differed
+    # (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_behind_interval_seconds: int = Field(default=600, ge=60)
+    # Seconds the recount waits between its two reads of a term range: longer than a content
+    # writer's batch takes from its first row insert to its head insert, so no batch is in
+    # flight at both. Only the corrections both reads find are written. At most 600, so the
+    # wait fits in the recount worker's 900 s deadline
+    # (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_settle_s: Annotated[float, LIVE] = Field(default=300.0, gt=0, le=600)
+    # Postings one statement of the recount reads, about: a namespace with more is recounted
+    # in that many term ranges, over as many passes as it takes. Each range also reads the
+    # namespace's live heads once, so fewer, larger ranges read fewer heads; a term's
+    # postings are never split (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(
+        default=500_000_000, ge=1
+    )
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
 

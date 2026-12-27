@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from server.core import bm25, ch
@@ -50,19 +50,22 @@ async def mark_recount(
 
 @dataclass(frozen=True)
 class Mark:
-    """A namespace's recount mark as read, with its `ins_time` (epoch milliseconds)."""
+    """A namespace's recount mark as read: its `ins_time`, and its age by the shard's
+    clock."""
 
     org_id: int
     ns_id: int
     org: str
     namespace: str
-    marked_ms: int
+    ins_time: datetime
+    age_s: int
 
 
 async def marks(c: ch.ContentShardClient) -> list[Mark]:
     """The namespaces of the shard marked for the recount."""
     rows = await c.query_all(
-        "SELECT org_id, ns_id, org, namespace, toUnixTimestamp64Milli(ins_time) AS marked_ms "
+        "SELECT org_id, ns_id, org, namespace, ins_time, "
+        "greatest(dateDiff('second', ins_time, now64(3)), 0) AS age_s "
         "FROM pass_marks FINAL WHERE pass = {pass:String} AND cleared = 0 "
         "ORDER BY org_id, ns_id",
         {"pass": RECOUNT},
@@ -73,7 +76,8 @@ async def marks(c: ch.ContentShardClient) -> list[Mark]:
             int(r["ns_id"]),
             str(r["org"]),
             str(r["namespace"]),
-            int(r["marked_ms"]),
+            r["ins_time"],
+            int(r["age_s"]),
         )
         for r in rows
     ]
@@ -83,119 +87,86 @@ async def clear_mark(c: ch.ContentShardClient, mark: Mark) -> None:
     """Clear `mark` with a row of the same key and `ins_time`: of two equal versions the one
     inserted last wins, so this one hides the mark read, and a mark written since, whose
     `ins_time` is later, stays."""
-    await c.insert(
-        "pass_marks",
-        [
-            {
-                "org_id": mark.org_id,
-                "ns_id": mark.ns_id,
-                "pass": RECOUNT,
-                "cleared": 1,
-                "org": mark.org,
-                "namespace": mark.namespace,
-                "ins_time": datetime.fromtimestamp(mark.marked_ms // 1000, UTC)
-                + timedelta(milliseconds=mark.marked_ms % 1000),
-            }
-        ],
-    )
+    row = {
+        "org_id": mark.org_id,
+        "ns_id": mark.ns_id,
+        "pass": RECOUNT,
+        "cleared": 1,
+        "org": mark.org,
+        "namespace": mark.namespace,
+        "ins_time": mark.ins_time,
+    }
+    await c.insert("pass_marks", [row])
 
 
-async def now_ms(c: ch.ContentShardClient) -> int:
-    """The shard's clock, epoch milliseconds: the clock `ins_time` is stamped by."""
-    row = await c.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS now")
-    return int(row["now"]) if row else 0
-
-
-# A namespace's live versions, each with the index of its newest head's access group on its
-# writer bucket and whether it carries no label restriction. A group with no `access_groups`
-# row is no namespace-wide group: `found` is 0.
-_LIVE = """
-    live AS (
+# What `term_df` should hold for a term range of the namespace, less what it holds: one row
+# a (term, bucket) that differs. A posting counts when its version's newest head is live and
+# it carries that head's group index, which leaves out a version's postings under its old
+# group until the masking pass deletes them; it counts as a chunk too when the head carries
+# no label restriction, its group is one the principal of all zero bytes holds (a
+# namespace-wide group) and the chunk has `hidden = 0`. A corpus posting adds its chunk's
+# length in place of 1 (`content_postings.term_counts`).
+RECOUNT_SQL = """
+WITH (
+    SELECT groupBitmapMergeState(groups) FROM access_principal_groups
+    WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+      AND principal = toFixedString('', 16)
+) AS wide
+SELECT term, bucket, sum(chunks) AS d_chunks, sum(postings) AS d_postings
+FROM (
+    SELECT p.term AS term, p.bucket AS bucket,
+        toInt64(l.counted AND p.hidden = 0) AS chunks,
+        toInt64(if(p.term = 0, if(l.counted AND p.hidden = 0, p.chunk_length, 0), 1)) AS postings
+    FROM postings AS p
+    INNER JOIN (
         SELECT h.doc_key AS doc_key, h.content_version AS content_version,
-            g.group_index AS group_index, g.found AS found, h.label_set_id = 0 AS plain
+            g.group_index AS group_index,
+            h.label_set_id = 0 AND bitmapContains(wide, g.group_index) AS counted
         FROM (
-            SELECT doc_key, content_version,
-                argMax(state, head_version) AS state,
-                argMax(access_group, head_version) AS access_group,
-                argMax(writer_bucket, head_version) AS writer_bucket,
-                argMax(label_set_id, head_version) AS label_set_id
-            FROM heads
-            WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-            GROUP BY doc_key, content_version
-            HAVING state = 'live'
+            SELECT doc_key, content_version, access_group, writer_bucket, label_set_id
+            FROM heads FINAL
+            WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND state = 'live'
         ) AS h
-        LEFT JOIN (
-            SELECT access_group, bucket, argMax(group_index, ins_time) AS group_index,
-                toUInt8(1) AS found
-            FROM access_groups
+        INNER JOIN (
+            SELECT access_group, bucket, group_index
+            FROM access_groups FINAL
             WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-            GROUP BY access_group, bucket
         ) AS g ON h.access_group = g.access_group AND h.writer_bucket = g.bucket
-    )"""
-
-# The postings of live versions, one row a (term, bucket, chunk) whatever the group indexes
-# it sits under, and whether it counts: a visible chunk of a version with no label
-# restriction under its head's group, a group the namespace's principal 0 bitmaps hold.
-_COUNTED = """
-    counted_postings AS (
-        SELECT p.term AS term, p.bucket AS bucket, p.doc_key AS doc_key,
-            p.content_version AS content_version, p.chunk AS chunk,
-            any(p.chunk_length) AS chunk_length,
-            max(l.plain AND l.found AND p.hidden = 0 AND p.group_index = l.group_index
-                AND bitmapContains(wide, p.group_index)) AS counted
-        FROM postings AS p
-        INNER JOIN live AS l ON p.doc_key = l.doc_key AND p.content_version = l.content_version
-        WHERE p.org_id = {org_id:UInt64} AND p.ns_id = {ns_id:UInt64}
-        GROUP BY term, bucket, doc_key, content_version, chunk
-    )"""
-
-# What `term_df` should hold for the namespace, as the writers' deltas build it
-# (`content_postings.term_counts`), against what it holds: the corrections, one row a (term,
-# bucket) that differs. The principal of all zero bytes holds a source's namespace-wide
-# groups.
-RECOUNT_SQL = (
-    """
-WITH
-    (SELECT groupBitmapMergeState(groups) FROM access_principal_groups
-     WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-       AND principal = toFixedString('', 16)) AS wide,"""
-    + _LIVE
-    + ","
-    + _COUNTED
-    + """,
-    want AS (
-        SELECT term, bucket, toInt64(countIf(counted)) AS chunks, toInt64(count()) AS postings
-        FROM counted_postings
-        GROUP BY term, bucket
-        UNION ALL
-        SELECT toUInt64(0) AS term, toUInt8(0) AS bucket, toInt64(count()) AS chunks,
-            toInt64(sum(chunk_length)) AS postings
-        FROM (
-            SELECT doc_key, content_version, chunk, any(chunk_length) AS chunk_length
-            FROM counted_postings
-            WHERE counted
-            GROUP BY doc_key, content_version, chunk
-        )
-    ),
-    have AS (
-        SELECT term, bucket, sum(chunks) AS chunks, sum(postings) AS postings
-        FROM term_df
-        WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-        GROUP BY term, bucket
-    )
-SELECT term, bucket, w.chunks - h.chunks AS d_chunks, w.postings - h.postings AS d_postings
-FROM want AS w
-FULL OUTER JOIN have AS h USING (term, bucket)
-WHERE d_chunks != 0 OR d_postings != 0
+    ) AS l ON p.doc_key = l.doc_key AND p.content_version = l.content_version
+        AND p.group_index = l.group_index
+    WHERE p.org_id = {org_id:UInt64} AND p.ns_id = {ns_id:UInt64}
+      AND p.term BETWEEN {lo:UInt64} AND {hi:UInt64}
+    UNION ALL
+    SELECT term, bucket, -chunks, -postings
+    FROM term_df
+    WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+      AND term BETWEEN {lo:UInt64} AND {hi:UInt64}
+)
+GROUP BY term, bucket
+HAVING d_chunks != 0 OR d_postings != 0
 ORDER BY term, bucket
 """
-)
+# The recount's joins and its grouping spill to disk past these many bytes, so a statement's
+# memory does not grow with the namespace's versions. not a setting: as
+# `turn_liveness.GONE_JOIN_SETTINGS`, a bound on one statement
+RECOUNT_SETTINGS = {
+    "join_algorithm": "grace_hash",
+    "max_bytes_in_join": 268435456,
+    "max_bytes_before_external_group_by": 268435456,
+}
+LAST_TERM = (1 << 64) - 1
 
 
-async def recount(c: ch.ContentShardClient, org_id: int, ns_id: int) -> list[TermCount]:
-    """The corrections that bring the namespace's `term_df` to a count of the postings of
-    its live versions; none when it holds that."""
-    rows = await c.query_all(RECOUNT_SQL, {"org_id": org_id, "ns_id": ns_id})
+async def recount(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, lo: int = 0, hi: int = LAST_TERM
+) -> list[TermCount]:
+    """The corrections that bring the namespace's `term_df` rows of terms `lo` to `hi` to a
+    count of the postings of its live versions; none when they hold that."""
+    rows = await c.query_all(
+        RECOUNT_SQL,
+        {"org_id": org_id, "ns_id": ns_id, "lo": lo, "hi": hi},
+        settings=RECOUNT_SETTINGS,
+    )
     return [
         TermCount(
             org_id,
@@ -209,30 +180,14 @@ async def recount(c: ch.ContentShardClient, org_id: int, ns_id: int) -> list[Ter
     ]
 
 
-# Each row's counts weighed by a hash of its key and summed modulo 2^64: a merge leaves the
-# sum as it is, and an insert of counts that are not zero changes it.
-_FINGERPRINT_SQL = """
-SELECT sum(toUInt64(chunks) * cityHash64(term, bucket))
-    + sum(toUInt64(postings) * cityHash64(term, bucket, 1)) AS fingerprint
-FROM term_df
-WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-"""
-
-
-async def fingerprint(c: ch.ContentShardClient, org_id: int, ns_id: int) -> int:
-    """A sum over the namespace's `term_df` that changes when any count is inserted."""
-    row = await c.query_one(_FINGERPRINT_SQL, {"org_id": org_id, "ns_id": ns_id})
-    return int(row["fingerprint"]) if row else 0
-
-
-async def heads_since(c: ch.ContentShardClient, org_id: int, ns_id: int, since_ms: int) -> int:
-    """The namespace's head rows inserted at or after `since_ms` (epoch milliseconds)."""
+async def postings_count(c: ch.ContentShardClient, org_id: int, ns_id: int) -> int:
+    """The namespace's postings as `term_df` counts them, the corpus row aside."""
     row = await c.query_one(
-        "SELECT count() AS n FROM heads WHERE org_id = {org_id:UInt64} "
-        "AND ns_id = {ns_id:UInt64} AND ins_time >= fromUnixTimestamp64Milli({since:Int64})",
-        {"org_id": org_id, "ns_id": ns_id, "since": since_ms},
+        "SELECT sum(postings) AS n FROM term_df WHERE org_id = {org_id:UInt64} "
+        "AND ns_id = {ns_id:UInt64} AND term != 0",
+        {"org_id": org_id, "ns_id": ns_id},
     )
-    return int(row["n"]) if row else 0
+    return max(int(row["n"]), 0) if row else 0
 
 
 # -- statistics ---------------------------------------------------------------------------

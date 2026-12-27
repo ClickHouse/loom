@@ -1,29 +1,9 @@
-"""The postings and term counts of a content namespace
-(docs/architecture/content-shards.md).
+"""The postings and term counts of a content namespace, as a writer's batch, a restore and a
+move's rebuild build them (docs/architecture/content-shards.md#postings-and-term-counts).
 
-A content shard keeps, for each chunk version of a document, one `postings` row a distinct
-term: the term's 64-bit id, its impact bucket, the document key, content version and chunk,
-the term's count in the chunk and the chunk's length, the version's access-group index and
-the chunk's `hidden` flag and passage. `term_df` keeps, per (term, bucket), two signed
-counts: `chunks`, the chunks of namespace-wide documents with `hidden = 0` that hold the
-term, which BM25 sums over a term's buckets for its document frequency; and `postings`,
-every posting, which only sizes the lexical leg's read and never enters a score. The term
-`CORPUS_TERM` is the namespace's corpus row: its `chunks` counts the counted chunks and its
-`postings` holds their summed length, so N and the average length come from the same rows.
-
-A term is a word of the chunk as the cell's postings split it (`loom.chunk_terms`):
-lower-cased runs between ASCII whitespace and punctuation, of `bm25.MIN_TERM_LEN` to
-`chunk_terms.TERM_MAX_BYTES` bytes. A chunk's length counts every word of its context and
-text, as the cell's `doc_len` does, and a chunk with no text has no postings. A posting's
-bucket is its BM25 term-frequency weight at a fixed reference length, from its own chunk
-alone, so it never changes after the write; bucket 0 weighs most.
-
-The lexical leg reads, for each (namespace, term), the postings from the term's best bucket
-down to the bucket where `term_df`'s posting counts reach the read's size, and inside that
-bucket up to a document-key cut-off: document keys are uniform hashes, so a cut-off at the
-share of the key space the remaining postings need, a quarter more as margin, leaves about
-that many (`term_range`). A caller who reads a share f of a namespace below `widen_below`
-reads `widen_below / f` times as many, at most `widen_max` times.
+A posting's bucket depends on its own chunk alone, so it never changes after the write. Each
+chunk with a term also has a posting of `CORPUS_TERM`, which carries its length into the
+corpus row, so every `term_df` row, the corpus row among them, is a count of postings.
 
 Pure: no I/O."""
 
@@ -40,7 +20,8 @@ from server.core import bm25
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.hidden_text import HELD, ChunkMark
 
-# The term of a namespace's corpus row in `term_df`; `term_id` never returns it.
+# The term of a namespace's corpus row in `term_df` and of each chunk's corpus posting;
+# `term_id` never returns it.
 CORPUS_TERM = 0
 # Impact buckets of a term's postings, 0 the best. not a setting: stored buckets use it
 BUCKETS = 16
@@ -150,25 +131,31 @@ def postings(
     group_index: int,
     chunks: Iterable[Chunk],
 ) -> list[Posting]:
-    """The postings of one version's chunks under its access group's index. The writer's
-    batch, a restore and a move's rebuild all build a version's rows here. A chunk that
-    holds a held value's placeholder writes none, as the cell never embeds or indexes it,
-    and so does one with no text."""
+    """The postings of one version's chunks under its access group's index: a posting a
+    distinct term, and a `CORPUS_TERM` posting, in bucket 0 with a count of 0, for each
+    chunk that has a term. A chunk that holds a held value's placeholder writes none, as the
+    cell never embeds or indexes it, and so does one with no text."""
     rows: list[Posting] = []
     for c in chunks:
         if c.mark.reason == HELD or not c.content:
             continue
         found = [*words(c.context), *words(c.content)]
         length = len(found)
+        counts = Counter(w for w in found if is_term(w))
+        if not counts:
+            continue
         hidden, passage = int(c.mark.hidden), passage_id(c.mark.passage)
-        for token, count in Counter(w for w in found if is_term(w)).items():
-            count = min(count, _TERM_COUNT_MAX)
+        terms = [(CORPUS_TERM, 0, 0)] + [
+            (term_id(token), bucket(n, length), min(n, _TERM_COUNT_MAX))
+            for token, n in counts.items()
+        ]
+        for term, b, count in terms:
             rows.append(
                 Posting(
                     org_id,
                     ns_id,
-                    term_id(token),
-                    bucket(count, length),
+                    term,
+                    b,
                     doc_key,
                     content_version,
                     c.index,
@@ -183,42 +170,31 @@ def postings(
 
 
 def term_counts(rows: Iterable[Posting], *, chunk_sign: int, posting_sign: int) -> list[TermCount]:
-    """The `term_df` deltas of one version's postings.
+    """The `term_df` deltas of one version's postings, a row a (term, bucket).
 
     `chunk_sign`: +1 when the version starts counting (a new version of a namespace-wide
     document with no label restriction, or a document that a head change moves into that
     set), -1 when it stops counting (it ends, or a head change moves it out), 0 when it
     counts neither before nor after (a mirrored, access-listed or labelled document). Only
-    chunks with `hidden = 0` count, and the corpus row comes with them.
+    chunks with `hidden = 0` count. The corpus row moves with the chunks: its `postings`
+    holds their summed length.
 
     `posting_sign`: +1 for a new version's postings, -1 for an ended version's, 0 for a head
     change that keeps them, under a new group index too."""
-    if not (chunk_sign or posting_sign):
-        return []
-    counts: Counter[tuple[int, int, int, int]] = Counter()
-    by_term: Counter[tuple[int, int, int, int]] = Counter()
-    lengths: dict[tuple[int, int, bytes, int, int], int] = {}
+    chunks: Counter[tuple[int, int]] = Counter()
+    found: Counter[tuple[int, int]] = Counter()
+    org_id = ns_id = 0
     for p in rows:
-        key = (p.org_id, p.ns_id, p.term, p.bucket)
-        by_term[key] += 1
-        if not p.hidden:
-            counts[key] += 1
-            lengths[(p.org_id, p.ns_id, p.doc_key, p.content_version, p.chunk)] = p.chunk_length
-    out = [
-        TermCount(*key, chunk_sign * counts[key], posting_sign * n) for key, n in by_term.items()
-    ]
-    corpus: Counter[tuple[int, int]] = Counter()
-    length: Counter[tuple[int, int]] = Counter()
-    for (org_id, ns_id, *_), n in lengths.items():
-        corpus[org_id, ns_id] += 1
-        length[org_id, ns_id] += n
-    if chunk_sign:
-        out += [
-            TermCount(
-                org_id, ns_id, CORPUS_TERM, 0, chunk_sign * n, chunk_sign * length[org_id, ns_id]
-            )
-            for (org_id, ns_id), n in corpus.items()
-        ]
+        org_id, ns_id, key = p.org_id, p.ns_id, (p.term, p.bucket)
+        chunks[key] += not p.hidden
+        if p.term != CORPUS_TERM:
+            found[key] += 1
+        elif not p.hidden:
+            found[key] += p.chunk_length
+    out = []
+    for key in chunks:
+        sign = chunk_sign if key[0] == CORPUS_TERM else posting_sign
+        out.append(TermCount(org_id, ns_id, *key, chunk_sign * chunks[key], sign * found[key]))
     return [r for r in out if r.chunks or r.postings]
 
 

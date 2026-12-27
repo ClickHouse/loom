@@ -1,17 +1,9 @@
 """BM25 statistics and the lexical leg's read on content shards
-(docs/architecture/content-shards.md#postings-and-term-counts).
+(docs/architecture/content-shards.md#the-lexical-leg).
 
-As in the cell's knowledge search (`server/knowledge/app/bm25.py`), each namespace's corpus
-size and summed length and each of its terms' counts are cached in this process for
-`knowledge_bm25_corpus_ttl_s`, keyed by the shard and the org and namespace ids, and summed
-over the namespaces a search reads and the shards that hold them
-(`content_postings.summed`). A miss reads `term_df` on the shard: one statement a shard for
-every namespace of the search it holds. Each namespace counts only its namespace-wide
-documents' visible chunks, so no sum depends on a document its reader cannot see. A term's
-posting counts by bucket, cached with the rest, size the leg's read of it
-(`content_postings.term_range`); a stale count changes only how many postings it reads.
-
-ClickHouse-only and Loom Lite never call this module: it reads content shards only."""
+Each namespace's statistics are cached per shard for `knowledge_bm25_corpus_ttl_s`, as the
+cell's knowledge search caches its own (`server/knowledge/app/bm25.py`). ClickHouse-only and
+Loom Lite never call this module: it reads content shards only."""
 
 from __future__ import annotations
 
@@ -55,8 +47,8 @@ async def namespace_stats(
 ) -> dict[int, NamespaceStats]:
     """The statistics of `ns_ids`, namespaces of org `org_id`, on shard `shard` (its client
     `c`) for `terms`: the entries read less than `knowledge_bm25_corpus_ttl_s` ago, and one
-    read of the namespaces and terms that have none. A namespace whose `term_df` holds
-    nothing asked is not cached, so the search after its first write reads it again."""
+    read of the namespaces and terms that have none. A namespace or term `term_df` does not
+    hold is cached as empty."""
     terms = list(dict.fromkeys(terms))
     now = time.time()
     ttl = settings.knowledge_bm25_corpus_ttl_s
@@ -76,11 +68,7 @@ async def namespace_stats(
         rows = await store.term_rows(c, org_id, missing, [postings.CORPUS_TERM, *wanted])
         read = postings.namespace_stats(rows)
         for ns in missing:
-            stats = read.get(ns)
-            if stats is None:
-                corpus[ns] = (0, 0)
-                held.update({(ns, t): None for t in wanted})
-                continue
+            stats = read.get(ns, NamespaceStats(0, 0, {}))
             corpus[ns] = (stats.chunks, stats.length)
             _CORPUS.put((shard, org_id, ns), (now, *corpus[ns]))
             for t in wanted:

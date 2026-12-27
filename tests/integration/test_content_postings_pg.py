@@ -1,15 +1,14 @@
 """Postings and term counts on content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*),
 under the Postgres authority (docs/architecture/content-shards.md#postings-and-term-counts):
-a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice
-and finds nothing in exact counts, a pass killed before it clears the mark is repeated, and
-a namespace whose heads change around the read keeps its mark; the statistics leave out what
-a reader of the namespace may not see; and the lexical leg reads a bounded range of a term
-at any number of parts, a stale posting count changes only what it reads, and a narrow
-reader's leg finds its best rows."""
+a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
+in one term range or several, finds nothing in exact counts, and repeats a pass killed
+before it clears the mark; a batch in flight at one read holds back only its own keys; the
+statistics leave out what a reader of the namespace may not see; and the lexical leg reads
+a bounded range of a term at any number of parts, a stale posting count changes only what
+it reads, and a narrow reader's leg finds its best rows."""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -120,9 +119,38 @@ async def test_the_recount_corrects_a_delta_counted_twice_and_finds_nothing_in_e
         r._replace(chunks=-r.chunks, postings=-r.postings) for r in twice
     )
     await _mark(c, ns)
-    await asyncio.sleep(_SETTLE_S * 2)
     result = await content_recount.recount([shard])
     assert result.unsettled == 0 and result.corrections >= len(twice)
+    assert await documents.term_df(c, ns) == want
+    assert not await _marked(c, ns)
+
+
+async def test_a_recount_in_term_ranges_ends_exact(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace of more postings than a range holds is read a range at a time, each range
+    twice, and ends with the counts the postings give."""
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-ranges")
+    rows = await documents.write(c, ns, "doc", ["alpha beta gamma", "delta epsilon zeta eta"])
+    rows += await documents.write(c, ns, "other", ["theta iota kappa lambda"])
+    want = await documents.term_df(c, ns)
+    twice = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    await _mark(c, ns)
+    monkeypatch.setattr(settings, "knowledge_content_recount_range_postings", 6)
+    reads: list[tuple[int, int]] = []
+    recount = store.recount
+
+    async def counted(*args: Any) -> list[postings.TermCount]:
+        reads.append(args[3:5])
+        return await recount(*args)
+
+    monkeypatch.setattr(store, "recount", counted)
+    result = await content_recount.recount([shard])
+    # 22 postings as the doubled term_df counts them, 6 a range: 4 ranges, each read twice.
+    assert len(reads) == 2 * 4 and len(set(reads)) == 4
+    assert result.recounted == 1 and result.unsettled == 0
     assert await documents.term_df(c, ns) == want
     assert not await _marked(c, ns)
 
@@ -131,10 +159,18 @@ async def test_a_recount_killed_before_it_clears_its_mark_is_repeated(shards: Sh
     assert await recount_cases.recount_killed_midway(shards.pooled[0]) == []
 
 
-async def test_a_namespace_whose_heads_change_around_the_read_keeps_its_mark(
-    shards: Shards,
+async def test_a_batch_in_flight_at_a_read_holds_back_only_its_own_keys(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    c, ns = await _namespace(shards.pooled[0], "tp-unsettled")
+    """A batch whose postings and delta are in and whose head is not reads, at that moment,
+    as counts with no live version. Its head lands between the pass's two reads: the keys
+    it alone holds read differently and are not written, the drift on the others is, and the
+    next pass ends exact."""
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-in-flight")
+    plain = await documents.write(c, ns, "plain", ["alpha beta"])
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
     key = documents.doc_key("doc")
     rows = postings.postings(
         org_id=ns.org_id,
@@ -142,22 +178,41 @@ async def test_a_namespace_whose_heads_change_around_the_read_keeps_its_mark(
         doc_key=key,
         content_version=1,
         group_index=0,
-        chunks=[Chunk(0, "alpha beta")],
+        chunks=[Chunk(0, "gamma delta")],
     )
-    # A batch in flight: its postings and delta are in, its head is not.
     await store.insert_postings(c, rows)
     delta = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
     await store.insert_term_counts(
         c, delta, postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
     )
-    found = await content_recount.read(c, await _mark(c, ns))
-    assert found.corrections, "the in-flight delta reads as counts with no live version"
-    await documents.head(c, ns, key, 1)
-    result = content_recount.Result()
-    await content_recount.apply(found, result)
-    assert (result.unsettled, result.recounted, result.corrections) == (1, 0, 0)
-    assert await _marked(c, ns)
-    assert await documents.term_df(c, ns) == documents.expected((rows, True))
+    await _mark(c, ns)
+    recount = store.recount
+    reads = 0
+
+    async def head_lands_after_the_first_read(*args: Any) -> list[postings.TermCount]:
+        nonlocal reads
+        found = await recount(*args)
+        reads += 1
+        if reads == 1:
+            terms = {(r.term, -r.chunks) for r in delta if r.term != postings.CORPUS_TERM}
+            assert {(r.term, r.chunks) for r in found} >= terms
+            await documents.head(c, ns, key, 1)
+        return found
+
+    monkeypatch.setattr(store, "recount", head_lands_after_the_first_read)
+    result = await content_recount.recount([shard])
+    want = documents.expected((plain, True), (rows, True))
+    # The corpus row, which both documents hold, read differently; alpha and beta did not.
+    found = await documents.term_df(c, ns)
+    assert result.unsettled == 1 and await _marked(c, ns)
+    assert {k: v for k, v in found.items() if k[0] != postings.CORPUS_TERM} == {
+        k: v for k, v in want.items() if k[0] != postings.CORPUS_TERM
+    }
+    assert found != want
+    monkeypatch.setattr(store, "recount", recount)
+    result = await content_recount.recount([shard])
+    assert result.recounted == 1 and await documents.term_df(c, ns) == want
+    assert not await _marked(c, ns)
 
 
 _TEXT = ["alpha beta gamma", "beta gamma delta alpha", "gamma epsilon"]
