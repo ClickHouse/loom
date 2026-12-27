@@ -42,6 +42,7 @@ from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
     ANSWER_MATCHES,
     SERVED_APPLIED,
+    SERVED_HISTORY,
     SERVED_LIVE_LEGS,
     SERVED_LOOKED,
     SERVED_MEMORY_HITS,
@@ -210,6 +211,7 @@ class _MemoryServed(NamedTuple):
     hits: list[Any]
     private_hits: list[Any]
     pass_check: TypeCheck | None
+    history: list[dict[str, Any]]
 
     @classmethod
     def take(cls, payload: dict[str, Any]) -> _MemoryServed:
@@ -218,11 +220,13 @@ class _MemoryServed(NamedTuple):
             payload.pop(SERVED_MEMORY_HITS, []),
             payload.pop(SERVED_PRIVATE_HITS, []),
             payload.pop(SERVED_PASS_TYPE_CHECK, None),
+            payload.pop(SERVED_HISTORY, []),
         )
 
     def keep(self, out: SearchOutput) -> None:
         """Kept on `out`, never on the wire."""
         out._memory_hits = self.hits
+        out._memory_history = self.history
         out._private_hits = self.private_hits
         out._memory_type_check = self.pass_check
 

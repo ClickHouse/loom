@@ -752,6 +752,8 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # Earlier decisions that a reply cut must check before serving their predecessors.
+    _memory_history: list[dict[str, Any]] = PrivateAttr(default_factory=list)
     # The query and filters that earned a ranked page, for a further cut by reply size.
     _memory_page: tuple[str, PageFilters] | None = PrivateAttr(default=None)
     # The same for `memory.private_results`.

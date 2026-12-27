@@ -901,7 +901,9 @@ def _hold_decisions_for_paging(
 
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("size", [1, 2, 3])
-@pytest.mark.parametrize("state", ["live", "edited", "replaced", "deleted", "stale", "chain"])
+@pytest.mark.parametrize(
+    "state", ["live", "edited", "replaced", "deleted", "stale", "chain", "scoped", "include_scoped"]
+)
 async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
@@ -912,7 +914,9 @@ async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
     from server.memory.api.models_loom_search import SearchInput
     from tests.unit._search_plan import NO_DEADLINE, plan_of
 
-    _hold_decisions_for_paging(world, monkeypatch, decision_versions, state, size)
+    _hold_decisions_for_paging(
+        world, monkeypatch, decision_versions, "replaced" if "scoped" in state else state, size
+    )
     shown: list[str] = []
     page = ""
     for _ in range(5):
@@ -923,6 +927,7 @@ async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
             top_k=size,
             sections=["memory"],
             include_superseded=True,
+            include_scoped=state == "include_scoped",
             page=page,
         )
         plan = replace(plan_of(asked), sections=frozenset({"memory"}))
@@ -932,7 +937,9 @@ async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
         shown.extend(keys)
         if "new" in keys:
             assert "old" not in shown
-            if state == "replaced":
+            if "scoped" in state:
+                world.heads["new"].update(version=2, tags=[HERE, SESSION])
+            elif state == "replaced":
                 world.heads["new"] = {"version": 1, "content_sha256": "b" * 64}
             elif state in ("edited", "chain"):
                 world.heads["new"] = {"version": 2, "content_sha256": "changed"}
@@ -946,9 +953,118 @@ async def test_a_later_page_rechecks_an_answer_the_reader_already_saw(
     expected = ["first", "new", "spare"]
     if size == 3:
         expected.append("extra")
-    if state == "live":
+    if state in {"live", "include_scoped"}:
         expected.append("old")
     assert sorted(shown) == sorted(expected)
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("kept", [0, 1, 2, 3])
+@pytest.mark.parametrize(
+    "state", ["live", "edited", "deleted", "scoped", "include_scoped", "stale"]
+)
+async def test_a_short_reply_checks_history_even_when_the_answer_fitted(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    state: str,
+    kept: int,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", 4)
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=4,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+        include_scoped=state == "include_scoped",
+    )
+    out = await handle_search(asked)
+    ordered = ["first", "new", "spare", "old"]
+    assert [h.memory_key for h in out._memory_hits] == ordered
+    cut = await parked.park(
+        op="search.query", auth=None, input=asked, result=out, kept=kept, dropped=4 - kept
+    )
+    assert cut
+    if state == "edited":
+        world.heads["new"].update(version=2, content_sha256="b" * 64)
+    elif state == "deleted":
+        world.heads["new"].update(status="deleted")
+    elif state in {"scoped", "include_scoped"}:
+        world.heads["new"].update(version=2, tags=[HERE, SESSION])
+    elif state == "stale":
+        _stale_key(monkeypatch, "new")
+    again = await handle_search(SearchInput.model_validate({**cut.arguments, "query": "next"}))
+    expected = ordered[kept:]
+    if state not in {"live", "include_scoped"}:
+        expected = [key for key in expected if key not in {"new", "old"}]
+    assert [h.memory_key for h in again._memory_hits] == expected
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("ranked", [False, True])
+@pytest.mark.parametrize("state", ["live", "deleted", "scoped", "include_scoped", "edited"])
+async def test_history_on_a_shortened_second_page_still_needs_its_original_answer(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    ranked: bool,
+    state: str,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    size = 2 if ranked else 4
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", size)
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=size,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+        include_scoped=state == "include_scoped",
+    )
+    out = await handle_search(asked)
+    assert [h.memory_key for h in out._memory_hits] == ["first", "new", "spare", "old"][:size]
+    if ranked:
+        assert out.memory is not None
+        arguments = out.model_dump()["memory"]["cut"]["next"]["arguments"]
+    else:
+        first = await parked.park(
+            op="search.query", auth=None, input=asked, result=out, kept=2, dropped=2
+        )
+        assert first
+        arguments = first.arguments
+    page = SearchInput.model_validate({"org": "o", **arguments, "query": "next"})
+    more = await handle_search(page)
+    assert [h.memory_key for h in more._memory_hits] == ["spare", "old"]
+    if ranked:
+        assert more._memory_history
+        assert not any("content_excerpt" in row for row in more._memory_history)
+    last = await parked.park(
+        op="search.query", auth=None, input=page, result=more, kept=1, dropped=1
+    )
+    assert last
+    if state == "deleted":
+        world.heads["new"].update(status="deleted")
+    elif state == "edited":
+        world.heads["new"].update(version=2, content_sha256="b" * 64)
+    elif state in {"scoped", "include_scoped"}:
+        world.heads["new"].update(version=2, tags=[HERE, SESSION])
+    again = await handle_search(SearchInput.model_validate({**last.arguments, "query": "next"}))
+    expected = ["old"] if state in {"live", "include_scoped"} else []
+    assert [h.memory_key for h in again._memory_hits] == expected
 
 
 @pytest.mark.usefixtures("pages")
@@ -2525,6 +2641,49 @@ async def test_a_refill_after_losing_a_name_supplies_confidence_and_evidence(
     assert not out.abstain, out.calibration_explanation
     assert "top_similarity=0.84" in out.calibration_explanation
     assert "evidence_support=4" in out.calibration_explanation
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2, 3, 4])
+async def test_a_tie_between_demoted_names_keeps_the_same_order_for_every_page_size(
+    world: SimpleNamespace, size: int
+) -> None:
+    _hold(world, n1=(HERE,), n2=(HERE,), n3=(HERE,), guide=(HERE,))
+    rows = []
+    for digest, hit in zip("abcd", world.hits_by_ns["ns"], strict=True):
+        named = hit.memory_key != "guide"
+        score = 0.8 if named else 0.74
+        row = replace(
+            hit,
+            status="active",
+            content_sha256=digest * 64,
+            content_excerpt=f"AccountSweep {hit.memory_key}" if named else "Guide",
+            distance=1 - score,
+            rank_score=score,
+        )
+        rows.append(row)
+        world.heads[hit.memory_key] = {
+            "version": 2,
+            "content_sha256": row.content_sha256,
+            "tags": [HERE, "noise"],
+        }
+    world.hits_by_ns["ns"] = rows
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query="AccountSweep",
+            top_k=size,
+            demote_tags=["noise"],
+            key_match_mode="always",
+            retrieval_budget="deep",
+            paging=True,
+        )
+    )
+    seen = _keys(out)
+    while out.next_page:
+        assert len(seen) < len(rows)
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=size))
+        seen.extend(_keys(out))
+    assert seen == ["n1", "n2", "n3", "guide"]
 
 
 @pytest.mark.usefixtures("pages")

@@ -70,9 +70,9 @@ from server.memory.app.search.tiers import (
     _prepend_anchor,
     _prepend_recent,
 )
-from server.memory.app.search_pages import parked_notes
+from server.memory.app.search_pages import history_row, parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
-from server.memory.app.serve_line import drop_unsettled
+from server.memory.app.serve_line import drop_off_line_search_hits, drop_unsettled
 from server.memory.app.served_superseded import after_successors, replaced_facts
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change, record_kinds
@@ -262,6 +262,7 @@ def _earlier_successors(
             "namespace": row["namespace"],
             "memory_key": row["memory_key"],
             "user_id": identity[1],
+            "history_row": history_row(row),
         }
         if index in positions:
             answers.append(fact)
@@ -295,7 +296,7 @@ async def _page_successors(
     ]
     if earlier:
         checked: list[int] = []
-        await _parked_slice(
+        hits, _, _ = await _parked_slice(
             input.model_copy(update={"top_k": len(earlier)}),
             {**payload, "hits": [rows[i] for i in earlier]},
             0,
@@ -303,7 +304,10 @@ async def _page_successors(
             served_at=checked,
             checking_history=True,
         )
-        denied = denied | (set(earlier) - {earlier[i] for i in checked})
+        positions_by_hit = {id(hit): earlier[i] for i, hit in zip(checked, hits, strict=True)}
+        if not input._include_scoped:
+            await drop_off_line_search_hits(input.org, input.namespace, hits, False)
+        denied = denied | (set(earlier) - {positions_by_hit[id(hit)] for hit in hits})
     return _earlier_successors(payload, offset, readable, denied)
 
 
@@ -419,7 +423,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
 
 
 async def serve_parked_rows(
-    input: MemorySearchInput, rows: Sequence[dict[str, Any]], *, read_scope: Any
+    input: MemorySearchInput,
+    rows: Sequence[dict[str, Any]],
+    *,
+    read_scope: Any,
+    history: bool = False,
 ) -> tuple[list[tuple[int, _MemorySearchHit]], int]:
     """The parked rows `rows` (each as `search_pages.parked_row` stores a hit) that a
     `memory.search` page serves now, each with its index in `rows`, in their order and
@@ -442,8 +450,22 @@ async def serve_parked_rows(
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     every = input.model_copy(update={"top_k": len(rows)})
     served_at: list[int] = []
-    hits, _, _ = await _parked_slice(every, payload, 0, readable, served_at=served_at)
-    await _shape_page_hits(hits, input)
+    denied: set[int] = set()
+    if history:
+        _, denied = await _label_withheld_rows(
+            input, [], rows, readable, _same_parked_scope(payload)
+        )
+    hits, _, _ = await _parked_slice(
+        every,
+        payload,
+        0,
+        readable,
+        served_at=served_at,
+        label_denied=denied,
+        checking_history=history,
+    )
+    if not history:
+        await _shape_page_hits(hits, input)
     return list(zip(served_at, hits, strict=True)), len(rows) - len(hits)
 
 

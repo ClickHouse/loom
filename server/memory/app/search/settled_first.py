@@ -239,7 +239,9 @@ def restore_name_order(ctx: SearchContext, hits: list[_MemorySearchHit]) -> None
         positions = [
             i for i, h in enumerate(hits) if tag_demoted(ctx.input, h) and tier(h) == group
         ]
-        names = [hits[i] for i in positions if id(hits[i]) in ctx.demoted_names]
+        # Both lists are consumed from the end. Reverse before the stable sort
+        # so that another refill cannot swap two equally ranked names.
+        names = [hits[i] for i in reversed(positions) if id(hits[i]) in ctx.demoted_names]
         names.sort(key=lambda h: h.rank_score)
         others = [hits[i] for i in reversed(positions) if id(hits[i]) not in ctx.demoted_names]
         for i in positions:

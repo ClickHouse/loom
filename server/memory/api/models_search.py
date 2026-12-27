@@ -594,6 +594,8 @@ class MemorySearchFields(BaseModel):
     # Check (hit, abstain threshold, matched by name) before a promotion
     # can take the final slot in a unified answer.
     _answer_candidate: Callable[[Any, float, bool], bool] | None = None
+    # An earlier page's answer must still be in scope to explain a replaced fact.
+    _include_scoped: bool = False
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.

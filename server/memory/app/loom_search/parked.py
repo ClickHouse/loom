@@ -574,6 +574,16 @@ async def park(
         blob["type_check"] = checked.model_dump(mode="json")
     if isinstance(result, SearchOutput) and result._memory_home:
         blob["memory_home"] = result._memory_home
+    if isinstance(result, SearchOutput) and any(
+        ref.get("row", {}).get("superseded_by") for ref in refs
+    ):
+        blob["history"] = [
+            *result._memory_history,
+            *(
+                search_pages.history_row(_memory_row(hit, result, input.namespace))
+                for hit in result._memory_hits[:kept]
+            ),
+        ]
     if isinstance(result, SearchOutput) and result._memory_page is not None:
         query, filters = result._memory_page
         _continue_memory(blob, query, filters)
@@ -1028,7 +1038,12 @@ async def _serve_section(
     if section == "memory":
         assert isinstance(asked, SearchInput)
         rows, missed = await _serve_memory(asked, blob, refs)
-        hits = await cut_memory(rows, asked, str(blob.get("memory_home") or asked.namespace))
+        earlier = []
+        if any(hit.superseded_by for _, hit in rows):
+            earlier = await _earlier_memory(asked, blob, refs[0][0])
+        hits = await cut_memory(
+            rows, asked, str(blob.get("memory_home") or asked.namespace), earlier
+        )
         missed += len(rows) - len(hits)
     elif section == "catalog":
         hits, missed = await _serve_catalog(_knowledge_input(asked, blob), refs)
@@ -1084,10 +1099,7 @@ def _knowledge_input(asked: Asked, blob: Mapping[str, Any]) -> KnowledgeSearchIn
     return knowledge_input(asked, asked.namespace_scope or "all_mine", order=order)
 
 
-async def _serve_memory(
-    asked: SearchInput, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
-) -> tuple[list[tuple[int, Any]], int]:
-    rows = [dict(ref.get("row") or {}) for _, ref in refs]
+def _cut_memory_input(asked: SearchInput, blob: Mapping[str, Any]) -> MemorySearchInput:
     shaped = MemorySearchInput(
         org=asked.org,
         namespace=asked.namespace,
@@ -1105,8 +1117,32 @@ async def _serve_memory(
     shaped._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
     shaped._names_replaced = True
     shaped._ranks_settled = rank_reasons(asked.tags, include_scoped=asked.include_scoped)
-    served, missed = await serve_parked_rows(shaped, rows, read_scope=blob.get(READ_SCOPE_KEY))
+    return shaped
+
+
+async def _serve_memory(
+    asked: SearchInput, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
+) -> tuple[list[tuple[int, Any]], int]:
+    rows = [dict(ref.get("row") or {}) for _, ref in refs]
+    served, missed = await serve_parked_rows(
+        _cut_memory_input(asked, blob), rows, read_scope=blob.get(READ_SCOPE_KEY)
+    )
     return [(refs[at][0], hit) for at, hit in served], missed
+
+
+async def _earlier_memory(asked: SearchInput, blob: Mapping[str, Any], offset: int) -> list[Any]:
+    """Earlier decisions in the ranked results and in this reply's own list."""
+    prior = list(blob.get("history") or [])
+    prior.extend(ref["row"] for ref in blob["refs"][:offset] if ref.get("section") == "memory")
+    if not prior:
+        return []
+    checked, _ = await serve_parked_rows(
+        _cut_memory_input(asked, blob),
+        [dict(row, content_excerpt="") for row in prior],
+        read_scope=blob.get(READ_SCOPE_KEY),
+        history=True,
+    )
+    return [hit for _, hit in checked]
 
 
 async def _serve_conversations(

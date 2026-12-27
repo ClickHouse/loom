@@ -695,6 +695,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
     asked._answer_candidate = answer_candidate(asked.namespace, asked.query.strip())
+    asked._include_scoped = plan.input.include_scoped
     asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
@@ -1383,6 +1384,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         if memory.settled is not None:
             _render_reader(payload, read_in, plan, memory.settled.query)
         payload[SERVED_MEMORY_HITS] = _served_models(payload, memory.models)
+        if memory.earlier and any(h.superseded_by for h in payload[SERVED_MEMORY_HITS]):
+            payload[SERVED_HISTORY] = [item["history_row"] for item in memory.earlier]
         if payload["memory"].get("private_results"):
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
         if memory_result is not None and memory_result.leg.state in SERVED_STATES:
@@ -1458,18 +1461,36 @@ class _ServedMemory(NamedTuple):
 
 
 async def cut_memory(
-    served: list[tuple[int, _MemorySearchHit]], asked: SearchInput, home: str
+    served: list[tuple[int, _MemorySearchHit]],
+    asked: SearchInput,
+    home: str,
+    earlier: Sequence[_MemorySearchHit] = (),
 ) -> list[tuple[int, _MemorySearchHit]]:
-    """After a reply cut, apply the current scope and the same floor as on page one.
-    Explain keeps weak evidence for an active fact. A disputed name must
-    still qualify on similarity alone."""
+    """Check the current scope and relevance of a reply cut. Earlier answers
+    can qualify a predecessor but cannot return as hits on this page."""
     if not served:
         return []
-    hits = [hit for _, hit in served]
+    hits = [*earlier, *(hit for _, hit in served)]
     await drop_off_line_search_hits(asked.org, home, hits, asked.include_scoped)
-    if len(hits) != len(served):
-        visible = {id(hit) for hit in hits}
-        served = [(at, hit) for at, hit in served if id(hit) in visible]
+    if any(h.superseded_by for h in hits):
+        check = answer_candidate(home, asked.query.strip())
+        qualified = [
+            hit
+            for hit in hits
+            if hit.governed
+            or (asked.explain and hit.status == "active")
+            or check(
+                hit,
+                1.0 if hit.below_threshold else 0.0,
+                bool(hit.score_components.get("named_match"))
+                and not (hit._code_settled or code_change.moved_for_stale_code(hit)),
+            )
+        ]
+        qualified.extend(replaced_facts(hits, qualified))
+        visible = {id(hit) for hit in qualified}
+        return [(at, hit) for at, hit in served if id(hit) in visible]
+    visible = {id(hit) for hit in hits}
+    served = [(at, hit) for at, hit in served if id(hit) in visible]
     marked = {
         at: (hit.model_dump(), hit._code_settled)
         for at, hit in served
@@ -1700,6 +1721,8 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# Earlier answers that explain a historical result when the reply is cut.
+SERVED_HISTORY = "_memory_history"
 # The same for the caller's private notes beside them (`SearchOutput._private_hits`).
 SERVED_PRIVATE_HITS = "_private_hits"
 # The same for the type check of the memory search's own pass
