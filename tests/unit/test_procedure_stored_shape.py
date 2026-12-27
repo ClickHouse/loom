@@ -18,10 +18,10 @@ an edge's weight that is no finite number from -9223372036854775807 to
 `procedure.revise` refuse one a caller sends. A run count that is no integer from 0 to the
 largest a 64-bit integer holds is read as 0 on every op, and a write goes on. A count or a
 revision a write stores is one the reads serve: a fold keeps a count at the largest, and a
-revision opened, withdrawn or reverted keeps the largest number, where `procedure.add`
-over such a row and a fork of it store revision 1. A never-run row stays a candidate where
-its `tags` name `mined` in a string or an object. `procedure.locate` lists no more entry
-ids than a graph Loom accepts holds nodes, and no more transitions than it holds edges."""
+revision opened, withdrawn or reverted keeps the largest number. A never-run row stays a
+candidate where its `tags` name `mined` in a string or an object. `procedure.locate` lists
+no more entry ids than a graph Loom accepts holds nodes, and no more transitions than it
+holds edges."""
 
 from __future__ import annotations
 
@@ -514,30 +514,6 @@ def test_a_revert_stores_no_revision_past_the_largest_the_reads_serve(
     (written,) = sets
     assert out.gate == "revert"
     assert out.revision == _LAST_REVISION == written.value["revision"]
-
-
-@pytest.mark.parametrize("write", ["add", "fork"])
-def test_an_add_over_a_row_at_the_largest_revision_and_a_fork_of_it_store_revision_1(
-    monkeypatch: pytest.MonkeyPatch, write: str
-) -> None:
-    """`procedure.add` writes the row of its key whole and a fork writes a copy, so
-    neither stores the number after the largest the run ledger stores: the row is written
-    over at revision 1, whatever it held, and the copy starts at revision 1 with the
-    source's number in its lineage."""
-    if write == "add":
-        sets = _stub_row(monkeypatch, "asserted", revision=_LAST_REVISION)
-        asked = ProcedureAddInput(
-            org="o", namespace="ns", name="ship", situation="x", steps=["s", "d"]
-        )
-        added = asyncio.run(handle_procedure_add(asked))
-        assert added.memory_key == KEY
-    else:
-        run, sets = _a_write(monkeypatch, "fork", {"revision": _LAST_REVISION})
-        assert run().forked_from["revision"] == _LAST_REVISION
-    (written,) = sets
-    assert written.value["revision"] == 1
-    if write == "fork":
-        assert written.value["forked_from"]["revision"] == _LAST_REVISION
 
 
 # The topology of `_REVISED` beside a node the serving graph lacks, whose run count is

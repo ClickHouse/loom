@@ -282,9 +282,27 @@ def test_merge_runs_bounds_trace_log():
     assert stats.total == 2 * MAX_RUNS_KEPT + 13
     _, _, kept = merge_runs(g, stats, runs[-2:], more[:4])
     assert [r.ts for r in kept] == ["", "", "0", "1", "2", "3"]
+    # A cut inside the log it held: the newest of that log, then the fold's runs.
+    held = [RunTrace(path=["n1"], ts=f"h{i}") for i in range(MAX_RUNS_KEPT)]
+    _, _, kept = merge_runs(g, stats, held, more[:3])
+    assert [r.ts for r in kept] == [f"h{i}" for i in range(3, MAX_RUNS_KEPT)] + ["0", "1", "2"]
 
 
-def test_merge_runs_counts_each_run_of_a_list_in_turn_on_one_copy_of_the_graph():
+def test_merge_runs_of_no_run_copies_the_graph_and_cuts_the_log():
+    """With no run to fold the graph comes back as an equal copy and the counts as they
+    were, and a log longer than the bound is cut to its newest entries. The evolve fold
+    calls it only with runs to fold."""
+    from server.memory.domain.procedure_graph import MAX_RUNS_KEPT
+
+    g = _linear(2)
+    log = [RunTrace(path=["n1"], ts=str(i)) for i in range(MAX_RUNS_KEPT + 2)]
+    out, stats, kept = merge_runs(g, RunStats(total=4, ok=3), log, [])
+    assert out == g and out is not g
+    assert (stats.total, stats.ok) == (4, 3)
+    assert [r.ts for r in kept] == [str(i) for i in range(2, MAX_RUNS_KEPT + 2)]
+
+
+def test_merge_runs_of_a_list_gives_what_a_fold_per_run_gives():
     """One fold of six runs gives what six folds of one run each give: every visit
     counted on its node up to the largest count, every transition on its edge, the two
     transitions the graph lacked added in the order the runs showed them, an id the graph
