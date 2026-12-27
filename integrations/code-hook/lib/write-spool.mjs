@@ -459,13 +459,13 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   return out;
 }
 
-/** What the 2xx answer `res` to a write says of it: "sent"; "keep" when its body is
- *  not a JSON object (cut off, or a proxy's page: the server may not have the write);
- *  for a usage write that sent turns, "unrecorded" when its insert failed
- *  (`recorded: 0`), and "keep" when it has no count, since it may be that failure. */
+/** What the 2xx answer `res` to a write says of it: "sent"; "keep" when it lacks what
+ *  Loom's answer always holds, an observation's `memory_key` or the `recorded` count of
+ *  a usage write that sent turns (cut off, or a proxy's own answer: the server may not
+ *  have the write); "unrecorded" when the usage insert failed (`recorded: 0`). */
 export function writeOutcome(res, { op, body }) {
-  if (outcomeOf(res) !== "ok") return "keep";
-  if (op !== "cost.record_turns" || !body?.turns?.length) return "sent";
+  if (op === "observe.record") return typeof res.body?.memory_key === "string" ? "sent" : "keep";
+  if (!body?.turns?.length) return "sent";
   if (!Number.isInteger(res.body?.recorded)) return "keep";
   return res.body.recorded === 0 ? "unrecorded" : "sent";
 }
@@ -526,8 +526,8 @@ function postOp(srv) {
  * record, fail closed, read again before each post and before the put-back, so
  * for a line the pass did not reach too) is dropped (`off_record`); one whose op
  * `allowed(op)` refuses is kept; a 2xx ends it, except a usage write the server
- * did not record, which is dropped (`refused`) and stops the pass, and one whose
- * answer has no count, which is kept and stops it; a 409
+ * did not record, which is dropped (`refused`) and stops the pass, and one that is
+ * not Loom's answer (`writeOutcome`), which keeps it and stops the pass; a 409
  * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a 503
  * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
  * configuration refusal keeps it and stops the pass (`verdict`), unless its

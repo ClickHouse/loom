@@ -213,9 +213,9 @@ is JSON on stdin.
   It also drops a line the server refuses for good (a 403 or 404 included) and a
   line past 24 hours less two minutes. A usage write answered 200 with
   `recorded: 0` (the insert failed) is dropped too, and the replay stops there;
-  such an answer to a hook's own write starts no replay. A write answered
-  2xx with a body that cannot be read (cut off, or a proxy's page), or a usage
-  write with no count in it, is kept, and stops the
+  such an answer to a hook's own write starts no replay. A write whose
+  2xx is not Loom's answer (cut off, or a proxy's own, with no `memory_key` or, for
+  a usage write, no count) is kept, and stops the
   replay; a hook's own such write goes to the spool. A line whose cited run the server does
   not know (422 `derivation_unknown`) is posted once more without the citation.
   Each post may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that is longer,

@@ -104,7 +104,7 @@ function server(answer = () => 200) {
     const key = opts.headers["Idempotency-Key"];
     const a = answer(key, calls.length);
     calls.push({ op, body, key, ...opts });
-    const ok = { ok: true, recorded: body?.turns?.length ?? 0 };
+    const ok = { memory_key: "obs:s1:1", recorded: body?.turns?.length ?? 0 };
     return typeof a === "number" ? { status: a, body: a < 300 ? ok : null } : a;
   };
   return { calls, post };
@@ -724,7 +724,7 @@ test("replay: a server that committed the write but never answered is posted aga
     committed.set(w.key, "row-1");
     const post = async (_op, _body, { headers }) => ({
       status: 200,
-      body: { stored: committed.has(headers["Idempotency-Key"]), replay: true },
+      body: { memory_key: committed.get(headers["Idempotency-Key"]) },
     });
     const out = await replayWrites({ tmp, now, post, isOff: () => false });
     assert.equal(out.sent, 1);
@@ -1198,7 +1198,7 @@ test("a replayed line whose cited run the server does not know goes once more wi
     const calls = [];
     const post = async (_op, body, { headers }) => {
       calls.push([headers["Idempotency-Key"], body]);
-      return body.derived_from_run ? runUnknown : { status: 200, body: { ok: true } };
+      return body.derived_from_run ? runUnknown : { status: 200, body: { memory_key: "obs:s1:1" } };
     };
     const out = await replayWrites({ tmp, post, isOff: () => false });
     assert.deepEqual(calls, [
@@ -1342,16 +1342,18 @@ test("a usage write answered 200 with nothing recorded counts as a drop, and the
     assert.equal(spoolBacklog({ tmp, now }).drops.refused, 1);
   }));
 
-test("a 200 whose body is no JSON object ends no line, and stops the pass", () =>
+test("a 200 that is not Loom's answer ends no observation, and stops the pass", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
     const ws = [0, 1].map((i) => write({ ts_ms: now - 2000 + i }));
     for (const w of ws) appendWrite(w, { tmp, now });
-    const s = server(() => ({ status: 200, body: null }));
-    const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
-    assert.equal(s.calls.length, 1);
-    assert.deepEqual([out.sent, out.kept], [0, 2]);
-    assert.deepEqual(keys(tmp), ws.map((w) => w.key));
+    for (const body of [null, [], { status: "maintenance" }]) {
+      const s = server(() => ({ status: 200, body }));
+      const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+      assert.equal(s.calls.length, 1);
+      assert.deepEqual([out.sent, out.kept], [0, 2]);
+      assert.deepEqual(keys(tmp), ws.map((w) => w.key));
+    }
   }));
 
 test("a usage write whose 200 has no count that can be read waits under its key, and so do the lines behind it", () =>

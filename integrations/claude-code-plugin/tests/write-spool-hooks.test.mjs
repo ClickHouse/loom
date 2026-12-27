@@ -100,7 +100,12 @@ async function standIn({ hold = [], drop = [], cut = [], status = {}, port = 0, 
       }
       if (heldKey && key === heldKey) await released;
       res.writeHead(status[op] ?? 200, { "content-type": "application/json" });
-      const ok = { ok: true, replayed: Boolean(replayed), recorded: body?.turns?.length ?? 0, ...answer };
+      const ok = {
+        memory_key: "obs:s1:1",
+        replayed: Boolean(replayed),
+        recorded: body?.turns?.length ?? 0,
+        ...answer,
+      };
       const text = JSON.stringify(status[op] >= 400 ? { detail: [{ msg: "bad" }] } : ok);
       if (cut.includes(op)) res.write(text.slice(0, 5), () => req.socket.destroy());
       else res.end(text);
