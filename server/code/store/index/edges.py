@@ -38,7 +38,7 @@ INHERITS_WRITTEN_PAGE = 100_000
 # not a setting: the symbol ids one `edges_for_symbols` or `call_edges_among` statement binds
 EDGE_READ_IDS_MAX = 500
 
-# `code_edges.tier`'s Enum8 values, which its ORDER BY sorts on: the compiler tier first
+# `code_edges.tier`'s Enum8 values: `edges_for_symbols` sorts `tier DESC`, compiler first
 _TIER_RANK = {"treesitter": 1, "scip": 2}
 
 
