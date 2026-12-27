@@ -13,7 +13,7 @@ another person's `JOSÈ@x.io` (`server/erasure/store/pg_spellings.py`). So do th
 the rewrite of the name in a conflict's `resolve:` marker, as ClickHouse-only's RE2 reads
 `predicates.resolver_pattern`, and the count and the delete of the label sets holding a
 person entry of the user (`steps_pg.delete_pg_label_sets_by_user`). Among many writers
-beyond ASCII, the count reads a bounded number of rows."""
+beyond ASCII, the count of the memories the person wrote reads a bounded number of rows."""
 
 from __future__ import annotations
 
