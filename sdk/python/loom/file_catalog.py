@@ -71,11 +71,15 @@ class FileCatalog:
 
     _links: tuple[Link, ...] = field(default=(), repr=False)
 
-    def _matches(self, name: str) -> list[_Declaration]:
+    def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
+        # A quoted method can include separators and share a qualified name
+        # with a nested declaration under a different key.
+        groups = self._owners.values() if stored else (self._owners.get(leaf, ()),)
         return [
             row
-            for row in self._owners.get(leaf, ())
+            for group in groups
+            for row in group
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
 
@@ -143,9 +147,9 @@ class FileCatalog:
             return ()
         name, implementation = definition_reference(query)
         # Root packages and hyphenated modules can only match their stored spelling.
-        stored = (name.startswith("/.") or "-" in name) and _QUALIFIED.fullmatch(name)
+        stored = (name.startswith("/.") or "-" in name) and _QUALIFIED.fullmatch(name) is not None
         if stored or looks_named(name):
-            matches = self._matches(name.replace("::", "."))
+            matches = self._matches(name.replace("::", "."), stored=stored)
             if stored and not any(d.qualified == name for d in matches):
                 return ()
             # A contract and the code implementing it can live in different files.

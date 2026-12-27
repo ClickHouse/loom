@@ -144,6 +144,16 @@ def test_stored_package_spelling_needs_one_file_at_the_expected_commit(path, nam
     assert not _catalog(file, _file("other.go", row)).shortlist(name, expected_commit=_HEAD)
 
 
+@pytest.mark.parametrize("key", ["Item::Read", "Item.Read"])
+def test_quoted_method_in_another_file_can_share_the_stored_name(key):
+    scope = "src.io-core::Store::"
+    name = scope + "Item::Read"
+    nested = _file("src/io-core.ts", _symbol("Read", name, kind="method"))
+    quoted = _file("src/io-core.js", _symbol(key, scope + key, kind="method"))
+    for files in ((nested, quoted), (quoted, nested)):
+        assert not _catalog(*files).shortlist(name, expected_commit=_HEAD)
+
+
 def test_stored_package_never_guesses_a_suffix_or_another_separator():
     name = "src.io-core::Reader.Read"
     catalog = _catalog(_file("io.ts", _symbol("Read", name)))
