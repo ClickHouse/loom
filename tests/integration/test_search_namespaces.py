@@ -82,12 +82,15 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
 
     def search(names: list[str]) -> tuple[dict[str, Any], str]:
         """The answer, and the request id its statements are tagged with."""
+        # `explain`: a fact of the addressed namespace leads the answer and holds a less
+        # similar hit back (`home_fact_leads`); under `explain` every hit is served.
         body = {
             "org": org,
             "namespace": kb,
             "query": "retry budget attempts",
             "namespaces": names,
             "coverage": "full",
+            "explain": True,
         }
         r = _post(control_plane_url, reader, "search.query", body)
         return dict(r.json()), r.headers["X-Request-Id"]
