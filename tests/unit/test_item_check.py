@@ -95,9 +95,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return w.reach[namespace]
 
-    async def prepare(
-        org: str, namespaces: list[str], *, clamps: bool = True, **kw: Any
-    ) -> _Plan:
+    async def prepare(org: str, namespaces: list[str], *, clamps: bool = True, **kw: Any) -> _Plan:
         w.prepared.append(namespaces)
         assert clamps is False  # the check applies the limits itself
         w.modes.append((kw, per_item_scope.current()))

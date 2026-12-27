@@ -135,9 +135,7 @@ async def _plan(org: str, namespaces: list[str], *, counted: bool) -> source_acc
     if not counted:
         return await source_access.prepare(org, namespaces, clamps=False)
     with per_item_scope.bound(_COUNTS):
-        plan = await source_access.prepare(
-            org, namespaces, counts_left_out=True, clamps=False
-        )
+        plan = await source_access.prepare(org, namespaces, counts_left_out=True, clamps=False)
         return None if per_item_scope.uncounted() else plan
 
 

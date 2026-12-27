@@ -12,7 +12,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
 from server.core import label_scope, per_item_scope, request_work
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, ItemsChecked
 from server.knowledge.app import coverage_tally, item_check
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -836,13 +836,13 @@ async def test_an_item_check_for_a_count_admits_by_the_list_and_marks_no_mirror_
     monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
     monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
     with label_scope.counting_items():
-        assert await item_check.check("acme", [item]) == frozenset({item})
+        assert await item_check.check("acme", [item]) == ItemsChecked(frozenset({item}))
     assert not world["bag"].mirror_marked
     serves = per_item_scope.PerItemScope(
         per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED
     )
     with per_item_scope.bound(serves):
-        assert await item_check.check("acme", [item]) == frozenset({item})
+        assert await item_check.check("acme", [item]) == ItemsChecked(frozenset({item}))
     assert world["bag"].mirror_marked
 
 
@@ -868,7 +868,7 @@ async def test_an_item_check_for_a_count_admits_no_copy_past_its_recheck_age(
     monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
     with label_scope.counting_items():
         found = await item_check.check("acme", [item])
-    assert found == (frozenset({item}) if counted else frozenset())
+    assert found == ItemsChecked(frozenset({item}) if counted else frozenset())
     asked.assert_not_awaited()
 
 

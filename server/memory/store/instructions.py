@@ -170,7 +170,7 @@ async def locate_repo_keys(
 # so a later version that dropped the tag or left the set decides. Keys and ids only,
 # never a value.
 _LOCATE_PER_ITEM_SQL = f"""
-SELECT namespace, memory_key, argMax(memory_id, version) AS head_id, {label_scope.NEWEST_LABEL}
+SELECT namespace, memory_key, argMax(memory_id, version) AS head_id, {label_scope.newest_label()}
 FROM loom.memory
 WHERE org = {{org:String}}
   AND namespace IN {{shadows:Array(String)}}

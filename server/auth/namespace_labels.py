@@ -71,7 +71,17 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from server.auth import fail_closed, reach
 from server.auth.directory import code_entries_once
-from server.core import ch, ch_params, grant_cache, label_scope, naming, pg, request_work, set_ids
+from server.core import (
+    ch,
+    ch_params,
+    grant_cache,
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    set_ids,
+)
 from server.core.background import gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError

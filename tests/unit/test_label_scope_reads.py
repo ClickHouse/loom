@@ -138,6 +138,13 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_PER_ITEM_KEYS = (
+    "the keys of the rows a read under a `none` per-item ceiling leaves out, under the label "
+    "sets that carry items whose every list admits the caller "
+    "(`namespace_labels.scope_with_items`), less what the caller's removal entries leave out "
+    "(`label_scope.removals_and`): the decision block counts them and the instructions plan "
+    "names them for that caller alone, keys and ids only, never a value"
+)
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
     "the reader's condition on the items' own rows: each facet row copies its owner head's "
@@ -1141,6 +1148,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:active_records_of_key",
         ),
         _PAIR,
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.instructions:locate_per_item_keys",
+            "server.memory.store.records:per_item_run_keys",
+        ),
+        _PER_ITEM_KEYS,
     ),
 }
 
