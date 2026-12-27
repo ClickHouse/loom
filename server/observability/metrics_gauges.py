@@ -63,6 +63,10 @@ _conversation_embed_lag: list[tuple[float, float]] = []
 # it, which also bounds how long that worker keeps an unfinished sweep.
 _labelled_backlog: list[tuple[int, float, float]] = []
 LABELLED_BACKLOG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The capture inbox's entries, the age of its oldest not held (None for none) and when the
+# capture sweep read them (Unix seconds), set at each pass of `capture_sweep`
+# (`server/memory/workers/capture_sweep.py`).
+_capture_inbox: list[tuple[int, float | None, float]] = []
 # By format (audio, video): the age of the oldest open job of the format waiting for its
 # transcript, whether a route declared the format, when they were read (Unix seconds) and
 # for how long after that the process reports them, set by the knowledge_transcribe pass
@@ -1690,6 +1694,30 @@ def _register_quota_gauge(meter: Any) -> None:
     )
 
 
+def _register_capture_inbox_gauges(meter: Any) -> None:
+    """What the `capture_sweep` pass last read of the capture inbox."""
+
+    meter.create_observable_gauge(
+        name="loom.capture.inbox_age",
+        callbacks=[_capture_inbox_age],
+        description="Seconds since the oldest capture still in loom.capture_inbox was "
+        "accepted, as the capture_sweep pass last read it, counted on to now, leaving out "
+        "those of orgs whose work is refused or whose landing waits only for an unfinished "
+        "erasure (the pass's held). 0 with none left. Reported for an hour after that pass, "
+        "by its process while it holds the workers' lease.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.capture.inbox_entries",
+        callbacks=[_capture_inbox_entries],
+        description="Captures in loom.capture_inbox not landed in loom.memory yet, as the "
+        "capture_sweep pass last counted them. Reported for an hour after that pass, by "
+        "its process while it holds the workers' lease.",
+        unit="{entry}",
+    )
+
+
 def _register_source_governance_gauges(meter: Any) -> None:
     """What the `knowledge_source_governance` pass last counted, each reported for an hour
     after that pass by its process."""
@@ -2433,6 +2461,7 @@ def register_state_gauges(
         _register_integrity_gauges(meter, reading)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
+        _register_capture_inbox_gauges(meter)
         _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
@@ -2712,6 +2741,16 @@ def set_labelled_backlog(items: int, oldest_s: float) -> None:
         pass
 
 
+def set_capture_inbox(entries: int, oldest_s: float | None) -> None:
+    """Publish the capture inbox's entries and the age of its oldest not held (None for
+    none). Never raises."""
+    try:
+        with _worker_failure_lock:
+            _capture_inbox[:] = [(int(entries), oldest_s, time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _labelled_backlog_items(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -2902,6 +2941,37 @@ def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
         ]
 
     return cb
+
+
+def _capture_inbox_readings() -> list[tuple[int, float | None, float]]:
+    """The capture sweep's last reading, (entries, oldest age, when), while fresh; none once
+    this process lost the workers' lease: the holder's sweep reads the inbox now, and a
+    former holder's age, counting on, would hold the alert."""
+    from server.workers import leader
+
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    with _worker_failure_lock:
+        items = list(_capture_inbox)
+    now = time.time()
+    return [item for item in items if now - item[2] <= _LAG_FRESH_S]
+
+
+def _capture_inbox_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    now = time.time()
+    return [
+        Observation(0.0 if age is None else age + max(0.0, now - at))
+        for _entries, age, at in _capture_inbox_readings()
+    ]
+
+
+def _capture_inbox_entries(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    return [Observation(entries) for entries, _age, _at in _capture_inbox_readings()]
 
 
 def _stt_queue_age_reading(_options: Any) -> Any:

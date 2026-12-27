@@ -568,6 +568,34 @@ tests:
               summary: The knowledge_source_sync worker has not finished a pass successfully within its objective
               description: "No pass of knowledge_source_sync ended ok or idle for 16m 0s. /v1/admin/workers.status names its last pass and error."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomworkersuccessold
+  - name: a capture waits fifteen minutes to land
+    interval: 1m
+    input_series:
+      - series: loom_capture_inbox_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 900+60x30
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomCaptureLandingBehind
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomCaptureLandingBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Captures wait more than five minutes to land in memory
+              description: "The oldest capture in loom.capture_inbox was accepted 30m 0s ago and has not landed in loom.memory: observe.record answered for it, and memory.get does not find it yet. The capture_sweep pass's last_outcome in /v1/admin/workers.status counts what it landed, refused, left and held, and the log line 'captures left in loom.capture_inbox' names the error a landing met. Captures of an org whose work is refused, and of one whose landing waits only for an erasure still running, are left out of the age."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcapturelandingbehind
+  - name: the captures landed
+    interval: 1m
+    input_series:
+      - series: loom_capture_inbox_age_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomCaptureLandingBehind
+        exp_alerts: []
   - name: a pass that succeeds clears it
     interval: 1m
     input_series:
