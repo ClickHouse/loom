@@ -18,6 +18,8 @@ cross-module imports of a platform repository are file edges.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -160,7 +162,8 @@ _BUILTIN_TYPES = frozenset(
         "comparable",
     }
 )
-_GO_BUILD_RE = re.compile(r"(?m)^//go:build\s++(.*\S)\s*$")
+_GO_BUILD_RE = re.compile(r"//go:build\s++(.+)")
+_GO_LEGACY_RE = re.compile(r"//\s*+\+build\s++(.+)")
 KIND_METHOD = "method"  # an interface's method signature: body-less
 KIND_FIELD = "field"  # a struct field: body-less, signature = its type
 KIND_CONST = "const"
@@ -190,12 +193,65 @@ def go_scope(path: str, package_name: str = "") -> str:
     return f"{go_dir_scope(directory)}.{package_name or 'main'}"
 
 
+def _constraint_label(expression: str) -> str:
+    """Keep a long directive distinct without copying its full text into every symbol."""
+    if len(expression) <= 2048:
+        return expression
+    return "sha256:" + hashlib.sha256(expression.encode()).hexdigest()
+
+
+def _after_comments(line: str, block: bool) -> tuple[bool, bool]:
+    """Whether a non-comment token ends the header and whether a block remains open."""
+    i = 0
+    while i < len(line):
+        if block:
+            end = line.find("*/", i)
+            if end < 0:
+                return False, True
+            block = False
+            i = end + 2
+        elif line[i].isspace():
+            i += 1
+        elif line.startswith("/*", i):
+            block = True
+            i += 2
+        else:
+            return not line.startswith("//", i), False
+    return False, block
+
+
 def go_build_constraint(source: bytes) -> str:
-    """The file's `//go:build` expression ('' without one): two files of one package defining the
-    same name under different tags are two definitions, so the constraint joins the signature."""
-    head = source[:2048].decode("utf-8", "replace")
-    m = _GO_BUILD_RE.search(head)
-    return m.group(1).strip() if m else ""
+    """Preserve Go build variants in the signature without evaluating the host platform.
+
+    A modern directive wins. Legacy lines apply only before a separating blank
+    line in the leading run of blank lines and line comments.
+    """
+    legacy: list[str] = []
+    separated = 0
+    block = ended = False
+    stream = io.BytesIO(source)
+    if source.startswith(b"\xef\xbb\xbf"):
+        stream.seek(3)
+    for raw in stream:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line and not ended:
+            separated = len(legacy)
+            continue
+        if not block and line.startswith("//"):
+            if match := _GO_BUILD_RE.fullmatch(line):
+                return _constraint_label(match[1])
+            if not ended and (old := _GO_LEGACY_RE.fullmatch(line)):
+                legacy.append(" || ".join(word.replace(",", " && ") for word in old[1].split()))
+            continue
+        ended = True
+        done, block = _after_comments(line, block)
+        if done:
+            break
+    if not separated:
+        return ""
+    if separated == 1:
+        return _constraint_label(legacy[0])
+    return _constraint_label(" && ".join(f"({s})" for s in legacy[:separated]))
 
 
 def _doc_above(node: Any, source: bytes) -> str:

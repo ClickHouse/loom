@@ -958,7 +958,22 @@ flowchart TD
   `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
   rewritten row under no document, a history rule's `args_equal` on a rewritten entry
   does not match the row, the mentor counts no large set and no tracker-tagged set for a
-  rewritten row, and the skill fetch counts leave it out.
+  rewritten row, and the skill fetch counts leave it out. A user erasure also rewrites,
+  on every other row of the org's request ledger, each entry of `args` under `subject`
+  or `read_user_id`, on the request side and the result side, whose value is a spelling
+  that names the user and nobody else, alone or after `user:`, in any letter case, and
+  the digest of that call's arguments (`_sha256`). Those spellings are the user's id
+  and, where exactly one account holds the id as its login handle or a verified email,
+  the login handle of that account, each address the directory ties to the id that no
+  other account holds, and, while the account holds a verified email, each address it
+  holds as a verified alias that no other account holds. The account is read whether it
+  is active or deactivated, and an email it stores unverified is in the list only while
+  it is active and no other person holds the address as a verified alias. Such a row
+  keeps its caller's `user_id` and `subject`, its `memory_key`, every other entry and
+  its cost. One mutation per ledger table rewrites both kinds of row and reads the
+  `args` of every row of the org, and the step's `rows_affected` counts both. The count
+  before the mutation reads them too, so it runs under the DDL statement deadline,
+  `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent
