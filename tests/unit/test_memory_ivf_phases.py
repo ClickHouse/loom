@@ -584,9 +584,8 @@ class _Sweep:
         monkeypatch.setattr(index_state, "read_slots", read_slots)
 
     @staticmethod
-    def states(*left: str) -> list[vi.IndexState]:
-        """`kept` set to `ivf`, and `left` and each namespace of `left` set to `hnsw` a day
-        ago."""
+    def states(*others: str) -> list[vi.IndexState]:
+        """`kept` set to `ivf`, and `left` and each of `others` set to `hnsw` a day ago."""
         old = 24 * 3600 * 1000
         return [
             vi.index_state({"org": ORG, "namespace": "kept", "method": vi.IVF}),
@@ -594,7 +593,7 @@ class _Sweep:
                 vi.index_state(
                     {"org": ORG, "namespace": ns, "method": "hnsw", "method_age_ms": old}
                 )
-                for ns in ("left", *left)
+                for ns in ("left", *others)
             ),
         ]
 

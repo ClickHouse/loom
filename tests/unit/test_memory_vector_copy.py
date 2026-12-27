@@ -10,9 +10,10 @@ candidate read whose `WHERE` does not lead with the tenant prefix of the sort ke
 the probed clusters; a dead-row delete that is not keyed, or whose wait for its replicas
 is not the caller's, or a dead-row read with no bound or not paged by key; a memory
 scope served from clusters while its `build` row is a graph's, building, of an older
-reset or under an erasure's drop to come; a reset row's detail parsed on a request's path where it names no drop; a
-clustered read that skips the fresh tier or hides the clamp that cut its probes; and an
-`ivf` scope read while a process below the copies' migration is live.
+reset or under an erasure's drop to come; a reset row's detail parsed on a request's
+path where it names no drop; a clustered read that skips the fresh tier or hides the
+clamp that cut its probes; and an `ivf` scope read while a process below the copies'
+migration is live.
 """
 
 from __future__ import annotations
@@ -166,9 +167,9 @@ async def test_a_write_files_each_copys_rows_under_the_band_its_band_row_names(
 
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     rows = [{"org": ORG, "namespace": ns} for ns in ("team", "held", "other")]
-    facts = await copy_writes.ivf_namespaces(rows, band_slot=copy_writes.BAND_SLOT)
+    facts = await copy_writes.ivf_bands(rows, band_slot=copy_writes.BAND_SLOT)
     assert facts == {(ORG, "team"): 72, (ORG, "held"): 0}
-    chunks = await copy_writes.ivf_namespaces(rows, band_slot=copy_writes.CHUNK_BAND_SLOT)
+    chunks = await copy_writes.ivf_bands(rows, band_slot=copy_writes.CHUNK_BAND_SLOT)
     assert chunks == {(ORG, "team"): 0, (ORG, "held"): 0}
     assert [copies.band_of(v) for v in ("72", "0", "", "-8", "x")] == [72, 0, 0, 0, 0]
     # The build writes the rows a write reads.

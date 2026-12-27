@@ -25,7 +25,7 @@ BAND_SLOT: Final = methods.slot("band", "memory")
 CHUNK_BAND_SLOT: Final = methods.slot("band", "memory", CHUNK_SCOPE)
 
 
-async def ivf_namespaces(
+async def ivf_bands(
     rows: Iterable[Mapping[str, Any]], *, band_slot: str
 ) -> dict[tuple[str, str], int]:
     """The (org, namespace) pairs of a batch's `rows` whose memory `method` row says

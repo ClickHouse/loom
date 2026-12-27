@@ -6,21 +6,19 @@ the rows outside a generation's ids in a band, the keys a stopped turn moved alr
 the delete of moved rows by their former cluster and band, the build's move of the chunk
 copy's rows into its band, the clustered candidate read, the sweep's read of the
 namespaces after its cursor, and a user erasure's one read of the namespaces both copies
-hold. The client hands a FixedString
-back as bytes, as the server's driver does, and the process's zone is behind UTC where
-a chunk key is read.
+hold. The client hands a FixedString back as bytes, as the server's driver does, and the
+process's zone is behind UTC where a chunk key is read.
 
-A defect these fail on: a fill that copies a superseded or tombstoned version, a key
-row of another width, or a row the copy holds already; a dead-row count, read or delete
-that takes a live row or misses a dead one; a key `key_of` reads differently from a
-rewrite's row and from a held row, as for a hash read as bytes or a `created_at` read
-in the process's zone, so a moved row is inserted twice, its former row stays, and the
-move never ends; a delete of moved rows that takes the rows inserted in their place, a
-row of no band moved into the band under its own cluster among them; a row the fill or
-a move files outside its band's partitions; a
-candidate read that returns a row of a cluster it did not probe, or a key twice; a sweep
-that reads again the namespaces before its cursor; and an erasure that misses a copy's
-namespace of the user, or names one twice.
+A defect these fail on: a fill that copies a superseded or tombstoned version, a key row
+of another width, or a row the copy holds already; a dead-row count, read or delete that
+takes a live row or misses a dead one; a key `key_of` reads differently from a rewrite's
+row and from a held row, as for a hash read as bytes or a `created_at` read in the
+process's zone, so a moved row is inserted twice, its former row stays, and the move
+never ends; a delete of moved rows that takes the rows inserted in their place, a row of
+no band moved into the band under its own cluster among them; a row the fill or a move
+files outside its band's partitions; a candidate read that returns a row of a cluster it
+did not probe, or a key twice; a sweep that reads again the namespaces before its
+cursor; and an erasure that misses a copy's namespace of the user, or names one twice.
 """
 
 from __future__ import annotations

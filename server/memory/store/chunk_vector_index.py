@@ -271,25 +271,25 @@ class Targets(NamedTuple):
     """Where a batch's index rows go: the model and width each namespace of an org takes
     index rows of, by org, and the (org, namespace) pairs whose `chunks` scope takes
     `ivf`, whose rows the coded copy `loom.memory_chunk_ivf` holds, each with the band
-    they take there (`copies`)."""
+    they take there (`copy_bands`)."""
 
     orgs: dict[str, dict[str, tuple[str, int]]]
-    copies: Mapping[tuple[str, str], int] = MappingProxyType({})
+    copy_bands: Mapping[tuple[str, str], int] = MappingProxyType({})
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_chunks` rows,
     from each org's cached state of the chunk index (`index_state.index_targets`) and of
-    the memory index (`copy_writes.ivf_namespaces`: the chunk copy follows the
+    the memory index (`copy_writes.ivf_bands`: the chunk copy follows the
     namespace's memory method), every read concurrent. An org whose state cannot be read
     takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
     index turned off for the deployment the copies' targets alone are read."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies, targets = await asyncio.gather(
-        copy_writes.ivf_namespaces(rows, band_slot=copy_writes.CHUNK_BAND_SLOT),
+    copy_bands, targets = await asyncio.gather(
+        copy_writes.ivf_bands(rows, band_slot=copy_writes.CHUNK_BAND_SLOT),
         _index_targets(orgs),
     )
-    return Targets(targets, copies)
+    return Targets(targets, copy_bands)
 
 
 async def _index_targets(orgs: Sequence[str]) -> dict[str, dict[str, tuple[str, int]]]:
@@ -312,8 +312,8 @@ async def write_index_rows(
     and one in the fresh tier of its copy, under the namespace's band, for every such row
     with a vector of a namespace whose `chunks` scope is `ivf`
     (`vector_copy.chunk_copy_rows`)."""
-    if targets.copies:
-        copies = chunk_copy_rows(rows, bands=targets.copies)
+    if targets.copy_bands:
+        copies = chunk_copy_rows(rows, bands=targets.copy_bands)
         await copy_writes.insert_copy_rows(CHUNK_COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.orgs.items():

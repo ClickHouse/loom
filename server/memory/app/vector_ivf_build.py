@@ -28,7 +28,7 @@ for `loom.memory_chunk_ivf`, whose build row is `build/memory/chunks`. Each row
 - `train` writes a generation of centroids whole (`vector_centroids`): mini-batch k-means
   on a sample, numbered above every cluster id the copy holds. A copy with no band asks
   for one within the part budget first (`budget.allocate_band`) and records the answer
-  in its `band` row (`Copy.band_slot`): the band's first partition, or 0 and the setting
+  in its `band` row (`Kind.band_slot`): the band's first partition, or 0 and the setting
   that kept the copy in its shared bucket, and then its next training asks again.
 - `rewrite` moves every row of no cluster of the generation in the copy's band (the
   fresh tier, an earlier generation's ids, a row of another band) into its cluster and
@@ -171,7 +171,7 @@ class Kind:
 
     @property
     def band_slot(self) -> str:
-        return self.copy.band_slot
+        return methods.slot("band", _CLASS, self.scope)
 
     @property
     def table_name(self) -> str:
@@ -225,8 +225,7 @@ class _Turn:
 
     @property
     def band(self) -> int:
-        """The band the namespace's rows of the copy take; 0, its shared bucket, with
-        none."""
+        """The band the namespace's copy rows take; 0, the shared bucket, with none."""
         return self.env.bands.get((self.org, self.namespace), 0)
 
     async def write(self, value: str, *stamp: str) -> str:
@@ -1024,9 +1023,9 @@ async def sweep(
         return outcome, after
     hold_ms = max(build.whole_after_ms(), build.unread_after_ms())
     by_ns = {(s.org, s.namespace): s for s in states}
-    held = await copy_repo.namespaces(kind.copy, after=after)
+    with_rows = await copy_repo.namespaces(kind.copy, after=after)
     banded = [n for n, band in bands.items() if band and n > after]
-    for org, namespace in sorted({*held, *banded}):
+    for org, namespace in sorted({*with_rows, *banded}):
         state = by_ns.get((org, namespace))
         if state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms):
             after = (org, namespace)

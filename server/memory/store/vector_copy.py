@@ -69,8 +69,6 @@ class Copy(NamedTuple):
     table: str
     # Whether its statements name a scope (`{scope}`) and a leg: `memory_ivf`'s.
     scoped: bool
-    # The state row that names the band of a namespace's rows (`copy_writes.BAND_SLOT`).
-    band_slot: str
     # A row's key as statements compare it, and as they return it (`key_of`).
     key: str
     key_select: str
@@ -228,7 +226,6 @@ def _fact_dead_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
 FACTS: Final = Copy(
     table=COPY_TABLE,
     scoped=True,
-    band_slot=copy_writes.BAND_SLOT,
     key=_FACT_KEY,
     key_select=_FACT_KEY_SELECT,
     key_type=_FACT_KEY_TYPE,
@@ -376,7 +373,6 @@ def _chunk(row: Mapping[str, Any]) -> tuple[Any, ...]:
 CHUNKS: Final = Copy(
     table=CHUNK_COPY_TABLE,
     scoped=False,
-    band_slot=copy_writes.CHUNK_BAND_SLOT,
     key=_CHUNK_KEY,
     key_select=_CHUNK_KEY_SELECT,
     key_type=_CHUNK_KEY_TYPE,

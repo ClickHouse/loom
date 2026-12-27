@@ -7,8 +7,9 @@ A defect these fail on: a namespace set to `ivf` whose build never begins, becau
 move; an audit that walks the base table from its start each pass, so on a namespace
 larger than a pass it never ends, never deletes a dead row and is never stamped done; a
 back-fill that files a head outside the band its namespace's copy holds; a pass whose
-turns do not see the bands of the copy; a dead-row delete issued again for keys an earlier unapplied delete named; and a fill
-whose dead-row delete is not applied before the training that follows it.
+turns do not see the bands of the copy; a dead-row delete issued again for keys an
+earlier unapplied delete named; and a fill whose dead-row delete is not applied before
+the training that follows it.
 """
 
 from __future__ import annotations
