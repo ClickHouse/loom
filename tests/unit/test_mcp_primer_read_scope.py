@@ -242,7 +242,8 @@ def _check_reads(recording: RecordingCH, carries_items: bool, *, pinned: bool) -
     """Both the lookup of section labels and the render must respect the user's scope."""
     params = {"org": "o", "uid": "user-a"} if pinned else {"org": "o"}
     if carries_items:
-        labels, sent = recording.statements("FROM loom.memory")
+        labels, sent = recording.calls
+        assert "FROM loom.memory" in labels.sql
         assert "SELECT DISTINCT label_set_id" in labels.sql
         assert labels.params == {
             **params,
@@ -251,7 +252,8 @@ def _check_reads(recording: RecordingCH, carries_items: bool, *, pinned: bool) -
         }
         assert _selects_naming_the_user(labels.sql) == [pinned]
     else:
-        (sent,) = recording.statements("FROM loom.memory")
+        (sent,) = recording.calls
+    assert "FROM loom.memory" in sent.sql
     assert sent.params == {**params, **SCOPE_PARAMS}
     assert _selects_naming_the_user(sent.sql) == [pinned, pinned]
 
