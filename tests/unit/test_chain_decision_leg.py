@@ -630,8 +630,8 @@ async def test_served_lives_lists_a_key_where_the_history_lists_it(
     lives = await past_time.served_lives(ORG, TEAM, ids, 1)
 
     assert lives == {
-        served: past_time.KeyLife(born, None),
-        marked: past_time.KeyLife(born, 3),
+        served: past_time.KeyLife(born, None, high=False),
+        marked: past_time.KeyLife(born, 3, high=False),
         labelled: past_time.KeyLife(born, None, high=True),
     }
     assert asked == [(ids, 0, WHOLE_NAMESPACE, True)]

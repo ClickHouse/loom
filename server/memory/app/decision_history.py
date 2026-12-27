@@ -15,7 +15,7 @@ version replaces; on the impact side the decisions that restate or revise it, ea
 decision followed on the side of the seed it was reached on alone. Each is kept only as a
 links read keeps a link, so an end the caller cannot read is left out and counted
 nowhere, and a version serves its outcome only where `memory.history` would serve its
-statement. `current_across` names the version said latest among them.
+statement without an audit. `current_across` names the version said latest among them.
 """
 
 from __future__ import annotations
@@ -270,8 +270,9 @@ class ChainEnd:
     namespace that shows it, its key and a version's record id; its hop (its start's plus
     the links from there) and the side it was reached on; its title and class as the links
     read resolves it (`decision_ends`), a version's title '' where `memory.history` serves
-    no statement of it; and a version's stamp (None for a decision, whose current version
-    `current_across` reads, and for a version `memory.history` does not list)."""
+    no statement of it or the key is `high` in any version (`KeyLife.high`); and a
+    version's stamp (None for a decision, whose current version `current_across` reads,
+    and for a version `memory.history` does not list)."""
 
     namespace: str
     memory_key: str
@@ -327,12 +328,12 @@ async def chain_ends(
     start the why side follows, resolved the same way, is an end one hop past it, which
     walks on to the versions said before it, and is placed only beside a version it
     replaces: alone it would repeat its decision. A version serves its outcome only where
-    `memory.history` serves its statement, and its stamp only where it lists it
-    (`_served_versions`). Each side places `limit` ends at most and says it was cut past
-    that, or past a node with more links than one read takes; a node both sides reach
-    keeps its smaller hop, the why side's at a tie. A start whose key no decision address
-    can hold has no link, and before every live replica reads the link tables there is
-    none."""
+    `memory.history` serves its statement without an audit, and its stamp only where it
+    lists it (`_served_versions`). Each side places `limit` ends at most and says it was
+    cut past that, or past a node with more links than one read takes; a node both sides
+    reach keeps its smaller hop, the why side's at a tie. A start whose key no decision
+    address can hold has no link, and before every live replica reads the link tables
+    there is none."""
     nodes: dict[NodeId, tuple[int, StartSide]] = {}
     for ref, (hop, side) in starts.items():
         node = _node(ref)
@@ -581,11 +582,12 @@ async def _walk(
 
 
 async def _served_versions(org: str, ends: Sequence[ChainEnd], started_s: int) -> list[ChainEnd]:
-    """`ends`, each version with its outcome and its stamp only where `memory.history`
-    serves the version's statement and lists it (`_served_in`); a decision end is left as
-    it is. One read of the versions, of the keys' current lives and of the refusal policy
-    a namespace that holds a version end, the namespaces at once; `started_s` is when the
-    chain's read started, which the erasure fence is judged from."""
+    """`ends`, each version with its outcome only where `memory.history` serves the
+    version's statement without an audit, and its stamp only where it lists it
+    (`_served_in`); a decision end is left as it is. One read of the versions, of the
+    keys' current lives and of the refusal policy a namespace that holds a version end,
+    the namespaces at once; `started_s` is when the chain's read started, which the
+    erasure fence is judged from."""
     by_ns: dict[str, list[ChainEnd]] = defaultdict(list)
     for end in ends:
         if end.version_id:

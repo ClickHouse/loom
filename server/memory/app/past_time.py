@@ -1941,7 +1941,7 @@ class KeyLife:
 
     began: datetime
     anonymized_through: int | None
-    high: bool = False
+    high: bool
 
 
 async def served_lives(
@@ -1960,7 +1960,7 @@ async def served_lives(
         key: KeyLife(
             as_aware_utc(head.created_at),
             read.bounds[key].anonymized_through,
-            read.bounds[key].high,
+            high=read.bounds[key].high,
         )
         for key, head in read.heads.items()
         if key not in read.hidden

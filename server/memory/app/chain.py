@@ -421,9 +421,10 @@ def _linked(name: str, rows: Collection[KindHead]) -> chain_text.NodeFacts:
 
 def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
     """A version of a decision as a row: the decision's mined row, with that version's
-    outcome as its text ('' when the row reads high, or when `memory.history` serves no
-    statement of the version), the version's class, and its said time (its ingest time
-    when it states none) as when its claim was written."""
+    outcome as its text ('' when the row reads high, when the key is `high` in any version
+    (`KeyLife.high`), or when `memory.history` serves no statement of the version), the
+    version's class, and its said time (its ingest time when it states none) as when its
+    claim was written."""
     said = (end.said.said_at or end.said.ingested_at) if end.said else None
     return ChainRow(
         memory_id=head.memory_id,
@@ -439,8 +440,9 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
 
 def _version_name(head: KindHead, end: ChainEnd, namespace: str) -> chain_text.NodeFacts:
     """What a sentence names of a version: `<key> as said <day>` by its kind alone, with
-    its outcome unless the row reads high, `memory.history` serves no statement of it or
-    it was copied from outside Loom."""
+    its outcome unless the row reads high, the key is `high` in any version
+    (`KeyLife.high`), `memory.history` serves no statement of it or it was copied from
+    outside Loom."""
     name = chain_text.node_name(
         end.memory_key,
         namespace=namespace,
