@@ -1894,9 +1894,11 @@ exist:
   that fails withholds the name and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
-  the id as a substring, answers each by the rules above, and serves a row only when its
-  subject still holds the id. A row that holds the id only in a name the caller is not
-  answered is not in that caller's export and takes no place on a page
+  the id as a substring, answers each by the rules above, and serves a row only when a
+  part of its subject that the answer keeps as stored holds the id: a field's name, a
+  value the answer did not change, an item a list keeps. A row that holds the id only in
+  a name the caller is not answered is not in that caller's export and takes no place on
+  a page
   ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name

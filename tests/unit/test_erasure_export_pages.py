@@ -53,7 +53,7 @@ def test_a_cursor_reads_back_under_its_own_scope_alone() -> None:
 
 
 def test_a_cursor_carries_a_long_key_as_utf8_with_no_cap_of_its_own() -> None:
-    """A position holds the last row's whole key: a long non-ASCII address costs its UTF-8
+    """A position holds a row's whole key: a long non-ASCII address costs its UTF-8
     bytes, not six a character, and the request takes the cursor whatever its length."""
     key = "doc://" + "議事録" * 700
     cursor = ep.Cursor("knowledge", {"k": ["ns", key, 3]}, AS_OF, 1000, ("ana",))
@@ -456,6 +456,18 @@ async def test_a_word_only_the_answer_holds_gives_a_persons_audit_row_to_no_othe
         for i in range(2)
     ]
     assert under == [["r01"], ["r00"]]
+
+
+async def test_a_word_only_the_answer_holds_gives_a_row_to_no_id_of_a_name_it_leaves_out(
+    audited: dict[str, Any],
+) -> None:
+    """Fails when a row is served under a user id that its stored subject holds only in a
+    name the caller is not answered, because a word the answer put in the subject
+    (`withheld`) holds the id too."""
+    subjects = [{"counts": 3, "source": "the-held-vault"}, {"user_id": "held"}]
+    audited["rows"] = [_audited(n, subject) for n, subject in enumerate(subjects)]
+    rows, _ = await h._user_rows(_user_export(10, "held"), "audit_log", 0, None)
+    assert [r["request_id"] for r in rows] == ["r01"]
 
 
 async def test_a_scopes_own_section_names_no_user(held: dict[str, Any]) -> None:

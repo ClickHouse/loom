@@ -15,7 +15,7 @@ from server.auth import authz
 from server.auth.fail_closed import answered_unverified
 from server.core import request_work
 from server.core.errors import BackendUnavailableError
-from server.erasure.domain.failure_reason import caller_audit_subject
+from server.erasure.domain.failure_reason import caller_audit_subject, kept_as_stored
 from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput, MemoryCopyRuleRunOutput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run
@@ -328,3 +328,40 @@ def test_a_copys_ledger_row_keeps_its_digest_only_beside_the_source_it_covers(op
     # A row with no digest, as a call with nothing left to digest stores it, gains none.
     bare = {"operation": op, "args": {"from_namespace": "hidden"}}
     assert copy_rule_audit.scoped_ledger_row(bare, readable)["args"] == {"from_namespace": ""}
+
+
+@pytest.mark.parametrize(
+    ("stored", "answered", "kept"),
+    [
+        # Answered as stored: the subject itself, a JSON object or not.
+        ({"user_id": "bo"}, {"user_id": "bo"}, '{"user_id": "bo"}'),
+        ("a run of rule r1", "a run of rule r1", "a run of rule r1"),
+        # A blank name and a withheld count keep their field names, not their values.
+        (
+            {"from_namespace": "vault", "rule_id": "r1", "source_counts": {"active": 3}},
+            {"from_namespace": "", "rule_id": "r1", "source_counts": "withheld"},
+            ['"from_namespace"', '"rule_id"', '"r1"', '"source_counts"'],
+        ),
+        # A list keeps the items the stored list holds; a field the answer adds is left out.
+        (
+            {"dropped": ["hr", "legal"], "target": {"namespace": "eng", "rows": 2}},
+            {"dropped": ["hr"], "dropped_hidden": 1, "target": {"namespace": "eng", "rows": 2}},
+            ['"dropped"', '"hr"', '"target"', '"namespace"', '"eng"', '"rows"', "2"],
+        ),
+        # No JSON object, answered otherwise: nothing is kept.
+        ("a run of rule r1", {"source_counts": "withheld"}, ""),
+        (["vault"], [], ""),
+    ],
+)
+def test_an_answered_subject_keeps_as_stored_the_field_names_and_the_unchanged_values(
+    stored: Any, answered: Any, kept: str | list[str]
+) -> None:
+    """Fails when the text a user's export matches a user id against holds a value the
+    answer changed, a word the answer added or, once anything changed, text that spans two
+    values."""
+
+    def text(subject: Any) -> str:
+        return subject if isinstance(subject, str) else json.dumps(subject, sort_keys=True)
+
+    expected = kept if isinstance(kept, str) else "\n".join(kept)
+    assert kept_as_stored(text(stored), text(answered)) == expected

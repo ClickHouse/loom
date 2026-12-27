@@ -1609,18 +1609,18 @@ of its range about once: a namespace's rows, or for a `user_id` scope the org's.
 
 For a `user_id` scope, `audit_log` holds the rows whose subject names the user id. The
 audit log has no user column, so the export reads the rows whose stored subject holds the
-id as a substring and serves those whose subject still holds it as the caller is answered
-it. A subject names some namespaces and repositories only to a caller who reads them
+id as a substring and serves those that hold it in a part of the subject the caller is
+answered as stored: a field's name, a value the answer did not change, an item a list
+keeps. A subject names some namespaces and repositories only to a caller who reads them
 ([reading the trail](../observability/audit.md#reading-the-trail)), so a row that holds
 the id only in such a name is not in that caller's export and takes no place on a page. A
 row that names several of a person's user ids, or one id inside another, is served under
-the first of them that its stored and its answered subject both hold. A page reads on
-past the rows it does not serve until it holds `section_limit` rows or the rows end, in
-at most eight reads of stored rows for one user id: the first of `section_limit` rows,
-each later one of 1,000, or `section_limit` when that is more, and each read checks the
-names of its own rows. A page that stops at the eighth read holds the rows it found,
-fewer than `section_limit` or none, and still names its `next`: a walk ends at a null
-`next`, never at a short page.
+the first of them that such a part holds. A page reads on past the rows it does not serve
+until it holds `section_limit` rows or the rows end, in at most eight reads of stored
+rows for one user id: the first of `section_limit` rows, each later one of 1,000, or
+`section_limit` when that is more, and each read checks the names of its own rows. A page
+that stops at the eighth read holds the rows it found, fewer than `section_limit` or
+none, and still names its `next`: a walk ends at a null `next`, never at a short page.
 
 A client walks the sections one after another, and sends with each continuation, as
 `last_cursor`, the `cursor` of its call before. A continuation is refused 422

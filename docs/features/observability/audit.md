@@ -859,9 +859,9 @@ async with Agent(org="acme", namespace="support", agent="auditor") as admin:
 
 An erasure keeps the audit trail, including its own audit row; the residue census does not
 require `loom.audit_log` to be empty. For a `user_id` scope the export matches `subject` by
-substring, since the table has no `user_id` column, and serves a row only when its subject
-still holds the user id as the caller is answered it: a row that holds the id only in a
-name the caller does not read is not in that caller's export. See
+substring, since the table has no `user_id` column, and serves a row only when a part of
+its subject the caller is answered as stored holds the user id: a row that holds the id
+only in a name the caller does not read is not in that caller's export. See
 [retention and erasure](../memory/retention-and-erasure.md#exporting-what-loom-holds).
 
 ## Settings

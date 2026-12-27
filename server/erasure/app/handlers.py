@@ -85,7 +85,11 @@ from server.erasure.app.saga import (
 from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import SagaScope, saga_view
 from server.erasure.domain import export_pages
-from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
+from server.erasure.domain.failure_reason import (
+    caller_audit_subject,
+    kept_as_stored,
+    shown_reason,
+)
 from server.erasure.domain.owner_notices import NoticeRecord, cut_of, notices_of
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import person_hash
@@ -816,14 +820,15 @@ _STORED_SUBJECT = "_stored_subject"
 
 async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
     """One page of the audit section of the user at index `subject`: the rows whose
-    subject, as the caller is answered it, names the user id.
+    subject names the user id in a part the caller is answered as stored.
 
     The store matches the id as a substring of the stored subject, which can hold a name
     this caller is not answered (`_as_the_caller_reads`), so a stored match only makes a
-    row a candidate: one whose answered subject does not hold the id is not served and
-    takes no place on the page. A row is served under the first of a person's user ids
-    that its stored and its answered subject both hold: once when it names several of
-    them, or one id inside another, and never by a word only the answer holds
+    row a candidate: the id is looked for in what the answer keeps of the stored subject
+    (`kept_as_stored`), and a row that holds it nowhere there is not served and takes no
+    place on the page. A row is served under the first of a person's user ids that this
+    part holds: once when it names several of them, or one id inside another, and never
+    by a name only the stored row holds or a word only the answer holds
     (`source_counts`). The page reads on until it holds `section_limit` rows or the rows
     end, within the bound above; at the bound it serves the rows it has, with the
     position it read to."""
@@ -846,8 +851,8 @@ async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] |
         rows = [{**row, _STORED_SUBJECT: str(row.get("subject"))} for row in rows]
         _, answered = await _as_the_caller_reads(export.org, [], rows)
         for row in answered:
-            stored, text = str(row.pop(_STORED_SUBJECT)), str(row.get("subject"))
-            if user in text and not any(o in stored and o in text for o in earlier):
+            kept = kept_as_stored(str(row.pop(_STORED_SUBJECT)), str(row.get("subject")))
+            if user in kept and not any(other in kept for other in earlier):
                 served.append(row)
         if len(served) > limit:
             return erasure_exports.page_cut(served, limit, key)

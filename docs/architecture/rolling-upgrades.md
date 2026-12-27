@@ -24103,18 +24103,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `from_namespace` it answers blank, for a row of either build; N-1 answers the digest
      as stored, so a caller who does not read the source gets the digest from an N-1
      replica and none from an N one. For a `user_id` scope, N's export serves an audit row
-     only when its subject, as the caller is answered it, holds the user id, and a page
-     reads on past the rows it does not serve, in at most eight reads of stored rows for
-     one user id; N-1 serves every row whose stored subject holds the id, with the names
-     the caller does not read blank. A page of N can hold fewer rows than `section_limit`,
-     or none, and still name its `next`, which a client or an SDK a release behind follows
-     as any other. The cursor is the same in both builds, a position in the audit log's
-     key. In a person's export a row that holds an earlier user id of the person only in a
-     name the caller is not answered, and a later one in clear, is N-1's under the earlier
-     id and N's under the later: a walk whose pages the two builds share serves it twice
-     when N-1 answers the earlier id's pages and N the later one's, and leaves it out the
-     other way round. It serves every other row at most once. Both builds store the same
-     audit rows, and a rollback leaves behind only the ledger digests above
+     only when a part of its subject that the caller is answered as stored holds the user
+     id, and a page reads on past the rows it does not serve, in at most eight reads of
+     stored rows for one user id; N-1 serves every row whose stored subject holds the id,
+     with the names the caller does not read blank. A page of N can hold fewer rows than
+     `section_limit`, or none, and still name its `next`, which a client or an SDK a
+     release behind follows as any other. The cursor is the same in both builds, a
+     position in the audit log's key. In a person's export a row that holds an earlier
+     user id of the person only in a name the caller is not answered, and a later one in
+     clear, is N-1's under the earlier id and N's under the later: a walk whose pages the
+     two builds share serves it twice when N-1 answers the earlier id's pages and N the
+     later one's, and leaves it out the other way round. It serves every other row at most
+     once. Both builds store the same audit rows, and a rollback leaves behind only the
+     ledger digests above
      ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
      `tests/unit/test_ledger_keyed_args.py`,
      `tests/unit/test_copy_rule_audit_projection.py` and
