@@ -339,6 +339,23 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
     assert capsys.readouterr().out.splitlines() == LAYOUT
 
 
+def test_the_copy_line_prints_a_filled_copy_by_its_state_and_a_filling_one_by_its_figures() -> None:
+    # This server answers `ready`; an older one, during a rolling upgrade, the other states.
+    assert cli.copy_line({"state": "ready", "copied": 10, "total": 10, "progress": 100}) == (
+        "Vector copy: ready"
+    )
+    assert cli.copy_line({"state": "queued", "copied": 0, "total": 10, "progress": 0}) == (
+        "Vector copy: queued"
+    )
+    filling = {"state": "backfilling", "copied": 5, "total": 10, "progress": 50}
+    assert cli.copy_line(filling) == "Vector copy: backfilling 50% (5 of 10 rows)"
+    again = filling | {"started_at": "2026-12-01T10:00Z", "reason": "copy_rows_missing"}
+    assert cli.copy_line(again) == (
+        "Vector copy: backfilling 50% (5 of 10 rows) since 2026-12-01T10:00Z"
+        " (copy rows were missing)"
+    )
+
+
 def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     assert cli.scope_line(_scope(progress=None)) == (
         "whole namespace: configured codes_first; serving codes_first; ready"
