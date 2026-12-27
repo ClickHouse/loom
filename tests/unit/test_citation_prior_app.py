@@ -1,8 +1,9 @@
 """The citation prior on the two searches: a prior of 0 reads nothing and serves the very
 hits, a credited hit moves and gains the match reason last, a placed hit keeps its slot
-and no hit crosses it, an unread credit store and one that answers past the search's
-deadline keep the order with a note, the dumped hits of `search.query` move as the models
-of `knowledge.search` do, and each op refuses the prior where it reads no credit."""
+and no hit crosses it, a demoted passage bots or agents wrote stays below the rest, an
+unread credit store and one that answers past the search's deadline keep the order with a
+note, the dumped hits of `search.query` move as the models of `knowledge.search` do, and
+each op refuses the prior where it reads no credit."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import citation_prior, knowledge_search, past_time, source_access
+from server.knowledge.domain.provenance import MachineAuthored
 from server.knowledge.store import citation_credits as credits_store
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, handler
@@ -167,6 +169,36 @@ async def test_no_hit_crosses_a_noise_section_or_a_lowered_hit(credits: Any) -> 
     assert [h.source_uri for h in out] == ["p1", "p2", "lowered", "f2"]
 
 
+def _people_then_agent() -> list[_SearchHit]:
+    """A person's passage, one by an unknown author and, demoted below them, an agent's."""
+    return [
+        _hit("h1", 0.9, author_kind="person"),
+        _hit("h2", 0.8),
+        _hit("m", 0.95, author_kind="agent"),
+    ]
+
+
+async def test_a_credited_agents_passage_stays_below_peoples_passages(credits: Any) -> None:
+    """Fails when the run joins the passages `machine_authored: demote` served after the
+    rest to the hits above them: the agent's m (2 / 63) would pass both others (1 / 61,
+    1 / 62). `search.query`, whose knowledge section always demotes, keeps them too."""
+    credits({"m": 2})
+    hits = _people_then_agent()
+    out = await citation_prior.apply_to_models(ORG, hits, 1.0)
+    assert [(h.source_uri, h.matched_by[-1]) for h in out] == [
+        ("h1", "meaning"),
+        ("h2", "meaning"),
+        ("m", "citation_prior"),
+    ]
+    dumped = await citation_prior.apply_to_dicts(
+        ORG, [h.model_dump() for h in hits], 1.0, lowered=(), within_s=math.inf
+    )
+    assert [h["source_uri"] for h in dumped] == ["h1", "h2", "m"]
+    # Under `include` the passages bots or agents wrote rank among the rest.
+    included = await citation_prior.apply_to_models(ORG, hits, 1.0, machine_authored="include")
+    assert [h.source_uri for h in included] == ["m", "h1", "h2"]
+
+
 async def test_an_unread_credit_store_keeps_the_order_and_says_so(credits: Any) -> None:
     credits(ConnectionError("credit store away"))
     degradations.begin()
@@ -271,6 +303,27 @@ async def test_knowledge_search_reorders_what_it_serves(
         ("b", "citation_prior"),
         ("a", "meaning"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "served"), [("demote", ["h1", "h2", "m"]), ("include", ["m", "h1", "h2"])]
+)
+async def test_knowledge_search_keeps_the_machine_order_it_served(
+    credits: Any, monkeypatch: pytest.MonkeyPatch, mode: MachineAuthored, served: list[str]
+) -> None:
+    """Fails when the search reorders under a `machine_authored` other than the request's."""
+    hits = _people_then_agent()
+
+    async def ordinary(_input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        return KnowledgeSearchOutput(results=list(hits), embedding_model="fake")
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary)
+    credits({"m": 2})
+    asked = KnowledgeSearchInput(
+        org=ORG, namespace=NS, query="q", citation_prior=1.0, machine_authored=mode
+    )
+    out = await knowledge_search.handle_knowledge_search(asked)
+    assert [h.source_uri for h in out.results] == served
 
 
 async def test_knowledge_search_reads_credits_within_its_budget(

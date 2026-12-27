@@ -1,13 +1,15 @@
-"""The citation prior: a search's served document hits reordered by how many distinct
-people and agents cited and checked each hit's document.
+"""The citation prior: a search's served document hits reordered by the distinct citers
+of each hit's document, its citation credits (docs/architecture/read-receipts.md,
+"Citation credits").
 
 The prior reorders only the hits a reader already receives, after every step that drops
 hits, and never changes which hits. A pinned hit keeps its exact slot: one another step
 placed (a glossary passage, a hit an open mark ranked lower or a live document replaces),
 and a noise section, whether the noise filter moved it or not. The free hits move only
-within their run: consecutive free hits, with no pinned hit between them, that agree on
-whether they matched the literal. So no hit crosses a pinned one, and a literal-first
-page stays literal first. Pure: the app layer reads the counts
+within their run: consecutive free hits, with no pinned hit between them, in one part of
+the partition the served order keeps (the literal matches first and, when the search
+demoted them, the passages bots or agents wrote last). So no hit crosses a pinned one or
+a part's edge. Pure: the app layer reads the counts and names the parts
 (docs/features/knowledge.md, "Citation prior").
 """
 
@@ -33,7 +35,7 @@ def reorder[H](
     key: Callable[[H], Key],
     level: Callable[[H], Hashable | None],
     pinned: Callable[[H], bool],
-    literal: Callable[[H], bool],
+    part: Callable[[H], Hashable],
     k: float,
 ) -> list[tuple[H, bool]]:
     """`hits` in their new order, each with whether it carries the prior's match reason:
@@ -41,12 +43,12 @@ def reorder[H](
     place it.
 
     Only free hits move, and only within their run: consecutive free hits, with no pinned
-    hit between them, that agree on `literal`. A free hit is weighed by its place in its
-    run, from 1, as reciprocal-rank fusion with `k` weighs a rank (`search.fuse_rrf`):
-    1 / (k + place), which falls down the served order whatever scale ordered it, a
-    reranker's that gives no score or a negative one included. Consecutive hits of equal
-    `level` (the value that ordered them; None ties none) share the first one's place.
-    Each moves by
+    hit between them, of one `part` (a block the served order keeps whole). A free hit is
+    weighed by its place in its run, from 1, as reciprocal-rank fusion with `k` weighs a
+    rank (`search.fuse_rrf`): 1 / (k + place), which falls down the served order whatever
+    scale ordered it, a reranker's that gives no score or a negative one included.
+    Consecutive hits of equal `level` (the value that ordered them; None ties none) share
+    the first one's place. Each moves by
     (run, -weight * (1 + prior * credits / most credits of a free hit), -credits, position):
     stable, and a tie goes to the more credited hit."""
     ranked = [(h, False) for h in hits]
@@ -59,12 +61,12 @@ def reorder[H](
         return ranked
     rank: dict[int, tuple[int, float, int, int]] = {}
     run, seen, place, prev = -1, 0, 0, -1
-    last: bool | None = None
+    last: Hashable = None
     above: Hashable | None = None
     for i in free:
-        matched, at = literal(hits[i]), level(hits[i])
-        if matched != last or i != prev + 1:  # a literal boundary or a pinned hit between
-            run, last, seen, above = run + 1, matched, 0, None
+        block, at = part(hits[i]), level(hits[i])
+        if block != last or i != prev + 1:  # another part, or a pinned hit between
+            run, last, seen, above = run + 1, block, 0, None
         seen, prev = seen + 1, i
         if at is None or at != above:
             place = seen

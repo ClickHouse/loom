@@ -1040,7 +1040,7 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     if input.citation_prior > 0:
         # After every step that drops hits: the prior reorders only the served ones.
         ranked = await citation_prior.apply_to_models(
-            input.org, output.results, input.citation_prior
+            input.org, output.results, input.citation_prior, machine_authored=input.machine_authored
         )
         output = output.model_copy(update={"results": ranked})
     # on the reply, not the render: a checked search can render again, and the glossary

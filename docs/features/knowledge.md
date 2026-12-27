@@ -8312,21 +8312,24 @@ A credit in a namespace the hit is not in, or in another org, moves nothing.
 **Only the served hits.** The prior runs after every step that drops a hit (the filters,
 the similarity floor, the page cut, the glossary), so it adds no hit and drops none, and a
 document no search serves is never counted. Each hit is weighed by its place in its run
-(the consecutive hits on one side of the literal boundary with no hit that keeps its place
-between them, below), as fusion weighs a rank, `1 / (k + place)` with fusion's `k`
-(`search_fusion_rrf_k`, 60 by default), multiplied by `1 + citation_prior × c / c_max`,
+(the consecutive hits of one block the served order keeps whole, with no hit that keeps
+its place between them, below), as fusion weighs a rank, `1 / (k + place)` with fusion's
+`k` (`search_fusion_rrf_k`, 60 by default), multiplied by `1 + citation_prior × c / c_max`,
 where `c` is its citers and `c_max` the most citers of a hit being reordered. The place
-follows the served order whatever ordered it, a reranker included; consecutive hits of equal score (the reranker's when it scored them) share one
-place, and the hits a reranker ordered without a score share none. A hit with no citer
-keeps its weight, so a cited hit passes it only when the factor lifts it above: at
-`citation_prior: 0.1`, the most cited hit at place 10 of its run passes the six above it.
-Between equal weights the more cited hit comes first, then the served order.
+follows the served order whatever ordered it, a reranker included; consecutive hits of
+equal score (the reranker's when it scored them) share one place, and the hits a reranker
+ordered without a score share none. A hit with no citer keeps its weight, so a cited hit
+passes it only when the factor lifts it above: at `citation_prior: 0.1`, the most cited
+hit at place 10 of its run passes the six above it. Between equal weights the more cited
+hit comes first, then the served order.
 
 **Hits that keep their place.** A glossary passage, a noise section, a hit an open mark
 ranked lower, and a hit a live document replaces stay at their slots, and no hit moves
 across them: the others reorder only within the runs between them, so a hit close to the
 query stays above a noise section, and the hits a mark moved a hit below stay above it.
-The hits that hold the request's literal and the hits that do not never trade places.
+The hits that hold the request's literal and the hits that do not never trade places, and
+under `machine_authored: demote` (the default, and always on `search.query`) a passage
+bots or agents wrote stays below the others, however often it was cited.
 
 **What the answer says.** A cited hit the prior weighed gains `citation_prior` at the end
 of `matched_by` ([match kinds](../reference/read-envelope.md#evidence-fields)); no answer

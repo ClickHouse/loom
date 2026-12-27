@@ -1,5 +1,5 @@
 """The citation prior's reorder: only free hits move, within their runs between pinned
-hits and literal boundaries, by a weight of their place that keeps the list's order when
+hits and the edges of the parts the served order keeps whole, by a weight of their place that keeps the list's order when
 nothing is cited, and a credit decides a tie."""
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ class Hit:
     level: float | None
     pinned: bool = False
     literal: bool = False
+    machine: bool = False
 
 
 def _key(hit: Hit) -> Key:
@@ -32,7 +33,7 @@ def _ranked(hits: list[Hit], credits: dict[str, int], prior: float = 0.5) -> lis
         key=_key,
         level=lambda h: h.level,
         pinned=lambda h: h.pinned,
-        literal=lambda h: h.literal,
+        part=lambda h: (h.literal, h.machine),
         k=K,
     )
     return [(h.uri, credited) for h, credited in ranked]
@@ -47,7 +48,7 @@ def test_a_prior_of_zero_keeps_the_very_hits_and_marks_none() -> None:
         key=_key,
         level=lambda h: h.level,
         pinned=lambda h: h.pinned,
-        literal=lambda h: h.literal,
+        part=lambda h: (h.literal, h.machine),
         k=K,
     )
     assert [h for h, _ in ranked] == hits and all(
@@ -165,3 +166,13 @@ def test_a_literal_run_boundary_is_never_crossed() -> None:
     across = [Hit("l1", 0.9, literal=True), Hit("l2", 0.5, literal=True), Hit("n1", 0.5)]
     across += [Hit("n2", 0.4)]
     assert _ranked(across, {"n2": 1}, prior=0.01)[2:] == [("n1", False), ("n2", True)]
+
+
+def test_a_demoted_passage_stays_below_the_rest() -> None:
+    """Fails when the run joins the passages a search demoted to the others above them:
+    the agent's m1 (2 / 63) would pass both people's passages (1 / 61, 1 / 62)."""
+    hits = [Hit("h1", 0.9), Hit("h2", 0.8), Hit("m1", 0.95, machine=True)]
+    assert _ranked(hits, {"m1": 2}, prior=1.0) == [("h1", False), ("h2", False), ("m1", True)]
+    # Within the demoted block the prior moves them as any run.
+    hits += [Hit("m2", 0.7, machine=True)]
+    assert _ranked(hits, {"m2": 2}, prior=1.0)[2:] == [("m2", True), ("m1", False)]
