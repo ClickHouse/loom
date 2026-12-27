@@ -57,6 +57,21 @@ def _action(key: str, action: str, version_to: int) -> RollbackAction:
     )
 
 
+async def _apply(plan: RollbackPlan, applied: rb.Applied | None = None) -> None:
+    """`plan` applied to `test/personal` after its check, as the handler runs them."""
+    ch = object()
+    policy = await rb.refuse_before_writes("test", [("personal", plan)], applied_at=_NOW, ch=ch)
+    await rb.apply_rollback(
+        "test",
+        "personal",
+        plan,
+        applied_at=_NOW,
+        ch=ch,
+        applied=applied or rb.Applied(),
+        policy=policy,
+    )
+
+
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     seen: dict[str, list[Any]] = {
@@ -137,9 +152,7 @@ async def test_unembedded_rows_get_no_stub_and_their_vectors_are_retired(
         ],
         remove=[_action("gone_high", "remove", 20), _action("gone", "remove", 21)],
     )
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
 
     assert sorted(r["memory_key"] for r in calls["stubs"]) == ["gone", "plain"]
     assert not any("sk-proj" in r["content_excerpt"] for r in calls["stubs"])
@@ -151,9 +164,7 @@ async def test_a_version_held_redacted_comes_back_with_no_stub_and_its_vectors_r
 ) -> None:
     calls["historical"][:] = [_row("plain", 10, value="[redacted]", redacted_at=_NOW)]
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
 
     assert calls["stubs"] == []
     assert [ident[5] for ident, _ in calls["retired"]] == ["plain"]
@@ -169,9 +180,7 @@ async def test_vectors_are_retired_in_one_call_a_batch_at_each_rows_own_version(
         reinstate=[_action("secret", "reinstate", 11), _action("ep", "reinstate", 12)],
         remove=[_action("gone_high", "remove", 20)],
     )
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
 
     assert len(calls["retire_calls"]) == 2  # the reinstated batch, then the removed one
     written = {r["memory_key"]: r["version"] for r in calls["memory"]}
@@ -194,9 +203,7 @@ async def test_a_reinstated_stub_carries_its_memory_rows_version(
     """A stub drawn after the memory row's version would sit above a concurrent high
     write's fence; it takes the memory row's own version instead."""
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     [stub] = calls["stubs"]
     [mem] = calls["memory"]
     assert stub["version"] == mem["version"]
@@ -229,9 +236,7 @@ async def test_a_reinstated_text_keeps_its_live_vectors_resolver_mark(
         ],
         remove=[],
     )
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     marks = {s["memory_key"]: s["conflict_checked_at"] for s in calls["stubs"]}
     assert marks == {"owed": OWED_MARK, "judged": JUDGED_MARK, "changed": None}
 
@@ -337,9 +342,7 @@ async def test_a_reinstated_stub_mirrors_its_version(
     calls["historical"][0] = version
     action = dataclasses.replace(_action("plain", "reinstate", 10), user_id="u-7", session_id="s-7")
     plan = RollbackPlan(reinstate=[action], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     [stub] = calls["stubs"]
     assert len(_MIRRORED) > 20
     assert {c: stub[c] for c in _MIRRORED} == {c: getattr(version, c) for c in _MIRRORED}
@@ -364,9 +367,7 @@ async def test_a_reinstated_version_goes_above_a_head_ahead_of_the_clock(
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     [stub] = calls["stubs"]
     [mem] = calls["memory"]
     assert mem["version"] == stub["version"] == ahead + 2
@@ -381,7 +382,7 @@ async def test_a_key_erased_since_the_plan_is_not_brought_back(
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _none)
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
     applied = rb.Applied()
-    await rb.apply_rollback("test", "personal", plan, applied_at=_NOW, ch=object(), applied=applied)
+    await _apply(plan, applied)
     assert (applied.reinstated, applied.removed) == (0, 0)
     assert calls["memory"] == [] and calls["stubs"] == []
 
@@ -413,7 +414,7 @@ async def test_under_postgres_the_publish_retires_the_old_vectors(
     monkeypatch.setattr(store, "insert_versions_over_heads", _over_heads)
     plan = RollbackPlan(reinstate=[_action("secret", "reinstate", 11)], remove=[])
     applied = rb.Applied()
-    await rb.apply_rollback("test", "personal", plan, applied_at=_NOW, ch=object(), applied=applied)
+    await _apply(plan, applied)
     assert (applied.reinstated, applied.removed) == (1, 0) and over == [[30]]
     assert calls["retire_calls"] == [] and len(calls["fenced"]) == 1
 
@@ -429,9 +430,7 @@ async def test_under_postgres_a_batch_whose_follow_ups_fail_is_still_fenced(
     monkeypatch.setattr(store, "insert_versions_over_heads", _over_heads)
     plan = RollbackPlan(reinstate=[_action("secret", "reinstate", 11)], remove=[])
     with pytest.raises(ConnectionError):
-        await rb.apply_rollback(
-            "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-        )
+        await _apply(plan)
     assert [ident[5] for ident, _ in calls["fenced"]] == ["secret"]
 
 
@@ -450,9 +449,7 @@ async def test_under_postgres_a_batch_whose_commit_answer_was_lost_is_fenced(
     monkeypatch.setattr(store, "insert_versions_over_heads", _over_heads)
     plan = RollbackPlan(reinstate=[_action("secret", "reinstate", 11)], remove=[])
     with pytest.raises(pg.PostgresUnavailableError):
-        await rb.apply_rollback(
-            "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-        )
+        await _apply(plan)
     assert calls["fenced"] == [(store.identity_key(written[0]), int(written[0]["version"]))]
 
 
@@ -465,9 +462,7 @@ async def test_on_clickhouse_a_failed_retirement_still_fences_the_high_keys(
     monkeypatch.setattr(store, "retire_vectors_for_keys", _refused)
     plan = RollbackPlan(reinstate=[_action("secret", "reinstate", 11)], remove=[])
     with pytest.raises(ConnectionError):
-        await rb.apply_rollback(
-            "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-        )
+        await _apply(plan)
     assert [ident[5] for ident, _ in calls["fenced"]] == ["secret"]
 
 
@@ -483,9 +478,7 @@ async def test_a_swept_version_comes_back_with_the_sweeps_marker(
 
     monkeypatch.setattr(store, "fetch_version_rows", _fetch)
     plan = RollbackPlan(reinstate=[_action("swept", "reinstate", 13)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     (row,) = calls["memory"]
     assert row["expire_reason"] == "blacklist.sweep:p1" and row["tombstoned_at"] == _NOW
 
@@ -502,9 +495,7 @@ async def test_a_live_version_an_older_restore_stamped_comes_back_without_the_ma
 
     monkeypatch.setattr(store, "fetch_version_rows", _fetch)
     plan = RollbackPlan(reinstate=[_action("swept", "reinstate", 14)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     (row,) = calls["memory"]
     assert row["expire_reason"] == "" and row["tombstoned_at"] is None
 
@@ -530,9 +521,7 @@ async def test_a_delete_version_marker_comes_back_only_on_its_tombstone(
 
     monkeypatch.setattr(store, "fetch_version_rows", _fetch)
     plan = RollbackPlan(reinstate=[_action("dv", "reinstate", 15)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     (row,) = calls["memory"]
     assert row["source_trace"] == trace
 
@@ -549,7 +538,7 @@ async def test_a_removed_key_is_tombstoned_above_a_head_ahead_of_the_clock(
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
     plan = RollbackPlan(reinstate=[], remove=[_action("born", "remove", 0)])
     applied = rb.Applied()
-    await rb.apply_rollback("test", "personal", plan, applied_at=_NOW, ch=object(), applied=applied)
+    await _apply(plan, applied)
     assert (applied.reinstated, applied.removed) == (0, 1)
     [mem] = calls["memory"]
     assert mem["version"] == ahead + 2 and mem["tombstoned_at"] == _NOW
@@ -593,9 +582,7 @@ async def test_under_postgres_a_head_moved_since_its_read_refuses_the_batch(
     monkeypatch.setattr(pg_publish, "commit", _moved)
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
     with pytest.raises(pg_memory.AdmissionContendedError):
-        await rb.apply_rollback(
-            "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-        )
+        await _apply(plan)
     assert announced == [] and calls["stubs"] == []
 
 
@@ -651,9 +638,7 @@ async def test_under_postgres_a_reinstated_rows_stub_goes_with_the_publish(
         ],
         remove=[_action("born", "remove", 0)],
     )
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     assert owed == [plain | pg_memory.SEARCH_DOC, plain, plain, plain]  # 'secret' is high
     [document] = published
@@ -679,9 +664,7 @@ async def test_a_batch_whose_stub_fails_is_still_announced(
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
     applied = rb.Applied()
     with pytest.raises(ConnectionError):
-        await rb.apply_rollback(
-            "test", "personal", plan, applied_at=_NOW, ch=object(), applied=applied
-        )
+        await _apply(plan, applied)
     assert announced == ["memory.revised"] and len(calls["memory"]) == 1
     assert applied.reinstated == 1
 
@@ -710,9 +693,7 @@ async def test_under_postgres_a_version_redacted_since_comes_back_as_the_authori
     monkeypatch.setattr(pg_memory, "revisions_at", _revisions_at)
     monkeypatch.setattr(store, "insert_versions_over_heads", _over_heads)
     plan = RollbackPlan(reinstate=[_action("plain", "reinstate", 10)], remove=[])
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     [row] = calls["memory"]
     assert "a value" not in str(row["value"]) and row["redacted_at"] is not None
 
@@ -746,9 +727,7 @@ async def test_under_postgres_a_batch_whose_lease_ran_out_is_announced(
         reinstate=[_action("plain", "reinstate", 10), _action("deleted", "reinstate", 13)],
         remove=[],
     )
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     assert announced == ["memory.revised", "memory.tombstoned"]
     assert calls["stubs"] == []
     assert [d["memory_key"] for d in published] == ["plain"]
@@ -788,8 +767,6 @@ async def test_under_postgres_a_reinstated_revision_is_rechecked_as_unredacted(
     plan = RollbackPlan(
         reinstate=[_action("plain", "reinstate", 10), _action("ep", "reinstate", 12)], remove=[]
     )
-    await rb.apply_rollback(
-        "test", "personal", plan, applied_at=_NOW, ch=object(), applied=rb.Applied()
-    )
+    await _apply(plan)
     assert sources == [[(str(ep.memory_id), ep.version)]]
     assert documented == [[False, False]]  # 'plain' is held redacted, 'ep' is not embedded

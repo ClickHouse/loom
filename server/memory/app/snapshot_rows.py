@@ -42,6 +42,7 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
+from server.core.background import bounded_gather
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -524,7 +525,9 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
         if (t := stored.get(w)) is not None and _same_text(m, t.content_sha256)
     }
     homes = sorted({naming.target_of(t.namespace) for t in matched.values()})
-    reach = [await authz.row_reach(org, home, Role.ADMIN) for home in homes]
+    reach = await bounded_gather(
+        item_check.REACH_CHECKS_AT_ONCE, (authz.row_reach(org, h, Role.ADMIN) for h in homes)
+    )
     if None in reach:
         raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT)
     admin = {home for home, ok in zip(homes, reach, strict=True) if ok}
@@ -534,7 +537,7 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
     }
     try:
         carried = await labels.items_of_sets(org, {p for p in sets if p[1]})
-    except Exception as e:  # any failure: a version whose items are unknown is not reinstated
+    except Exception as e:  # any failure refuses (503): no version is reinstated without its items
         raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT) from e
     out: dict[int, LabelSet] = {}
     for i, t in matched.items():

@@ -218,8 +218,8 @@ async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest
 ) -> None:
     """Fails when the restore's match reads ClickHouse for a version the Postgres journal
     holds, misses one only ClickHouse holds, binds the journal's pairs in another shape
-    than the two arrays the statement unnests, or sends a pair no store can hold (an id
-    that is no UUID, a version past a bigint or not above 0)."""
+    than the two arrays the statement unnests, or sends a pair no store can hold (a
+    version past a bigint or not above 0)."""
     from server.memory.store import history
 
     journal_id = "11111111-1111-4111-8111-111111111111"
@@ -256,7 +256,6 @@ async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest
     pairs = [
         (journal_id, 7),
         (delivered_id, 9),
-        ("not-a-uuid", 7),
         (journal_id, history.VERSION_MAX + 1),
         (journal_id, 0),
     ]

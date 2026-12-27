@@ -1445,6 +1445,13 @@ them `kept` (kept for the caller) and `labelled` (labelled by what the caller re
 `restored:<snapshot_id>`, so the Memories list can show them. A restore answers 503 when
 a grant, the sealing root or the caller's reads cannot be read, and writes nothing.
 
+During a rolling upgrade, a replica of the earlier build can answer a restore. That build
+does not read `labelled_memories`: it restores the rest of the file, answers
+`counts.memories` equal to the file's `memory_count` alone, and records the restore as
+done ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)). Restoring the
+same file into that namespace again then answers `restored: false`, and its per-item
+memories stay out. Once the upgrade is complete, restore the file into a new namespace.
+
 In the dashboard, **Health → Repairs** downloads a snapshot with `include_per_item:
 false`, shows how many memories the file leaves out, and saves the file without `applied`
 and `kept_left_out`. A restore there shows its counts, with a link to the restored

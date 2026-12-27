@@ -307,6 +307,18 @@ def _plan(*keys: str) -> RollbackPlan:
     )
 
 
+async def _roll_back(values: dict[str, str], ch: Any) -> None:
+    """A rollback of `n` that reinstates each key of `values`, checked and then applied as
+    the handler runs them."""
+    plan = _plan(*values)
+    policy = await namespace_rollback.refuse_before_writes(
+        "o", [("n", plan)], applied_at=NOW, ch=ch
+    )
+    await namespace_rollback.apply_rollback(
+        "o", "n", plan, applied_at=NOW, ch=ch, applied=namespace_rollback.Applied(), policy=policy
+    )
+
+
 def _rollback_of(
     monkeypatch: pytest.MonkeyPatch, values: dict[str, str], *, backwards: bool = False
 ) -> AsyncMock:
@@ -337,14 +349,7 @@ async def test_a_rollback_names_the_rows_a_pattern_refuses_in_every_slice(
     values = {"k0": "fine", "k1": BLOCKED, "k2": BLOCKED, "k3": "fine", "k4": BLOCKED}
     batches = _rollback_of(monkeypatch, values)
     with pytest.raises(HTTPException) as error:
-        await namespace_rollback.apply_rollback(
-            "o",
-            "n",
-            _plan(*values),
-            applied_at=NOW,
-            ch=object(),
-            applied=namespace_rollback.Applied(),
-        )
+        await _roll_back(values, object())
     detail = error.value.detail
     assert detail["code"] == "BLACKLISTED" and detail["pattern_id"] == "p"
     assert detail["refused_rows"] == named("k1", "k2", "k4")
@@ -364,14 +369,7 @@ async def test_a_rollback_lists_its_refused_rows_in_plan_order(
     values = {"k0": refused, "k1": "fine", "k2": refused, "k3": refused, "k4": refused}
     batches = _rollback_of(monkeypatch, values, backwards=True)
     with pytest.raises((HTTPException, ValidationError)) as error:
-        await namespace_rollback.apply_rollback(
-            "o",
-            "n",
-            _plan(*values),
-            applied_at=NOW,
-            ch=deleted,
-            applied=namespace_rollback.Applied(),
-        )
+        await _roll_back(values, deleted)
     e = error.value
     detail = e.to_detail() if isinstance(e, ValidationError) else e.detail
     assert detail["refused_rows"] == named("k0", "k2", "k3", "k4")
@@ -389,14 +387,7 @@ async def test_a_rollback_names_the_rows_a_previous_deletion_refuses(
     values = {"k0": "fine", "k1": "fine", "k2": HOLDS_DELETED, "k3": "fine", "k4": DELETED}
     batches = _rollback_of(monkeypatch, values)
     with pytest.raises(ValidationError) as error:
-        await namespace_rollback.apply_rollback(
-            "o",
-            "n",
-            _plan(*values),
-            applied_at=NOW,
-            ch=deleted,
-            applied=namespace_rollback.Applied(),
-        )
+        await _roll_back(values, deleted)
     detail = error.value.to_detail()
     assert detail == {
         "code": "VALIDATION_FAILED",

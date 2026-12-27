@@ -761,7 +761,7 @@ async def _attributed(ctx: WriteContext, label: LabelSet, found: rules.ItemEvide
 async def restore_evidence(ctx: WriteContext) -> rules.ItemEvidence:
     """The per-item reads that settle the rows a restore writes as its caller's content,
     which Loom could not verify: those a write of content into the target reads
-    (`_evidence`), read once for the whole restore. None for a write with auth off. 503
+    (`_evidence`), read once for the whole restore; no reads for a write with auth off. 503
     `derivation_pending` when a record or the label state cannot be read."""
     p = ctx.principal
     if p is None:

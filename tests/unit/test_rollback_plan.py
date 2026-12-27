@@ -147,7 +147,7 @@ async def test_apply_reinstates_the_historical_row_and_tombstones_the_newborn(
 
     import server.embedding as embedding
     import server.memory.store as store
-    from server.memory.app.namespace_rollback import Applied, apply_rollback
+    from server.memory.app.namespace_rollback import Applied, apply_rollback, refuse_before_writes
 
     def _row(key: str, version: int, value: str) -> store.MemoryRow:
         return store.MemoryRow(
@@ -197,8 +197,11 @@ async def test_apply_reinstates_the_historical_row_and_tombstones_the_newborn(
             inserted.extend(rows)
 
     plan = plan_rollback([_r("old", now=300, at=200), _r("new", now=300, at=0)])
-    applied = datetime(2026, 2, 1)
-    await apply_rollback("o", "n", plan, applied_at=applied, ch=_CH(), applied=Applied())
+    applied, ch = datetime(2026, 2, 1), _CH()
+    policy = await refuse_before_writes("o", [("n", plan)], applied_at=applied, ch=ch)
+    await apply_rollback(
+        "o", "n", plan, applied_at=applied, ch=ch, applied=Applied(), policy=policy
+    )
 
     by_key = {r["memory_key"]: r for r in inserted}
     assert by_key["old"]["tombstoned_at"] is None and by_key["old"]["version"] > 200

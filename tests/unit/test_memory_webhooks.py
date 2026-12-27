@@ -864,7 +864,10 @@ async def test_a_rollback_announces_revisions_revivals_and_tombstones(
         ],
         remove=[act("born_later", "remove", 0)],
     )
-    await rb.apply_rollback("acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied())
+    policy = await rb.refuse_before_writes("acme", [("chat", plan)], applied_at=NOW, ch=object())
+    await rb.apply_rollback(
+        "acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied(), policy=policy
+    )
     assert len(announced) == 2  # one insert a batch: the reinstated, then the removed
     assert _events(announced) == {
         ("memory.revised", "changed"),
@@ -908,7 +911,10 @@ async def test_a_rollback_names_its_caller_not_the_historical_writer(
         reinstate=[RollbackAction("bot", "u1", "-", "changed", "reinstate", 20, 10)],
         remove=[],
     )
-    await rb.apply_rollback("acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied())
+    policy = await rb.refuse_before_writes("acme", [("chat", plan)], applied_at=NOW, ch=object())
+    await rb.apply_rollback(
+        "acme", "chat", plan, applied_at=NOW, ch=object(), applied=rb.Applied(), policy=policy
+    )
     (row,) = ch.inserted("memory_webhook_outbox")
     assert (row["event_type"], row["actor"]) == ("memory.revised", "user:bob")
 

@@ -331,7 +331,10 @@ Then it writes from each build and reads from the other, and checks:
   own, and the restored row reads back with the source's text: N restores an N-1 file,
   whose rows carry no seal and no `version_text`, by the version each row holds in the
   source, writing none as the restorer's content, and N-1 restores an N file, ignoring
-  `labelled_memories`, its counts and each row's `seal` and `version_text`;
+  `labelled_memories`, its counts and each row's `seal` and `version_text`; a row written
+  with `labels` restores into the target's derived shadow with the source row's label
+  entries (skipped where N-1 has no derived label columns). The gate stores no per-item
+  row, so the N file's `labelled_memories` is empty;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -1464,17 +1467,37 @@ class Scenario:
         version each holds in the source, so no row is the restorer's content; N-1 restores
         an N file and ignores what it does not know (`labelled_memories` and its counts,
         each row's `seal` and `version_text`). Each restored row reads back on the build
-        that restored it with the text the source holds."""
+        that restored it with the text the source holds. Where N-1 carries the derived
+        label columns, without which a snapshot of a labelled row is refused, the source
+        also holds a row written with `labels` naming `r1`, which the taker stores in the
+        source's derived shadow: the restored row sits in the target's derived shadow with
+        the same label entries. The gate stores no per-item row (that takes a mirrored
+        source), so `labelled_memories` is empty here."""
+        from server.core.naming import shadow_of
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        labelled = any(migrations.glob("*_derived_label_columns.sql"))
         tag = uuid.uuid4().hex[:6]
         for taker, restorer in (("N-1", "N"), ("N", "N-1")):
             name = taker.lower().replace("-", "")
             source, target = f"snap-{name}-{tag}", f"snap-{name}-to-{tag}"
-            token = mint(self.org, source, subject=f"sa:snap-{name}-{tag}", also=(target,))
+            r1 = f"snap-{name}-r1-{tag}"
+            token = mint(self.org, source, subject=f"sa:snap-{name}-{tag}", also=(target, r1))
             text = f"the snapshot {taker} took"
             at = {"org": self.org, "agent": "gate", "memory_key": "fact"}
+            summary = {
+                **at,
+                "namespace": source,
+                "memory_key": "summary",
+                # Far from `text`: a value close to another key's would be merged into it.
+                "value": f"the north stairwell holds {tag} folding chairs",
+                "labels": [r1],
+            }
             what = f"{restorer} restores a snapshot {taker} took"
             try:
                 self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                if labelled:
+                    self.call(taker, "memory.set", summary, token)
                 payload = self.call(
                     taker, "namespace.snapshot", {"org": self.org, "namespace": source}, token
                 )
@@ -1492,6 +1515,25 @@ class Scenario:
             )
             served = dict(got.get("memory") or got)
             self.check(served.get("value") == text, f"{restorer} serves the row it restored")
+            if labelled:
+                held = self.label_entries(shadow_of(source), "summary")
+                restored = self.label_entries(shadow_of(target), "summary")
+                self.check(
+                    bool(held) and restored == held,
+                    f"{restorer} restores the labelled row {taker} took with its entries "
+                    f"({held!r}, restored {restored!r})",
+                )
+
+    def label_entries(self, namespace: str, key: str) -> str:
+        """The label entries of the live row of `key` in `namespace`, sorted and joined by
+        commas; '' when the row holds none or there is no such row."""
+        return sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(arraySort(input_namespaces), ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": namespace, "key": key},
+        )
 
     def shared_history_across(self) -> None:
         """A promote by each build, and a demote by N-1, are in the history of shared

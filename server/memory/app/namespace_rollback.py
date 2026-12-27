@@ -280,7 +280,7 @@ async def apply_rollback(
     applied_at: datetime,
     ch: Any,
     applied: Applied,
-    policy: Mapping[tuple[str, str], int] | None = None,
+    policy: Mapping[tuple[str, str], int],
 ) -> None:
     """Re-insert reinstated heads and tombstone removed ones, a batch at a time over the
     heads read just before it (`_write`), with a stub embedding row per touched key for the
@@ -290,7 +290,7 @@ async def apply_rollback(
     removed again but is reinstated, unless the deletion refuses the text, and one protected
     since stays (`protection_gate.rejudged`). `policy` is what `refuse_before_writes`
     answered for a check of this plan beside the others of one rollback, so a refusal comes
-    before any of them writes; None checks this plan alone."""
+    before any of them writes."""
     from server.embedding import get_embedder
     from server.memory.app import blacklist_guard
     from server.memory.domain.excerpt import build_excerpt
@@ -298,8 +298,6 @@ async def apply_rollback(
     from server.memory.domain.trust import attests
 
     spent = blacklist_guard.regex_work_spent()
-    if policy is None:
-        policy = await refuse_before_writes(org, [(namespace, plan)], applied_at=applied_at, ch=ch)
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []
