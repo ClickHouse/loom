@@ -15,6 +15,7 @@ view the review targets it lists, whose Declared complete runs its `pending` cou
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -24,17 +25,21 @@ from server.auth import authz, namespace_labels
 from server.auth.fail_closed import note_answered_unverified
 from server.core import cursor_envelope, label_scope, naming
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LapseReason, Removal
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, item_check
 from server.memory.api.models_declassify import (
     CURSOR_MAX_CHARS,
     LIST_LIMIT_MAX,
     LISTS_DAYS_DEFAULT,
     DeclaredRow,
     DerivedItem,
+    DisclosedItem,
+    DisclosedSource,
+    DisclosureRow,
     ExternalCount,
     GovernanceLabelledListInput,
     GovernanceLabelledListOutput,
@@ -43,7 +48,8 @@ from server.memory.api.models_declassify import (
     LabelledRow,
     LapsedEntry,
 )
-from server.memory.app import read_receipts
+from server.memory.api.models_labels import DISCLOSE_ITEMS_MAX
+from server.memory.app import disclosure, read_receipts
 from server.memory.app.declassify import (
     Reader,
     answers_for_target,
@@ -64,11 +70,17 @@ log = logging.getLogger(__name__)
 # not a setting: a page
 NAMESPACES_MAX: Final = 200
 # A page's position, as its cursor names it: a labelled row's written time, table, stored
-# namespace and id; a declared write's time, memory id and address hash.
+# namespace and id; a declared write's time, memory id and address hash; a disclosure's
+# time and audit row hash.
 _ROW_AT: Final = ("at", "table", "ns", "id")
 _WRITE_AT: Final = ("at", "mid", "addr")
+_DISCLOSED_AT: Final = ("at", "hash")
 # How a caller answers for a target the `namespaces` view lists.
 _TargetRole = Literal["target_admin", "target_declassify"]
+# The items one page of disclosures reads at most: the most one disclosure names, so a
+# page of any one disclosure reads it whole.
+# not a setting: the bound of one page's item reads, fixed by the wire list's bound
+DISCLOSED_ITEMS_PAGE: Final = DISCLOSE_ITEMS_MAX
 # The tables whose rows' writes cite items: a memory's `memory.set`, a document's
 # `knowledge.upsert`.
 _CITING: Final = frozenset({"loom.memory", "loom.documents"})
@@ -185,7 +197,9 @@ async def handle_governance_labelled_list(
     else:
         if not await answers_for_target(input.org, input.namespace):
             raise _refused_target(input.namespace)
-        if view == "external_content" and input.writer is None:
+        if view == "disclosures":
+            out.disclosures, out.next_cursor = await _disclosures(input)
+        elif view == "external_content" and input.writer is None:
             out.external = await _external(input)
         else:
             out.declared, out.next_cursor = await _declared(input, reader)
@@ -508,6 +522,80 @@ async def _declared(
         None if last is None else _cursor(input, _WRITE_AT, last.ts, last.memory_id, last.address)
     )
     return out, cursor
+
+
+async def _disclosures(
+    input: GovernanceLabelledListInput,
+) -> tuple[list[DisclosureRow], str | None]:
+    """The disclosures published to the target, the newest first, from their audit rows,
+    which name no item: each row's items are read through the item set it names, and
+    listed by id and title only when that set is whole and every item's list admits the
+    caller, else counted by source name. An item an erasure took, and one whose source
+    cannot be read, is counted under ''. A page stops before the row that would take its
+    items past `DISCLOSED_ITEMS_PAGE` (it always holds one), so each page reads the lists,
+    documents and sources of a bounded number of items."""
+    org = input.org
+    limit = min(input.limit, LIST_LIMIT_MAX)
+    found = await store.disclosures(
+        org,
+        input.namespace,
+        since=_since(input.since),
+        cap=limit + 1,  # one more than a page: another page follows
+        before=_after(input, _DISCLOSED_AT),
+    )
+    page = _disclosure_page(found, limit)
+    sets = await namespace_labels.item_sets(org, {r.item_set for r in page})
+    every = sorted({i for r in page for i in sets.get(r.item_set, ())})
+    admitted = await namespace_labels.items_admitted(org, every)
+    try:
+        sources = await item_check.sources_of(org, every)
+    except Exception as e:  # noqa: BLE001 — titles and source names unread: listed as counts
+        log.warning(
+            "disclosures of %s listed without sources: %s", log_value(org), error_summary(e)
+        )
+        sources = {}
+    out: list[DisclosureRow] = []
+    for r in page:
+        items = sets.get(r.item_set, ())
+        whole = bool(items) and len(items) == r.item_count and admitted.issuperset(items)
+        held = [sources.get(i) for i in items]
+        counts = Counter(h.source if h is not None else "" for h in held)
+        if gone := r.item_count - len(items):
+            counts[""] += gone
+        out.append(
+            DisclosureRow(
+                memory_id=r.memory_id,
+                from_memory_id=r.from_memory_id,
+                op=r.op,
+                person=r.person or r.actor,
+                disclosed_at=r.ts,
+                item_count=r.item_count,
+                items=[
+                    DisclosedItem(id=disclosure.item_id(i), title=h.title if h else "")
+                    for i, h in zip(items, held, strict=True)
+                ]
+                if whole
+                else None,
+                sources=[]
+                if whole
+                else [DisclosedSource(source=name, count=n) for name, n in sorted(counts.items())],
+            )
+        )
+    last = page[-1] if len(page) < len(found) else None
+    return out, None if last is None else _cursor(input, _DISCLOSED_AT, last.ts, last.row_hash)
+
+
+def _disclosure_page(found: Sequence[store.Disclosed], limit: int) -> list[store.Disclosed]:
+    """The rows of `found` one page answers: at most `limit`, and while their items stay
+    within `DISCLOSED_ITEMS_PAGE`; the first row always."""
+    page: list[store.Disclosed] = []
+    items = 0
+    for r in found[:limit]:
+        if page and items + r.item_count > DISCLOSED_ITEMS_PAGE:
+            break
+        page.append(r)
+        items += r.item_count
+    return page
 
 
 # --- The worklist kind and the backlog ------------------------------------------------

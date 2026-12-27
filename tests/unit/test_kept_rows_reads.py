@@ -981,37 +981,44 @@ async def test_a_delete_where_the_user_serves_none_judges_an_unserved_summary_on
     assert len(store.history(unserved["memory_id"])) == 2
 
 
+@pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.asyncio
 async def test_a_failed_removal_of_the_kept_row_still_judges_an_unserved_summary(
-    monkeypatch: pytest.MonkeyPatch, store: MemoryStore
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, shared: bool
 ) -> None:
-    """Fails when the kept row's tombstone fails after the version Ana is not served went
-    and the summary she is not served that cites the key is left unjudged: a retry finds
-    no such version, so nothing judges that summary while a version of the key lives. The
-    delete raises, the summary is downgraded as that version's own removal downgrades it,
-    and the summary she reads stays as stored."""
+    """Fails when the kept row's removal fails after its tombstone, once the version Ana
+    is not served went, and the summary she is not served that cites the key is left
+    unjudged: a retry finds no such version, so nothing judges that summary. The delete
+    raises and the summary is judged once, as that version's own removal judges it: with
+    no version of the key left it is tombstoned as stored; beside her shared version of
+    the key it is downgraded. The summary she reads stays as stored in both."""
     _kept_reads(monkeypatch, store)
     _retired(monkeypatch, summaries=False)
-    write = handlers._write_tombstone_row
+    retire = handlers._retire_followers
 
     async def failing(existing: Any, **kw: Any) -> None:
         if existing.user_id == "ana":
-            raise RuntimeError("tombstone insert failed")
-        await write(existing, **kw)
+            raise RuntimeError("vector retire failed")
+        await retire(existing, **kw)
 
-    monkeypatch.setattr(handlers, "_write_tombstone_row", failing)
+    monkeypatch.setattr(handlers, "_retire_followers", failing)
     served, unserved = _summary(NS), _summary(SHADOW, label_set_id=HIDDEN)
+    shared_rows = [_stored(NS, "ana")] if shared else []
+    rows = [_stored_kept(), _stored_hidden(), served, unserved, *shared_rows]
     with pytest.raises(RuntimeError):
-        await _delete_as_ana(
-            monkeypatch, store, [_stored_kept(), _stored_hidden(), served, unserved]
-        )
+        await _delete_as_ana(monkeypatch, store, rows)
     heads = _heads(store)
-    assert heads[(SHADOW, "-", "k")]["tombstoned_at"] is not None
-    assert heads[(SHADOW, "ana", "k")]["tombstoned_at"] is None
+    for gone in ((SHADOW, "-", "k"), (SHADOW, "ana", "k")):
+        assert heads[gone]["tombstoned_at"] is not None
     unseen = heads[(SHADOW, "-", "summary")]
-    assert (unseen["status"], unseen["tombstoned_at"]) == ("conflicted", None)
-    assert unseen["tags"] == ["consolidated", "src:k", "stale-source:k"]
+    if shared:
+        assert (unseen["status"], unseen["tombstoned_at"]) == ("conflicted", None)
+        assert unseen["tags"] == ["consolidated", "src:k", "stale-source:k"]
+    else:
+        assert unseen["tombstoned_at"] is not None
+        assert (unseen["status"], unseen["tags"]) == (unserved["status"], unserved["tags"])
     assert len(store.history(served["memory_id"])) == 1
+    # As stored, then written once.
     assert len(store.history(unserved["memory_id"])) == 2
 
 

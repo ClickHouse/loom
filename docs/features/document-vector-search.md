@@ -548,7 +548,7 @@ status reports each class's block with its `default` and `exact_tables`:
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
 | `hnsw`        | A graph index. Every class.                                                                                                                                    |
-| `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
+| `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents and memory.                                                                       |
 
 A document search reads the documents default: a namespace keeps the method its row
 stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
@@ -560,8 +560,8 @@ by a set of `default` over another method
 ([automatic graph builds](#automatic-graph-builds)); any other namespace is ranked by
 the class's scan. A memory search ranks a scope with no memory `method` row by the
 memory default, and so does a write's conflict check candidate read: `exact` keeps the
-fact statement off the codes, and `hnsw` is ranked by the scan, since a graph is built
-only for a namespace whose memory `method` row says `hnsw`
+fact statement off the codes, and `hnsw` or `ivf` is ranked by the scan, since a graph
+or clusters are built only for a namespace whose memory `method` row names them
 ([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
 A code, conversation or session-digest search, an entity boost, a tracker similarity
 read and a category search each rank a namespace with no `method` row of their class by
@@ -758,7 +758,7 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_INDEX_PARTS_PER_ORG_MAX`        | `1.0`         | The share of the part budget one org's partitions may hold in a table a new index of the org is placed in.                                                                                                                         |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns, and past it a namespace that follows the default `hnsw` gets its graph ([above](#automatic-graph-builds)).                                        |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                                                                |
-| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                                                          |
+| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                                                                   |
 | `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact`, `codes_first` or `hnsw`.                                                                                                |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                                                           |
 | `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY`        | `1070000`     | The rows of one namespace past which its coded copy of memories or of memory chunks is clustered, and the rows a clustered read's probes are cut to.                                                                               |

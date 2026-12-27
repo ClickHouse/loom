@@ -3834,6 +3834,20 @@ the copies as the copies themselves do: a channel only some readers may read sho
 to them, by name alone to an admin it does not admit, and to nobody else
 ([channels per viewer](#channels-per-viewer)).
 
+A mirrored source's `disclosure` control says who may publish a memory drawn from its
+items to readers the items' lists do not admit
+([disclosure](../architecture/labels.md#disclosure)): `declassify_role`, the default, lets
+a person who holds the declassify role on the collection and is on every item's list
+publish it from the dashboard after a preview, and `off` lets nobody. A namespace admin
+sets it with `knowledge.source.update` and `disclosure`, sent with no other change, over
+HTTP only, and in the dashboard from the source's Access section; a namespace source,
+whose items carry no list, refuses it 422. Turning it off is journalled as a restrictive
+change before it is stored, and a refused record refuses the change. Turning it back on is
+journalled as a widening one after, and a refused record leaves it on and is named in
+`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
+not read it.
+`knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
+
 ### Org-wide and link-shared copies in search
 
 A mirrored copy shared with a whole domain or with anyone who holds its link is read by

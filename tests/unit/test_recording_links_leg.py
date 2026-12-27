@@ -213,6 +213,7 @@ def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
                 "bot_threads_keep_channels": [],
                 "bot_threads_keep_authors": [],
                 "backfill_days": None,
+                "disclosure": "",
                 "version": 1,
             }
         }

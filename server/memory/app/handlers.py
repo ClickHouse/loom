@@ -79,6 +79,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
+from server.memory.api.models_labels import disclosure_sent
 from server.memory.app import (
     graph_write_marks,
     labels,
@@ -1186,7 +1187,7 @@ async def _handle_memory_get(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row),
+        label=await labels.view_of(input.org, row, disclosable=True),
         **served,
     )
     set_states([out], states)
@@ -1239,9 +1240,17 @@ async def _read_entity_types(
     out._entity_types_read = True
 
 
+_PIN_DISCLOSURE_TEXT: Final = (
+    "memory.pin publishes nothing: disclose a memory with memory.set or memory.update_by_id."
+)
+
+
 async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.pin over the wire: its label is computed as memory.set's is
-    (`write.handle_memory_set_op`)."""
+    (`write.handle_memory_set_op`). It shares memory.set's input but publishes nothing:
+    a disclosure field is refused, 422, before anything is read."""
+    if sent := disclosure_sent(input):
+        raise ValidationError(_PIN_DISCLOSURE_TEXT, field=sent[0])
     return await handle_memory_pin(input, labelled=True)
 
 
@@ -1472,25 +1481,9 @@ async def handle_memory_delete(
     if user_serves_none and unserved:
         # Before the kept row's tombstone, so its removal judges the key by what stays.
         unserved_gone = await _delete_unserved(unserved, asked, judge=False)
-    try:
-        done = [
-            await _tombstone_key(
-                row,
-                others,
-                row_pair,
-                only_its_chunks=expected_version is not None,
-                kept=kept,
-                unserved_gone=unserved_gone,
-            )
-            for row, row_pair, kept, others in removals
-        ]
-    except Exception:
-        if unserved_gone:
-            # The kept row's removal failed before judging the summaries the unserved
-            # versions left to it, and a retry finds none of those: judged here as their
-            # own removal judges them.
-            await _judge_unserved_summaries(existing)
-        raise
+    done = await _tombstone_removals(
+        removals, only_its_chunks=expected_version is not None, unserved_gone=unserved_gone
+    )
     return MemoryDeleteOutput(
         tombstoned=True,
         version=done[0][0],
@@ -1512,6 +1505,35 @@ async def _removable(existing: Any, pair: Pair[Any], *, kept: bool) -> list[Any]
     others = list(pair.others(existing.namespace, kept=kept))
     await protection_gate.refuse_early([existing, *pair.admitted(others)], "delete")
     return await protection_gate.left_to(others, "delete")
+
+
+async def _tombstone_removals(
+    removals: Sequence[tuple[Any, Pair[Any], bool, list[Any]]],
+    *,
+    only_its_chunks: bool,
+    unserved_gone: bool,
+) -> list[tuple[int, int, int]]:
+    """Each of a delete's `removals`, (row, pair, kept, others), through `_tombstone_key`,
+    in order. With `unserved_gone` the one removal is the caller's own kept row, and when
+    it raises the summaries the unserved versions left to it are judged before the error
+    is raised again."""
+    try:
+        return [
+            await _tombstone_key(
+                row,
+                others,
+                row_pair,
+                only_its_chunks=only_its_chunks,
+                kept=kept,
+                unserved_gone=unserved_gone,
+            )
+            for row, row_pair, kept, others in removals
+        ]
+    except Exception:
+        if unserved_gone:
+            # A retry finds no unserved version, so the summaries they left are judged here.
+            await _judge_unserved_summaries(removals[0][0])
+        raise
 
 
 async def _tombstone_key(
@@ -3204,7 +3226,7 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row),
+        label=await labels.view_of(input.org, row, disclosable=True),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:
