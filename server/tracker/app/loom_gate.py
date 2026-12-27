@@ -163,8 +163,8 @@ async def _refuse_hidden_class(org: str, readable: list[str]) -> None:
     up to a note's bound. The refusal is raised outside the handler, so it carries no
     cause: a reader that classifies a tracker error by its chain reads a tracker that
     cannot serve, not a connection that failed. A 403 of `field_masking.refuse_hidden`
-    refuses the read whatever its text. Its 503 passes through and leaves no note: the
-    reader of the scope raises it on as the cause of a read scope that cannot be read
+    refuses the read whatever its text. The helper's 503 passes through and leaves no
+    note: the reader of the scope raises `TrackerUnavailable` with it as the cause
     (`SourceBase.read_scope`)."""
     try:
         await field_masking.refuse_hidden(org, readable, "a tracker read")

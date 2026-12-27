@@ -549,11 +549,12 @@ async def resolve(
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses before
     any search read: 422, a count over a person field that a namespace denies included,
-    and 403 for a condition on a field hidden from the caller in a namespace whose items
-    the search keeps: one of `namespaces`, or with `sources`, one a selected source is
-    registered in (`field_masking.refuse_hidden_filters`). For a search whose source
-    filter `selects_nothing`, no declared field is read: it keeps no condition, and each
-    asked field counts empty (`counts`)."""
+    and 403 or, where a role the class rests on could not be read, 503 for a condition on
+    a field hidden from the caller in a namespace whose items the search keeps: one of
+    `namespaces`, or with `sources`, one a selected source is registered in
+    (`field_masking.refuse_hidden_filters`). For a search whose source filter
+    `selects_nothing`, no declared field is read: it keeps no condition, and each asked
+    field counts empty (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
     known = None if selects_nothing else await declared(org, namespaces, sources=sources)

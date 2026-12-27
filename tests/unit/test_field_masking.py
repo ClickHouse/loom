@@ -1411,8 +1411,6 @@ async def test_an_item_whose_values_meet_one_reads_bound_carries_the_mark_of_its
     """Fails when an item whose values meet one read's bound loses the mark of a namespace
     whose classes were read while a role they rest on could not be: its texts read masked
     whole, and a read that refuses answers 503 for it as for an item under the bound."""
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
     world.value("t/1", VALUE)
     world.unverified.add("support")
