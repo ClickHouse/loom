@@ -1,7 +1,8 @@
 """The record a finished assistant answer leaves, so its run can take a label: its text's
 hash, the namespaces it read, the memories and documents it cited that its reads verified
 and it delivered, its audience and its asker (docs/architecture/assistant.md, "Answer
-feedback"). No text of the question or the answer is stored."""
+feedback"). No text of the question or the answer is stored. A recorded answer also
+credits the items it quoted against its run (`credit_quotes`)."""
 
 from __future__ import annotations
 
@@ -9,11 +10,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from server.assistant.app import evidence
-from server.assistant.domain.feedback import FinishedAnswer, answer_digest
+from server.assistant.domain.feedback import CitedItem, FinishedAnswer, answer_digest
 from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
+from server.knowledge.app import citation_credits
+from server.knowledge.domain.citation_credits import CreditItem
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -81,3 +84,24 @@ async def record_answer(
         return False
     await feedback_store.insert_rows([row])
     return True
+
+
+def credit_item(cited: CitedItem) -> CreditItem:
+    """The credit an answer's citation gives its item: where it is, the version cited and
+    the chunk."""
+    return CreditItem(
+        cited.kind, cited.namespace, cited.item_key, cited.version, chunk_idx=cited.chunk_idx
+    )
+
+
+def credit_quotes(answer: FinishedAnswer, *, asker: Labeler) -> int:
+    """Credit each item `answer` cited with a quote its reads verified against its run,
+    under the asker when the credential stands for a person. The credits queued; never
+    raises."""
+    return citation_credits.record(
+        "quote_verified",
+        (credit_item(c) for c in answer.citations if c.quoted),
+        org=answer.org,
+        run_id=answer.run_id,
+        bound_user=asker.user_id if asker.kind == "person" else "",
+    )

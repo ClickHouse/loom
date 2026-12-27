@@ -1268,11 +1268,12 @@ def _note_trail(text: str, answer: Answer) -> None:
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:
     """Write the record of an answer that streamed whole, so its run takes a label;
-    whether it was written. A recorded answer is offered to the online judge
-    (`_offer_to_judge`). A mirrored answer is private to its session and never recorded. A
-    record lost to an unfolded asker, a live replica below the table's migration, an
-    erasure that may have passed the answer, the time bound or a failed write is logged and
-    counted, and never fails the answer."""
+    whether it was written. A recorded answer credits the items it quoted against its run
+    (`answer_record.credit_quotes`) and is offered to the online judge (`_offer_to_judge`).
+    A mirrored answer is private to its session and never recorded. A record lost to an
+    unfolded asker, a live replica below the table's migration, an erasure that may have
+    passed the answer, the time bound or a failed write is logged and counted, and never
+    fails the answer."""
     if answer.mirrored:
         return False
     if ticket.asker_labeler is None:
@@ -1294,6 +1295,7 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
     if not recorded:
         metrics.record_answer_record_failure()
         return False
+    answer_record.credit_quotes(event, asker=ticket.asker_labeler)
     _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
     return True
 

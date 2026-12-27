@@ -1046,7 +1046,8 @@ When writing a statement over the table:
   `knowledge.get`, `knowledge.list`, `knowledge.grep`, `memory.get_by_id`,
   `memory.for_file`, `memory.inspect`, `procedure.match`, `skill.get`, `live.query`,
   `code.search`, `code.symbol`, `code.edit_context`, `code.trace`, `code.ask`,
-  `code.why`, `code.catch_up` and `code.review_brief` (`_LABELLED_READS` in
+  `code.why`, `code.catch_up` and `code.review_brief`, with `knowledge.citations.check`,
+  whose credits are filed the same way (`_LABELLED_READS` in
   `server/transport/mcp_runs.py`). The first such call of a session begins its run, so a
   session of code reads alone has one. A receipted write whose input takes a run
   (`memory.set`, the other writes that serve `peers`, and `decision.record`) is stamped
@@ -2419,6 +2420,89 @@ gate refuses when the name is reserved, and an erasure writes no receipt. So non
 inserts meets the check, and no gate holds the rollout. ClickHouse checks the constraint
 on an insert only, so the rows already stored stay, and a rollback keeps it.
 
+## Citation credits
+
+A receipt says what a run was served; a citation credit says which of those items the run
+cited and a check stood behind. `loom.citation_credits` holds one row per distinct item a
+citing call credited, against the citing run, on one of three bases:
+
+| Basis            | Written by                  | When                                                                                                                                          |
+| ---------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `quote_verified` | `assistant.ask`             | A recorded assistant answer cited the item with a quote that the item it read holds ([quotes](assistant.md#quotes)).                          |
+| `citation_check` | `knowledge.citations.check` | The check answered `found` for a citation of the document. A row that keeps references checks them through the same code and credits nothing. |
+| `person_label`   | `assistant.feedback.submit` | A person labelled the answer `correct` or `partly_correct`. An automation's label, any other label and the online judge credit nothing.       |
+
+A credit records that a call cited an item and that the check passed. It is not a
+judgement that the item answered the question, and it holds no text: the item's
+namespace, kind and key, the cited revision or memory version, the stored version of the
+document row a citation check compared, the chunk, the basis, the op, the request and the
+citer. A later `wrong` or `retracted` from the same person takes nothing back: credits are
+observations, and a count of them counts distinct citers.
+
+The run is the one the call declared (an assistant answer's own run, which its tool reads
+file their receipts under), else the run bound to the request, else `req:<request id>`.
+Over MCP the session's run labels a citation check by name, as it labels the receipted
+reads whose input has no `run_id`. So a run's served items and its credits pair up:
+`uncited_for_run` in `server/knowledge/store/citation_credits.py` gives the documents and
+memories a run was served in a namespace that it credited none of, for tests; a served
+item of another kind, such as a list entry or a skill, can take no credit and is left
+out. `bench/relied_on_set.py --kind document` pairs each run's served and credited
+documents with its own statements. No op reads credits, and no answer carries a credit
+or a count of them.
+
+The citer is the caller: `actor` is `kind:subject` from the token, and the agent, user
+and session are read as a receipt reads them. `user_bound` is 1 when the credential
+vouches for the user: a named user the token's read scope binds, the folded person who
+asked the answer, or the folded person who labelled it. A user the request only names to
+the transport is stored with 0, so that erasure finds the row, and so is the `-` of a
+call under a narrowed audience, whose scope reads the rows of no one user. A count of
+distinct citers, `credit_counts`, counts a person's own credential (a `human:` actor)
+once, whatever user its rows name or bind, so a person who checks an item and labels it
+counts once. It counts a service account (a `process:` actor) once per user its
+credential vouched for (`user_bound` 1), and once for all the users its requests only
+named: one token that names five users counts once.
+
+A label credits a cited item only in a namespace the answer read that the labeler reads
+as a viewer now, and only when a read now still finds the item: a source with a live
+document of the namespace that the labeler's label scope admits, as the citation check
+reads one (under the Postgres authority, a commit ClickHouse does not hold yet counts),
+or a memory key the labeler reads a row of. The asker and an audience member may label
+an answer without reading every namespace it read, and a label can come long after the
+answer.
+
+A credit never fails its call, and is written like a receipt: it joins the process's read
+batch, so a slow store loses credits, never a call. None is written for an answer made
+under private work or for a mirrored session, and none for an item under a reserved name:
+the table refuses a mirror's or a code store's name with every row of its insert
+(`CONSTRAINT ordinary_namespaces_only`), and the writer drops a derived shadow's name,
+which the gate admits no token to, too. Nothing is written until every live replica runs
+the table's migration (`464_citation_credits.sql`, `MIGRATION` in the store), since an
+older build's erasure has no step for it. The gate does not reach the credits already
+written: after a rollback below that migration, an erasure the older build completes
+leaves the erased namespace's, user's or person's credits, and its census does not count
+them. So before such a rollback, truncate the table, and again once every newer process
+has exited and the send bound has passed, as for the receipts
+([rollback](../operations/upgrades.md#rollback)). `loom.citation.credits` counts each
+item by basis, kind and outcome (`written`, `mirror`, `private`, `gated`, `error`), and
+the gate and a failed credit are each logged at most once a minute.
+
+Credits are kept for `retention_read_receipts_days`, as the receipts they are read
+against are: the retention pass puts the same window on the table
+([retention](#retention)). A namespace erasure deletes the credits filed under the
+namespace, and a user erasure the citations the user made, as the end user (`user_id`)
+or the writer (`actor`), under any spelling the directory ties to the user
+(`CREDIT_CITER`), in one `citation_credits.delete` step in each scope; the census counts
+a user's credits stamped up to the second the erasure was recorded in, and a re-verify
+of a completed erasure deletes the late ones as it does receipts ([erasure](#erasure)).
+A person erasure's `speaker.receipts` step deletes, with their receipts, the credits
+that name the person by an identifier that is no Loom user id, as the end user or the
+subject a trusted caller acted for, and that name no Loom user id
+(`SPEAKER_CREDIT_SQL`). Deleting a document is not an erasure scope: its credits stay
+until retention expires them, and nothing counts them, since a count of credits is asked
+only for items a read still serves. A label never writes a credit into an erased
+namespace: the namespace erasure removes every answer that read it, and a label of a
+removed answer answers as missing.
+
 ## Invariants
 
 - A receipt's revision is one a read of that request held. It is never looked up
@@ -2463,6 +2547,8 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   asks. The one exception is a read `audit_reads_required` covers: it inserts its own
   rows before the reply and is refused, serving nothing, when they are not committed. A
   write is never refused for its receipts.
+- A citation credit never fails the call that cites, names the caller from its token,
+  and counts a user as a citer only where the credential vouches for the user.
 
 ## Source entry points
 
@@ -2506,6 +2592,12 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
 - `server/insights/domain/audit_chain.py` (`RECEIPT_TABLES`, the record hash, the seal's
   digest, `classify_window`) and `server/insights/store/audit_markers.py` (the seal, the recount,
   the expiry coverage): the receipts in the audit chain
+- `server/knowledge/app/citation_credits.py` (`record`, `live_items`),
+  `server/knowledge/store/citation_credits.py` (`build_rows`, `credit_counts`,
+  `uncited_for_run`) and `server/knowledge/domain/citation_credits.py` (`CreditItem`,
+  `distinct`): the citation credits, written by `server/knowledge/app/citations.py`,
+  `server/assistant/app/answer_record.py` (`credit_quotes`) and
+  `server/assistant/app/feedback.py` (`label_credits`)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under

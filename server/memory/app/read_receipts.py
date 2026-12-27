@@ -104,6 +104,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
     from server.auth.reach import Reach
+    from server.identity.domain.read_scope import ReadFilters
 
 log = logging.getLogger(__name__)
 
@@ -1125,6 +1126,25 @@ def receipt_reader(input: Any) -> store.Reader:
     answer was served for), the token's id, the agent the read counts as, the user and
     session it read as (`_read_as`), the run, the op the caller invoked and the consumer
     the request named. Called on the request's own context, where its reach is bound."""
+    return reader_in_scope(input, request_scope_or_none())
+
+
+def request_scope_or_none() -> ReadFilters | None:
+    """The request's read scope; None under a narrowed token whose scope did not resolve,
+    since nothing validated the user and session its request names. Any other failure to
+    read the scope raises."""
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+    from server.identity.app.request_scope import request_scope
+
+    try:
+        return request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return None
+
+
+def reader_in_scope(input: Any, scope: ReadFilters | None) -> store.Reader:
+    """`receipt_reader` under `scope`, the request's read scope as
+    `request_scope_or_none` read it, for a caller that reads the scope too."""
     from server.auth import reach
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
@@ -1137,7 +1157,7 @@ def receipt_reader(input: Any) -> store.Reader:
     # The request's own reader, under private work too: private work keeps a read out of
     # logs, spans and metrics, not out of its receipt, which goes to the private store.
     named_to_transport = admitted_identity()
-    user_id, session_id = _read_as(input, principal.actor, named_to_transport)
+    user_id, session_id = _read_as(input, principal.actor, named_to_transport, scope)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
     # user or session with one is refused by the transports): an insert cannot encode
     # one, and fails with every row it carries.
@@ -1218,21 +1238,17 @@ def _audience(bound: Reach | None) -> tuple[str, ...]:
     return (wire,) if wire else ()
 
 
-def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:
+def _read_as(
+    input: Any, subject: str, named_to_transport: Mapping[str, Any], scope: ReadFilters | None
+) -> tuple[str, str]:
     """The user and session a read ran as ('' is none): the input's, else the token's
     read scope, else what the request named to the transport (not every op's input has
     them: a document op's has neither).
 
-    A read served under a narrowed token whose scope did not resolve ran as neither:
-    nothing validated the user and session its request names, so they are not read, and
-    the receipt names the token's subject alone. Any other failure to read the scope
-    raises, and the answer has no receipt."""
-    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
-    from server.identity.app.request_scope import request_scope
-
-    try:
-        scope = request_scope()
-    except (AuthInsufficientError, IdentityIncompleteError):
+    A read served under a narrowed token whose scope did not resolve (`scope` None) ran
+    as neither: nothing validated the user and session its request names, so they are not
+    read, and the receipt names the token's subject alone."""
+    if scope is None:
         return "", ""
     # A transport traces a request that names no user under the token's subject. That is
     # `actor` on the receipt: a read made as no end user says so. A request that names

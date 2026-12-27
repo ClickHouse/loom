@@ -11,10 +11,12 @@ under the answer's home namespace, and judged by its history rules, only when th
 reads that namespace now; a caller admitted otherwise whose check there cannot be verified
 is refused 503. A labeler's newer label replaces their earlier one, and the label
 keeps the answer's hash, the namespaces it read and the online judge's fingerprint in force.
-A person's `wrong` files a review draft on each item the answer cited that the person reads
-now (`reports.file_answer_drafts`), and a person's `wrong`, `partly_correct` or `unsure`
-with a note waits for the home namespace's admins as an answer report, which the worklist
-lists (`answer_reports_waiting`) until one closes it.
+A person's `correct` or `partly_correct` credits the items the answer cited that the person
+reads now against the answer's run (`label_credits`); a later label of theirs never takes a
+credit back. A person's `wrong` files a review draft on each item the answer cited that the
+person reads now (`reports.file_answer_drafts`), and a person's `wrong`, `partly_correct` or
+`unsure` with a note waits for the home namespace's admins as an answer report, which the
+worklist lists (`answer_reports_waiting`) until one closes it.
 
 The list names no namespace its caller does not read: the namespaces an answer read are a
 count, a cited item shows only in a namespace the caller reads, and a note only to a caller
@@ -47,8 +49,9 @@ from server.assistant.api.models import (
     AssistantFeedbackSubmitOutput,
     EffectiveLabel,
 )
-from server.assistant.app import answer_judge, runtime
+from server.assistant.app import answer_judge, answer_record, runtime
 from server.assistant.domain.feedback import (
+    CREDITING_LABELS,
     EPOCH,
     LIST_WINDOW_DAYS,
     AnswerRecord,
@@ -79,8 +82,9 @@ from server.core.errors import (
 )
 from server.core.principals import USER, principal_id
 from server.identity.app.policy_gate import gate_row
-from server.knowledge.app import record_writes, reports
+from server.knowledge.app import citation_credits, record_writes, reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
+from server.knowledge.domain.citation_credits import CreditItem
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
 from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
@@ -248,6 +252,52 @@ async def readable_answer(
     return record
 
 
+async def label_credits(org: str, record: AnswerRecord) -> list[CreditItem]:
+    """The items a person's `correct` or `partly_correct` on `record` credits: each cited
+    item of a known version, in a namespace the answer read that the labeler reads as a
+    viewer now, that a read now still finds. The asker and an audience member label
+    without reading every namespace the answer read, and a label can come long after the
+    answer, so a stored citation is never credited as it stands."""
+    read = frozenset(record.namespaces_read)
+    by_namespace: dict[str, list[CreditItem]] = {}
+    for c in record.citations:
+        if c.version > 0 and c.namespace in read:
+            by_namespace.setdefault(c.namespace, []).append(answer_record.credit_item(c))
+    items: list[CreditItem] = []
+    for namespace, cited in by_namespace.items():
+        # A refusal, and one that could not be verified, credits nothing there (fail
+        # closed). It does not decide the label, so it does not mark the request unverified.
+        if not await authz.row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+            continue
+        found = await citation_credits.live_items(org, namespace, cited)
+        items.extend(i for i in cited if (i.kind, i.item_key) in found)
+    return items
+
+
+async def _credit_label(org: str, record: AnswerRecord, labeler: Labeler) -> None:
+    """Credit what a person's label stands behind against the answer's run, under the
+    person. Never fails the label, which is stored already, nor marks its request: the
+    label's own checks ran before, and a read beneath the credit's (the label scope a
+    document read takes, a memory row read) that could not verify a grant or read in
+    full credits less without deciding the label. So the unverified mark is put back as
+    the label's checks left it, and the reads' `degraded` notes stay in a list of their
+    own, which no response shows."""
+    bag = request_work.current()
+    unverified = bag is not None and bag.answered_unverified
+    try:
+        with degradations.scoped():
+            items = await label_credits(org, record)
+    except Exception as e:  # noqa: BLE001 — a credit must not fail the label
+        citation_credits.record_failure("person_label", e)
+        return
+    finally:
+        if bag is not None:
+            bag.answered_unverified = unverified
+    citation_credits.record(
+        "person_label", items, org=org, run_id=record.run_id, bound_user=labeler.user_id
+    )
+
+
 async def handle_assistant_feedback_submit(
     input: AssistantFeedbackSubmitInput,
 ) -> AssistantFeedbackSubmitOutput:
@@ -298,6 +348,8 @@ async def handle_assistant_feedback_submit(
         drafts = await reports.file_answer_drafts(
             input.org, input.run_id, targets, labeler=labeler.key
         )
+    if labeler.kind == "person" and input.label in CREDITING_LABELS:
+        await _credit_label(input.org, record, labeler)
     return AssistantFeedbackSubmitOutput(
         run_id=input.run_id,
         label=input.label,

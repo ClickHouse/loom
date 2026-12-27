@@ -517,6 +517,12 @@ RECEIPT_READER = (
 # erasure's to delete, so a re-verify of the completed erasure runs the step up to that
 # second.
 RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A citation credit the user made: as the end user the call ran as, or as its writer
+# (`actor`, a `kind:subject` principal), under any of the user's spellings.
+CREDIT_CITER = f"(has({{spellings:Array(String)}}, lowerUTF8(user_id)) OR {names_user('actor')})"
+# What a census counts of them: the credits stamped up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`.
+CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
 # A run read by the user: as end user, token subject, run family or one of the request's
 # principals, each stamped lower-cased into `subjects` when the row is written, so
 # `user_bloom` serves the step and the census.
@@ -590,6 +596,20 @@ SPEAKER_EVENT_SQL = " AND ".join(
         f"NOT {_other_principal('user_id')}",
         f"NOT (startsWith(lowerUTF8(audience), '{USER}')"
         f" AND NOT has({{sp:Array(String)}}, {_user_named('audience')}))",
+    ]
+)
+# The subject a citation credit's `actor` (`kind:subject`) names.
+CREDIT_SUBJECT = f"replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', '')"
+# The same rule over a citation credit, which names the person in `user_id`, the end user
+# the citing call ran as, or in `actor`, as the subject a trusted caller acted for. A
+# credit that also names a Loom user id in either stays, and an unmapped end user's credit
+# skips `actor`, the trusted caller, as a ledger row skips `subject`.
+SPEAKER_CREDIT_SQL = " AND ".join(
+    [
+        "(lowerUTF8(user_id) IN {sp:Array(String)}"
+        f" OR lowerUTF8({CREDIT_SUBJECT}) IN {{sp:Array(String)}})",
+        f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal(CREDIT_SUBJECT)})",
+        f"NOT {_other_principal('user_id')}",
     ]
 )
 # A namespace's receipts that a re-verify of its completed erasure counts and deletes:

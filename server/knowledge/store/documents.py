@@ -1122,6 +1122,20 @@ async def live_versions(
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
 
 
+async def admitted_sources(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The sources of `source_uris` whose newest row, as `get_many_by_uris` finds it, is a
+    live document of `namespace` itself that the request's label scope admits, read by
+    its label columns alone (`head_columns`): no text. Under the Postgres authority the
+    newer of the head and the ClickHouse row, so a commit ClickHouse does not have yet
+    counts."""
+    live = await head_columns(org, namespace, source_uris, _SOURCE_LABELS, deleted=False, ch=ch)
+    if not live:
+        return set()
+    return set(_admitted(live, namespace, await label_scope.scope(org, [namespace])))
+
+
 class PageDocument(TypedDict):
     """What a page of search hits reads of one live document: its address and title,
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
