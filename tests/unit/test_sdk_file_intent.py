@@ -349,3 +349,29 @@ def test_a_request_prefix_cannot_remove_a_condition(text, expected):
 
     (part,) = sentences(text)
     assert part.action == expected
+
+
+@pytest.mark.parametrize("opener", ["Which file", "Which method", "Which module"])
+def test_a_reference_repeats_the_requested_role_only(opener):
+    from loom.file_intent import paired_locations
+
+    request = paired_locations(
+        f"One value is missing. {opener} writes the key, and which one reads it?"
+    )
+    assert request == ("One value is missing", opener + " writes the key", opener + " reads it")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Where is the key and which one reads it?",
+        "Which one writes the key and which one reads it?",
+        "Which file writes the key and which one reads it and where is it stored?",
+        "Does caching help? Which file writes the key and which one reads it?",
+        "Which file reads and writes this key?",
+    ],
+)
+def test_a_missing_or_ambiguous_role_leaves_the_pair_unresolved(text):
+    from loom.file_intent import paired_locations
+
+    assert paired_locations(text) is None

@@ -96,6 +96,9 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     "thread_author_email": ("String", "Nullable(String)"),
     "thread_comments": ("String", "Nullable(String)"),
     "thread_events": ("String", "Nullable(String)"),
+    # An email thread's mailbox and conversation id (`table._EmailThreadColumns`).
+    "thread_mailbox": ("String", "Nullable(String)"),
+    "thread_conversation_id": ("String", "Nullable(String)"),
 }
 # Not a setting: the skew a row's time may run ahead of the table server's clock, the
 # one an access list's check time may run ahead of the server's.

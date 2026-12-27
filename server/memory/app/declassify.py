@@ -61,7 +61,7 @@ from server.memory.api.models_declassify import (
     GovernanceDeclassifyOutput,
     UnreadableGroup,
 )
-from server.memory.app import declassify_places, labels, read_receipts, run_reads
+from server.memory.app import declassify_places, labels, read_receipts, run_reads, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import TITLE_MAX, ItemKind
@@ -690,8 +690,9 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.Label
     this op's writer (`declassify_places.place`) with its label's namespace entries and
     removals as they are, and neither its item set nor a kept entry, its new label set
     stored first. Once the label names nothing, the row moves to the target, read by every
-    reader of it. The label the new version is stored with; None when the row moved since
-    it was read, which leaves it as it was."""
+    reader of it, and is announced to the target's webhooks as a write there is. The label
+    the new version is stored with; None when the row moved since it was read, which
+    leaves it as it was."""
     selected = store.Selected(
         table="loom.memory",
         key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
@@ -718,7 +719,9 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.Label
     )
     await labels.record_write(org, target, label, actor=writer_actor() or "")
     landed: list[bool] = []
-    await declassify_places.place(org, target, selected, label, lambda: landed.append(True))
+    moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))
+    if moved is not None:
+        await webhooks.announce([moved])
     return label if landed else None
 
 

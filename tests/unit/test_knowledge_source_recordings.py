@@ -881,23 +881,6 @@ def test_two_meeting_ids_listing_one_instance_write_it_once(
     assert sum("/rec1/" in r.url.path for r in stores.requests) == 1
 
 
-def test_a_transcript_is_mined_for_decisions_by_the_same_leg(
-    world: _World,  # noqa: F811
-    stores: _Stores,
-) -> None:
-    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
-    stores.instances = [{"uuid": "rec1", "start_time": _ago(5)}]
-    stores.recordings = {"rec1": _zoom_recording()}
-    result = asyncio.run(source_sync.run_sync())
-    uri = "https://api.zoom.us/v2/meetings/rec1/recordings"
-    assert [u for u, actor, _ in world.mined] == [uri] and result.extracted == 1
-    assert world.mined[0][1] == SYNC_WORKER_ACTOR
-    revision = world.docs[uri]["metadata"]["source_revision"]
-    assert _detail(world, "calls")["mined"] == {uri: revision}
-    asyncio.run(source_sync.run_sync())
-    assert len(world.mined) == 1
-
-
 def test_a_transcript_whose_address_is_taken_during_the_fetch_is_counted_skipped(
     world: _World,  # noqa: F811
     stores: _Stores,

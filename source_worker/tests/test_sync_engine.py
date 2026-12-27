@@ -63,6 +63,7 @@ _NO_COUNTS = dict.fromkeys(
         "access_missing",
         "acl_stale",
         "withheld_n1",
+        "mailbox_refused",
         "links_invalid",
         "facets_invalid",
         "links_capped",
@@ -182,6 +183,9 @@ class _Server:
         # A mirrored source stores no upload without an access list, and a namespace
         # source refuses one that carries a list.
         self.features: list[str] | None = None
+        # A mail source's mailboxes, each with why it is withheld: None leaves them out,
+        # as for a source that is no mail source.
+        self.mailboxes: list[dict[str, str]] | None = None
         self.access: str | None = None
         self.lag_bound_s: int | None = None
         # Whether put_batch is served: a build before it answers the op as unknown.
@@ -336,6 +340,8 @@ class _Server:
             source["cursor_hold_left"] = self.hold_left
         if self.item_floor is not None:
             source["item_floor"] = self.item_floor
+        if self.mailboxes is not None:
+            source["mailboxes"] = list(self.mailboxes)
         answer = {
             "status": "claimed",
             "claim": self.claim,
@@ -506,6 +512,8 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
+        # The mailbox an email thread is read from, by its id.
+        self.mailboxes: dict[str, str] = {}
         # The time a document is listed as last changed at; '' for one not named.
         self.modified: dict[str, str] = {}
         # The tags and the access list a document is fetched with, and what every
@@ -528,6 +536,12 @@ class _Upstream:
         self.fetch_s = 0.0
         # The documents each page says the listing names, when it says.
         self.estimate: int | None = None
+
+    @property
+    def thread_type(self) -> str:
+        """The media type of its documents when they are thread records, as a reader of
+        threads names it (`sync_types.ReadsThreads`)."""
+        return "" if self.mime_type.startswith("text/") else self.mime_type
 
     def revision(self, document_id: str) -> str:
         text = self.documents[document_id].encode(errors="backslashreplace")
@@ -585,6 +599,7 @@ class _Upstream:
                 access=self.access.get(document_id),
                 created_at=self.dates.get(document_id, ("", ""))[0],
                 author=self.dates.get(document_id, ("", ""))[1],
+                mailbox=self.mailboxes.get(document_id, ""),
             )
 
     async def removed(

@@ -808,6 +808,9 @@ STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_a
 # or its item is stored there (a mirror's item of a collection's task). A namespace list
 # rewrites both columns (`ns_list_predicate`).
 STRATA_NS_EQ = f"({NS_EQ} OR item_{NS_EQ})"
+# A document's mining state belongs to an erased namespace when its source is there or
+# the document is stored there. A namespace list rewrites both columns.
+MINING_NS_EQ = f"({NS_EQ} OR doc_{NS_EQ})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"

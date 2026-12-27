@@ -2,10 +2,10 @@
 the citing run, written by the quote check's op, a recorded assistant answer's verified
 quotes and a person's `correct` or `partly_correct` label. A mirror's item takes none,
 nothing is written under private work or while a live replica lacks the table, a row
-binds its user only where the credential vouches for it, and a credit never fails its
-call. The statement cases run on clickhouse-local against the production table
-definitions and skip without the `clickhouse` binary; the rest use a fake client
-(`tests/unit/ch_fake.py`)."""
+binds its user only where the credential vouches for it, so a user counts as a citer only
+there, and a credit never fails its call. The statement cases run on clickhouse-local
+against the production table definitions and skip without the `clickhouse` binary; the
+rest use a fake client (`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
@@ -359,6 +359,80 @@ def test_a_failure_is_counted_and_never_raised(
     assert [r.getMessage() for r in caplog.records] == [
         "citation credits (citation_check) not recorded (non-fatal): RuntimeError"
     ]
+
+
+# --------------------------------------------------------------------------- the reads
+
+
+async def test_the_citer_count_counts_a_user_only_where_the_credential_vouched() -> None:
+    ch = RecordingCH().on(
+        "FROM", [{"kind": "document", "namespace": HOME, "item_key": "kb://a", "n": 2}]
+    )
+    items = [("document", HOME, "kb://a"), ("memory", READ, "k")]
+    assert await store.credit_counts(ORG, items, days=190, ch=ch) == {
+        ("document", HOME, "kb://a"): 2
+    }
+    (read,) = ch.statements()
+    sql = " ".join(read.sql.split())
+    # A user counts only under a service account's actor, and only where it is bound.
+    assert (
+        "uniqExact(actor, if(user_bound = 1 AND startsWith(actor, {service:String}),"
+        " user_id, ''))" in sql
+    )
+    # The org first, then the sort-key prefix, within the receipts' window.
+    assert "WHERE org = {org:String} AND (kind, namespace, item_key) IN" in sql
+    assert "ts >= now() - toIntervalDay({days:UInt16})" in sql
+    assert read.params == {"org": ORG, "items": items, "days": 190, "service": "process:"}
+    assert await store.credit_counts(ORG, [], days=190, ch=ch) == {}
+    assert len(ch.statements()) == 1
+
+
+class _Local:
+    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
+    (`tests/unit/clickhouse_local.py`)."""
+
+    def __init__(self, setup: list[str], path: Path) -> None:
+        self.setup, self.path = setup, path
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        setup, self.setup = self.setup, []
+        return clickhouse_local.run(setup, sql, params, path=self.path)
+
+
+def _credit_values(*rows: tuple[str, str, str, int, str]) -> str:
+    """(item_key, actor, user_id, user_bound, run_id) rows of documents in HOME."""
+    return ", ".join(
+        f"('{ORG}', '{HOME}', 'document', '{key}', 4, '{actor}', '{user}', {bound}, '{run}')"
+        for key, actor, user, bound, run in rows
+    )
+
+
+_CREDIT_COLUMNS = "(org, namespace, kind, item_key, version, actor, user_id, user_bound, run_id)"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_one_token_naming_many_users_counts_once_on_clickhouse(tmp_path: Path) -> None:
+    """Five credits under five users the request named count one citer; two users a
+    service account's credential bound count two; a person who checks an item with their
+    own token, which binds no user, and labels it as their folded self counts once."""
+    named = [("kb://acme/a.md", "process:sa:bot", f"u{n}", 0, f"r{n}") for n in range(5)]
+    bound = [("kb://acme/b.md", "process:sa:bot", user, 1, "r9") for user in ("ada", "bo")]
+    person = [
+        ("kb://acme/c.md", "human:bo@example.com", "-", 0, "r10"),
+        ("kb://acme/c.md", "human:bo@example.com", "bo@example.com", 1, "r11"),
+    ]
+    insert = f"INSERT INTO {store.TABLE} {_CREDIT_COLUMNS} VALUES " + _credit_values(
+        *named, *bound, *person
+    )
+    ch = _Local([clickhouse_local.ddl("citation_credits"), insert], tmp_path)
+    keys = ("kb://acme/a.md", "kb://acme/b.md", "kb://acme/c.md")
+    items = [("document", HOME, key) for key in keys]
+    assert await store.credit_counts(ORG, items, days=190, ch=ch) == {  # type: ignore[arg-type]
+        ("document", HOME, "kb://acme/a.md"): 1,
+        ("document", HOME, "kb://acme/b.md"): 2,
+        ("document", HOME, "kb://acme/c.md"): 1,
+    }
+    assert await store.credit_counts("other", items, days=190, ch=ch) == {}  # type: ignore[arg-type]
 
 
 # ------------------------------------------------------------- the quote check's op
@@ -718,18 +792,6 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
         ("document", "kb://acme/refunds.md")
     }
     assert [kind for kind, _, _ in reads] == ["documents"]
-
-
-class _Local:
-    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
-    (`tests/unit/clickhouse_local.py`)."""
-
-    def __init__(self, setup: list[str], path: Path) -> None:
-        self.setup, self.path = setup, path
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        setup, self.setup = self.setup, []
-        return clickhouse_local.run(setup, sql, params, path=self.path)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

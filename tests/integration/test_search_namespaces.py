@@ -3,7 +3,9 @@ caller may read; the others, unreadable or unknown alike, are only counted in
 `namespaces_unread_count`, and two requests that differ only in those names answer
 alike, neither naming one in its answer. Each name is checked as a read of its own: the
 grant lookup of that check is the one statement of a search that names an unread name
-(`system.query_log`).
+(`system.query_log`). The memory section reads every readable name, where the fan-out of
+a scoped token that names none ends its vector search of the question at a tier and says
+so on its leg.
 
 Telling an unreadable name from a readable one needs a server that checks bearers
 (`LOOM_AUTH_REQUIRED=true`); with auth off every name is readable and the cases that
@@ -140,3 +142,85 @@ async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
     out = wait_until(kb_found, max_wait=30.0, description="the listed namespace's row")
     assert {h["memory_key"] for h in out["memory"]["results"]} == {f"note-{kb}"}
     assert out["namespaces_unread_count"] == 0
+
+
+def _scoped_token(org: str, *namespaces: str) -> str:
+    """A scoped token that reads `namespaces` as a viewer: their order is its priority."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject="tier-reader",
+        org=org,
+        namespaces=list(namespaces),
+        roles=[],
+        ns_roles=dict.fromkeys(namespaces, "viewer"),
+        ttl_seconds=600,
+    )
+
+
+def _memory_leg(out: dict[str, Any]) -> dict[str, Any]:
+    return next(leg for leg in out["coverage"]["legs"] if leg["leg"] == "memory")
+
+
+async def test_a_scoped_tokens_search_names_the_namespaces_its_vector_search_ended_before(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the memory leg of a scoped token's search reads `searched` although the
+    vector search of the question ended at the token's first namespace, or names no
+    namespace it ended before; and when the same token's search that names both
+    namespaces ends before the second, or reports a tier stop."""
+    org, tag = unique_org("token-tier"), uuid.uuid4().hex[:6]
+    first, later = f"first-{tag}", f"later-{tag}"
+    for ns in (first, later):
+        body = {
+            "org": org,
+            "namespace": ns,
+            "agent": "a",
+            "memory_key": f"note-{ns}",
+            # Each namespace's own sentence: one text in both would be served once.
+            "value": f"The cache warm-up in {ns} takes nine minutes",
+            # A seed from outside Loom: with auth on, a bot's write declares where its
+            # content comes from.
+            "labels": [],
+        }
+        # Each row under a token of its own: a write is a read of its namespace, and
+        # `labels: []` after a read of another namespace is refused.
+        seeder = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
+        _post(control_plane_url, seeder, "memory.set", body)
+    token = _scoped_token(org, first, later)
+    # The question is the first row's own text, so that row's match is past the stop.
+    asked = {
+        "org": org,
+        "namespace": first,
+        "query": f"The cache warm-up in {first} takes nine minutes",
+        "coverage": "full",
+    }
+    fan_out = {**asked, "namespace_scope": "all_mine"}
+
+    def ended_at_the_first() -> dict[str, Any] | None:
+        out = dict(_post(control_plane_url, token, "search.query", fan_out).json())
+        return out if _memory_leg(out)["state"] == "partial" else None
+
+    out = wait_until(ended_at_the_first, max_wait=30.0, description="the first row's match")
+    leg = _memory_leg(out)
+    assert (leg["state"], leg["reason"], leg["namespaces"]) == ("partial", "tier_stop", [later])
+    assert out["coverage"]["complete"] is False
+    assert out["memory"]["namespaces_searched"] == [first, later]
+    assert f"note-{first}" in {h["memory_key"] for h in out["memory"]["results"]}
+
+    found = dict(_post(control_plane_url, token, "memory.search", fan_out).json())
+    leg = _memory_leg(found)
+    assert (leg["state"], leg["reason"], leg["namespaces"]) == ("partial", "tier_stop", [later])
+    assert found["coverage"]["complete"] is False
+
+    def both_read() -> dict[str, Any] | None:
+        # `explain` serves every hit, the ones a leading answer holds back too.
+        body = {**asked, "namespaces": [first, later], "explain": True}
+        out = dict(_post(control_plane_url, token, "search.query", body).json())
+        served = {h["memory_key"] for h in out["memory"]["results"]}
+        return out if {f"note-{first}", f"note-{later}"} <= served else None
+
+    named = wait_until(both_read, max_wait=30.0, description="the row of each name")
+    leg = _memory_leg(named)
+    assert (leg["state"], leg.get("reason")) == ("searched", None)
+    assert named["namespaces_unread_count"] == 0

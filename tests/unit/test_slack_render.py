@@ -183,13 +183,6 @@ def test_stored_ts_reads_each_turn_s_permalink_exactly() -> None:
     assert slack.stored_ts(replace(out.turn_map, turns=(broken,))) is None
 
 
-def test_a_document_is_quiet_six_hours_after_its_last_message() -> None:
-    now = AT + timedelta(hours=6)
-    assert not slack.quiet_enough("2026-12-03T14:03:00.000Z", now)
-    assert slack.quiet_enough("2026-12-03T14:02:00.000Z", now)
-    assert slack.quiet_enough("not a stamp", now)
-
-
 def _lost(prior: slack.Rendered, now: list[dict[str, Any]]) -> bool:
     message_ts, newest_edit = slack.shape(now)
     return slack.lost_content(

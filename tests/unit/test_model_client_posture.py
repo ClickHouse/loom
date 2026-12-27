@@ -439,6 +439,7 @@ async def test_a_deferred_consistency_judge_carries_the_answers_namespaces(
             premise=PremiseVerdict(),
             precedent_key="",
             precedent_shape="",
+            read_turns=False,
             carried=carried,
         )
         return judge

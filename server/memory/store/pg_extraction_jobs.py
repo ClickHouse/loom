@@ -23,6 +23,8 @@ from uuid import UUID
 
 from server.core import jobs, pg, pg_lease
 from server.core.hashing import as_valid_unicode
+from server.identity.domain.read_scope import ReadFilters, pg_scope_and
+from server.knowledge.domain.session_reach import Reach, pg_reach_sql
 
 KIND = "extraction"
 
@@ -36,6 +38,9 @@ _HELD = "starts_with(j.last_error, 'held: ')"
 _SHOWN = "j.kind = 'extraction' AND j.state <> 'cancelled'"
 # The open jobs of an identity, the pending count's (`jobs_open_identity`).
 _OPEN = "j.kind = 'extraction' AND j.state IN ('ready', 'running')"
+# Whom a waiting request's turns belong to, as its replay stamps them: the session owner
+# its enqueue stamped beside the request, else its enqueuer; '' for a job with neither.
+_OWNER = "COALESCE(NULLIF(j.payload->>'session_owner', ''), j.summary->>'enqueued_by', '')"
 # A run's own write to its job, under the token its claim took.
 _RUN_HOLDS = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 
@@ -239,19 +244,40 @@ async def pending_count(org: str, namespace: str, *, agent: str | None, user_id:
 
 
 async def pending_requests(
-    org: str, namespace: str, *, agent: str | None, user_id: str | None, limit: int
+    org: str,
+    namespace: str,
+    *,
+    agent: str | None,
+    user_id: str | None,
+    scope: ReadFilters,
+    reach: Reach,
+    limit: int,
 ) -> list[Any]:
-    """The newest open jobs of the identity with their requests: the jobs are chosen
-    first, so only their payloads are read."""
-    if pg.unstorable((org, namespace, agent, user_id)):
+    """The newest open jobs of the identity that the caller may read, with their
+    requests: the jobs inside the read `scope` whose session `reach` reads, a job's
+    writer being `_OWNER`, less a job enqueued before its namespace's retention window.
+    The jobs are chosen first, so only their requests are handed back. Choosing compares
+    the owner stamped in a job's payload: for a caller who reads only its own sessions
+    in the namespace, that decompresses the payload of every open job of the identity it
+    tests, not of the chosen ones alone. A name Postgres cannot store names no job, and
+    such a writer owns none."""
+    if pg.unstorable((org, namespace, agent, user_id, scope.user_id, scope.session_id)):
         return []
     where = _identity(org, namespace, agent, user_id)
+    in_scope = pg_scope_and(scope, where.args)
+    in_reach = pg_reach_sql(
+        dataclasses.replace(reach, mine=tuple(pg.storable(reach.mine))),
+        where.args,
+        namespace="j.namespace",
+        writer=_OWNER,
+        time_column="j.created_at",
+    )
     lim = where.bind(int(limit))
     return await pg.fetch(
         "SELECT o.id, o.session_id, o.payload #> ARRAY['users', o.user_id] AS request, "
         "o.created_at FROM loom.jobs o JOIN (SELECT j.org, j.id FROM loom.jobs j "
-        f"WHERE {where.sql()} ORDER BY j.created_at DESC LIMIT {lim}) p "
-        "ON o.org = p.org AND o.id = p.id ORDER BY o.created_at DESC",
+        f"WHERE {where.sql()}{in_scope} AND {in_reach} ORDER BY j.created_at DESC "
+        f"LIMIT {lim}) p ON o.org = p.org AND o.id = p.id ORDER BY o.created_at DESC",
         *where.args,
     )
 
