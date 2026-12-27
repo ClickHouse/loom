@@ -648,7 +648,7 @@ async def test_a_keyed_source_write_applies_once(
     async def probe(
         kind: str, config: dict[str, Any], credential: str, *, items: Any = None, **_options: Any
     ):
-        # `_options`: what else an add or an update hands the probe (`source_probes.probe`).
+        # `_options`: what else a handler hands the probe (`source_probes.probe`).
         entered.set()
         await open_.wait()
         return source_probes.Probe(documents=0, items=items or [])
