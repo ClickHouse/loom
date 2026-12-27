@@ -22617,7 +22617,7 @@ in ClickHouse as before.
      removal. `tests/unit/test_decision_gates.py` checks the gate; the mixed-version
      gate does not check this rule.
 
-927. **`knowledge.citations.check` checks a draft and answers each citation with a state**
+928. **`knowledge.citations.check` checks a draft and answers each citation with a state**
      (no migration, nothing stored; wire change). N takes `text`, `user_id` and
      `session_id`, and `citations` is optional: a request sends `citations` or `text`,
      and both or neither is a 422 with the reason `citations_or_text`. N-1 still requires
