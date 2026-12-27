@@ -1154,22 +1154,24 @@ async def _people_only(
 
 class ActiveRecord(NamedTuple):
     """A decision's active record, its writer's: its id, its fields, its people fields as
-    `read_people` serves them, and its stored version."""
+    `read_people` serves them, its stored version, and the class it stores ('' for a
+    record that stores none), by which its people are read as its text is
+    (`decision.read_class`)."""
 
     record_id: str
     record: dict[str, Any]
     people: People
     writer_agent: str
     version: int
+    source_class: str
 
     @classmethod
     def of(cls, rec: DecisionRecord) -> ActiveRecord:
         """The active record `rec` as read."""
         fields = parse_record_json(rec.record_json)
         agent = rec.identity[0]
-        return cls(
-            str(rec.record_id), fields, read_people(fields, writer_agent=agent), agent, rec.version
-        )
+        people = read_people(fields, writer_agent=agent)
+        return cls(str(rec.record_id), fields, people, agent, rec.version, rec.source_class)
 
 
 class _Records(NamedTuple):

@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, Protocol
 
 from fastapi import HTTPException
 
@@ -179,17 +179,38 @@ async def _decision_records(
     return out
 
 
-def read_class(record_class: str, writer: MemoryRow | None) -> str:
+class _Classed(Protocol):
+    """What stores a class: a memory row, a kind's head, or a record as read."""
+
+    @property
+    def source_class(self) -> str: ...
+
+
+def read_class(record_class: str, row: _Classed | None) -> str:
     """The class a decision's text is read by, the copied class only (`copied_of`), from
     the class its record stores (`record_class`) and its writer's live row at the key
-    (`writer`): the row's class and, where the record stores one, the record's too, so a
+    (`row`): the row's class and, where the record stores one, the record's too, so a
     record a copy wrote stays copied after a write in Loom replaced its row, and a record
     that stores none is read by the row alone. With no writer's row (a record written
     with none, or one a failed retire left behind its deleted row) the record's class
     alone, `imported` for a record that stores none."""
-    if writer is None:
+    if row is None:
         return copied_of(record_class)
-    return copied_of(writer.source_class, record_class or writer.source_class)
+    return copied_of(row.source_class, record_class or row.source_class)
+
+
+def kept_class(
+    own: DeclaredSourceClass | None, row: _Classed, record: _Classed
+) -> DeclaredSourceClass | None:
+    """The class a write that declares `own` stores text of the decision `row` with, when
+    it keeps text of the decision's record `record` (the live one a version is written
+    over, or the one a settle makes current): the copied class the decision is read by
+    (`read_class`), `imported` when `own` is, so text a copy wrote is not stored as
+    written in Loom; and `own` for a decision read as written in Loom."""
+    read_by = read_class(record.source_class, row)
+    if not read_by:
+        return own
+    return "imported" if "imported" in (read_by, own) else "external"
 
 
 async def _decision_rows(
@@ -708,13 +729,17 @@ async def write_version(
     keeps (`svc.kept_names`), at most MAX_ROW_ENTITIES. A history version (said before the
     current one) writes no memory row: a closed record whose interval runs to the next
     version by said time, the one before it closed at `said_at` (moved since its read, it
-    refuses), and the key's revision kept, read inside the write's own consistency."""
+    refuses), and the key's revision kept, read inside the write's own consistency. Either
+    version keeps the category and scenario of `writer`'s record (`version_payload`), so
+    it is stored with the stricter of its source's class and the copied class the decision
+    is read by (`kept_class`), its row and its record alike."""
     from server.memory.app.write import served_sha256
 
     target = svc.parse_record_json(writer.record_json)
     payload = version_payload(inp, people, target, said_at=said_at)
+    source_class = kept_class(inp.source_class, row, writer)
     if history:
-        return await _write_history(row, writer, payload, said_at, inp.source_class)
+        return await _write_history(row, writer, payload, said_at, source_class)
     kept = svc.kept_names(row.entities, svc.label_fields(target), svc.label_fields(payload))
     caller_tags = [t for t in inp.tags if t and t.strip().lower() != PROPOSED_TAG]
     repo_tags = [t for t in row.tags if t.startswith("repo:") and t not in caller_tags]
@@ -731,7 +756,7 @@ async def write_version(
         tags=[*_decision_tags(payload["category"]), *caller_tags, *repo_tags, *stage_tags],
         valid_at=said_at,
         files=inp.files if inp.files is not None else svc.decision_files(payload),
-        source_class=inp.source_class,
+        source_class=source_class,
         source_resource_id=inp.source_resource_id,
         if_match_sha256=served_sha256(row),
         revises=writer,
@@ -753,10 +778,11 @@ async def _write_history(
 ) -> str:
     """The closed record of a version said before the key's current one (`write_version`),
     stored as a current version's record is: with its class (`source_class`, a declared
-    downgrade), the removals the decision's `row` carries, and no memory id. A record the
-    blacklist refuses raises first. The version said just before it is closed at
-    `said_at` first, over the version read, so the intervals never overlap; one that moved
-    since its read refuses, writing nothing, and the caller reads the decision again."""
+    downgrade, as `kept_class` names it), the removals the decision's `row` carries, and
+    no memory id. A record the blacklist refuses raises first. The version said just
+    before it is closed at `said_at` first, over the version read, so the intervals never
+    overlap; one that moved since its read refuses, writing nothing, and the caller reads
+    the decision again."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
     from server.memory.domain.decision_versions import (
         VersionStamp,
@@ -1473,10 +1499,12 @@ async def rewrite_decision(
     quote writes, such as a speaker's, stays; with none sent, the new text would store
     none and the entity extractor would tag it from the statement alone.
 
-    The version keeps the class the row is read by when a write may declare it
-    (`fenced_class`): a copied row's, a model's inference, and `imported` for a row that
-    stores no class or one Loom does not know, whose text the rewrite keeps."""
-    read_by = fenced_class(row.source_class)
+    The version keeps text of `writer`'s record, so it stores the copied class the
+    decision is read by (`kept_class`): its row's or that record's, `imported` for a row
+    that stores no class or one Loom does not know. A decision read as written in Loom
+    keeps the class of its row when a write may declare it (`fenced_class`), a model's
+    inference; a record that stores no class is read by the row alone."""
+    own = fenced_class(row.source_class)
     before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
@@ -1490,7 +1518,7 @@ async def rewrite_decision(
         tags=tags,
         valid_at=row.valid_at if valid_at is None else valid_at,
         files=row.files,
-        source_class=read_by if is_declarable(read_by) else None,
+        source_class=kept_class(own if is_declarable(own) else None, row, writer),
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
         carried_pin=await app_provenance.carried_pin(row),

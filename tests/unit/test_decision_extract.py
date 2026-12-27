@@ -438,7 +438,7 @@ class _World:
     def record(self, key: str, fields: dict[str, Any], **row: Any) -> None:
         """A row and the key's active record, written by that row's identity."""
         r = self.add(key, **row)
-        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None)  # type: ignore[arg-type]
+        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, "derived")  # type: ignore[arg-type]
         self.records[key] = (writer, fields)
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
@@ -5402,7 +5402,8 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
     world = _World(monkeypatch, [c])
     # The record's writer has no row (deleted between the reads); another identity's row
     # holds the key.
-    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", json.dumps(_same_fields(c)), None)  # type: ignore[arg-type]
+    fields = json.dumps(_same_fields(c))
+    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived")  # type: ignore[arg-type]
     world.records[_key(c)] = (writer, _same_fields(c))
     world.add(_key(c), agent="claude")
     report = await _run()

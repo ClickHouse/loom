@@ -208,7 +208,9 @@ class _Planes:
             d = planes.decisions.get(key)
             if d is None or key in planes.gone_under_lease:
                 return None
-            return WriterRecord(*d["identity"], json.dumps(d["record"]), _at(d["ingested"]))
+            return WriterRecord(
+                *d["identity"], json.dumps(d["record"]), _at(d["ingested"]), "derived"
+            )
 
         async def get_by_key(ident: Any, key: str, **kw: Any) -> Any:
             d = planes.decisions.get(key)
