@@ -424,7 +424,11 @@ _SENTENCE_GAP = re.compile(r"(?<=[.!?])\s+")
 _APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
 
 
-_FOLLOWUP_RESET = re.compile(r"(^|[.!?])\s*(?:please\s+)?reset(?=\s+(?:an?|the|your|our)\s)", re.I)
+_FOLLOWUP_RESET = re.compile(
+    r"(^|[.!?])\s*(?:please\s+)?(?:(?:do\s+not|don['’]t|never)\s+)?"
+    r"reset(?=\s+(?:an?|the|your|our)\s)",
+    re.I,
+)
 _CHANGE_REFERENCE = re.compile(
     r"(?:^|[.!?])\s*(?:it|this|that|they|the (?:change|switch|update|increase|decrease))\b", re.I
 )
@@ -434,7 +438,9 @@ def _ambiguous_change(text: str, peer: str = "") -> bool:
     """A reversed, denied or multi-service change does not establish one new value."""
     if multiple_targets(text):
         return True
-    statement = _change_statement(text)
+    offset, stop = _change_span(text, peer)
+    statement = text[offset:stop]
+    text, peer = text[offset:], peer[offset:]
     head = _one_service(statement)
     claim, _ = _history_target(head)
     change = _CHANGE_FROM.search(head) or _WAS_NOW.search(head) or _HISTORY_END.search(claim)
@@ -617,6 +623,7 @@ def multiple_targets(text: str) -> bool:
         return False
     targets = {_service_name(m["scope"]) for m in _VALUE_SERVICE.finditer(text)}
     targets.update(_service_name(m["scope"]) for m in _SERVICE_BEFORE_VALUE.finditer(text))
+    targets.update(_service_name(m["scope"]) for m in _SERVICE_AFTER_SITE.finditer(text))
     if applies:
         targets.add(_service_name(first_statement(applies["scope"]).rstrip(".!?")))
     return len(targets) > 1
@@ -703,10 +710,13 @@ def _history_scope(text: str) -> tuple[str, str]:
     return text, ""
 
 
-def _change_statement(text: str) -> str:
-    """Keep any preface and the whole change. “It is now off” and
-    “It was on” can finish it in a second sentence."""
-    start = 0
+def _change_span(text: str, peer: str = "") -> tuple[int, int]:
+    """Skip a complete change shared with the peer. Keep a present
+    statement with its history, even when only “It was ...” differs."""
+    shared = _shared_intro(text, peer)[0] if peer and _CHANGE_WORD.search(text) else 0
+    if shared and not (_CHANGE_WORD.search(text, shared) or _CHANGE_WORD.search(peer, shared)):
+        shared = 0
+    offset = start = 0
     previous = ""
     for end in _SENTENCE_GAP.finditer(text):
         sentence = text[start : end.start()]
@@ -721,30 +731,23 @@ def _change_statement(text: str) -> str:
             or _HISTORY_END.search(pair)
             or (_CHANGE_WORD.search(sentence) and _history_scope(sentence)[1])
         ):
-            return text[: end.start()]
-        previous = sentence + end[0]
+            if end.end() > shared:
+                return offset, end.start()
+            offset = end.end()
+            previous = ""
+        else:
+            previous = sentence + end[0]
         start = end.end()
-    return text
+    return offset, len(text)
 
 
 def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
-    if peer and _CHANGE_WORD.search(text):
-        start, _ = _shared_intro(text, peer)
-        # A shared change to another setting must not take the place
-        # of the change under review. Keep the preface on both sides.
-        if (
-            start
-            and _CHANGE_WORD.search(text, 0, start)
-            and (_CHANGE_WORD.search(text, start) or _CHANGE_WORD.search(peer, start))
-        ):
-            claim, prior = _stated_values(text[start:])
-            return text[:start] + claim, prior
     original = text
-    text = _change_statement(text)
-    suffix = original[len(text) - 1 :] if text != original else ""
-    applies = _APPLIES.match(original, len(text))
-    text, target = _history_target(_one_service(text))
+    start, end = _change_span(text, peer)
+    suffix = original[end - 1 :] if end < len(original) else ""
+    applies = _APPLIES.match(original, end)
+    text, target = _history_target(_one_service(text[start:end]))
     previous: list[str] = []
     date = ""
 
@@ -784,7 +787,7 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
             if _service_name(inline["scope"]) == _service_name(scope):
                 value = value[: inline.start()]
         value = value.rstrip(".!?") + suffix
-    return value, previous
+    return original[:start] + value, previous
 
 
 def current_claims(a: str, b: str) -> tuple[str, str]:
@@ -1035,6 +1038,14 @@ _FOR_TARGET = re.compile(_FOR_SERVICE + r"$", re.I)
 _FOR_WORD = re.compile(r"\bfor\b", re.I)
 _VALUE_SERVICE = re.compile(
     rf"(?P<value>{_SERVICE_VALUE.pattern})(?P<service>{_FOR_SERVICE})"
+    r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
+    re.I,
+)
+# In “1ms in production for billing” the environment qualifies the
+# reading. The service still counts when checking the whole record.
+_SERVICE_AFTER_SITE = re.compile(
+    rf"(?:{_SERVICE_VALUE.pattern})\s+(?!for\b){VALUE_QUALIFIER}"
+    rf"(?:\s+(?!(?:for|to|and|but)\b)[\w-]+){{1,8}}{_FOR_SERVICE}"
     r"(?=\s+(?:to|and|but|instead\s+of)\b|[,;.!?]|$)",
     re.I,
 )
@@ -1340,7 +1351,8 @@ def _change_amounts(text: str) -> tuple[str, str, str] | None:
     if not _CHANGE_WORD.search(text) or not re.search(r"\d", text):
         return None
     # A service after either amount is not part of the unit.
-    claim = _SERVICE_BEFORE_VALUE.sub("", _change_statement(text))
+    _, stop = _change_span(text)
+    claim = _SERVICE_BEFORE_VALUE.sub("", text[:stop])
     body = _VALUE_SERVICE.sub(r"\g<value>", claim)
     if change := _CHANGE_FROM.search(body) or _WAS_NOW.search(body):
         old = change["old"]

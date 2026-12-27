@@ -2265,6 +2265,22 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
         ("The retry limit is 40, up from 12.", "The retry limit is 40."),
         ("The retry limit is 40. It was 12.", "The retry limit is 40."),
         (
+            "The retry limit is now 40. It was 12.",
+            "The retry limit is now 40. It was 20.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry limit is now 40. It was 12.",
+            "The timeout is 1 ms, down from 2 ms. The retry limit is now 40. It was 20.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms, up from 12 ms in production. Reset the timer.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms instead of 12 ms in production. Reset the timer.",
+        ),
+        (
             "The retry limit is 40 attempts per batch.",
             "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
         ),
@@ -2476,6 +2492,8 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
         ("Read the note. ", " Contact Pat."),
         ("", " Do not contact Pat."),
         ("", " Reset the counter before retrying."),
+        ("", " Do not reset the counter before retrying."),
+        ("", " Never reset the counters."),
         ("Never log an attempt. ", " Do not contact Pat."),
     ],
 )
@@ -2511,6 +2529,18 @@ async def test_a_service_named_in_the_change_preserves_the_decision(
         (
             "The retry policy is on for billing.",
             "The retry policy was on for billing. It is now off for shipping.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing. The retry policy is off for shipping.",
+            "The retry delay is 2ms in production for billing. The retry policy is off for shipping.",
+        ),
+        (
+            "The retry policy is on in production for billing.",
+            "The retry policy was on in production for billing. It is now off in production for shipping.",
+        ),
+        (
+            "The retry delay is 12 ms in production for billing. The retry policy is on in production for shipping.",
+            "The retry delay is 40 ms, up from 12 ms in production for billing. The retry policy is on in production for shipping.",
         ),
         (
             "The retry policy is on for shipping.",

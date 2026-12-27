@@ -1680,6 +1680,48 @@ async def test_a_measurement_keeps_its_history_between_shared_sentences(
         assert result.verdict == "conflict" and result.review
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("distance", [0.01, 0.1])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry limit is now 40. It was 12.",
+            "The retry limit is now 40. It was 20.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry limit is now 40. It was 12.",
+            "The timeout is 1 ms, down from 2 ms. The retry limit is now 40. It was 20.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms, up from 12 ms in production. Reset the timer.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Do not reset the counters.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms, up from 12 ms in production. Do not reset the counters.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Don't reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms, up from 12 ms in production. Don't reset the timer.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms instead of 12 ms in production. Reset the timer.",
+        ),
+    ],
+)
+async def test_the_current_reading_agrees_across_different_histories(
+    env: NS, reverse: bool, policy: str, distance: float, first: str, second: str
+) -> None:
+    old, new = map(json.dumps, (second, first) if reverse else (first, second))
+    env.rows[:] = [_row(_P1, "records/first", old, distance)]
+    result = await _check(new, memory_key="records/next", resolved_policy=policy)
+    assert result.verdict == ("duplicate" if distance == 0.01 else "clear")
+    assert not result.review
+
+
 @pytest.mark.parametrize("station", ["5", "−5"])
 def test_the_station_number_is_not_the_old_temperature(station: str) -> None:
     from server.memory.domain.conflicts import current_claims, quotes_old_value

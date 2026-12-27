@@ -64,6 +64,19 @@ def _peer(mid: str, key: str, value: str, valid_at: str | None) -> dict[str, Any
     }
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("intro", ["", "The timeout is 1 ms, down from 2 ms. "])
+def test_a_different_history_does_not_change_the_current_reading(reverse: bool, intro: str) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    a, b = (f'"{intro}The retry limit is now 40. It was {n}."' for n in (12, 20))
+    if reverse:
+        a, b = b, a
+    assert not intra_batch_supersessions([a, b], ["first", "next"])
+    peer = _peer("one", "first", a, "2023-05-23") | {"cos": 0.99}
+    assert not vu.decide_links("two", "next", b, "2023-05-24", [peer])
+
+
 @pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("backfill", [True, False])
 def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_current_limit(
@@ -97,6 +110,16 @@ def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_curren
             "5",
         ),
         ("The retry limit changed from 12 for billing to {} for shipping", "40", "20"),
+        (
+            "The retry delay is {}ms in production for billing. The retry policy is off for shipping",
+            "1",
+            "2",
+        ),
+        (
+            "The retry delay is 1ms at station 1 for billing. The retry policy is {} in production for shipping",
+            "on",
+            "off",
+        ),
     ],
 )
 def test_a_change_to_one_of_two_services_cannot_retire_the_whole_record(
