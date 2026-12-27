@@ -531,6 +531,76 @@ def test_a_memory_only_postgres_holds_marks_the_name_in_use(
     assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in statements[0]
 
 
+def _copied_org_tables() -> set[str]:
+    """The ClickHouse tables with an `org` column that a `table_copied:` boot step copies."""
+    from server import boot
+    from tests.unit import schema_ddl
+
+    copied = [s.split(":", 1)[1] for s in boot.MODE_STEPS if s.startswith("table_copied:")]
+    return {f"loom.{t}" for t in copied if "org" in schema_ddl.columns(t)}
+
+
+class _OrgProbe:
+    """Lists `tables` as the org-keyed tables and keeps the probe's statement."""
+
+    def __init__(self, tables: set[str]) -> None:
+        self.tables = sorted(tables)
+        self.probes: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, str]]:
+        return [{"database": "loom", "name": t.removeprefix("loom.")} for t in self.tables]
+
+    async def query_one(self, sql: str, params: Any = None) -> None:
+        self.probes.append(sql)
+
+
+def _org_probe(monkeypatch: pytest.MonkeyPatch, postgres: bool) -> tuple[_OrgProbe, list[str]]:
+    """The org probe of a sign-up under the authority `postgres` names: its ClickHouse
+    statement and the Postgres statements it sent."""
+    from server.core import pg
+    from server.identity.app.directory import IdentityDirectory
+
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> None:
+        sent.append(sql)
+
+    probe = _OrgProbe(_copied_org_tables() | {"loom.memory", "loom.agent_events"})
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(namespace_census, "_default_client", lambda: probe)
+    assert not asyncio.run(IdentityDirectory().org_in_use("acme"))
+    return probe, sent
+
+
+def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a `table_copied:` step passed, no server statement reads its ClickHouse table
+    (tests/integration/_moved_tables.py), and every serving process boots past the steps:
+    the probe leaves each such table out and Postgres answers for its rows."""
+    from server.erasure.store.steps_pg import PG_ORG_COPIES
+
+    probe, sent = _org_probe(monkeypatch, postgres=True)
+    (statement,) = probe.probes
+    assert "FROM loom.memory WHERE" in statement
+    assert [t for t in _copied_org_tables() if f"FROM {t} WHERE" in statement] == []
+    (held,) = sent
+    for table in PG_ORG_COPIES.values():
+        assert f"FROM {table} WHERE org = $1 LIMIT 1" in held
+
+
+def test_under_clickhouse_only_the_org_probe_reads_every_org_table_but_the_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe, sent = _org_probe(monkeypatch, postgres=False)
+    (statement,) = probe.probes
+    for table in _copied_org_tables() | {"loom.memory"}:
+        assert f"FROM {table} WHERE org = {{org:String}} LIMIT 1" in statement
+    assert "loom.agent_events" not in statement
+    assert sent == []
+
+
 def test_a_collection_name_is_not_signed_up(ch: _CH) -> None:
     """A collection is made only with collection.create, as namespace.register enforces."""
     status, detail = _refusal(_signup, "col-team")

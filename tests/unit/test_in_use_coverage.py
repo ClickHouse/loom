@@ -472,6 +472,23 @@ def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> Non
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
 
 
+def test_each_org_table_a_boot_step_copies_is_read_in_postgres_by_the_org_check() -> None:
+    """Under Postgres the org probe leaves out the ClickHouse table of each `table_copied:`
+    step with an `org` column, and `pg_holds_org` reads the Postgres table that took its
+    rows."""
+    from server import boot
+    from server.erasure.store.steps_pg import PG_ORG_COPIES
+    from tests.unit import schema_ddl
+
+    copied = [s.split(":", 1)[1] for s in boot.MODE_STEPS if s.startswith("table_copied:")]
+    keyed = {f"loom.{t}" for t in copied if "org" in schema_ddl.columns(t)}
+    assert set(PG_ORG_COPIES) == keyed
+    sql = migrated_sql()
+    for table in PG_ORG_COPIES.values():
+        create = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\);", sql, re.S)
+        assert create and re.search(r"^\s+org text\b", create.group(1), re.M), table
+
+
 def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:
     """Under Postgres the ClickHouse statement leaves out each table whose ClickHouse rows
     go stale, and `pg_holds_namespace` reads its Postgres rows."""
