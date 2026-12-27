@@ -2431,14 +2431,17 @@ labels the run once `loom.done` arrives finds the record. `false` means the serv
 confirm the record, so a label on that run may answer as missing; a server that predates
 answer feedback sends neither field. A mirrored answer and an answer whose asker the
 directory could not fold to one person are never recorded. Nor is an answer an erasure
-may have passed: an erasure of a namespace the answer read, or of a user the row names
-(its asker, or the user its audience names), that had not finished when the request
-arrived, or finished since (`unfinished_since` on the erasure ledger), may already have
-run its step for the table, and a row written then would keep what it erased. Another
-user's erasure leaves the answer alone, and so does an abandoned one, which would stay
-unfinished for good. Resumed, a namespace's erasure counts the row in its residue census,
-while a user's counts only the rows stamped up to the second it was recorded: the answer
-row, stamped when written, is no residue of it. An erasure ledger, or a directory read the
+may have passed: an erasure of a namespace the answer read, a person erasure of one of
+those namespaces (any person erasure counts for a mirror's name: its step deletes in every
+mirror its namespaces have had, and the name does not say whose mirror it is), or an
+erasure of a user the row names (its asker, or the user its audience names), that had not
+finished when the request arrived, or finished since
+(`unfinished_since` on the erasure ledger), may already have run its step for the table,
+and a row written then would keep what it erased. Another user's erasure leaves the answer
+alone, and so does an abandoned one, which would stay unfinished for good. Resumed, a
+namespace's erasure counts the row in its residue census, while a user's or a person's
+counts only the rows stamped up to the second it was recorded: the answer row, stamped
+when written, is no residue of it. An erasure ledger, or a directory read the
 check needs, that cannot be read leaves the answer unrecorded too, as do 100 or more
 unfinished erasures in the org.
 An answer whose write failed or was not confirmed within two seconds
@@ -2501,7 +2504,10 @@ keeps a row within the live setting, so a lowered one applies at once. A user er
 deletes the rows that name the user: their labels and the answers they asked, and an
 answer whose audience is that user. A namespace erasure deletes every answer asked in the
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
-item keys. MCP does not serve the operation: an agent's label would read as a person's.
+item keys. A person erasure deletes the rows of an answer asked in or reading its
+namespaces that name the person by an address or chat member id that is no Loom account
+and name no Loom user ([read receipts](read-receipts.md#a-person-erasure)). MCP does not
+serve the operation: an agent's label would read as a person's.
 
 ### Listing answer labels
 
@@ -2771,15 +2777,17 @@ namespace; one whose grants on such a namespace could not be read is refused wit
 (503). A close of a label that does not wait answers `closed: false`. The closed copy
 keeps the label's note and stamp, so a close is refused with 409 `ERASURE_RUNNING` while
 an erasure that deletes the label (of its labeler, of the home namespace or of a namespace
-the answer read) is unfinished or has finished since the close began, read in one look at
-the erasure ledger that leaves out an abandoned one, as the record does. That look takes
-at most 100 unfinished erasures in the org, and a full page refuses the close whatever its
-erasures reach. An erasure ledger, or a directory read the check needs, that cannot be read
-fails the close with that read's error, and nothing is written. The check and the write
-share no fence with the eraser: an erasure recorded between them can leave the copy
-behind, and its residue census then counts the copy and re-opens the step that deletes it.
-A newer label by the same labeler replaces the closed one and waits again when it is a
-report. MCP does not serve the close: only a person settles a label.
+the answer read, or a person erasure of one of those namespaces, which deletes the labels
+that name its person by an address that is no Loom account, and for a mirror's name any
+person erasure, as for the record) is unfinished or has finished since the close began,
+read in one look at the erasure ledger that leaves out an abandoned one, as the record
+does. That look takes at most 100 unfinished erasures in the org, and a full page refuses
+the close whatever its erasures reach. An erasure ledger, or a directory read the check
+needs, that cannot be read fails the close with that read's error, and nothing is written.
+The check and the write share no fence with the eraser: an erasure recorded between them
+can leave the copy behind, and its residue census then counts the copy and re-opens the
+step that deletes it. A newer label by the same labeler replaces the closed one and waits
+again when it is a report. MCP does not serve the close: only a person settles a label.
 
 ## Stored data and erasure
 

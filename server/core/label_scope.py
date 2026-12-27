@@ -2067,9 +2067,11 @@ _ANSWER_FEEDBACK = (
     "and a namespace erasure deletes every row that names the namespace"
 )
 _DECISION_SAMPLE = (
-    "a namespace admin's decision sample: its rule, and items named by address, revision "
-    "and memory key, no text; a reply lists an item only when the reader's label condition "
-    "admits its document or the reader's access list admits its copy at its exact address"
+    "a namespace's decision sample tasks: each task's rule, its items named by address, "
+    "revision and memory key, its labellers' claims, labels and adjudications (spans, "
+    "pointers and dates) and its report's figures, never an item's text; a reply names an "
+    "item only when the reader's label condition admits its document or the reader's "
+    "access list admits its copy at its exact address"
 )
 
 _CONTENT_THROUGH_HEAD = (

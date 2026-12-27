@@ -1328,14 +1328,18 @@ with what the run read ([labelling a write from its run](#labelling-a-write-from
   longest `LOOM_LABELS_TOKEN_RUN_WINDOW_S` can be, when that is sooner. Under the Postgres
   authority the retention sweep deletes expired rows.
 - **Erasure.** A namespace erasure deletes the runs' reads of that namespace, a user
-  erasure the reads the user made or that were made for them, and a session erasure the
-  reads of that namespace's session, by the namespace each request named as its own,
-  whatever namespace it read. Each reader's read of a namespace is a row of its own, so
-  erasing one reader leaves the run's record of another's read of the same namespace. A
-  process remembers the reads it recorded, so a reply that repeats them writes nothing,
-  until it hears on the grant watermark (`LOOM_ACL_WATERMARK_POLL_SECONDS`) of an erasure
-  that deleted runs' reads, a namespace's, a user's or a session's; a process that cannot
-  read the watermark remembers them for at most five minutes.
+  erasure the reads the user made or that were made for them, a session erasure the reads
+  of that namespace's session, by the namespace each request named as its own, whatever
+  namespace it read, and a person erasure the reads of its namespaces that name the person
+  by an address or chat member id that is no Loom account, and those of a run's begin,
+  parent and marker rows that name the person, found by the namespace their request named
+  as its own ([person erasure](../architecture/speaker-erasure.md)). Each reader's read of a
+  namespace is a row of its own, so erasing one reader leaves the run's record of
+  another's read of the same namespace. A process remembers the reads it recorded, so a
+  reply that repeats them writes nothing, until it hears on the grant watermark
+  (`LOOM_ACL_WATERMARK_POLL_SECONDS`) of an erasure that deleted runs' reads, a
+  namespace's, a user's, a session's or a person's; a process that cannot read the
+  watermark remembers them for at most five minutes.
 
 Nothing is recorded, and nothing refused, until every live replica runs the release that
 added the record; until then a process that cannot read which releases serve records

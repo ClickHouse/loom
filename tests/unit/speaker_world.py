@@ -1194,6 +1194,12 @@ class World:
             tables = (*steps_memory.EVENT_TABLES, "loom.agent_spend_hourly")
             return sum(w.receipt_rows.pop(t, 0) for t in tables)
 
+        async def delete_speaker_reads(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("reads")
+            return sum(w.receipt_rows.pop(t, 0) for t in steps_ledgers.SPEAKER_READS)
+
         async def count_speaker_rows(
             org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
         ) -> dict[str, int]:
@@ -1222,6 +1228,7 @@ class World:
         monkeypatch.setattr(entity_key, "ensure", entity_key_loaded)
         monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
         monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
+        monkeypatch.setattr(steps_ledgers, "delete_speaker_reads", delete_speaker_reads)
         monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)
         monkeypatch.setattr(steps_memory, "scrub_speaker_events", scrub_speaker_events)
         monkeypatch.setattr(aliases, "held_by_loom_principal", held_by_loom_principal)
