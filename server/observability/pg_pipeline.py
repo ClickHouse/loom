@@ -9,8 +9,9 @@
   A proposal queue still missing a row after the wait reports `outcome=unpublished`.
 - `loom.pg.projection_lag_ms`: from a revision's commit transaction's start to its
   delivery clearing its last search target (the document landed, or a claim settled a
-  revision no longer served unsent), on Postgres's clock, recorded once that commits
-  (`pg_memory.complete`), by path: the delivery's first claim (`flush`) or a later one.
+  revision no longer served unsent; its memory row when a `memory.set` stores the document
+  after its answer), on Postgres's clock, recorded once that commits (`pg_memory.complete`),
+  by path: the delivery's first claim (`flush`) or a later one.
 - `loom.pg.backlog` {source, state} and `loom.pg.oldest_pending_age_s` {source}: one
   reading per delivery pass, taken first in the pass by the worker that owns the source
   and exported by the process that runs it (the workers child by default, else the lease
@@ -297,7 +298,8 @@ def record_search_wait(outcome: str, wait_ms: float) -> None:
 
 
 def record_projection_lag(lag_ms: float, *, redelivered: bool) -> None:
-    """A revision whose delivery cleared its last search target. Never raises."""
+    """A revision whose delivery cleared its last search target, or its memory row when a
+    `memory.set` stores the document after its answer. Never raises."""
     try:
         if _projection_lag is not None:
             _projection_lag.record(
@@ -345,7 +347,8 @@ def register(meter: Any) -> None:
     _projection_lag = meter.create_histogram(
         name="loom.pg.projection_lag_ms",
         description="From a revision's commit to its delivery clearing its last search "
-        "target (landed, or settled unsent when no longer served), on Postgres's clock, "
+        "target (landed, or settled unsent when no longer served; its memory row when a "
+        "memory.set stores the document after its answer), on Postgres's clock, "
         "by path (flush|redelivered)",
         unit="ms",
     )

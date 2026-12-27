@@ -2068,8 +2068,8 @@ async def _complete_in(
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
         "SELECT d.org, d.namespace, d.seq, d.committed_at, d.targets, d.lease_token, "
-        "d.vectors_follow, extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 "
-        f"AS lag_ms FROM loom.memory_deliveries d, {_HELD_LIST} "
+        "d.vectors_follow, extract(epoch FROM clock_timestamp() - d.committed_at) * 1000 AS lag_ms "
+        f"FROM loom.memory_deliveries d, {_HELD_LIST} "
         f"WHERE {_HELD_MATCH} ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d",
         *keys,
     )

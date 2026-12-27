@@ -1662,8 +1662,8 @@ admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or f
 batch's first commit).
 
 Writes that wait for their verdict and are each other's peers therefore commit one at a
-time, each seeing the ones before it but a new key that answered before its verdict, until
-its document is in. A namespace whose admissions cannot keep up answers 503
+time, each seeing the ones before it; a new key that answered before its verdict is seen
+once its document is in. A namespace whose admissions cannot keep up answers 503
 `ADMISSION_CONTENDED` once a write has re-checked for `LOOM_PG_ADMISSION_DEADLINE_MS`:
 excess work is refused, never queued without bound. A head that kept changing answers the
 same after `LOOM_PG_ADMISSION_ROUNDS` starts. One namespace therefore commits no faster than

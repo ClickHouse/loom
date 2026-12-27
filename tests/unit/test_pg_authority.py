@@ -2331,13 +2331,15 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     assert held_back == [4] and [r["version"] for r in indexed] == [30]
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside_the_copys_claim"])
 async def test_a_document_held_at_the_newer_copy_the_head_serves_settles_its_claim(
-    monkeypatch,
+    monkeypatch, beside: bool
 ) -> None:
     """A claim whose revision staged no vectors, old enough to be sent as a stub, whose
     key's head is now a pin copied over it at a later version: the writer of the revision
     inserted its document at the copy's version (`set_after_answer`), so the claim settles
-    as held and no stub is sent over that document."""
+    as held and no stub is sent over that document, also when the copy's own claim, in the
+    same send, already asked for it."""
     from dataclasses import replace
 
     from server.memory.app import pg_delivery
@@ -2359,6 +2361,9 @@ async def test_a_document_held_at_the_newer_copy_the_head_serves_settles_its_cla
         row=row,
     )
     copy = {**row, "version": 2}
+    claims = [claim]
+    if beside:
+        claims.append(replace(_claim(2, pg_memory.SEARCH_DOC), lease_token=12, row=copy))
     reads, completed, inserted = [], [], []
 
     async def none(*a, **kw):
@@ -2366,9 +2371,8 @@ async def test_a_document_held_at_the_newer_copy_the_head_serves_settles_its_cla
 
     async def held(keys, **kw):
         reads.append(keys)
-        return (
-            {pg_publish.document_key(copy): "m"} if keys == [pg_publish.document_key(copy)] else {}
-        )
+        doc = pg_publish.document_key(copy)
+        return {doc: "m"} if doc in keys else {}
 
     async def heads(owed, deadline):
         return [replace(c, row=copy) for c in owed]
@@ -2389,11 +2393,15 @@ async def test_a_document_held_at_the_newer_copy_the_head_serves_settles_its_cla
     monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", insert)
     monkeypatch.setattr(pg_memory, "complete_each", complete_each)
-    assert await pg_delivery._publish([claim]) == 1
-    assert reads == [[pg_publish.document_key(row)], [pg_publish.document_key(copy)]]
+    assert await pg_delivery._publish(claims) == len(claims)
+    asked = [pg_publish.document_key(c.row) for c in claims]
+    assert reads == ([asked] if beside else [asked, [pg_publish.document_key(copy)]])
     assert inserted == []
     doc = pg_memory.SEARCH_DOC
-    assert completed == [pg_memory.Clear(("o", "n", 1), doc, 11, 0, "m")]
+    settled = [pg_memory.Clear(("o", "n", 1), doc, 11, 0, "m")]
+    if beside:
+        settled.append(pg_memory.Clear(("o", "n", 2), doc, 12, 0, "m"))
+    assert sorted(completed) == settled
 
 
 @pytest.mark.parametrize("queue_fails", [False, True])

@@ -248,11 +248,10 @@ async def test_a_document_that_follows_its_answer_times_the_lanes_by_its_memory_
     await tx.start()
     try:
         await conn.execute(
-            "UPDATE loom.memory_deliveries SET targets = $3, vectors_follow = true "
-            "WHERE (org, namespace, seq) = ($1, $2, $4)",
-            *seqs[0][:2],
+            "UPDATE loom.memory_deliveries SET targets = $4, vectors_follow = true "
+            "WHERE (org, namespace, seq) = ($1, $2, $3)",
+            *seqs[0],
             pg_memory.SEARCHED,
-            seqs[0][2],
         )
         token = await conn.fetchval(
             "SELECT lease_token FROM loom.memory_deliveries "
