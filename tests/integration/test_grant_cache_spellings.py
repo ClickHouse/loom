@@ -10,8 +10,8 @@ to cap: their revoked rows cap a token's claim, their live grants never admit it
 
 A verified alias of the person of a held account ties too, so a grant stored under the
 address counts as one under the handle; a pending or removed alias does not, nor does one
-another account holds (its handle, or its verified email: a typed one holds nothing), nor
-any alias of a deactivated person.
+another person's account holds (its handle, or its verified email: a typed one holds
+nothing), nor any alias of a deactivated person. One the person's own accounts hold ties.
 
 A row under `public` is the public principal's grant, which every caller holds: for a
 person whose older account's handle is `public` it ranks 0 and stays in the map, and the
@@ -30,7 +30,8 @@ from typing import Any
 
 import pytest
 
-from server.core import grant_cache, pg
+from server.auth import pg_alias_rows, pg_sso_links
+from server.core import grant_cache, mode_steps, pg
 from server.core.paths import REPO_ROOT
 from server.core.repo_base import _default_client
 from server.identity.store import grants as grants_repo
@@ -71,6 +72,9 @@ CASES = [
     ),
     # a deactivated person's verified alias ties nobody
     ("dd", {}, ["dd"], ["dd", "dd@x"]),
+    # aliases only the person's own accounts hold tie: o, the handle of both, and o2@x,
+    # the second's verified email, whose grant only the alias reaches from o@x
+    ("o@x", {"o-own": 2, "o-ns": 2}, ["o@x", "o", "o@x", "o", "o2@x"], []),
     # three rows, each read: a verified account, an unverified one, a release that kept m
     (
         "m",
@@ -113,6 +117,10 @@ def _accounts(org: str) -> list[dict[str, Any]]:
         # The persons of the aliases (`_aliases`): one active, one deactivated.
         account("al", "al", "al@x"),
         account("dd", "dd", "dd@x", active=False),
+        # One person's two accounts, the second's handle stored in capitals, whose own
+        # addresses are that person's aliases.
+        account("o1", "o", "o@x"),
+        account("o2", "O", "o2@x"),
     ]
 
 
@@ -126,6 +134,8 @@ def _aliases(org: str) -> list[tuple[str, str, str]]:
         ("al", "u@x", "verified"),
         ("al", _linked(org), "verified"),
         ("dd", "dd-old@x", "verified"),
+        ("o", "o", "verified"),
+        ("o", "o2@x", "verified"),
     ]
 
 
@@ -158,6 +168,8 @@ def _grants(org: str) -> list[tuple[str, str, bool]]:
         ("al-pend", "al-pending@x", False),
         ("al-rm", "al-gone@x", False),
         ("dd-ns", "dd-old@x", False),
+        ("o-own", "o", False),
+        ("o-ns", "o2@x", False),
     ]
     return shared + own + public + aliased
 
@@ -247,10 +259,11 @@ async def org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
 async def pg_org(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     """The same rows in the registry's, the links', the aliases' and the grants' heads, on a
     database of the test's own (LOOM_PG_DSN) under the Postgres authority, with no
-    ClickHouse."""
+    ClickHouse, the copies of the links and the alias rows taken as passed."""
     import asyncpg
 
     name = "spellings"
+    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP, pg_alias_rows.STEP})
     async with own_database() as dsn:
         await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
