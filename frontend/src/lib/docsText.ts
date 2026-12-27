@@ -1189,11 +1189,48 @@ export const DOCS_TEXT = {
   "ui.structure.scope_org": "Org {org}",
   "ui.structure.scope_org_help":
     "Every namespace of {org} inherits these terms; each namespace can follow, copy or hide them.",
-  // An org-scope save's confirm, opened once its dry run said where the change reaches.
-  "ui.structure.reach_title": "Save {name} for {n} namespaces?",
-  "ui.structure.reach_title_one": "Save {name} for 1 namespace?",
+  // Said beside the org scope's help where other sections show (a memory namespace's).
+  "ui.structure.scope_org_others": "Other sections on this page are {namespace}'s.",
+  // The status line after a switch of scope: the vocabulary listed now, and its terms.
+  "ui.structure.scope_listed": "{scope}: {n} terms",
+  "ui.structure.scope_listed_one": "{scope}: 1 term",
+  // A copy of a seed relation the org hides: the org's hide stops at the copy.
+  "ui.structure.org_hidden_copy": "Org {org} hides {name}; {namespace}'s copy keeps applying here.",
+  // An org-scope write's confirm, opened once its dry run said where the change reaches:
+  // the term dialog's Save, each row action, and each one's Undo.
+  "ui.structure.reach_title.save": "Save {name} for {n} namespaces?",
+  "ui.structure.reach_title.save_one": "Save {name} for 1 namespace?",
+  "ui.structure.reach_title.accept": "Accept {name} for {n} namespaces?",
+  "ui.structure.reach_title.accept_one": "Accept {name} for 1 namespace?",
+  "ui.structure.reach_title.reject": "Reject {name} for {n} namespaces?",
+  "ui.structure.reach_title.reject_one": "Reject {name} for 1 namespace?",
+  "ui.structure.reach_title.retire": "Retire {name} for {n} namespaces?",
+  "ui.structure.reach_title.retire_one": "Retire {name} for 1 namespace?",
+  "ui.structure.reach_title.restore": "Restore {name} for {n} namespaces?",
+  "ui.structure.reach_title.restore_one": "Restore {name} for 1 namespace?",
+  "ui.structure.reach_title.restore_pending": "Restore {name} as pending for {n} namespaces?",
+  "ui.structure.reach_title.restore_pending_one": "Restore {name} as pending for 1 namespace?",
+  "ui.structure.reach_title.hide": "Hide {name} for {n} namespaces?",
+  "ui.structure.reach_title.hide_one": "Hide {name} for 1 namespace?",
+  "ui.structure.reach_title.show": "Show {name} again for {n} namespaces?",
+  "ui.structure.reach_title.show_one": "Show {name} again for 1 namespace?",
+  "ui.structure.reach_title.follow": "Follow the seed's {name} for {n} namespaces?",
+  "ui.structure.reach_title.follow_one": "Follow the seed's {name} for 1 namespace?",
+  "ui.structure.reach_title.copy": "Restore the copy of {name} for {n} namespaces?",
+  "ui.structure.reach_title.copy_one": "Restore the copy of {name} for 1 namespace?",
+  "ui.structure.reach_title.use_for_memory_facts": "Use {name} for memory facts in {n} namespaces?",
+  "ui.structure.reach_title.use_for_memory_facts_one": "Use {name} for memory facts in 1 namespace?",
+  "ui.structure.reach_title.stop_using_for_memory_facts": "Stop using {name} for memory facts in {n} namespaces?",
+  "ui.structure.reach_title.stop_using_for_memory_facts_one": "Stop using {name} for memory facts in 1 namespace?",
   "ui.structure.reach_none": "No namespace keeps a copy of it, hides it or holds one of its spellings.",
   "ui.structure.reach_save": "Save for the org",
+  // The Undo of a follow at the org scope: the copy's fields registered again.
+  "ui.structure.reach_copy": "Restore the copy",
+  // The org-scope confirms of a multi-term apply, from the reach of its plan.
+  "ui.structure.subtypes.reach_with": "Retire {name} and its {n} subtypes for {reached}?",
+  "ui.structure.subtypes.reach_with_one": "Retire {name} and its subtype for {reached}?",
+  "ui.structure.subtypes.reach_detach": "Make {children} top-level, then retire {name}, for {reached}?",
+  "ui.structure.accept_parent_reach_title": "Accept {parent} and {name} for {reached}?",
   // The org scope's Show reach: each term the org layer holds a row of then counts the
   // namespaces that copy, hide or shadow it.
   "ui.structure.reach_show": "Show reach",

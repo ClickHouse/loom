@@ -1,17 +1,19 @@
-import { type OntologyEntry, scopeWords, setInherited } from "../../api/structure";
+import { isOrgScope, type OntologyEntry, scopeWords, setInherited } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toastError } from "../../components/Toast";
 import { docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { confirmReach } from "./ReachConfirm";
 
 /**
  * Whether the person confirms Use for memory facts on the seed relation `e`, asked with
- * what a dry run says the change does: the spellings it starts reading as the relation, and
- * how many stored facts each holds. A dry run refuses as the change would, so a refusal, a
- * term changed since the list was read and a server without the op throw, for the caller to
- * say as it says the change's own failure; any other failure is said here, and nothing is
- * changed.
+ * what a dry run says the change does: in a namespace, the spellings it starts reading as
+ * the relation, and how many stored facts each holds; at the org scope, where the change
+ * reaches, as every org-scope write asks (`confirmReach`). A dry run refuses as the change
+ * would, so a refusal, a term changed since the list was read and a server without the op
+ * throw, for the caller to say as it says the change's own failure; any other failure is
+ * said here, and nothing is changed.
  */
 export async function memoryFactsConfirmed(
   scope: { org: string; namespace: string },
@@ -26,6 +28,7 @@ export async function memoryFactsConfirmed(
     toastError(docsText("ui.structure.memory_facts_check_failed", words), err);
     return false;
   }
+  if (isOrgScope(scope)) return confirmReach(e.name, check.reach, "use_for_memory_facts", words.namespace);
   // The consequence names each spelling the change starts reading, and from which end.
   return confirmAction({
     title: docsText("ui.structure.memory_facts_title", words),

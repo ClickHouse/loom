@@ -402,7 +402,12 @@ export const TermRow = memo(function TermRow({
           {seed && <Badge text={docsText("ui.structure.relation_seed")} state="neutral" size="sm" />}
           {fromOrg && <Badge text={docsText("ui.structure.origin_org")} state="neutral" size="sm" />}
           {e.copy_of === "seed" && (
-            <span className="text-xs text-text-muted">{docsText("ui.structure.seed_copy", { namespace: where })}</span>
+            <span className="text-xs text-text-muted">
+              {/* The org hides the seed relation, and its hide stops at this copy, unless hidden here too. */}
+              {e.org_hidden && !e.hidden
+                ? docsText("ui.structure.org_hidden_copy", { org: scope.org, name, namespace: where })
+                : docsText("ui.structure.seed_copy", { namespace: where })}
+            </span>
           )}
           {fromOrg && e.copy_of === "org" && (
             <span className="text-xs text-text-muted">{docsText("ui.structure.org_copy", { namespace: where })}</span>

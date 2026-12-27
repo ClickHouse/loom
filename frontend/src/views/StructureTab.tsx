@@ -43,7 +43,9 @@ import {
   type InheritedAnswer,
   type OntologyEntry,
   type OntologyList,
+  type OntologyPlan,
   type OntologyStatus,
+  type Reach,
   type ProfileSchema,
   type RecordConflict,
   type RecordSchema,
@@ -84,6 +86,7 @@ import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
 import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
+import { confirmPlanReach, reachConfirmed } from "./structure/ReachConfirm";
 import { movedWords } from "./structure/MovedNotice";
 import { OrgChangeDialog, keepCopy } from "./structure/OrgChangeDialog";
 import { OrgNotice } from "./structure/OrgNotice";
@@ -131,11 +134,14 @@ export function StructureTab({ tracker = false }: { tracker?: boolean } = {}) {
   const [vocabularyScope, setVocabularyScope] = useState<"namespace" | "org">(() =>
     urlParam("scope") === "org" ? "org" : "namespace",
   );
+  // The scope was switched here, not opened from the address: the list it shows is announced.
+  const [switched, setSwitched] = useState(false);
   // A switch drops Changed in the last 7 days, which org rows cannot answer, and Show reach,
   // which only the org scope has; on the way to the org scope it drops the filters it does
   // not offer (the namespace's own terms, Possibly stale).
   const pickScope = (picked: "namespace" | "org") => {
     setVocabularyScope(picked);
+    setSwitched(true);
     setViewParam("scope", picked === "org" ? "org" : null);
     setViewParam("changed", null);
     setViewParam("reach", null);
@@ -147,6 +153,11 @@ export function StructureTab({ tracker = false }: { tracker?: boolean } = {}) {
     if (!orgAdmin && urlParam("scope") !== null) setViewParam("scope", null);
   }, [orgAdmin]);
   const atOrg = orgAdmin && vocabularyScope === "org";
+  // The org scope's help names whose the page's other sections stay, where there are any.
+  const orgHelp = [
+    docsText("ui.structure.scope_org_help", { org: identity.org }),
+    ...(tracker ? [] : [docsText("ui.structure.scope_org_others", { namespace: identity.namespace })]),
+  ].join(" ");
   return (
     <div className="max-w-4xl space-y-6">
       {/* A tracker namespace reads relation verbs alone: its memory panels make no read. */}
@@ -166,13 +177,14 @@ export function StructureTab({ tracker = false }: { tracker?: boolean } = {}) {
             { value: "namespace", label: identity.namespace },
             { value: "org", label: docsText("ui.structure.scope_org", { org: identity.org }) },
           ]}
-          description={atOrg ? docsText("ui.structure.scope_org_help", { org: identity.org }) : undefined}
+          description={atOrg ? orgHelp : undefined}
         />
       )}
       <Vocabulary
         key={vocabularyScope}
         orgScope={atOrg}
         orgSwitch={orgAdmin}
+        announce={switched}
         tracker={tracker}
         registerReason={atOrg ? null : why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
@@ -888,6 +900,7 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
 function Vocabulary({
   orgScope = false,
   orgSwitch = false,
+  announce = false,
   tracker = false,
   registerReason,
   confirmReason,
@@ -899,6 +912,8 @@ function Vocabulary({
   orgScope?: boolean;
   /** The scope switch shows: the org layer is in play even while the org holds no term. */
   orgSwitch?: boolean;
+  /** Mounted by a switch of scope: the status line says which list it shows, once read. */
+  announce?: boolean;
   /** A tracker namespace: its first-run block offers no starter and no code draft. */
   tracker?: boolean;
   registerReason: Reason;
@@ -1015,6 +1030,15 @@ function Vocabulary({
   useEffect(() => {
     latest.current = vocab;
   }, [vocab]);
+  // After a switch of scope the focus stays on the switch, and the status line names the
+  // vocabulary listed now with its count once the list is read: "Org acme: 12 terms".
+  const toAnnounce = useRef(announce);
+  useEffect(() => {
+    if (!toAnnounce.current || data === null) return;
+    toAnnounce.current = false;
+    const listed = orgScope ? docsText("ui.structure.scope_org", { org: identity.org }) : identity.namespace;
+    setNotice(docsCount("ui.structure.scope_listed", rows.length, { scope: listed }));
+  }, [data]);
 
   // After a confirmation the list is read again at the person's next action in the page (a
   // filter, Find, a row's button, Show more), never by a timer, so neither the sentence nor
@@ -1244,8 +1268,13 @@ function Vocabulary({
         toast(movedWords("ui.structure.moved_row", moved, name), "info");
         refresh();
       };
+      const sent = { status: ACTION_STATUS[action] };
       try {
-        const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
+        // An org term's change reaches every namespace that inherits it: asked with its reach
+        // first. Making a term the namespace's own is a namespace's alone.
+        const preview = () => registerOntologyTerm(identity, e, sent, { dryRun: true });
+        if (action !== "own" && !(await reachConfirmed(identity, name, action, preview))) return;
+        const answer = await registerOntologyTerm(identity, e, sent);
         // Nothing was written: the term already stood so, by a change made after the list was
         // read. There is nothing to undo, and an Undo would write over that change.
         if (answer.written === false) toast(docsText("ui.structure.unchanged", { name }), "info");
@@ -1258,28 +1287,32 @@ function Vocabulary({
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
-          // Over the term as the list last read it, and only as this change left it.
-          const undo = () =>
-            void registerOntologyTerm(
-              identity,
-              { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 },
-              { status: e.status },
-            )
-              .then(() => {
-                toast(
-                  docsText(e.status === "pending" ? "ui.structure.restored_pending" : "ui.structure.restored", {
-                    name,
-                  }),
-                  "ok",
-                );
-                undoneRow.current = { key, index: at };
-                refresh();
-              })
-              .catch((err) => {
-                failed(err);
-                focusUndone(key, at);
-              });
-          toast(docsText(said, { name }), "ok", { action: { label: docsText("ui.structure.undo"), run: undo } });
+          // Over the term as the list last read it, and only as this change left it; at the org
+          // scope asked with its reach, as the change was.
+          const undo = async () => {
+            const term = { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 };
+            const back = { status: e.status };
+            const pending = e.status === "pending";
+            const preview = async () => {
+              const dry = await registerOntologyTerm(identity, term, back, { dryRun: true });
+              // The toast left as its Undo ran: the confirm gives the focus back to the row.
+              focusUndone(key, at);
+              return dry;
+            };
+            try {
+              if (!(await reachConfirmed(identity, name, pending ? "restore_pending" : "restore", preview))) return;
+              await registerOntologyTerm(identity, term, back);
+              toast(docsText(pending ? "ui.structure.restored_pending" : "ui.structure.restored", { name }), "ok");
+              undoneRow.current = { key, index: at };
+              refresh();
+            } catch (err) {
+              failed(err);
+              focusUndone(key, at);
+            }
+          };
+          toast(docsText(said, { name }), "ok", {
+            action: { label: docsText("ui.structure.undo"), run: () => void undo() },
+          });
         }
         refresh();
       } catch (err) {
@@ -1321,23 +1354,27 @@ function Vocabulary({
 
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
   // confirmed, over the row as the list read it: the row follows the seed again and keeps its
-  // description and memory-facts use.
+  // description and memory-facts use. At the org scope the follow's reach is its confirm.
   const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
       const name = e.name;
       if (busy.current.has(key)) return;
-      const asked = await confirmAction({
-        title: docsText("ui.structure.relation_drop_copy_title", { name }),
-        message: docsText("ui.structure.relation_drop_copy_body", { name }),
-        confirmLabel: docsText("ui.structure.inherited.follow"),
-        danger: true,
-      });
+      const asked =
+        orgScope ||
+        (await confirmAction({
+          title: docsText("ui.structure.relation_drop_copy_title", { name }),
+          message: docsText("ui.structure.relation_drop_copy_body", { name }),
+          confirmLabel: docsText("ui.structure.inherited.follow"),
+          danger: true,
+        }));
       if (!asked || busy.current.has(key)) return;
       settle();
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       try {
+        const preview = () => setInherited(identity, e, "follow", { dryRun: true });
+        if (!(await reachConfirmed(identity, name, "follow", preview))) return;
         await setInherited(identity, e, "follow");
         toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();
@@ -1348,7 +1385,7 @@ function Vocabulary({
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle, inheritedFailed],
+    [identity, refresh, settle, inheritedFailed, orgScope],
   );
 
   // A multi-term change is one apply of the terms as exported with one field changed, each
@@ -1365,19 +1402,41 @@ function Vocabulary({
   );
 
   // The subtypes dialog's two actions: retire the type with every live type below it, or
-  // make its subtypes top-level and then retire it, in one apply.
+  // make its subtypes top-level and then retire it, in one apply. At the org scope the plan's
+  // reach asks first, and a no leaves the dialog open for another choice.
   const retireTypes = async (detach: boolean) => {
     if (!subtypes) return;
     const { entry: e, children } = subtypes;
     const below = detach ? children : liveBelow(latest.current.entries, e.name);
     const keys = [...below, e.name].map((name) => ({ kind: "entity_type" as const, name }));
+    const asked = (plan: OntologyPlan) =>
+      detach
+        ? confirmPlanReach(
+            plan.reach,
+            (reached) =>
+              docsText("ui.structure.subtypes.reach_detach", { name: e.name, children: andList(children), reached }),
+            docsCount("ui.structure.subtypes.detach", children.length),
+          )
+        : confirmPlanReach(
+            plan.reach,
+            (reached) => docsCount("ui.structure.subtypes.reach_with", below.length, { name: e.name, reached }),
+            docsCount("ui.structure.subtypes.with", below.length, { name: e.name }),
+          );
     setSubtypesBusy(true);
+    let declined = false;
     try {
-      await applyTerms(identity, keys, (t) => {
-        if (t.name === e.name || !detach) return { ...t, status: "retired" };
-        const { parent_type: _dropped, ...top } = t;
-        return top as typeof t;
-      });
+      const applied = await applyTerms(
+        identity,
+        keys,
+        (t) => {
+          if (t.name === e.name || !detach) return { ...t, status: "retired" };
+          const { parent_type: _dropped, ...top } = t;
+          return top as typeof t;
+        },
+        orgScope ? asked : undefined,
+      );
+      declined = applied === null;
+      if (declined) return;
       toast(
         detach
           ? docsCount("ui.structure.subtypes.retired_detached", children.length, {
@@ -1392,28 +1451,43 @@ function Vocabulary({
       multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
     } finally {
       setSubtypesBusy(false);
-      setSubtypes(null);
+      if (!declined) setSubtypes(null);
     }
   };
 
   // Accept on a pending subtype whose parent type is pending too: both, parent first, in
-  // one apply, after a confirm; the focus stays on the subtype's row.
+  // one apply, after a confirm, which at the org scope is the plan's reach; the focus stays
+  // on the subtype's row.
   const acceptWithParent = useCallback(
     async (e: OntologyEntry, parent: string) => {
       const key = termKey(e);
       if (busy.current.has(key)) return;
-      const ok = await confirmAction({
-        title: docsText("ui.structure.accept_parent_title", { name: e.name, parent }),
-        message: docsText("ui.structure.accept_parent_body", { parent }),
-        confirmLabel: docsText("ui.structure.accept"),
-      });
+      const ok =
+        orgScope ||
+        (await confirmAction({
+          title: docsText("ui.structure.accept_parent_title", { name: e.name, parent }),
+          message: docsText("ui.structure.accept_parent_body", { parent }),
+          confirmLabel: docsText("ui.structure.accept"),
+        }));
       if (!ok) return;
+      const reachAsked = (plan: OntologyPlan) =>
+        confirmPlanReach(
+          plan.reach,
+          (reached) => docsText("ui.structure.accept_parent_reach_title", { name: e.name, parent, reached }),
+          docsText("ui.structure.accept"),
+        );
       settle();
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       try {
         const keys = [parent, e.name].map((name) => ({ kind: "entity_type" as const, name }));
-        await applyTerms(identity, keys, (t) => ({ ...t, status: "accepted" }));
+        const accepted = await applyTerms(
+          identity,
+          keys,
+          (t) => ({ ...t, status: "accepted" }),
+          orgScope ? reachAsked : undefined,
+        );
+        if (!accepted) return;
         toast(docsText("ui.structure.accepted_both", { name: e.name, parent }), "ok");
         document.querySelector<HTMLElement>(`[data-row-open][data-key="${CSS.escape(key)}"]`)?.focus();
         refresh();
@@ -1424,7 +1498,7 @@ function Vocabulary({
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle, multiFailed],
+    [identity, refresh, settle, multiFailed, orgScope],
   );
   // The pending entity types: a pending subtype of one is accepted with it.
   const pendingTypes = useMemo(
@@ -1433,8 +1507,10 @@ function Vocabulary({
   );
 
   // A seed term's change: Use for memory facts asks first, with what a dry run says it
-  // changes. Each change toasts with an Undo that sends back the state the answer's
-  // `previous` carried, and says how it failed as `inheritedFailed` does.
+  // changes, and at the org scope every change, its Undo too, asks with its reach. Each
+  // change toasts with an Undo that sends back the state the answer's `previous` carried,
+  // and says how it failed as `inheritedFailed` does. Inherit memory-facts use is a
+  // namespace's alone: the org layer inherits from the seed alone.
   const actInherited = useCallback(
     async (e: OntologyEntry, action: InheritedAction) => {
       const key = termKey(e);
@@ -1467,19 +1543,34 @@ function Vocabulary({
       // Over the term as this change left it, so an Undo after a later change is refused.
       const undoOfAnswer = (answer: InheritedAnswer) => {
         const back = undoOf(action, answer.previous, orgScope);
-        if (back === "copy")
-          return () =>
-            void registerOntologyTerm(identity, answer.entry, copyFields(answer.previous))
-              .then(() => done("copy"))
-              .catch(undoFailed("copy"));
         if (!back) return null;
-        return () =>
-          void setInherited(identity, answer.entry, back)
-            .then((undone) => done(back, undone.entry))
-            .catch(undoFailed(back));
+        // A follow's copy is registered again; any other state is the action `back`.
+        const send = (dryRun: boolean): Promise<{ entry?: OntologyEntry | null; reach?: Reach | null }> =>
+          back === "copy"
+            ? registerOntologyTerm(identity, answer.entry, copyFields(answer.previous), { dryRun })
+            : setInherited(identity, answer.entry, back, { dryRun });
+        const preview = async () => {
+          const dry = await send(true);
+          // The toast left as its Undo ran: the confirm gives the focus back to the row.
+          focusUndone(key, at);
+          return dry;
+        };
+        return async () => {
+          try {
+            if (back !== "inherit_memory_facts" && !(await reachConfirmed(identity, e.name, back, preview))) return;
+            done(back, (await send(false)).entry ?? undefined);
+          } catch (err) {
+            undoFailed(back)(err);
+          }
+        };
       };
       try {
-        if (action === "use_for_memory_facts" && !(await memoryFactsConfirmed(identity, e))) return;
+        const preview = () => setInherited(identity, e, action, { dryRun: true });
+        const asked =
+          action === "use_for_memory_facts"
+            ? await memoryFactsConfirmed(identity, e)
+            : action === "inherit_memory_facts" || (await reachConfirmed(identity, e.name, action, preview));
+        if (!asked) return;
         const answer = await setInherited(identity, e, action);
         if (!answer.written) toast(docsText("ui.structure.unchanged", { name: e.name }), "info");
         else {
@@ -1487,7 +1578,7 @@ function Vocabulary({
           toast(
             doneText(action, answer.entry),
             "ok",
-            undo ? { action: { label: docsText("ui.structure.undo"), run: undo } } : undefined,
+            undo ? { action: { label: docsText("ui.structure.undo"), run: () => void undo() } } : undefined,
           );
         }
         refresh();
@@ -1498,7 +1589,7 @@ function Vocabulary({
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle, inheritedFailed, orgLayer],
+    [identity, refresh, settle, inheritedFailed, orgLayer, orgScope],
   );
 
   // "Open {other}" in the dialog's name check, or Reload after a save refused because the

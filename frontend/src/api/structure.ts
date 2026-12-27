@@ -762,6 +762,8 @@ export interface InheritedAnswer {
   written: boolean;
   consequence: string;
   folds: string[];
+  /** An org dry run's: where the change would reach. */
+  reach?: Reach | null;
 }
 
 /** POST /v1/namespace.set_inherited_ontology. The term's `sha256` goes as `if_match_sha256`,

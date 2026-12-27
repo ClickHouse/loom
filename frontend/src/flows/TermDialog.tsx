@@ -38,7 +38,7 @@ import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
-import { confirmReach } from "../views/structure/ReachConfirm";
+import { confirmReach, reachConfirmed } from "../views/structure/ReachConfirm";
 import { toast } from "../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -843,24 +843,27 @@ export function TermDialog({
     if ((sent.aliases?.length ?? 0) > ALIASES_MAX) return refuse({ aliases: t("ui.structure.aliases_max") });
     void save(sent);
   };
+  // At the org scope the follow reaches every namespace that follows the term: its reach is
+  // the confirm, after its dry run.
   const followLayer = async () => {
-    const confirmed = await confirmAction({
-      title: `${t(followKey)}?`,
-      message: fromOrg
-        ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
-        : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
-      confirmLabel: t(followKey),
-    });
+    const confirmed =
+      orgScope ||
+      (await confirmAction({
+        title: `${t(followKey)}?`,
+        message: fromOrg
+          ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
+          : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
+        confirmLabel: t(followKey),
+      }));
     if (!confirmed || !entry) return;
     setBusy(true);
     setRefused({});
     setMoved(null);
+    const term = { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current };
     try {
-      const answer = await setInherited(
-        scope,
-        { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current },
-        "follow",
-      );
+      const preview = () => setInherited(scope, term, "follow", { dryRun: true });
+      if (!(await reachConfirmed(scope, entry.name, "follow", preview)) || !mounted.current) return;
+      const answer = await setInherited(scope, term, "follow");
       if (!mounted.current) return;
       toast(
         answer.written

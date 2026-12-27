@@ -64,13 +64,17 @@ export function ChoiceGroup<V extends string>({
       ))}
     </RadioGroup>
   );
-  if (!description) return group;
+  // One tree with or without a description, so a description that comes or goes (a switch
+  // of scope) keeps the radios, and the focus in one, mounted; with none the wrapper draws
+  // no box of its own.
   return (
-    <div className="min-w-0">
+    <div className={description ? "min-w-0" : "contents"}>
       {group}
-      <p id={descriptionId} className="mt-1 text-xs text-text-muted">
-        {description}
-      </p>
+      {description && (
+        <p id={descriptionId} className="mt-1 text-xs text-text-muted">
+          {description}
+        </p>
+      )}
     </div>
   );
 }

@@ -3851,6 +3851,38 @@ async def test_a_seed_relation_the_org_hides_is_listed_off_with_the_orgs_version
     ]
 
 
+async def test_a_copy_of_a_seed_relation_the_org_hides_is_not_followed(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a follow, dry run or not, drops the namespace's copy of a seed relation
+    the org hides, which would leave the relation applying nowhere here, or is refused in
+    words other than the org's hide, which only an org admin's show undoes."""
+    await _register(name="blocks", inverse="unblocked_by")
+    await _inherited("hide", namespace=ontology_layers.ORG_LAYER, name="blocks")
+    clock[0] += timedelta(minutes=1)
+    read = await _read_term("relation_verb", "blocks")
+    assert (read.org_hidden, read.copy_of, read.status) == (True, "seed", "accepted")
+    stored = len(table.ch.inserted("namespace_ontology"))
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await _inherited(
+                "follow",
+                name="blocks",
+                if_match_sha256=read.sha256,
+                if_match_inherited_sha256=read.inherited_sha256,
+                dry_run=dry_run,
+            )
+        assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+            "not_inherited",
+            "name",
+        )
+        assert refused.value.message == (
+            "Not changed: blocks is hidden at org acme; an org admin shows it with "
+            "org.set_inherited_ontology."
+        )
+    assert len(table.ch.inserted("namespace_ontology")) == stored
+
+
 async def test_a_register_over_a_seed_relation_the_org_hides_names_no_namespace_action(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:

@@ -76,6 +76,31 @@ describe("ChoiceGroup", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  // Fails when a description that comes with a pick (the org scope's help) remounts the
+  // radios, which drops the focus from the radio just picked.
+  it("keeps the focus on the picked radio when the pick brings a description", async () => {
+    function Described() {
+      const [size, setSize] = useState<Size>("s");
+      return (
+        <ChoiceGroup
+          label="Size"
+          value={size}
+          onChange={setSize}
+          options={[
+            { value: "s", label: "Small" },
+            { value: "l", label: "Large" },
+          ]}
+          description={size === "l" ? "Needs a desk." : undefined}
+        />
+      );
+    }
+    render(<Described />);
+    const large = screen.getByRole("radio", { name: "Large" });
+    await userEvent.setup().click(large);
+    expect(large).toHaveFocus();
+    expect(screen.getByRole("radiogroup", { name: "Size" })).toHaveAccessibleDescription("Needs a desk.");
+  });
+
   it("passes axe, with an unavailable option too", async () => {
     const { container, unmount } = render(<Harness />);
     expect(await axeViolations(container)).toEqual([]);

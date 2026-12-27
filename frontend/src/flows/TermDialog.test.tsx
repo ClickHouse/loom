@@ -1194,6 +1194,34 @@ describe("TermDialog", () => {
       expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ sha256: "d".repeat(64) }));
     });
 
+    // Fails if the org's follow, which reaches every namespace following the term, is sent
+    // without its dry run's reach confirmed, or after a Cancel.
+    it("follows the seed at the org scope once the dry run's reach is confirmed", async () => {
+      const reach = { namespaces: 14, copied: { total: 0, names: [] }, hidden: { total: 0, names: [] }, lines: [] };
+      const answer = { entry: seedFixes, previous: fixesCopy, written: true, consequence: "", folds: [], reach };
+      vi.mocked(setInherited).mockResolvedValue(answer);
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      const org = { org: "acme", namespace: ORG_LAYER };
+      render(<TermDialog scope={org} entry={fixesCopy} entries={[]} delivery={null} verb={null} {...props} />);
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
+      await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+        title: "Follow the seed's fixes for 14 namespaces?",
+        confirmLabel: "Follow the seed",
+      });
+      expect(vi.mocked(setInherited).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true }]);
+      expect(props.onClose).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Follow the seed" })).toBeEnabled());
+      await userEvent.click(screen.getByRole("button", { name: "Follow the seed" }));
+      await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(setInherited).mock.calls.map((c) => [c[0], c[2], c[3]])).toEqual([
+        [org, "follow", { dryRun: true }],
+        [org, "follow", { dryRun: true }],
+        [org, "follow", undefined],
+      ]);
+    });
+
     it("says the refusal of Follow the seed in the dialog, which stays open", async () => {
       vi.mocked(setInherited).mockRejectedValueOnce(refused({ reason: "relation_spelling_taken", field: "name" }));
       const { onClose } = open(fixesCopy);

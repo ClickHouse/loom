@@ -1881,6 +1881,13 @@ describe("StructureTab team vocabulary", () => {
       await userEvent.click(within(await rowOf(name)).getByRole("button", { name: `Actions for ${name}` }));
       return screen.findByRole("menu");
     };
+    /** An org dry run's reach: `namespaces` reached, said in `lines`. */
+    const reachOf = (namespaces: number, ...lines: string[]): api.Reach => ({
+      namespaces,
+      copied: { total: 0, names: [] },
+      hidden: { total: 0, names: [] },
+      lines,
+    });
 
     it("says whether memory facts use a seed relation, and offers its changes in the menu, not Retire", async () => {
       listed(causedBy(), causedBy({ name: "blocks", inverse: "blocked_by", memory_facts: true, copy_of: "seed" }));
@@ -2095,6 +2102,36 @@ describe("StructureTab team vocabulary", () => {
       expect([urlParam("origin"), urlParam("filter"), urlParam("changed")]).toEqual([null, null, null]);
     });
 
+    // Fails if a switch of scope, which keeps the focus on the switch, leaves a screen reader
+    // unaware the list below changed, or the org scope's help leaves the page's other
+    // sections unnamed.
+    it("announces the list a switch of scope shows, and names whose the other sections stay", async () => {
+      signInOrgAdmin();
+      render(<StructureTab />);
+      await rowOf("works_at");
+      // Opened from the address, not switched: nothing is announced.
+      expect(screen.queryByText("team: 1 term")).toBeNull();
+      const org = screen.getByRole("radio", { name: "Org acme" });
+      await userEvent.click(org);
+      const said = await screen.findByText("Org acme: 1 term");
+      expect(said.closest('[role="status"]')).not.toBeNull();
+      expect(org).toHaveFocus();
+      expect(screen.getByRole("radiogroup", { name: "Vocabulary of" })).toHaveAccessibleDescription(
+        "Every namespace of acme inherits these terms; each namespace can follow, copy or hide them. Other sections on this page are team's.",
+      );
+      await userEvent.click(screen.getByRole("radio", { name: "team" }));
+      expect((await screen.findByText("team: 1 term")).closest('[role="status"]')).not.toBeNull();
+      cleanup();
+      // A tracker namespace's Structure tab shows the vocabulary alone.
+      window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
+      render(<StructureTab tracker />);
+      await rowOf("works_at");
+      expect(screen.getByRole("radiogroup", { name: "Vocabulary of" })).toHaveAccessibleDescription(
+        "Every namespace of acme inherits these terms; each namespace can follow, copy or hide them.",
+      );
+      expect(screen.queryByText("Org acme: 1 term")).toBeNull();
+    });
+
     it.each([
       [
         "the org scope",
@@ -2116,15 +2153,18 @@ describe("StructureTab team vocabulary", () => {
       ).toEqual(buttons);
     });
 
-    // Fails if an org Undo of Use sends `inherit_memory_facts`, which the org op refuses.
-    it("undoes an org Use by Stop using", async () => {
+    // Fails if an org Use, or its Undo, is sent before its dry run's reach is confirmed, or
+    // if the Undo sends `inherit_memory_facts`, which the org op refuses.
+    it("uses a relation for memory facts at the org scope after its reach, and undoes it by Stop using", async () => {
       window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
       const before = causedBy();
       const after = causedBy({ memory_facts: true, sha256: "e".repeat(64) });
       listed(before);
+      const reach = reachOf(14, "Memory facts follow this in 12 namespaces; payments and ops keep their own setting.");
       vi.mocked(api.setInherited)
-        .mockResolvedValueOnce(answered(after, before, false))
+        .mockResolvedValueOnce({ ...answered(after, before, false), reach })
         .mockResolvedValueOnce(answered(after, before))
+        .mockResolvedValueOnce({ ...answered(before, after, false), reach })
         .mockResolvedValueOnce(answered(before, after));
       signInOrgAdmin();
       render(<StructureTab />);
@@ -2132,10 +2172,24 @@ describe("StructureTab team vocabulary", () => {
       await userEvent.click(within(menu).getByRole("menuitem", { name: "Use for memory facts" }));
       const done = "caused_by is used for memory facts in org acme.";
       await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({
+        title: "Use caused_by for memory facts in 14 namespaces?",
+        message: reach.lines[0],
+        confirmLabel: "Use for memory facts",
+      });
       toastAction(done).run();
       await waitFor(() =>
-        expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "stop_using_for_memory_facts"]),
+        expect(toast).toHaveBeenCalledWith("caused_by is no longer used for memory facts in org acme.", "ok"),
       );
+      expect(vi.mocked(confirmAction).mock.calls[1][0].title).toBe(
+        "Stop using caused_by for memory facts in 14 namespaces?",
+      );
+      expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[1], c[2], c[3]?.dryRun ?? false])).toEqual([
+        [before, "use_for_memory_facts", true],
+        [before, "use_for_memory_facts", false],
+        [after, "stop_using_for_memory_facts", true],
+        [after, "stop_using_for_memory_facts", false],
+      ]);
     });
 
     // Fails if a namespace's own memory-facts use cannot go back to the org's, or the row
@@ -2462,6 +2516,245 @@ describe("StructureTab team vocabulary", () => {
       render(<StructureTab />);
       expect(await rowOf("manages")).toHaveTextContent("manages and managed are stored as the same verb.");
       expect(screen.getByText("Extraction offers up to 20 types per input.")).toBeInTheDocument();
+    });
+
+    describe("at the org scope", () => {
+      beforeEach(() => window.history.replaceState(null, "", "/settings?tab=structure&scope=org"));
+      const customer = (extra: Partial<OntologyEntry> = {}) =>
+        term("entity_type", "customer", { origin: "org", sha256: "e".repeat(64), ...extra });
+      const reach = reachOf(14, "Copied in payments.");
+      /** What `confirmAction` was asked, in order. */
+      const asked = () => vi.mocked(confirmAction).mock.calls.map((c) => c[0]);
+      /** Whether each call of `send` was a dry run. */
+      const dryRuns = (send: typeof api.registerOntologyTerm | typeof api.setInherited) =>
+        vi.mocked(send).mock.calls.map((c) => c[3]?.dryRun ?? false);
+
+      // Fails if an org term's status change, which every namespace that inherits it
+      // follows, is written before its dry run's reach is confirmed, or after a Cancel.
+      it.each([
+        ["Retire customer", {}, "", "Retire customer for 14 namespaces?", "Retire", "Retired customer."],
+        [
+          "Accept customer",
+          { status: "pending" as const },
+          "",
+          "Accept customer for 14 namespaces?",
+          "Accept",
+          "Accepted customer.",
+        ],
+        [
+          "Reject",
+          { status: "pending" as const },
+          "",
+          "Reject customer for 14 namespaces?",
+          "Reject",
+          "Rejected customer.",
+        ],
+        [
+          "Restore customer",
+          { status: "tombstoned" as const },
+          "&filter=retired",
+          "Restore customer for 14 namespaces?",
+          "Restore",
+          "Restored customer.",
+        ],
+      ])("%s asks with its reach first", async (control, extra, filter, title, confirmLabel, said) => {
+        window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
+        listed(customer(extra));
+        vi.mocked(api.registerOntologyTerm).mockResolvedValue({
+          registered: true,
+          written: true,
+          reach,
+          sha256: "f".repeat(64),
+          entry: customer({ rejected: control === "Reject" }),
+        });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const act = async () => {
+          if (control === "Reject")
+            await userEvent.click(within(await menuOf("customer")).getByRole("menuitem", { name: control }));
+          else await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: control }));
+        };
+        vi.mocked(confirmAction).mockResolvedValueOnce(false);
+        await act();
+        await waitFor(() => expect(asked()).toEqual([{ title, message: "Copied in payments.", confirmLabel }]));
+        expect(dryRuns(api.registerOntologyTerm)).toEqual([true]);
+        expect(toast).not.toHaveBeenCalled();
+        await act();
+        await waitFor(() =>
+          expect(toast).toHaveBeenCalledWith(
+            said,
+            "ok",
+            ...(said.startsWith("Re") && control !== "Restore customer" ? [expect.anything()] : []),
+          ),
+        );
+        expect(dryRuns(api.registerOntologyTerm)).toEqual([true, true, false]);
+      });
+
+      // Fails if the Undo of an org retire restores the term for every namespace unasked.
+      it("asks with its reach before an Undo of a retire", async () => {
+        listed(customer());
+        vi.mocked(api.registerOntologyTerm).mockResolvedValue({
+          registered: true,
+          written: true,
+          reach,
+          sha256: "f".repeat(64),
+        });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
+        toastAction("Retired customer.").run();
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored customer.", "ok"));
+        expect(asked().map((a) => a.title)).toEqual([
+          "Retire customer for 14 namespaces?",
+          "Restore customer for 14 namespaces?",
+        ]);
+        expect(vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
+          [{ status: "tombstoned" }, true],
+          [{ status: "tombstoned" }, false],
+          [{ status: "accepted" }, true],
+          [{ status: "accepted" }, false],
+        ]);
+      });
+
+      // Fails if a seed relation's change at the org scope, which reaches every namespace
+      // that inherits the org's state of it, is written before its dry run's reach is
+      // confirmed.
+      it.each([
+        ["Hide in org acme", {}, "", "hide", "Hide caused_by for 14 namespaces?", "caused_by is hidden in org acme."],
+        [
+          "Show caused_by again",
+          { status: "tombstoned" as const, hidden: true, sha256: "e".repeat(64) },
+          "&filter=retired",
+          "show",
+          "Show caused_by again for 14 namespaces?",
+          "caused_by applies in org acme again.",
+        ],
+        [
+          "Follow the seed",
+          { copy_of: "seed" as const, sha256: "e".repeat(64) },
+          "",
+          "follow",
+          "Follow the seed's caused_by for 14 namespaces?",
+          "caused_by follows the seed again in org acme.",
+        ],
+        [
+          "Stop using for memory facts",
+          { memory_facts: true },
+          "",
+          "stop_using_for_memory_facts",
+          "Stop using caused_by for memory facts in 14 namespaces?",
+          "caused_by is no longer used for memory facts in org acme.",
+        ],
+      ])("%s asks with its reach first", async (control, extra, filter, action, title, said) => {
+        window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
+        const before = causedBy(extra);
+        listed(before);
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce({ ...answered(before, before, false), reach })
+          .mockResolvedValueOnce(answered(before, before));
+        signInOrgAdmin();
+        render(<StructureTab />);
+        if (control.startsWith("Show"))
+          await userEvent.click(within(await rowOf("caused_by")).getByRole("button", { name: control }));
+        else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+        const confirmLabel = control.startsWith("Show") ? "Show again" : control;
+        expect(asked()).toEqual([{ title, message: "Copied in payments.", confirmLabel }]);
+        expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
+          [action, true],
+          [action, false],
+        ]);
+      });
+
+      // Fails if a dry run's refusal opens a confirm, or is not said as the change's own.
+      it("opens no confirm when the dry run is refused, and says who changed the term", async () => {
+        listed(causedBy());
+        vi.mocked(api.setInherited).mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "caused_by changed since it was read",
+            detail: { reason: "ontology_entry_moved", changed_by: "ann@acme.com", changed_at: "" },
+          }),
+        );
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Hide in org acme" }));
+        await waitFor(() =>
+          expect(toast).toHaveBeenCalledWith(expect.stringContaining("ann@acme.com changed caused_by"), "info"),
+        );
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(dryRuns(api.setInherited)).toEqual([true]);
+      });
+
+      /** The org's `service` over its live subtypes, exported and planned with `reach`. */
+      const typeTree = (status: OntologyEntry["status"] = "accepted") => {
+        const service = customer({ name: "service", status });
+        const micro = customer({ name: "microservice", status, parent_type: "service" });
+        listed(service, micro);
+        vi.mocked(api.exportOntology).mockResolvedValue({
+          document: JSON.stringify({
+            format: "loom-ontology/1",
+            terms: [
+              { kind: "entity_type", name: "service", status },
+              { kind: "entity_type", name: "microservice", status, parent_type: "service" },
+            ],
+          }),
+          format: "json",
+          terms: 2,
+          partial: { code_refs_hidden: 0, unreadable: [] },
+        });
+        const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [], reach };
+        vi.mocked(api.planOntology).mockResolvedValue(planned);
+        vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+      };
+
+      // Fails if the parent-type dialog's action applies for every namespace before the
+      // plan's reach is confirmed, or a Cancel there closes the dialog it was asked from.
+      it("retires a parent type and its subtypes once the plan's reach is confirmed", async () => {
+        typeTree();
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
+        const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+        vi.mocked(confirmAction).mockResolvedValueOnce(false);
+        await userEvent.click(within(dialog).getByRole("button", { name: "Make it top-level, then retire" }));
+        await waitFor(() =>
+          expect(asked()).toEqual([
+            {
+              title: "Make microservice top-level, then retire service, for 14 namespaces?",
+              message: "Copied in payments.",
+              confirmLabel: "Make it top-level, then retire",
+            },
+          ]),
+        );
+        expect(api.applyOntology).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog", { name: "Retire service?" })).toBeInTheDocument();
+        await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired service and its subtype.", "ok"));
+        expect(asked().at(-1)?.title).toBe("Retire service and its subtype for 14 namespaces?");
+        expect(api.applyOntology).toHaveBeenCalledTimes(1);
+      });
+
+      // Fails if Accept {parent} too asks the namespace's confirm, which names no reach, or
+      // applies before the plan's reach is confirmed.
+      it("accepts a pending subtype with its parent type once the plan's reach is confirmed", async () => {
+        typeTree("pending");
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(
+          await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
+        );
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted service and microservice.", "ok"));
+        expect(asked()).toEqual([
+          {
+            title: "Accept service and microservice for 14 namespaces?",
+            message: "Copied in payments.",
+            confirmLabel: "Accept",
+          },
+        ]);
+      });
     });
   });
 

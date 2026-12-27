@@ -1054,11 +1054,14 @@ _SHADOWED = (
 )
 
 
-def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
+def render_show(
+    entry: Mapping[str, Any], confirm: str = "", *, org: str = "", namespace: str = ""
+) -> str:
     """Every field of a term that holds a value, one per line under its heading line; each
-    code ref with its state and what changed, the last confirmation, whether it is a
-    decision relation and why links do not read it as stored (`shadowed`), and `confirm`,
-    the confirm line of a possibly stale term."""
+    code ref with its state and what changed, the last confirmation, that the namespace's
+    copy of a seed relation the org hides keeps applying there, whether it is a decision
+    relation and why links do not read it as stored (`shadowed`), and `confirm`, the
+    confirm line of a possibly stale term."""
     lines = [f"{_kind_word(entry.get('kind'))} {_line(entry.get('name'))} ({status_word(entry)})"]
 
     def field(label: str, value: object) -> None:
@@ -1100,6 +1103,13 @@ def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
         if entry.get("origin") == "seed":
             copied = "copied here" if entry.get("copy_of") else "following its fields"
             field("origin", f"Loom's seed vocabulary, {copied}")
+        if entry.get("org_hidden") and not entry.get("hidden"):
+            # as the dashboard row says it: the org's hide stops at this copy
+            ns = _line(namespace)
+            lines.append(
+                f"  Org {_line(org)} hides {_line(entry.get('name'))}; "
+                f"{ns}'s copy keeps applying here."
+            )
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
     if entry.get("reserved"):
         field("decision relation", _RESERVED)
@@ -1316,7 +1326,8 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
     else:
         role = await _role(agent) if term.get("possibly_stale") else None
         session = cli_output.session_words(args)
-        print(render_show(term, confirm_line(term, agent.namespace, session, role)))
+        confirm = confirm_line(term, agent.namespace, session, role)
+        print(render_show(term, confirm, org=agent.org, namespace=agent.namespace))
     cli_output.print_notes(answer)
     return 0
 
@@ -1867,9 +1878,10 @@ async def _set_inherited(
     at the org scope with where it reaches, and --apply sends it over the term as read
     (`if_match_sha256`)."""
     name, namespace = str(term["name"]), agent.namespace
-    if term.get("off_at_org") == "hidden":
-        # Stopped before the call: the server refuses it (`not_inherited`), but a replica a
-        # release behind writes it when sent the org row's digest that this read carries.
+    if term.get("off_at_org") == "hidden" or (action == "follow" and term.get("org_hidden")):
+        # Stopped before the call: the server refuses both (`not_inherited`), but a replica
+        # a release behind writes an action over the org row's digest that this read
+        # carries, and drops a copy the org's hide then leaves applying nowhere.
         raise _Stop(1, _hidden_at_org(agent, name))
     source = "org" if term.get("origin") == "org" else "seed"
     # a seed relation's memory-facts use is the org's choice where the org layer holds a
@@ -1936,11 +1948,12 @@ def _inherited_refusal(
 ) -> _Stop | None:
     """How the command words a refusal of the action `body` sends over `term` as read,
     None to raise it as the server words it: a refusal that leaves nothing to do exits 0, a
-    `follow` of a hidden copy names the `unhide` it needs first, `hide` or `unhide` of the
-    namespace's own term names its `retire` or `restore`, a memory-facts change of a pending
-    copy names the commands that accept or drop it (after the `unhide` of a hidden one), a
-    term past the namespace's live terms names the limit, and a spelling one of its own
-    terms holds is noted with that term's retire."""
+    `follow` of a hidden copy names the `unhide` it needs first, any action on a seed
+    relation the org hid since the read names the org admin's `unhide`, `hide` or `unhide`
+    of the namespace's own term names its `retire` or `restore`, a memory-facts change of
+    a pending copy names the commands that accept or drop it (after the `unhide` of a
+    hidden one), a term past the namespace's live terms names the limit, and a spelling
+    one of its own terms holds is noted with that term's retire."""
     detail = e.detail or {}
     reason, name, namespace = str(detail.get("reason") or ""), str(body["name"]), agent.namespace
     words = {"name": _line(name), "namespace": _line(namespace)}
@@ -1962,6 +1975,9 @@ def _inherited_refusal(
         return _Stop(0, nothing.format(**words))
     if full := _entries_max(detail, namespace):
         return _Stop(1, full)
+    if reason == "not_inherited" and term.get("origin") == "seed":
+        # the org hid the relation after this read: only an org admin's show helps
+        return _Stop(1, _hidden_at_org(agent, name))
     if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
         own = f"{words['name']} is {words['namespace']}'s own term"
         return _Stop(1, f"{own}; {verb} it with `{command(verb)}`")
