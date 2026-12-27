@@ -230,7 +230,9 @@ async def _live_row(
 def _build(org: str, key: str, agent: str, schema: str = "decision") -> Any:
     rid = str(uuid4())
 
-    def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
+    def build(
+        prior: pg_records.Prior | None, version: int, own: dict[str, Any]
+    ) -> pg_records.Written:
         record = {
             "record_id": rid,
             "org": org,

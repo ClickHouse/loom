@@ -527,7 +527,10 @@ def _layer(item: Mapping[str, Any], kind: str, name: str, fault: Fault) -> tuple
         return "own", ""
     key = keys[0]
     seed = kind == "relation_verb" and name in SEED_BY_NAME
-    if item[key] == "org" and not seed:
+    if item[key] == "org":
+        if seed:
+            why = f"{key}: org is set only on an org term, and {name} is a seed relation"
+            raise fault(f"{why}: write {key}: seed", key)
         return key, "org"
     if item[key] != "seed":
         got = _shown(item[key])

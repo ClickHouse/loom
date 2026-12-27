@@ -69,7 +69,8 @@ const PER_ITEM_LIMITS = [
   { value: "off", label: "Off" },
 ] as const;
 
-/** The rows of the General, Answers and Governance tabs, in the order they show. */
+/** The rows of the General, Answers and Governance tabs, in the order they show.
+ *  `REPOSITORY_GOVERNANCE` (`tabs.ts`) names a namespace's Governance rows in words. */
 export const SETTING_FIELDS: readonly SettingField[] = [
   {
     name: "archived_on",

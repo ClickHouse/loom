@@ -133,7 +133,24 @@ def _writers(
     return local, sources
 
 
-@pytest.mark.parametrize("query", [_QUOTA, _TRACE])
+_INPUT_FIRST = (
+    "How can an incoming item trigger the record quota in writeItem? "
+    "Follow the batch writer from receiving the item to the check that throws."
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUOTA,
+        _TRACE,
+        _TRACE.replace("Trace", "Follow"),
+        _INPUT_FIRST,
+        _INPUT_FIRST.replace("How can", "Why does").replace("trigger", "reach"),
+        _INPUT_FIRST.replace("Follow", "Trace"),
+        "How is the record quota triggered by an incoming item in writeItem? Follow the batch writer from receiving the item to the check that throws.",
+    ],
+)
 def test_a_named_limit_needs_the_matching_writer_and_its_private_check(query):
     local, sources = _writers()
     catalog = local.catalog
@@ -1656,3 +1673,118 @@ def test_an_event_loop_may_dispatch_a_private_limit_check_from_a_case():
         call="int kind = event;\n    do {\n      switch (kind) {\n        case ARRIVED:\n          reserve(Queue.INCOMING_ITEM);\n          break;\n      }\n    } while (pending);"
     )
     assert local.shortlist(_TRACE, expected_commit=_COMMIT) == (_BATCH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _INPUT_FIRST.split("?")[0] + "?",
+        _INPUT_FIRST.replace("an incoming item", "a record quota"),
+        _INPUT_FIRST.replace("incoming item", "outgoing item"),
+        _INPUT_FIRST.replace("incoming item", "item incoming"),
+        _INPUT_FIRST.replace("incoming item", "follow item"),
+        _INPUT_FIRST.replace("trigger", "avoid"),
+        _INPUT_FIRST.replace("trigger", "not trigger"),
+        _INPUT_FIRST.replace("writeItem", "flush"),
+        _INPUT_FIRST.replace("writeItem", "WriteItem"),
+        _INPUT_FIRST.replace("record quota", "cache quota"),
+        _INPUT_FIRST.replace("batch writer", "cache writer"),
+        _INPUT_FIRST.replace("batch writer", "writer"),
+        _INPUT_FIRST.replace("receiving", "following"),
+        _INPUT_FIRST.replace("check", "follow check"),
+        _INPUT_FIRST.replace("that throws", "that throws and logs"),
+        _INPUT_FIRST.replace("Follow", "Follow tests for"),
+        _INPUT_FIRST.replace("Follow", "Follow the caller of"),
+        _INPUT_FIRST.replace("Follow", "Follow and trace"),
+        _INPUT_FIRST.replace("Follow", "Which method delegates? Follow"),
+    ],
+)
+def test_a_reordered_limit_request_still_needs_one_owner_argument_and_trace(query):
+    local, _ = _writers()
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(call="reserve(Queue.OUTGOING_ITEM);"),
+        dict(call="reserve(Queue.INCOMING_RECORD);"),
+        dict(call="reserve(Queue.ITEM_INCOMING);"),
+        dict(call="log(Queue.INCOMING_ITEM);"),
+        dict(call="if (false) {\n      reserve(Queue.INCOMING_ITEM);\n    }"),
+        dict(helper="public"),
+        dict(overload=True),
+        dict(tier="scip"),
+        dict(guard="if (total >= memoryLimit) {"),
+        dict(action="log(recordQuota);"),
+    ],
+)
+def test_input_first_requires_the_same_checked_argument_in_source(changes):
+    local, _ = _writers(**changes)
+    assert not local.shortlist(_INPUT_FIRST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("template", [_INPUT_FIRST, _TRACE])
+@pytest.mark.parametrize(
+    "description,actual",
+    [
+        ("first incoming item", "LAST_INCOMING_ITEM"),
+        ("last incoming item", "FIRST_INCOMING_ITEM"),
+        ("incoming file item", "INCOMING_ITEM"),
+        ("incoming item", "INCOMING_FILE_ITEM"),
+        ("first incoming item", "FIRST_INCOMING_ITEM"),
+    ],
+)
+def test_an_argument_qualifier_is_part_of_the_checked_value(template, description, actual):
+    local, _ = _writers(call=f"reserve(Queue.{actual});")
+    query = template.replace("an incoming item", f"the {description}")
+    expect = (_BATCH,) if description.upper().replace(" ", "_") == actual else ()
+    assert local.shortlist(query, expected_commit=_COMMIT) == expect
+
+
+@pytest.mark.parametrize("template", [_INPUT_FIRST, _TRACE])
+@pytest.mark.parametrize(
+    "operand",
+    [
+        "the incoming item",
+        "an incoming item",
+        "incoming item",
+        "the first outgoing item",
+        "the outgoing item",
+        "the item",
+    ],
+)
+def test_the_trace_cannot_assign_another_qualifier_to_the_same_argument(template, operand):
+    local, _ = _writers(call="reserve(Queue.OUTGOING_ITEM);")
+    query = template.replace("an incoming item", "an outgoing item").replace(
+        "receiving the item", "receiving " + operand
+    )
+    expected = (_BATCH,) if operand in ("the outgoing item", "the item") else ()
+    assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("qualifier", ["first", "last", "file"])
+def test_named_bound_cannot_lose_a_qualifier(qualifier):
+    local, _ = _writers()
+    assert not local.shortlist(
+        _INPUT_FIRST.replace("record quota", qualifier + " record quota"), expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize("template", [_TRACE, _INPUT_FIRST])
+@pytest.mark.parametrize(
+    "description,ok",
+    [
+        ("receiving items", True),
+        ("receiving incoming items", True),
+        ("receiving outgoing items", False),
+        ("receiving first incoming items", False),
+        ("receiving incoming file items", False),
+        ("outgoing items", False),
+        ("incoming items", True),
+    ],
+)
+def test_a_trace_step_can_act_on_a_plural_without_an_article(template, description, ok):
+    local, _ = _writers()
+    query = template.replace("receiving the item", description)
+    assert local.shortlist(query, expected_commit=_COMMIT) == ((_BATCH,) if ok else ())

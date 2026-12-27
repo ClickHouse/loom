@@ -37,8 +37,8 @@ from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.probation import is_probationary
-from server.memory.domain.provenance import SOURCE_CLASSES, strictest_of
+from server.memory.domain.probation import is_probationary, turn_is_probationary
+from server.memory.domain.provenance import strictest_of
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
@@ -862,10 +862,8 @@ async def _expand_source_bodies(
         # the hit names none, and it is held too when the passage's row stores `external`,
         # or no class Loom knows under an `external` fact.
         own = str(getattr(h, "source_class", "") or "")
-        h._repeats_unattested_external = (
-            is_probationary(h)
-            or passage.source_class == "external"
-            or (own == "external" and passage.source_class not in SOURCE_CLASSES)
+        h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
+            passage.source_class, behind_external=own == "external"
         )
         h.verified = False
         h.source_class = strictest_of(own, passage.source_class)

@@ -38,7 +38,8 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
   // Every other read of the dialog, from a server without the operation.
-  if (path !== "/v1/namespace.register") return answer({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  if (path !== "/v1/namespace.register")
+    return answer({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   const { org: _org, ...body } = JSON.parse(init.body) as Record<string, unknown>;
   const ignored = ignoring.filter((field) => field in body);
   for (const field of ignored) delete body[field];

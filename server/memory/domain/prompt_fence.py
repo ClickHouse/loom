@@ -14,6 +14,8 @@ This module gives every prompt site one way to mark memory text as data:
 * `fence(label, text, nonce)` wraps a body in start/end markers that carry
   a per-request nonce, so text inside a memory cannot forge a closing
   marker it has not seen;
+* `turn_role(stored)` names a raw conversation turn's role, which a prompt prints
+  outside the turn's fence, from a closed set;
 * `FENCE_NOTE` is the one sentence a system prompt adds to say what the
   markers mean;
 * `fence_untrusted(value, nonce)` fences the text of every document, passage, memory or
@@ -115,6 +117,18 @@ def fence(label: str, text: str, nonce: str) -> str:
     """`fence_block("memory", ...)`: the label keeps the `[memory_key]` citation the
     synthesizer is told to use."""
     return fence_block("memory", label, text, nonce)
+
+
+# The roles a prompt names beside a raw conversation turn (`turn_role`). `system` is not
+# one: beside a stored turn it would read as the role of the prompt's own instructions.
+_TURN_ROLES: Final = frozenset({"user", "assistant", "tool"})
+
+
+def turn_role(stored: str) -> str:
+    """The role a prompt names beside a raw conversation turn: `stored` when it is one of
+    `_TURN_ROLES`, else `turn`. A turn's role is a string its writer chose and a prompt
+    prints it outside the turn's fence, so it prints no other value of it."""
+    return stored if stored in _TURN_ROLES else "turn"
 
 
 # --- untrusted content ---------------------------------------------------------

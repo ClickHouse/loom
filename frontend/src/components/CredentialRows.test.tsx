@@ -56,7 +56,11 @@ describe("a credential table", () => {
   it("shows the age with its overdue badge and the root in words", () => {
     render(
       <CredentialTable
-        rows={[entry(), entry({ credential_id: "c2", root: "sealing_previous", overdue: false, age_days: 3 })]}
+        rows={[
+          entry(),
+          entry({ credential_id: "c2", root: "sealing_previous", overdue: false, age_days: 3 }),
+          entry({ credential_id: "c3", root: "none", overdue: false, age_days: 5 }),
+        ]}
         usesNote={NOTE}
         label="Stored credentials"
       />,
@@ -66,7 +70,11 @@ describe("a credential table", () => {
     expect(within(table).getAllByText("Overdue")).toHaveLength(1);
     expect(within(table).getByText("Sealing secret")).toBeInTheDocument();
     expect(within(table).getByText("Sealing secret (previous; reseal needed)")).toBeInTheDocument();
-    expect(table).not.toHaveTextContent(/sealing/);
+    expect(within(table).getByText("Does not open")).toBeInTheDocument();
+    const cells = within(table)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent);
+    for (const wire of ["sealing", "sealing_previous", "none"]) expect(cells).not.toContain(wire);
     expect(screen.getByText(NOTE)).toBeInTheDocument();
   });
 

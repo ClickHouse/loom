@@ -215,10 +215,9 @@ catalogue card's counts or to a search's facet counts, whose access-list bound c
 only the sets that admit the reader (`ReadPlan.admits`). A read by address
 (`knowledge.get` and every read that names its document) asks only the read check, so a
 reader who holds the link still opens the document. A source profile's dry run
-(`knowledge.source.update` with `dry_run`) draws copies its caller did not name, so it
-keeps a mirrored copy of its sample under the same filter, once, at the check that admits
-the copy: the proof it retains renews the read check before the answer is sent, not this
-filter.
+(`knowledge.source.update` with `dry_run`) takes its sample of a mirrored source from the
+listing's selection, which applies this filter where it admits each copy: the proof the
+dry run retains renews the read check before the answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
