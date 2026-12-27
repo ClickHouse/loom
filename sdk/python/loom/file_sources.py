@@ -137,10 +137,10 @@ def _digest(term: str) -> bytes:
     return sha256(term.encode()).digest()
 
 
-def _terms(text: str) -> Iterator[bytes]:
+def _terms(text: str, *, keep_common: bool = False) -> Iterator[bytes]:
     for match in _WORD.finditer(text):
         word = match[0].lower()
-        if len(word) < 2 or word in _COMMON:
+        if not keep_common and (len(word) < 2 or word in _COMMON):
             continue
         # Match prose such as "entries skipped" to entry and skip in code.
         if len(word) > 4 and word.endswith("ies"):
@@ -313,6 +313,33 @@ class _Limit(NamedTuple):
     context: set[bytes]
 
 
+def _trace_agrees(trace: str, argument: tuple[bytes, ...]) -> bool:
+    # A later mention can repeat or shorten the argument. It cannot add
+    # qualifiers that occur only in a comment or a different call.
+    phrase: list[bytes] = []
+    for word in _WORD.findall(trace):
+        if word in ("a", "an", "the", "from", "when", "while", "to"):
+            phrase.clear()
+            continue
+        phrase.extend(_terms(word, keep_common=True))
+        if phrase[-1] == argument[-1]:
+            if tuple(phrase) != argument[-len(phrase) :]:
+                return False
+            phrase.clear()
+    return True
+
+
+def _limit_argument(detail: str, trace: str, bound: tuple[bytes, ...]) -> tuple[bytes, ...]:
+    value = re.sub(r"^\w+ (?:an? |the )?", "", detail)
+    tokens = tuple(_terms(value, keep_common=True))
+    # A participle describing the bound may precede the actual argument.
+    if len(tokens) > 2 and tokens[1] == bound[0] and re.match(r"\w+ly \w+ed ", value):
+        tokens = tokens[2:]
+    elif len(tokens) > 1 and tokens[0] == bound[0] and re.match(r"\w+ed ", value):
+        tokens = tokens[1:]
+    return tokens if tokens and _trace_agrees(trace, tokens) else ()
+
+
 def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     """One named operation, a specific limit and a qualified choice of owner."""
     if not (roles := _limit_roles(query)):
@@ -333,7 +360,7 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
         )
     ):
         return None
-    bound = tuple(_terms(limit))
+    bound = tuple(_terms(re.sub(r"^(?:an?|the) ", "", limit), keep_common=True))
     if len(set(bound)) < 2:
         return None
     context = {
@@ -351,20 +378,9 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
         or (not trace and set(words) != scope)
     ):
         return None
-    # A description of the bound can precede the item. All other qualifiers
-    # must match the same argument, in order, even when mentioned elsewhere.
-    argument = tuple(_terms(detail)) if trace else ()
-    if trace:
-        if (
-            len(argument) > 2
-            and argument[1] in bound
-            and re.match(r"\w+ (?:an? |the )?\w+ly ", detail)
-        ):
-            argument = argument[1:]
-        if len(argument) > 1 and argument[0] in bound:
-            argument = argument[1:]
-        if not argument:
-            return None
+    argument = _limit_argument(detail, trace, bound) if trace else ()
+    if trace and not argument:
+        return None
     return _Limit(name, path, bound, argument, context)
 
 
@@ -534,8 +550,8 @@ _LimitIndex = Mapping[tuple[str, str, tuple[bytes, ...]], frozenset[tuple[bytes,
 def _limit_terms(catalog: FileCatalog, sources: Mapping[str, str]) -> _LimitIndex:
     limits: dict[tuple[str, str, tuple[bytes, ...]], set[tuple[bytes, ...]]] = defaultdict(set)
     for name, path, bound, argument in limit_checks(catalog, sources):
-        args = limits[name, path, tuple(_terms(bound))]
-        if tokens := tuple(_terms(argument.rsplit(".", 1)[-1])):
+        args = limits[name, path, tuple(_terms(bound, keep_common=True))]
+        if tokens := tuple(_terms(argument.rsplit(".", 1)[-1], keep_common=True)):
             args.add(tokens)
             args.add(tokens[-1:])
     return MappingProxyType({k: frozenset(v) for k, v in limits.items()})

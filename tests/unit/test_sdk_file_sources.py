@@ -1722,3 +1722,50 @@ def test_a_reordered_limit_request_still_needs_one_owner_argument_and_trace(quer
 def test_input_first_requires_the_same_checked_argument_in_source(changes):
     local, _ = _writers(**changes)
     assert not local.shortlist(_INPUT_FIRST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("template", [_INPUT_FIRST, _TRACE])
+@pytest.mark.parametrize(
+    "description,actual",
+    [
+        ("first incoming item", "LAST_INCOMING_ITEM"),
+        ("last incoming item", "FIRST_INCOMING_ITEM"),
+        ("incoming file item", "INCOMING_ITEM"),
+        ("incoming item", "INCOMING_FILE_ITEM"),
+        ("first incoming item", "FIRST_INCOMING_ITEM"),
+    ],
+)
+def test_an_argument_qualifier_is_part_of_the_checked_value(template, description, actual):
+    local, _ = _writers(call=f"reserve(Queue.{actual});")
+    query = template.replace("an incoming item", f"the {description}")
+    expect = (_BATCH,) if description.upper().replace(" ", "_") == actual else ()
+    assert local.shortlist(query, expected_commit=_COMMIT) == expect
+
+
+@pytest.mark.parametrize("template", [_INPUT_FIRST, _TRACE])
+@pytest.mark.parametrize(
+    "operand",
+    [
+        "the incoming item",
+        "an incoming item",
+        "incoming item",
+        "the first outgoing item",
+        "the outgoing item",
+        "the item",
+    ],
+)
+def test_the_trace_cannot_assign_another_qualifier_to_the_same_argument(template, operand):
+    local, _ = _writers(call="reserve(Queue.OUTGOING_ITEM);")
+    query = template.replace("an incoming item", "an outgoing item").replace(
+        "receiving the item", "receiving " + operand
+    )
+    expected = (_BATCH,) if operand in ("the outgoing item", "the item") else ()
+    assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("qualifier", ["first", "last", "file"])
+def test_named_bound_cannot_lose_a_qualifier(qualifier):
+    local, _ = _writers()
+    assert not local.shortlist(
+        _INPUT_FIRST.replace("record quota", qualifier + " record quota"), expected_commit=_COMMIT
+    )
