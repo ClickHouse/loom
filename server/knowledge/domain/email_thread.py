@@ -44,6 +44,9 @@ PART_KEY: Final = "part"
 PARTS_KEY: Final = "parts"
 # The relation from each later part to the part before it.
 CONTINUES: Final = "continues"
+# Parts one record is composed into at most: each is a copy a put writes in turn, a
+# screen, a read and an embedding each, so a record of more answers `too_large`.
+MAX_PARTS: Final = 50  # not a setting: bounds the copy writes of one put
 
 _Url = Annotated[str, StringConstraints(max_length=2048, pattern=r"^(https?://\S+)?$")]
 _Email = Annotated[str, StringConstraints(max_length=320, pattern=r"^([^@\s]+@[^@\s]+)?$")]
@@ -213,6 +216,7 @@ __all__ = [
     "EMAIL_THREAD_SHAPE_MIGRATION",
     "FORMAT",
     "MAILBOX_KEY",
+    "MAX_PARTS",
     "MEDIA_TYPE",
     "PARTS_KEY",
     "PART_KEY",

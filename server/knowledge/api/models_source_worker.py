@@ -1006,8 +1006,9 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     next_due_s: int = 0
     # The registration's id.
     source_id: str = ""
-    # Copies this commit retired: the accepted observations the source held a copy of,
-    # and with `access_revoked` the copies retired before the answer.
+    # Copies this commit retired, each part of an email thread counted: those of the
+    # accepted observations the source held a copy of, and with `access_revoked` the
+    # copies retired before the answer.
     retired: int = 0
     # The turn's absent total while its `absent` observations are held, over the share
     # of the source's copies one turn may retire: none of them was retired, and the
@@ -1028,7 +1029,8 @@ class KnowledgeSourceWorkerStoredInput(BaseModel):
     """Read one page of what a claimed source holds: for each copy the host's document
     id, the revision it was uploaded at, its stored hash and whether it is searchable.
     An email thread written in parts is one item, its first part's, searchable only
-    while every part is, so a page may hold fewer items than the copies it passed.
+    while every part is, at the first part's revision, so a page may hold fewer items
+    than the copies it passed.
     With `document_ids` the pages hold the source's copies of those documents and no
     other: a document the source holds no copy of is left out. No document text is
     answered. The claim must be current: 409 CLAIM_LOST otherwise, and for any caller
@@ -1290,7 +1292,9 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     `mailbox_refused` with the rule as `reason` (`mailbox_unnamed` or one of the guard's
     rules) and writes nothing; any other is composed as one document per part, a part
     past the message bound or the thread window continuing the one before it, a turn per
-    message."""
+    message. A thread of more than 50 parts answers `too_large` and writes nothing, and
+    one whose write stops at a part answers that part's status, the parts before it
+    kept."""
 
     model_config = _PRIVATE
 
@@ -1497,12 +1501,15 @@ class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
 
 class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     """Upload 1-500 documents of a claimed source in one call, each decided as a put
-    decides one. The entries are taken in order, each written whole or not at all, and the
-    call stops at the first entry that fails: `results` holds one status per entry, in
-    order. The statuses are put's (`stored`, `unchanged`, `too_large`, `over_cap`,
-    `over_budget`, `access_missing`, `invalid_format` for an issue or email thread's
-    record, which is written alone, in its place, and `mailbox_refused` for an email
-    thread from a mailbox the source's guard does not admit), `no_extractor` (no
+    decides one. The entries are taken in order, each written whole or not at all but an
+    email thread, whose parts are written in turn: one that stops at a part answers that
+    part's status and keeps the parts before it, and `stored` lists it not current until
+    it is sent again. The call stops at the first entry that fails: `results` holds one
+    status per entry, in order. The statuses are put's (`stored`, `unchanged`,
+    `too_large`, `over_cap`, `over_budget`, `access_missing`, `invalid_format` for an
+    issue or email thread's record, which is written alone, in its place, and
+    `mailbox_refused` for an email thread from a mailbox the source's guard does not
+    admit), `no_extractor` (no
     extractor of the deployment converts the document type, or the one it goes to
     refuses the server's credential) and `extraction_failed` (with the extractor's code
     as `reason`) for a document type, `failed` for the entry that stopped the batch,

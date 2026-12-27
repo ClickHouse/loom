@@ -23840,7 +23840,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      wrote and N-1 derives again keeps its text and turns without the link. **Rollback**:
      N-1 keeps each copy N composed, parts included, and retires a first part alone; N
      retires the parts left once a listing reports the document gone or absent again, as
-     every part keeps the document's id. N-1's claim lists no `email_thread_put`, so the
+     every part keeps the document's id. N-1 measures the share a turn may retire as
+     absent against every part, where N counts a thread once, so it holds a short
+     listing of such a source later. N-1's claim lists no `email_thread_put`, so the
      worker sends no record and counts each `withheld_n1`.
      `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
      not check this rule.

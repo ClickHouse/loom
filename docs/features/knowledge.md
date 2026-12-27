@@ -3623,7 +3623,9 @@ hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats;
 takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
 both. `excluded` is the size of the list after the call (0 for a mirrored source, whose
 list is withheld as `list` withholds it) and `retired` the addresses of the copies this
-call retired. An address in `add` that is neither a live copy of this
+call retired. An email thread written in parts is one document: the address of any of
+its parts lists the thread at its first part's address and retires every part. An
+address in `add` that is neither a live copy of this
 source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
 which names it, and nothing is written.
 

@@ -164,19 +164,27 @@ def _unmapped(entry: Mapping[str, Any] | None) -> bool:
     return entry is not None and entry.get("mapped") is False
 
 
+def _verdict(
+    config: MailConfig, entry: Mapping[str, Any] | None, facts: Facts, address: str
+) -> Verdict:
+    """The verdict of the mailbox `address` that `config` names, on its stored evidence
+    (`entry`, the sync state's) and `facts`: one decision for a claim and a put."""
+    return rules.decide(
+        address,
+        _evidence(entry),
+        config.attestations.get(address),
+        facts,
+        wide_ack=config.credential_ack,
+        unmapped=_unmapped(entry),
+    )
+
+
 def decide_all(
     config: MailConfig, entries: Mapping[str, Mapping[str, Any]], facts: Facts
 ) -> dict[str, Verdict]:
     """The verdict of every mailbox `config` names, on its stored evidence and `facts`."""
     return {
-        address: rules.decide(
-            address,
-            _evidence(entries.get(address)),
-            config.attestations.get(address),
-            facts,
-            wide_ack=config.credential_ack,
-            unmapped=_unmapped(entries.get(address)),
-        )
+        address: _verdict(config, entries.get(address), facts, address)
         for address in config.mailboxes
     }
 
@@ -444,15 +452,8 @@ class ThreadGate:
         if config is None or mailbox not in config.mailboxes:
             rule = rules.MAILBOX_UNNAMED
         else:
-            entry = self._entries.get(mailbox)
-            verdict = rules.decide(
-                mailbox,
-                _evidence(entry),
-                config.attestations.get(mailbox),
-                await facts_for(self._src.org, [mailbox]),
-                wide_ack=config.credential_ack,
-                unmapped=_unmapped(entry),
-            )
+            facts = await facts_for(self._src.org, [mailbox])
+            verdict = _verdict(config, self._entries.get(mailbox), facts, mailbox)
             rule = "" if verdict.state == "ok" else verdict.rule
         self._rules[mailbox] = rule
         return rule

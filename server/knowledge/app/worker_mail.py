@@ -13,11 +13,14 @@ worker would count its document failed.
 Part 0 is the copy of the put's document, at its address; part n is at
 `email_thread.part_id(document_id, n)`, declares a `continues` link to the part before
 it, which its derive writes and its retirement retracts, and keeps the document's id:
-`stored` lists the thread once, searchable only while every part is. Part 0 records how
-many parts there are: a thread sent again in fewer parts retires the rest before any part
-is written, and a first part retired as gone, absent or excluded takes the later ones
-with it (`source_retirements.later_parts`). The record is never stored, only the
-composed text and its turn map, each part written as a transcript put's is
+`stored` lists the thread once, current only while every part is live, searchable and
+at the first part's revision. A record composed into more than `email_thread.MAX_PARTS`
+parts answers `too_large` and writes nothing. Part 0 records how many parts there are,
+and a retirement reaches every part that count names: a thread sent again in fewer
+parts retires the rest before any part is written, and a first part retired as gone,
+absent or excluded takes the later ones with it (`source_retirements.copies_whole`).
+So no part is written past the count part 0's head holds. The record is never stored,
+only the composed text and its turn map, each part written as a transcript put's is
 (`worker_originals.write_discussion`): after the speaker suppression and a person
 erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`. Each
 put's answer is counted in `loom.knowledge.mail_threads` by its status, never a mailbox.
@@ -95,14 +98,15 @@ async def thread_of(
     """The record `text` holds, the thread `document_id`, read and composed off the event
     loop once `gate` admits its mailbox; else the answer: `invalid_format` naming the first
     field the format refuses, or `mailbox_refused` with the rule, before anything of it is
-    composed."""
+    composed, then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts."""
     try:
         record = await asyncio.to_thread(email_thread.parse, text)
     except RecordInvalid as e:
         return Answer(status="invalid_format", reason=e.location)
     if rule := await gate.rule(email_thread.mailbox_of(record)):
         return Answer(status="mailbox_refused", reason=rule)
-    return await composed(record, document_id)
+    thread = await composed(record, document_id)
+    return Answer(status="too_large") if len(thread.parts) > email_thread.MAX_PARTS else thread
 
 
 async def _admitted(
@@ -173,40 +177,48 @@ async def write(
     *,
     op: str = turns.WORKER_PUT,
     unfurl_by: Callable[[], float] | None = None,
-    excluded: frozenset[str] | None = None,
 ) -> Answer:
     """The composed `thread` written by `op` as the copies of `document_id`, part 0 as
-    `copy`, in order, their pages fetched under a put batch's deadline (`unfurl_by`). The
-    parts an earlier write of it held past its new last are retired first: part 0 then
-    records the new count, so a write cut after it leaves no part the count does not
-    reach. A later part is checked against the source's exclusion list, `excluded` when
-    the caller read it, else read once here. The request is held to the op's
-    `email_thread` budget. The answer is the first part's that was neither stored nor
-    unchanged, else `stored` when any part was written and `unchanged` when none was; a
-    thread every message of which is automated mail writes nothing, retires every part
-    held, and answers `unchanged`."""
+    `copy`, in order, their pages fetched under a put batch's deadline (`unfurl_by`), and
+    the request held to the op's `email_thread` budget. The parts an earlier write of it
+    held past its new last are retired first. Part 0 then records the new count, its row
+    written even when its text is the same, so a write cut after it leaves no part the
+    count does not reach; a part 0 a person erasure's keep-out holds records none, and no
+    part past the count its head holds is written. The write stops at the first part that
+    is neither stored nor unchanged and answers its status: the parts before it stay, and
+    `stored` lists the thread not current, so the worker sends it again. Else the answer
+    is `stored` when any part was written and `unchanged` when none was; a thread every
+    message of which is automated mail writes nothing, retires every part held, and
+    answers `unchanged`."""
     note_costlier_budget_shape(op, EMAIL_THREAD_SHAPE)
     src = turn.src
-    before = await _parts_held(src.org, copy.home, copy.uri)
-    if len(thread.parts) < before:
-        gone = range(len(thread.parts), before)
+    count = len(thread.parts)
+    held = await _parts_held(src.org, copy.home, copy.uri)
+    if count < held:
+        gone = range(count, held)
         await turns.retire_uris(
             turn, [copy_uri(src, email_thread.part_id(document_id, n)) for n in gone]
         )
-    if excluded is None:
-        excluded = await turns.excluded_addresses(turn) if len(thread.parts) > 1 else frozenset()
+    if not count:
+        return Answer(status="unchanged")
     discussion: _Write = functools.partial(
         worker_originals.write_discussion, declared=declared, now=now, op=op, unfurl_by=unfurl_by
     )
-    statuses = [
-        await _write_part(turn, copy, document_id, thread, n, discussion, excluded)
-        for n in range(len(thread.parts))
-    ]
-    status = next((s for s in statuses if s not in _HELD), None)
-    if status is None:
-        status = "stored" if "stored" in statuses else "unchanged"
-    held = status in _HELD and bool(thread.parts)
-    return Answer(status=status, source_uri=copy.uri if held else "")
+    first = await _write_part(turn, copy, document_id, thread, 0, discussion, stale=held != count)
+    if first not in _HELD:
+        return Answer(status=first)
+    last = count
+    if first == "unchanged" and count > held:
+        # A part 0 a keep-out holds stays retired with the count it had, and no retirement
+        # reaches a part past that count: none is written.
+        last = await _parts_held(src.org, copy.home, copy.uri)
+    written = first == "stored"
+    for n in range(1, last):
+        status = await _write_part(turn, copy, document_id, thread, n, discussion)
+        if status not in _HELD:
+            return Answer(status=status)
+        written = written or status == "stored"
+    return Answer(status="stored" if written else "unchanged", source_uri=copy.uri)
 
 
 async def _parts_held(org: str, home: str, uri: str) -> int:
@@ -224,20 +236,18 @@ async def _write_part(
     thread: email_thread.Thread,
     n: int,
     discussion: _Write,
-    excluded: frozenset[str],
+    *,
+    stale: bool = False,
 ) -> str:
-    """Part `n` of `thread` written as its copy, with its turn map: `unchanged` for a later
-    part whose address is among `excluded`, then as `discussion`
-    (`worker_originals.write_discussion` under the thread's write) answers."""
+    """Part `n` of `thread` written as its copy, with its turn map, as `discussion`
+    (`worker_originals.write_discussion` under the thread's write) answers. `stale`: part
+    0's head holds another count of parts, so its row is written even at the same text,
+    revision and list (`Copy.row_stale`)."""
     src = turn.src
     part = thread.parts[n]
     composed = part.composed
     own_id = email_thread.part_id(document_id, n)
-    address = assigned_uri(src.source_id, own_id)
     uri = copy.uri if n == 0 else copy_uri(src, own_id)
-    if n and address in excluded:
-        await turns.admitted(turn, uri)
-        return "unchanged"
     metadata: dict[str, Any] = {
         **copy.metadata,
         ITEM_TYPE_KEY: email_thread.FORMAT,
@@ -266,7 +276,8 @@ async def _write_part(
         topic=part.record.subject,
     )
     item = DiscussionItem(meta, title, composed.text, composed.turn_map(), {})
-    return await discussion(turn, copy._replace(uri=uri, title=title, metadata=metadata), item)
+    part_copy = copy._replace(uri=uri, title=title, metadata=metadata, row_stale=stale)
+    return await discussion(turn, part_copy, item)
 
 
 __all__ = ["EMAIL_THREAD_SHAPE", "composed", "put", "thread_of", "upload_of", "write"]

@@ -8,17 +8,20 @@ per entry is the per-entry cost a batch exists to remove.
 The entries are taken in order and the call stops at the first one that fails: that
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. An entry is
-written whole or not at all. Up to its first thread, the batch is read and decided
-before anything is written: one keyed read of the copies at the entries' addresses and
-at the listed ids moved documents name (`store.documents_at`), the exclusion list, the
-source's controls and the card's tags once, each entry planned (its access list, a
-text's payload inflated before its fields are checked and a document type's bytes
-decoded after them, the source's retention and first-run window, a document type
-extracted once its address admits it and the source's copy cap does, or may once the
-keep-out read retires a copy), one read of the person erasures' keep-out entries, one
-screen of every text to write, then the address another writer holds, the source's copy
-cap, the unchanged rule and each entry's label, as put decides them. The texts the call
-inflates or extracts, those of entries answered without a write included, hold at most
+written whole or not at all, but for an email thread, whose parts are written in turn:
+one that stops at a part answers that part's status and keeps the parts before it, and
+`stored` lists the thread not current, so the worker sends it again. Up to its first
+thread, the batch is read and decided before anything is written: one keyed read of the
+copies at the entries' addresses and at the listed ids moved documents name
+(`store.documents_at`), the exclusion list, the source's controls and the card's tags
+once, each entry planned (its access list, a text's payload inflated before its fields
+are checked and a document type's bytes decoded after them, the source's retention and
+first-run window, a document type extracted once its address admits it and the source's
+copy cap does, or may once the keep-out read retires a copy), one read of the person
+erasures' keep-out entries, one screen of every text to write, then the address another
+writer holds, the source's copy cap, the unchanged rule and each entry's label, as put
+decides them. The texts the call inflates or extracts, those of entries answered without
+a write included, hold at most
 `BATCH_TEXT_BYTES_MAX` bytes, however far their payloads inflate: the entry past it
 answers `failed` with `BATCH_SPLIT`. A source with an unfurl option then quotes the
 pages each entry's links point to after its text, under one deadline for the batch, less
@@ -65,7 +68,7 @@ import hashlib
 import logging
 import math
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any, Final
@@ -93,7 +96,6 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerBatchResult,
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
-    KnowledgeSourceWorkerPutOutput,
 )
 from server.knowledge.app import (
     catalog_tags,
@@ -337,13 +339,9 @@ class _Lane:
         return self._unfurl_by
 
     async def excluded(self, address: str) -> bool:
-        return address in await self.excluded_addresses()
-
-    async def excluded_addresses(self) -> frozenset[str]:
-        """The source's exclusion list, read once for the call."""
         if self._excluded is None:
             self._excluded = await turns.excluded_addresses(self.turn)
-        return self._excluded
+        return address in self._excluded
 
     async def wanted(self) -> card_tags.Wanted:
         if self._wanted is None:
@@ -484,21 +482,17 @@ async def _write_thread(lane: _Lane, p: Planned) -> None:
         access=p.permissions,
     )
     document_id = lane.entries[p.place].document_id
-    write: Callable[..., Awaitable[KnowledgeSourceWorkerPutOutput]] = worker_threads.write
+    turn, op, by = lane.turn, turns.WORKER_PUT_BATCH, lane.unfurl_deadline
     try:
-        if isinstance(p.thread, email_thread.Thread):
-            write = functools.partial(worker_mail.write, excluded=await lane.excluded_addresses())
-        with turns.derive_counted(lane.turn, lane.derive_counts):
-            answer = await write(
-                lane.turn,
-                copy,
-                document_id,
-                p.thread,
-                p.declared,
-                lane.now,
-                op=turns.WORKER_PUT_BATCH,
-                unfurl_by=lane.unfurl_deadline,
-            )
+        with turns.derive_counted(turn, lane.derive_counts):
+            if isinstance(p.thread, email_thread.Thread):
+                answer = await worker_mail.write(
+                    turn, copy, document_id, p.thread, p.declared, lane.now, op=op, unfurl_by=by
+                )
+            else:
+                answer = await worker_threads.write(
+                    turn, copy, document_id, p.thread, p.declared, lane.now, op=op, unfurl_by=by
+                )
     except unfurl_app.UnfurlDeferred:
         lane.defer(p.place)
         return

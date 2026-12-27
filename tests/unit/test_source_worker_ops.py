@@ -58,7 +58,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, source_contract
+from server.knowledge.domain import access_list, email_thread, source_contract
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -267,6 +267,11 @@ class _World:
     ) -> int:
         return 0
 
+    async def count_assigned_documents(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
+        return 0
+
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
     ) -> list[str]:
@@ -333,6 +338,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return True
 
     monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
+
+    async def no_heads(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        """No document is stored unless the test has a `library`: a retirement finds no
+        email thread's head."""
+        return {}
+
+    monkeypatch.setattr(documents_repo, "head_facts", no_heads)
 
     async def no_media_jobs(org: str, namespace: str, source_id: str, *, besides: str = "") -> int:
         """No source here has a media job open: a commit's retirement cancels none."""
@@ -2204,6 +2216,10 @@ class _Library:
             if uri in self.docs and self.docs[uri].get("superseded_at") is None
         }
 
+    async def head_facts(self, org: str, namespace: str, uris: Any) -> dict[str, dict[str, Any]]:
+        """The live heads at `uris`; a retired copy leaves none here."""
+        return {uri: self.docs[uri] for uri in uris if uri in self.docs}
+
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
         self.docs[row["source_uri"]] = dict(row)
@@ -2246,6 +2262,15 @@ class _Library:
         self, org: str, namespace: str, source_id: str, *, besides: str = ""
     ) -> int:
         return sum(uri != besides for uri in self.copies(source_id))
+
+    async def count_assigned_documents(
+        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+    ) -> int:
+        """As the statement counts them: an email thread's later parts left out."""
+        return sum(
+            uri != besides and not email_thread.later_part(json.loads(self.docs[uri]["metadata"]))
+            for uri in self.copies(source_id)
+        )
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
@@ -2318,6 +2343,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
 
     for name in (
         "count_assigned_copies",
+        "count_assigned_documents",
         "assigned_copies",
         "assigned_held",
         "assigned_stored",
@@ -2328,6 +2354,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
     monkeypatch.setattr(documents_repo, "head_reach", fake.head_reach)
+    monkeypatch.setattr(documents_repo, "head_facts", fake.head_facts)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)

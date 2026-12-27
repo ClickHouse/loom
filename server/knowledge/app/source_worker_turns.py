@@ -2290,8 +2290,8 @@ class _Absent(NamedTuple):
     # The turn's absent total while its `absent` observations are held; 0 when they
     # are applied.
     held: int
-    # The copies the share was measured against; None for a commit that carries no
-    # `absent` observation, which measures nothing.
+    # The documents the share was measured against, an email thread once; None for a
+    # commit that carries no `absent` observation, which measures nothing.
     copies: int | None
 
 
@@ -2305,14 +2305,15 @@ async def _absent_share(
 ) -> _Absent:
     """Whether the commit's `absent` observations are held. `before` is how many the
     turn's earlier commits carried, and `measured` what the last of those left: the
-    held total and the copies it was measured against. The turn's absent total is what
-    the engine declares (`counts.absent`), or the `absent` observations its commits
+    held total and the documents it was measured against. The turn's absent total is
+    what the engine declares (`counts.absent`), or the `absent` observations its commits
     carried so far when that is more: an engine that declares none is held from the
-    commit that takes it over the share. The share is of the copies the source held
-    before the turn's first `absent` observation, counted once a turn and without the
-    turn's access probe, so every commit of a turn is measured against the same source.
-    A turn that started with an acceptance (`accepted`) is never held. Nothing is
-    written here."""
+    commit that takes it over the share. The share is of the documents the source held
+    before the turn's first `absent` observation, as the observations count them: an
+    email thread once, whatever its parts (`store.count_assigned_documents`). They are
+    counted once a turn and without the turn's access probe, so every commit of a turn
+    is measured against the same source. A turn that started with an acceptance
+    (`accepted`) is never held. Nothing is written here."""
     carried = sum(seen.kind == observations.ABSENT for seen in input.observations)
     held_before, copies = measured
     if not carried:
@@ -2322,7 +2323,7 @@ async def _absent_share(
         src = turn.src
         with sequential_reads():  # the turn's own uploads are counted
             copies = (
-                await store.count_assigned_copies(
+                await store.count_assigned_documents(
                     src.org, turn.home, src.source_id, besides=probe_uri(turn)
                 )
                 if turn.home
@@ -2402,23 +2403,17 @@ async def retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     again first: the copies past the source's retention that no hold keeps through the
     retention funnel (`_retire_past_retention`), the rest by one bulk delete, a held one
     kept with a deferral the release leg retires. An address the source holds no copy at
-    is ignored. A mail source's email thread whose first part is at one of `uris` is
-    retired whole (`source_retirements.later_parts`), also once the first is gone. How
-    many were retired. HoldsUnreadableError when the holds cannot be read, or a hold
-    placed since the read refuses the delete, after any copy the retention funnel
-    removed: such a copy has no queue entry, so the caller does not go past it, and the
-    next call retires it or defers it under that hold."""
+    is ignored. An email thread whose first part is at one of `uris` is retired whole
+    (`source_retirements.copies_whole`), also once the first is gone. How many were
+    retired. HoldsUnreadableError when the holds cannot be read, or a hold placed since
+    the read refuses the delete, after any copy the retention funnel removed: such a copy
+    has no queue entry, so the caller does not go past it, and the next call retires it
+    or defers it under that hold."""
     if not uris or not turn.home:
         return 0
     src = turn.src
     item = _retirement(turn, _REPORTED)
-    held = await source_retirements.copies_at(item, list(uris))
-    # Only a mail source, whose state keeps its mailboxes' entries, writes a thread: the
-    # guard admits a mailbox only on stored evidence.
-    if mail_guard.STATE_KEY in turn.detail and (
-        parts := await source_retirements.later_parts(src, turn.home, uris)
-    ):
-        held = sorted({*held, *await source_retirements.copies_at(item, parts)})
+    held = await source_retirements.copies_whole(src, item, uris)
     if not held:
         return 0
     await _still_current(turn)
@@ -2646,20 +2641,21 @@ def _thread_place(row: Mapping[str, Any]) -> dict[str, Any]:
 async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list[bool | None]:
     """Whether `stored` lists each of `rows` searchable, None for one it leaves out: an
     email thread is listed once, at its first part, searchable only while the copy of
-    every later part is live and searchable, so the worker sends the thread again when a
-    cut write left any part unsearchable. One read of the later parts of the threads
-    whose first part `rows` hold."""
+    every later part is live, searchable and at the first part's revision, so the worker
+    sends the thread again when a cut or stopped write left any part unwritten. One read
+    of the later parts of the threads whose first part `rows` hold."""
     src = turn.src
-    firsts: dict[str, str] = {}  # each later part's address: its first part's
+    firsts: dict[str, Mapping[str, Any]] = {}  # each later part's address: its first part
     for row in rows:
         for n in range(1, email_thread.parts_of(_thread_place(row))):
-            uri = copy_uri(src, email_thread.part_id(row["document_id"], n))
-            firsts[uri] = str(row["source_uri"])
-    searchable: dict[str, bool] = {}
+            firsts[copy_uri(src, email_thread.part_id(row["document_id"], n))] = row
+    current: set[str] = set()
     for part in ch_params.chunks(sorted(firsts)):
-        held = await store.assigned_stored_at(src.org, turn.home, src.source_id, part)
-        searchable.update((str(r["source_uri"]), bool(r["searchable"])) for r in held)
-    cut = {first for uri, first in firsts.items() if not searchable.get(uri, False)}
+        for r in await store.assigned_stored_at(src.org, turn.home, src.source_id, part):
+            uri = str(r["source_uri"])
+            if r["searchable"] and r["source_revision"] == firsts[uri]["source_revision"]:
+                current.add(uri)
+    cut = {str(first["source_uri"]) for uri, first in firsts.items() if uri not in current}
     return [
         None
         if email_thread.later_part(_thread_place(row))
@@ -3509,7 +3505,10 @@ async def _store_upload(
 class Copy(NamedTuple):
     """A source's copy as a put or a media job writes it: at `uri` in `home`, its title
     and text as sent (the screen reads them), its tags and metadata (`upload_fields`), the
-    upstream revision it holds and its access list, None for a namespace source's."""
+    upstream revision it holds and its access list, None for a namespace source's.
+    `row_stale`: the copy held there records a field the upload changes and the unchanged
+    rule does not compare, such as an email thread's count of parts, so its row is written
+    even at the same revision and list."""
 
     uri: str
     home: str
@@ -3519,6 +3518,7 @@ class Copy(NamedTuple):
     tags: list[str]
     metadata: dict[str, Any]
     access: access_list.AccessList | None
+    row_stale: bool = False
 
 
 class CopyWriter(NamedTuple):
@@ -3607,10 +3607,11 @@ async def write_copy(
     is VALIDATION_FAILED, reason `secret_refused`); SOURCE_ADDRESS_TAKEN when another
     writer's document is at its address. A copy with the screened text's hash and with the
     revision and the list is left as it is, unless the list it holds admits other readers
-    or is past half the source's bound, so a list read again keeps the copy readable; one
-    with the title, text and tags has its row alone written (`keeps_chunks`). A copy read
-    from a file (`BYTES_KEY` in its metadata) is left so only while it names the same
-    bytes. A new copy past the source's cap is `over_cap` (`CopyRoom`).
+    or is past half the source's bound, so a list read again keeps the copy readable, or
+    its row is stale (`Copy.row_stale`); one with the title, text and tags has its row
+    alone written (`keeps_chunks`). A copy read from a file (`BYTES_KEY` in its metadata)
+    is left so only while it names the same bytes. A new copy past the source's cap is
+    `over_cap` (`CopyRoom`).
 
     A put's copy about to be written is labelled from its declaration (`upload_label`),
     and a media job's with the label its put computed (`w.label`), so a copy answered
@@ -3647,7 +3648,9 @@ async def write_copy(
             and same_content(held, seen)
             and (read_from is None or read_from == held["bytes_sha256"])
         ):
-            if same_copy(w.bound_s, held, copy.revision, copy.access, w.now) or (
+            if (
+                not copy.row_stale and same_copy(w.bound_s, held, copy.revision, copy.access, w.now)
+            ) or (
                 await keeps_chunks(
                     src,
                     copy.home,

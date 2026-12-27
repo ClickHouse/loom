@@ -1830,8 +1830,8 @@ class KnowledgeSourceSync(BaseModel):
     )
     copies: int = Field(
         default=0,
-        description="With `absent_held` above 0: the copies the source held when that "
-        "listing was measured. 0 otherwise.",
+        description="With `absent_held` above 0: the documents the source held when that "
+        "listing was measured, an email thread once whatever its parts. 0 otherwise.",
     )
     silent: bool = Field(
         default=False,

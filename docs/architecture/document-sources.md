@@ -1664,15 +1664,16 @@ while it was read, under the share below.
 the reader cannot see, such as a filter changed at the host or an account that lost a
 folder, would retire every copy it no longer names. So a turn retires at most a share of
 its source by `absent`: `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of the
-copies the source holds, counted once per turn by the statement that counts a source's
-copies, at the turn's first commit that carries an `absent` observation, and kept in the
+documents the source holds, as the observations count them: an email thread once,
+whatever its parts, though its retirement takes every part. They are counted once per
+turn, at the turn's first commit that carries an `absent` observation, and kept in the
 turn's state for its later commits. Once its listing is complete the engine declares the
 whole number the listing no longer names as `counts.absent`, from the commit that
 carries the first of them on.
 The total the rule compares is the larger of that number and the `absent` observations
 the turn's commits have carried, so an engine that declares nothing is still bounded:
 its commits are applied until the observations pass the share, and no further. When the
-total is above the share, rounded down, and the source holds at least 20 copies, the
+total is above the share, rounded down, and the source holds at least 20 documents, the
 commit's `absent` observations are not applied. Nothing is refused: the commit is
 recorded, its `gone` and `denied` observations are applied and are not counted, the turn
 ends `ok` and renews `verified_at`, and the answer carries the total as `absent_held`.

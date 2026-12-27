@@ -1081,20 +1081,25 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
     return sorted({*owed, *held})
 
 
-async def later_parts(src: KnowledgeSource, home: str, uris: Sequence[str]) -> list[str]:
-    """The addresses of the later parts of each email thread of the assigned source `src`
-    whose first part's copy, live or deleted, is at one of `uris` in `home`
-    (`email_thread.parts_of`): a build that writes no thread retires a first part alone,
-    and its later parts are still the thread's. One read of the heads at `uris`."""
+async def copies_whole(
+    src: KnowledgeSource, item: queue.Retirement, uris: Sequence[str]
+) -> list[str]:
+    """`copies_at` of `uris`, addresses of the assigned source `src` where `item` retires
+    its copies, with the live copies of the later parts of each email thread whose first
+    part's copy, live or deleted, is at one of them, in address order: a thread is retired
+    whole, also once its first part is gone, as a build that writes no thread retires a
+    first part alone. The parts are those its first part's head counts
+    (`email_thread.parts_of`), read in one statement."""
+    held = await copies_at(item, list(uris))
     parts: list[str] = []
-    for head in (await document_state.head_facts(src.org, home, uris)).values():
+    for head in (await document_state.head_facts(src.org, item.home, uris)).values():
         document_id = head.metadata.get(DOCUMENT_ID_KEY)
         if isinstance(document_id, str):
             parts.extend(
                 copy_uri(src, email_thread.part_id(document_id, n))
                 for n in range(1, email_thread.parts_of(head.metadata))
             )
-    return parts
+    return sorted({*held, *await copies_at(item, parts)}) if parts else held
 
 
 def _aged(item: queue.Retirement) -> bool:

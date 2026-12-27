@@ -69,7 +69,7 @@ from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain import access_list, rate_budget
+from server.knowledge.domain import access_list, email_thread, rate_budget
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
@@ -98,7 +98,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, ITEM_TYPE_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
@@ -3639,6 +3639,30 @@ async def count_assigned_copies(
     return int((row or {}).get("n") or 0)
 
 
+async def count_assigned_documents(
+    org: str, namespace: str, source_id: str, *, besides: str = "", ch: _CHClient | None = None
+) -> int:
+    """How many documents the assigned source `source_id` holds: its live copies
+    (`count_assigned_copies`) less the later parts of its email threads, so a thread
+    counts once, as a listing names it."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}} "
+        "AND NOT (JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+        "AND JSONExtractUInt(metadata, {part_key:String}) > 0)",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "besides": besides,
+            "item_type_key": ITEM_TYPE_KEY,
+            "thread": email_thread.FORMAT,
+            "part_key": email_thread.PART_KEY,
+        },
+    )
+    return int((row or {}).get("n") or 0)
+
+
 # The sources one count statement names. Each is a bound parameter, which travels as a
 # form field, and ClickHouse refuses a request of more than `http_max_fields` fields,
 # 1,000 by default: half of that, for a server configured lower.
@@ -3755,6 +3779,7 @@ __all__ = [
     "container_counts",
     "copies_at",
     "count_assigned_copies",
+    "count_assigned_documents",
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",

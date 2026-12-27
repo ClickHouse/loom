@@ -96,8 +96,8 @@ export interface KnowledgeSourceSync {
    *  and did not retire, because they were more than the share one turn may retire; 0
    *  when none is held. Absent from an older server. */
   absent_held?: number;
-  /** With `absent_held` above 0: the copies the source held when that listing was
-   *  measured; 0 otherwise. Absent from an older server. */
+  /** With `absent_held` above 0: the documents the source held when that listing was
+   *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.

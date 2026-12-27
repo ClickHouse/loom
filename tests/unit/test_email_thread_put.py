@@ -40,6 +40,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents as documents_repo
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit import test_absent_share_guard as guard
 from tests.unit import test_source_exclusions as exclusions
 from tests.unit import test_source_worker_ops as ops
 from tests.unit import test_source_worker_put_batch as batches
@@ -596,6 +597,149 @@ def test_a_thread_sent_again_shorter_retires_its_extra_parts_before_any_part_is_
     assert library.copies(src.source_id) == []
 
 
+def test_a_first_part_whose_text_is_the_same_records_a_new_count_of_parts(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread sent again into more parts at the same revision, its first
+    part's text the same, leaves the first part's count of parts as it was, so a gone
+    report leaves the new part live."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(15), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 3)
+    assert library.copies(src.source_id) == sorted(uris[:2])
+    assert ops._put(claim, _thread(_long(25), "conv-2")).status == "stored"
+    assert json.loads(library.docs[uris[0]]["metadata"])["parts"] == 3
+    ops._done(claim, observations=[{"document_id": "conv-2", "kind": "gone"}])
+    assert library.copies(src.source_id) == []
+
+
+def test_a_first_part_a_keep_out_holds_lets_no_part_past_its_count_in(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread that grew while a person erasure keeps its first part out
+    writes a part past the count the first part's head holds, which a gone report of the
+    thread would then leave live."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(15), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 3)
+
+    async def first_held(turn: Any, address: str, uri: str, title: str, text: str) -> Any:
+        held = uri == uris[0]
+        if held and uri in library.docs:
+            heads[uri] = library.docs.pop(uri)  # retired, its head kept
+        return turns.KeepOut(held, turns.suppression.Suppressor.of(turn.src.org, []))
+
+    monkeypatch.setattr(turns, "keep_out", first_held)
+    assert ops._put(claim, _thread(_long(25), "conv-2", revision="r2")).status == "stored"
+    assert library.copies(src.source_id) == [uris[1]]
+    ops._done(claim, observations=[{"document_id": "conv-2", "kind": "gone"}])
+    assert library.copies(src.source_id) == []
+
+
+def test_a_write_that_stops_at_a_part_keeps_the_parts_before_and_lists_the_thread_again(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a thread's write goes on past a part answered neither stored nor
+    unchanged, answers another status than that part's, or leaves the thread listed
+    current while a part holds an earlier revision, so the worker never sends it again."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 3)
+    write = worker_mail.worker_originals.write_discussion
+
+    async def over_budget_at_the_second(turn: Any, copy: Any, item: Any, **kw: Any) -> Any:
+        return "over_budget" if copy.uri == uris[1] else await write(turn, copy, item, **kw)
+
+    monkeypatch.setattr(worker_mail.worker_originals, "write_discussion", over_budget_at_the_second)
+    answer = ops._put(claim, _thread(_long(25), "conv-2", revision="r2"))
+    assert (answer.status, answer.source_uri) == ("over_budget", "")
+    revisions = [json.loads(library.docs[u]["metadata"])["source_revision"] for u in uris]
+    assert revisions == ["r2", "r1", "r1"]
+    assert [(i.document_id, i.searchable) for i in ops._stored(claim).items] == [("conv-2", False)]
+
+
+def test_a_record_of_more_parts_than_the_bound_is_too_large_and_writes_nothing(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a record composed into more parts than one put writes is written in
+    part, or answered other than `too_large`."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    monkeypatch.setattr(email_thread, "MAX_PARTS", 2)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "too_large"
+    assert batches._statuses(batches._batch(claim, _thread(_long(23), "conv-3"))) == ["too_large"]
+    assert lane.copies(src.source_id) == []
+
+
+def _seed_thread(library: ops._Library, src: Any, document_id: str, count: int) -> None:
+    """The `count` parts of the thread `document_id`, as an earlier turn wrote them."""
+    for n in range(count):
+        row = library.docs[library.seed(src.source_id, email_thread.part_id(document_id, n))]
+        place = {"source_item_type": email_thread.FORMAT, "part": n} | (
+            {"parts": count} if n == 0 else {}
+        )
+        metadata = json.loads(row["metadata"]) | {"source_document_id": document_id} | place
+        row["metadata"] = json.dumps(metadata)
+
+
+@pytest.mark.parametrize(("absent", "held"), [(2, False), (3, True)])
+def test_the_absent_share_counts_a_thread_once_whatever_its_parts(
+    world: ops._World,
+    library: ops._Library,
+    heads: dict[str, dict[str, Any]],
+    absent: int,
+    held: bool,
+) -> None:
+    """Fails when the share of a source one turn may retire as absent is measured against
+    its copies, each part of a thread counted, while the observations count threads: a
+    listing that lacks more threads than the share would retire every part of each, or
+    when a thread retired as absent leaves a later part live."""
+    src = world.assign(**ops.LISTED)
+    threads = [f"conv-{n:02d}" for n in range(20)]
+    for one in threads:
+        _seed_thread(library, src, one, 3)
+    claim = ops._claim().claim
+    (answer,) = guard._report(claim, threads[:absent], declared=absent)
+    if held:
+        assert (answer.retired, answer.absent_held) == (0, absent)
+        assert len(library.copies(src.source_id)) == 60
+        assert (world.detail()["absent_held"], world.detail()["copies"]) == (absent, 20)
+    else:
+        assert (answer.retired, answer.absent_held) == (3 * absent, 0)
+        assert len(library.copies(src.source_id)) == 60 - 3 * absent
+
+
 def test_a_first_part_already_deleted_still_takes_its_later_parts_when_reported_gone(
     world: ops._World,
     library: ops._Library,
@@ -679,17 +823,21 @@ def test_stored_lists_a_thread_once_and_searchable_only_while_every_part_is(
     assert sorted(pages) == ["conv-1", "conv-2"]
 
 
+@pytest.mark.parametrize("named", [0, 1])
 def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
     world: ops._World,
     lane: ops._Library,
     maps: dict[str, TurnMap],
     heads: dict[str, dict[str, Any]],
     copies: None,
+    exclusion_rows: Any,
     monkeypatch: pytest.MonkeyPatch,
+    named: int,
 ) -> None:
-    """Fails when excluding a thread by its first part's address leaves a later part live
-    or listed, or when a put or a batch entry of the thread answered before its record is
-    read, as an excluded document's is, is not counted in the thread metric."""
+    """Fails when excluding a thread by the address of any of its parts leaves a part live
+    or listed, lists another address than its first part's, so a put of the thread
+    writes it again, or when a put or a batch entry of the thread answered before its
+    record is read, as an excluded document's is, is not counted in the thread metric."""
     src = world.assign()
     box = _Mail(monkeypatch, HELP)
     _open(world)
@@ -697,8 +845,10 @@ def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
     claim = _admitted(world, HELP)
     assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
     uris = _parts(src, "conv-2", 3)
-    answer = exclusions._exclude(add=[uris[0]])
-    assert sorted(answer.retired) == sorted(uris)
+    answer = exclusions._exclude(add=[uris[named]])
+    assert sorted(answer.retired) == sorted(uris) and answer.retired[0] == uris[named]
+    (entry,) = exclusions._stored(exclusion_rows)
+    assert (entry.source_uri, entry.document_id) == (uris[0], "conv-2")
     assert lane.copies(src.source_id) == []
     assert ops._stored(claim).items == []
     assert ops._put(claim, _thread(_long(23), "conv-2", revision="r2")).status == "unchanged"

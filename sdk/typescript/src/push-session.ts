@@ -90,10 +90,10 @@ const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRES
 // Entry statuses the commit's counts name, and a document kept from a server that stores
 // none of its kind; any other refusal counts `failed`.
 const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing", "withheld_n1", "mailbox_refused"]);
-// Each shape's media type, and the word of the claim answer that says the server takes it.
 // The word of the claim answer that says the server decides a mail source's mailboxes on the
 // evidence a last commit reports.
 const MAIL_SOURCES = "mail_sources";
+// Each shape's media type, and the word of the claim answer that says the server takes it.
 const SHAPES: Record<"issue_thread" | "email_thread", [string, string]> = {
   issue_thread: [ISSUE_THREAD_MEDIA_TYPE, ISSUE_THREAD_PUT],
   email_thread: [EMAIL_THREAD_MEDIA_TYPE, EMAIL_THREAD_PUT],

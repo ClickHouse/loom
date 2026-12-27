@@ -6,8 +6,9 @@ the next turn uploads it again. The list is the refusal. It is one state row a s
 (`domain.source_exclusions`, `store.source_exclusions`), written under the namespace's
 sources lease like every other write of a source. A document is named by the address of
 the source's copy, so nobody types an upstream id: the op reads the copy, keeps the
-upstream's id and the title beside the address, and retires the copy before it answers,
-with the later parts of an email thread whose first part it is.
+upstream's id and the title beside the address, and retires the copy before it answers.
+An email thread is one document whatever its parts: any part's address excludes the
+thread, listed at its first part's, and every part is retired.
 
 It serves a source whose copies live in the namespace itself: one assigned to a worker
 subject, and one every reader of the namespace reads; and a mirrored source the sync
@@ -45,7 +46,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256, audit_requester
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.assigned_source import assigned_prefix
+from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
 from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
@@ -108,24 +109,25 @@ async def retire_held(src: KnowledgeSource, listed: tuple[Exclusion, ...]) -> in
     decided = source_retirements.decided_of(item, src)
     retired = 0
     for page in itertools.batched(uris, source_retirements.ASSIGNED_PAGE):
-        live = await _with_parts(src, item, await source_retirements.copies_at(item, list(page)))
+        # An excluded thread is retired whole, as the worker reads none of it again.
+        live = await source_retirements.copies_whole(src, item, page)
         for held in itertools.batched(live, source_retirements.ASSIGNED_PAGE):
             await source_retirements.retire_listed(item, list(held), decided=decided)
             retired += len(held)
     return retired
 
 
-async def _with_parts(src: KnowledgeSource, item: queue.Retirement, live: list[str]) -> list[str]:
-    """`live`, live copies of `src` where `item` retires them, then the live copies of the
-    later parts of each email thread whose first part is among them: an excluded thread
-    is retired whole, as the worker reads none of its document again. Only an assigned
-    source writes a thread."""
-    if not live or not domain.is_assigned(src):
-        return live
-    parts = await source_retirements.later_parts(src, item.home, live)
-    named = set(live)
-    held = await source_retirements.copies_at(item, parts) if parts else []
-    return [*live, *(uri for uri in held if uri not in named)]
+async def _retired(
+    src: KnowledgeSource, item: queue.Retirement, copies: dict[str, Exclusion]
+) -> list[str]:
+    """The live copies an exclusion of `copies` (`_copies`) retires where `item` retires
+    them: each copy named, in the order given, then for an assigned source the other
+    parts of each email thread its entries name, the first part's included."""
+    if not domain.is_assigned(src):
+        return list(copies)
+    named = [entry.source_uri for entry in copies.values()]
+    whole = await source_retirements.copies_whole(src, item, named)
+    return [*copies, *(uri for uri in whole if uri not in copies)]
 
 
 def _addresses(
@@ -171,23 +173,28 @@ def _require_restorable(input: KnowledgeSourceExcludeInput) -> None:
 async def _copies(src: KnowledgeSource, uris: list[str]) -> dict[str, Exclusion]:
     """The entry of each address among `uris` that holds a live copy of `src` where its
     copies live: the upstream's id from the copy's metadata, the address where it names
-    none, and the copy's title. A mirrored copy's entry names its address alone: the list
-    is read by every reader of the namespace, and the copy's title and upstream id only by
-    the readers its access admits. A mirrored source in a namespace with no mirror holds
-    none."""
+    none, and the copy's title. An assigned source's copy that keeps the id of a document
+    the source stores at another address, an email thread's later part, names that
+    document: its entry is at the document's own address, so the thread is excluded
+    whole. A mirrored copy's entry names its address alone: the list is read by every
+    reader of the namespace, and the copy's title and upstream id only by the readers its
+    access admits. A mirrored source in a namespace with no mirror holds none."""
     if not domain.has_home(src):
         return {}
     namespace, tag = domain.home(src)
-    owned: dict[str, Any] = (
-        {"prefix": assigned_prefix(src.source_id)} if domain.is_assigned(src) else {"tag": tag}
-    )
+    assigned = domain.is_assigned(src)
+    owned: dict[str, Any] = {"prefix": assigned_prefix(src.source_id)} if assigned else {"tag": tag}
     with sequential_reads():  # a replica behind an upload would say not held
         found = await source_store.copies_named(src.org, namespace, uris, **owned)
     if src.access == domain.MIRRORED_ACCESS:
         return {uri: Exclusion(uri, "", "") for uri in uris if uri in found}
-    return {
-        uri: Exclusion(uri, found[uri][1] or uri, found[uri][0]) for uri in uris if uri in found
-    }
+    entries: dict[str, Exclusion] = {}
+    for uri in uris:
+        if uri in found:
+            title, document_id = found[uri]
+            own = assigned_uri(src.source_id, document_id) if assigned and document_id else uri
+            entries[uri] = Exclusion(own, document_id or uri, title)
+    return entries
 
 
 def _encoded(src: KnowledgeSource, entries: tuple[Exclusion, ...]) -> str:
@@ -234,10 +241,10 @@ async def handle_knowledge_source_exclude(
             )
         after = exclusions.changed(before or (), copies.values(), remove)
         detail = _encoded(src, after)  # a list past a bound is refused before any write
-        # An excluded copy is deleted, an email thread's later parts with it: one under
+        # An excluded copy is deleted, an email thread's every part with it: one under
         # legal hold refuses the call, which writes nothing.
         item = _retirement(src, domain.home(src)[0]) if copies else None
-        retired = await _with_parts(src, item, list(copies)) if item is not None else []
+        retired = await _retired(src, item, copies) if item is not None else []
         if item is not None:
             await legal_holds.assert_not_held(src.org, item.home, retired, verb="delete")
         if listed.intersection(remove):

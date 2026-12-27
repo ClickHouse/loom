@@ -2267,10 +2267,15 @@ messages span more than `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS`, is written in 
 part 0 is the document's copy and part n is the copy of `<document_id>#part-<n>`, titled
 `<title> (part <n+1>)`, which declares a `continues` link to the part before it. Every
 part keeps the document's id, and `stored` lists the thread once, as its first part,
-searchable only while every part is. A thread sent again in fewer parts retires the parts
-past its end before it writes any part, and a document reported gone or absent, or
-excluded, retires every part. A thread whose every message is automated mail writes
-nothing, retires every part an earlier put wrote, and answers `unchanged`.
+searchable only while every part is, at the first part's revision. A record composed
+into more than 50 parts answers `too_large` and writes nothing. The parts are written in
+turn, and the first that is neither stored nor unchanged ends the put with its status:
+the parts before it stay, and `stored` lists the thread not current, so the worker
+sends it again. A thread sent again in fewer parts retires the parts past its end
+before it writes any part, and a document reported gone or absent, or excluded by any
+part's address, retires every part. The share of a source one turn may retire as absent
+counts a thread once. A thread whose every message is automated mail writes nothing,
+retires every part an earlier put wrote, and answers `unchanged`.
 
 The mailbox is checked before the thread is composed. A thread from a
 mailbox the source does not name, or one the [personal-mailbox guard](mail-sources.md#the-rules)
