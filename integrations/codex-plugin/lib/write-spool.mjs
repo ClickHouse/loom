@@ -458,6 +458,12 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   return out;
 }
 
+/** Whether `res` is the answer to a usage write whose insert failed: 200 with
+ *  `recorded: 0` for turns that were sent. */
+export function unrecorded(res, { op, body }) {
+  return op === "cost.record_turns" && Boolean(body?.turns?.length) && res.body?.recorded === 0;
+}
+
 /** What replaying a line did, from the answer to it: "sent", "conflict" and
  *  "refused" end it; "keep" leaves it, and every later line, for another pass.
  *  A server that says to retry (`detail.retryable`), is busy or down (503
@@ -466,15 +472,13 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
  *  refuses for its own configuration (`detail.category`) is kept; so is a
  *  request that never got an answer. Every other answer, a 403
  *  or 404 included, would come again for these bytes: the line is dropped and
- *  the next one tried. "unrecorded" is a cost.record_turns whose insert failed,
- *  which the server answers 200 with `recorded: 0` and stores under its key: the
- *  line is dropped, and every later one waits for a server that inserts. */
-function verdict(res, { op, body }) {
+ *  the next one tried. "unrecorded" (`unrecorded`) drops the line, since the
+ *  server stores that answer under its key, and leaves every later one for
+ *  another pass. */
+function verdict(res, line) {
   const status = Number(res?.status) || 0;
   const detail = res?.body?.detail;
-  if (status >= 200 && status < 300) {
-    return op === "cost.record_turns" && body?.turns?.length && res.body?.recorded === 0 ? "unrecorded" : "sent";
-  }
+  if (status >= 200 && status < 300) return unrecorded(res, line) ? "unrecorded" : "sent";
   if (status === 409 && detail?.code === "IDEMPOTENT_CONFLICT") return "conflict";
   // The server's own state (a store not set up, session protection off), not
   // this line's: every line would get the same answer, a later pass another.

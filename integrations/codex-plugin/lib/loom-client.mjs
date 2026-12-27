@@ -42,7 +42,7 @@ import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, par
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
-import { SPOOLED_OPS, appendWrite, spoolable, startReplay } from "./write-spool.mjs";
+import { SPOOLED_OPS, appendWrite, spoolable, startReplay, unrecorded } from "./write-spool.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
@@ -1461,8 +1461,10 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
       _inflight.delete(key);
       if (!entry) return res;
       if (spoolable(res)) appendWrite(entry.line, { bearer });
-      // The server answered: what waited for it can go now.
-      else if (res.status >= 200 && res.status < 300) startReplay({ srv: entry.line.srv, tid });
+      // The server took the write: what waited for it can go now.
+      else if (res.status >= 200 && res.status < 300 && !unrecorded(res, entry.line)) {
+        startReplay({ srv: entry.line.srv, tid });
+      }
     } catch {
       /* the answer goes to the caller whatever the spool did */
     }

@@ -212,8 +212,8 @@ is JSON on stdin.
   off-record line it did not reach, or whose plane is off, leaves the disk too.
   It also drops a line the server refuses for good (a 403 or 404 included) and a
   line past 24 hours less two minutes. A usage write answered 200 with
-  `recorded: 0` (the insert failed) is dropped too, and the replay stops there, so
-  the lines behind it wait for a server that inserts. A line whose cited run the server does
+  `recorded: 0` (the insert failed) is dropped too, and the replay stops there;
+  such an answer to a hook's own write starts no replay. A line whose cited run the server does
   not know (422 `derivation_unknown`) is posted once more without the citation.
   Each post may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that is longer,
   within the replay's one minute. A line waits for the token that sent it: when a

@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { postFireAndForget } from "../lib/loom-client.mjs";
 import { appendWrite, replayWrites, spoolBacklog, startReplay } from "../lib/write-spool.mjs";
-import { hostEnv, withEnv } from "./host-env.mjs";
+import { assertMode, hostEnv, withEnv } from "./host-env.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CAPTURE = path.join(root, "hooks", "loom-capture.mjs");
@@ -68,7 +68,7 @@ const cleanup = (box) => fs.rmSync(box.dir, { recursive: true, force: true });
  *  once, as a replay; the write `heldKey` is answered after `release()`;
  *  `status` is what another op answers with. `openMs` of a request is how long
  *  its client waited, from its arrival to the end of its connection. */
-async function standIn({ hold = [], drop = [], status = {}, port = 0, heldKey = "" } = {}) {
+async function standIn({ hold = [], drop = [], status = {}, port = 0, heldKey = "", answer = {} } = {}) {
   let release;
   const released = new Promise((r) => (release = r));
   const seen = [];
@@ -100,7 +100,9 @@ async function standIn({ hold = [], drop = [], status = {}, port = 0, heldKey = 
       if (heldKey && key === heldKey) await released;
       res.writeHead(status[op] ?? 200, { "content-type": "application/json" });
       res.end(
-        JSON.stringify(status[op] >= 400 ? { detail: [{ msg: "bad" }] } : { ok: true, replayed: Boolean(replayed) }),
+        JSON.stringify(
+          status[op] >= 400 ? { detail: [{ msg: "bad" }] } : { ok: true, replayed: Boolean(replayed), ...answer },
+        ),
       );
     });
   });
@@ -242,10 +244,7 @@ test("a refused connection spools the observation, silently, with its headers an
     assert.match(line.headers["x-request-id"], /^loomhook-/);
     const text = JSON.stringify(line);
     assert.ok(!text.includes(TOKEN) && !/authorization/i.test(text));
-    assert.equal(
-      fs.statSync(path.join(box.tmp, spoolFiles(box)[0])).mode & 0o777,
-      process.platform === "win32" ? 0o666 : 0o600,
-    );
+    assertMode(path.join(box.tmp, spoolFiles(box)[0]), 0o600);
   } finally {
     cleanup(box);
   }
@@ -641,6 +640,25 @@ test("a 2xx after an outage starts a detached replayer: the earlier write arrive
     }
   } finally {
     cleanup(box);
+  }
+});
+
+test("a usage write answered 200 starts a replayer only when the server recorded it", async () => {
+  for (const recorded of [0, 1]) {
+    const box = sandbox();
+    const loom = await standIn({ answer: { recorded } });
+    try {
+      assert.equal(spoolWrite(box, loom.url), true);
+      await stop(box, loom.url);
+      assert.ok(loom.ofOp("cost.record_turns").length, "the hook posted its usage");
+      // A start writes the marker before the hook exits.
+      const markers = fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-"));
+      assert.equal(markers.length, recorded, `recorded: ${recorded}`);
+      await until(() => replayers(box).length === 0 && claims(box).length === 0, 10000);
+    } finally {
+      await loom.close();
+      cleanup(box);
+    }
   }
 });
 
