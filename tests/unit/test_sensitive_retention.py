@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from server.memory.domain.sensitive_retention import sensitive_retention
+from server.memory.domain.sensitive_retention import lapsed, sensitive_retention
 
 NOW = datetime(2026, 9, 12, 12, 0, 0, tzinfo=UTC)
 # Naive UTC, as the store reads an expiry back.
@@ -195,3 +195,12 @@ async def test_an_agents_restatement_starts_no_window_on_a_memory_a_person_pinne
         assert timedelta(days=29, hours=23) < left <= timedelta(days=30)
     else:
         assert (row["expires_at"], row["on_expire"]) == (end, "")
+
+
+def test_only_a_high_row_at_or_past_its_expiry_has_lapsed() -> None:
+    now = datetime(2030, 1, 2, 12, 0)
+    assert lapsed("high", now, now)
+    assert lapsed("high", (now - timedelta(minutes=1)).replace(tzinfo=UTC), now)
+    assert not lapsed("high", now + timedelta(minutes=1), now)
+    assert not lapsed("high", None, now)
+    assert not lapsed("medium", now - timedelta(days=1), now)

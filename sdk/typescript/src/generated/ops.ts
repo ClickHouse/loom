@@ -110,7 +110,7 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
-  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. */
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace on */
   namespaces?: string[] | null;
   /** Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its s */
   live?: boolean | null;
@@ -7008,6 +7008,8 @@ export interface CorrectFields {
 }
 
 export interface DecisionReviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   memory_id: string;
@@ -7017,12 +7019,15 @@ export interface DecisionReviewInput {
   reason?: string;
   note?: string;
   proposed_revision_id?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DecisionReviewOutput {
+  audience?: string | null;
   changed: boolean;
   memory_id: string;
   namespace: string;
+  source_class?: string;
   version: number;
   content_sha256: string;
   status: string;
@@ -7034,7 +7039,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
-  people?: DecisionPeopleOut | null;
+  stored_people?: DecisionPeopleOut | null;
 }
 
 export interface DecisionReviewQueueInput {

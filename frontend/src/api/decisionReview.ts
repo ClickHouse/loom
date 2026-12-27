@@ -44,8 +44,9 @@ export interface ReviewResult {
   reopened?: boolean;
   /** True when a namespace admin's withdraw undid another person's mark. */
   as_admin?: boolean;
-  /** After a confirm, a correction or an accept: the people fields as stored. */
-  people?: ReviewedPeople | null;
+  /** After a confirm, a correction or an accept: the people fields as the decision's record
+   *  stores them. */
+  stored_people?: ReviewedPeople | null;
   degraded?: string[];
 }
 

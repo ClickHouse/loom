@@ -15,7 +15,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.auth.bot_flags import ActingFor, MaxRole
+from server.auth.bot_flags import ActingFor, FlagsState, MaxRole
+from server.auth.namespace_labels import WriteLabelsState
 from server.auth.reach import Mode
 
 
@@ -84,10 +85,9 @@ class WhoamiAnswer(_Answer):
     impersonated_by: str = ""
     act: str = ""
     acting_for_mode: Mode = "own"
-    # `bot_flags.state()` and `namespace_labels.capability()`.
-    bot_flags: Literal["pending", "enforced"] = "pending"
+    bot_flags: FlagsState = "pending"
     sender_constrained: bool = False
-    write_labels: Literal["pending", "enforced"] = "pending"
+    write_labels: WriteLabelsState = "pending"
     declassifies: bool = False
     audience: str | None = None
     private_notes: PrivateNotes | None = None
