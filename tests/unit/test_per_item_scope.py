@@ -205,7 +205,8 @@ def test_an_earlier_client_s_read_that_sends_no_field_carries_its_kept_rows() ->
     """An earlier release's store marks no read and sends no field: its reads of its own rows
     read its kept saves back as this release's automatic reads do. Fails when a read of this
     release's build, an MCP tool call, a read that sends the field, one that serves no
-    per-item row or a deliberate read of another op takes the term."""
+    per-item row, a deliberate read of another op or a dashboard session's read takes the
+    term."""
     earlier = {"automatic": False, "build": parse("loom-py/1.4.2")}
     assert _own_kept(BULK, None, **earlier) == ANA
     assert _own_kept(BULK, None, op="memory.bulk_get", **earlier) == ANA
@@ -221,6 +222,10 @@ def test_an_earlier_client_s_read_that_sends_no_field_carries_its_kept_rows() ->
     assert _own_kept(BULK, "own", **earlier) is None
     assert _own_kept(READ, True, **earlier) is None
     assert _own_kept(RECALL, None, **earlier) is None
+    # No store reads through a dashboard session, which names no build: the previous
+    # release's dashboard sends no field.
+    assert _own_kept(BULK, None, automatic=False, caller_kind="dashboard") is None
+    assert _own_kept(READ, None, op="memory.get", automatic=False, caller_kind="dashboard") is None
 
 
 def test_nothing_bound_serves_nothing_and_counts_nothing(unbound: None) -> None:

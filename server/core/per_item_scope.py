@@ -38,9 +38,10 @@ for its person is filed under the person's user, so a framework store that reads
 another user, or under none, would not read its own save back. A `memory.get`,
 `memory.list` or `memory.bulk_get` that sends no field over HTTP from no build at or
 above its client's entry carries them too (`client_build.EARLIER_STORE_READS`): an
-earlier release's stores send such reads, and mark none. A kept row's label carries the
-items it was drawn from, so a read that serves no per-item row could serve no such row.
-`memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
+earlier release's stores send such reads, and mark none. A dashboard session's read
+never carries them that way, as no store reads through one. A kept row's label carries
+the items it was drawn from, so a read that serves no per-item row could serve no such
+row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
 derived shadow whatever user they name, and so do the reads built on them
 (`procedure.list`, a procedure's value) under an automatic request; every other read
 leaves the field unread.
@@ -182,12 +183,12 @@ class PerItemScope:
     counts: bool = False
     requested: Sent = None
     # The caller's own kept rows, carried by every automatic read, and every earlier store
-    # read that sends no field (`client_build.EARLIER_STORE_READS`), that serves the
-    # caller's own per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
+    # read that sends no field (`_reads_back_own_saves`), that serves the caller's own
+    # per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
     # (`checking_rows`), or while a request that serves its own per-item rows alone
-    # (`Rows.OWN`) checks the items of the sets holding them
+    # (`Rows.OWN`) checks the items of the label sets it reads
     # (`namespace_labels._readable_item_sets`):
     # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
     # only the sets that carry no items; the read notes what it serves.
@@ -264,9 +265,13 @@ def _earlier_build(facts: RequestFacts) -> bool:
 def _reads_back_own_saves(sent: Sent, facts: RequestFacts) -> bool:
     """An automatic read, or an earlier store's read: one of
     `client_build.EARLIER_STORE_READS` sent over HTTP with no field from no build at or
-    above its client's entry."""
+    above its client's entry, by a caller other than a dashboard session, through which no
+    store reads."""
     return facts.automatic or (
-        sent is None and facts.op in client_build.EARLIER_STORE_READS and _earlier_build(facts)
+        sent is None
+        and facts.caller_kind != "dashboard"
+        and facts.op in client_build.EARLIER_STORE_READS
+        and _earlier_build(facts)
     )
 
 

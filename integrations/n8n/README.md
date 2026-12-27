@@ -57,19 +57,19 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
   reaches the turns the history reads back, so under None such a turn stays, and under
   Own Only one another token saved. A saved turn Loom kept where the history does not
   read it back, in another namespace or, under None, anywhere, is written to the
-  execution's memory log and the n8n log. Once an answer to the
-  history, or to a Loom node that names the same Session ID and User ID, carries
-  `mirrored` (it served content read through a document's own access list), the history
-  neither reads nor saves any more turns of that conversation: it loads an empty history,
-  and writes why to the same logs. The read whose answer carried the mark returns what it
-  read. Clearing still reaches the conversation's turns. It keeps the protected
-  conversations in the workflow's static data, which n8n stores across the executions of
-  an active workflow but not of a manual run. It records a protected conversation's use (a
-  refused read or turn, or such an answer) at most once a day and forgets the conversation
-  30 days after the use it last recorded, so the static data holds only the conversations
-  in use. n8n saves an active workflow's static data whole when an execution that changed
-  it ends, so of two executions that overlap, the one that ends last decides what is kept:
-  a conversation the other protected in the meantime saves its turns again until an answer
+  execution's memory log and the n8n log. Once an answer to the history, or to a Loom
+  node that names the same Session ID and User ID, carries `mirrored` (it served content
+  read through a document's own access list), the history neither reads nor saves any
+  more turns of that conversation: it loads an empty history, and writes why to the same
+  logs. The read whose answer carried the mark returns what it read. Clearing still
+  reaches the conversation's turns. It keeps the protected conversations in the
+  workflow's static data, which n8n stores across the executions of an active workflow
+  but not of a manual run. It records a protected conversation's use (a refused read or
+  turn, or such an answer) at most once a day and forgets the conversation 30 days after
+  the use it last recorded, so the static data holds only the conversations in use. n8n
+  saves an active workflow's static data whole when an execution that changed it ends,
+  so of two executions that overlap, the one that ends last decides what is kept: a
+  conversation the other protected in the meantime saves its turns again until an answer
   marks it once more.
 - **Loom:** select Remember, Recall or Search Knowledge. Remember takes a memory key and
   text value; the searches take a query and result limit. Session ID names the

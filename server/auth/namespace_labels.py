@@ -1520,18 +1520,14 @@ async def _per_item_sets(
         ]
         for shadow, held in entered.items()
     }
-    own_rows_alone = _own_rows_alone()
-    if own_rows_alone:
+    if _own_rows_alone():
         carried = await _holding_own_rows(org, carried)
     if over := sum(max(len(sets) - bound, 0) for sets in carried.values()):
         metrics.count_label_per_item_check_capped(over)
         per_item_scope.note_uncounted()
     kept = {shadow: sets[:bound] for shadow, sets in carried.items()}
     checked = await _readable_item_sets(
-        org,
-        [s for sets in kept.values() for s in sets],
-        with_items=with_items,
-        own_rows_alone=own_rows_alone,
+        org, [s for sets in kept.values() for s in sets], with_items=with_items
     )
 
     def by_shadow(item_sets: frozenset[int]) -> _SetsByShadow:
@@ -1710,7 +1706,7 @@ class ItemSetsRead(NamedTuple):
 
 
 async def _readable_item_sets(
-    org: str, sets: Sequence[ShadowSet], *, with_items: bool, own_rows_alone: bool = False
+    org: str, sets: Sequence[ShadowSet], *, with_items: bool
 ) -> ItemSetsRead:
     """The item sets of `sets` the request reads: one that loads whole within the
     request's bound (`_load_item_sets`) and whose every item's list admits the request;
@@ -1723,9 +1719,9 @@ async def _readable_item_sets(
     checks rows' items alone (`PerItemScope.checks_rows`), which marks no mirror read, as
     the rows it serves are its writer's own, and counts what the check counts for the
     request (`per_item_scope.bound`); a document it serves marks the read that serves it.
-    With `own_rows_alone`, for a request that serves no per-item document
-    (`_own_rows_alone`), every set the check admits is read on the reader's own rows alone:
-    its own rows carry what it may read, and no other row of those sets is served."""
+    One that serves no per-item document as well (`_own_rows_alone`) reads every set the
+    check admits on the reader's own rows alone: its own rows carry what it may read, and
+    no other row of those sets is served."""
     if not any(s.item_count > 0 for s in sets):
         return ItemSetsRead()
     memo = _memo()
@@ -1748,7 +1744,7 @@ async def _readable_item_sets(
             if listed.issuperset(items) and not clamped.keys().isdisjoint(items)
         )
         refused = {item: clamped[item] for i in own for item in whole[i] if item in clamped}
-        if own_rows_alone:
+        if _own_rows_alone():
             return ItemSetsRead(own=read | own, clamped=refused)
         return ItemSetsRead(
             read,

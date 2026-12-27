@@ -205,7 +205,7 @@ class LoomDocumentStore:
             )
             # The get by URI, which sends no setting, reads a document back as `True` does:
             # every one the check admits, its kept ones among them.
-            per_item.warn_kept(self, answer, self.namespace, True)
+            per_item.warn_kept(self, answer, self.namespace, setting=True)
             count += 1
         return count
 

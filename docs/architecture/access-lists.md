@@ -430,13 +430,14 @@ Two request headers change how a call resolves:
   `tests/integration/test_sdk_per_item_recall.py` checks the memory recalls the same
   way. A store warns of a save the answer kept where its reads leave it out: under
   `false`, which serves no kept row, every one, and under `"own"` and `true` one in
-  another namespace, or under another user than its reads take, where a `memory.get`,
-  `memory.list` or `memory.bulk_get` takes the token's own kept rows under any user
-  (below). The one exception is the Haystack store's get of a document by its URI, which
-  sends neither: `knowledge.get` is an op with a contract, so the SDKs raise when a
-  server a release behind names its `include_per_item` in `ignored_args`. Sent with
-  neither, a `knowledge.get` serves every row the caller's per-item check admits, its own
-  kept rows among them.
+  another namespace, or, for a store whose reads keep to one user, one under another
+  user. A `memory.get`, `memory.list` or `memory.bulk_get` takes the token's own kept
+  rows under any user (below). The Haystack store's get of a document by its URI is the
+  one read of a store's own rows that sends neither the header nor `include_per_item`:
+  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
+  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
+  among them, so that store warns as under `true` whatever its setting.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or
@@ -449,10 +450,11 @@ Two request headers change how a call resolves:
   and counts what that left out. Over HTTP, a `memory.get`, `memory.list` or
   `memory.bulk_get` that names no such build and sends no `include_per_item`, as an
   earlier release's stores read (`client_build.EARLIER_STORE_READS`), takes the token's
-  own kept rows under any user as an automatic read at `"own"` does (below). No other
-  op takes them that way, the reads built on those three (`procedure.list`, a
-  procedure's value) included. The same read that sends `"own"` is served as this
-  release's clients send it: it takes those rows only when it is marked automatic.
+  own kept rows under any user as an automatic read at `"own"` does (below), unless a
+  dashboard session sends it: no store reads through one. No other op takes them that
+  way, the reads built on those three (`procedure.list`, a procedure's value) included.
+  The same read that sends `"own"` is served as this release's clients send it: it takes
+  those rows only when it is marked automatic.
 
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
