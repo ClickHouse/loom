@@ -969,10 +969,11 @@ def _add_revoke_token_parser(sub: Any) -> None:
         default=None,
         help="With --subject: the org whose subject it is, where the revocation holds: a "
         "subject name is unique only within an org, so the same name's account in another "
-        "org keeps working. Run once per org to revoke a person in each. Required, except "
-        "for an end user's <org>/user:<id> and an `sa:` subject, and refused with --jti, "
-        "--list and --scim, which name no org. A blank name or one holding `*` is refused, "
-        "and where it is required so are `-` and an org this deployment does not know.",
+        "org keeps working. Run once per org to revoke a person in each. Required for a "
+        "person's subject, optional for an `sa:` subject or an end user's <org>/user:<id> "
+        "(that <org>), refused with --jti, --list and --scim. A blank name or one holding "
+        "`*` is refused; for a person's subject so are `-` and an org this deployment does "
+        "not know.",
     )
     p_revoke.add_argument(
         "--issued-before",

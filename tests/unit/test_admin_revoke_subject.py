@@ -1102,7 +1102,7 @@ def test_an_org_is_known_by_its_configuration_or_its_namespaces_alone(
     def refusal(org: str, subject: str = "ida") -> str:
         return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
 
-    assert refusal("-") == "org '-' names no tenant: pass the org whose subject it is"
+    assert refusal("-") == "org '-' names no one org: pass the subject's org"
     assert "knows no org 'heldco'" in refusal("heldco")
     assert refusal("newco") == refusal("-", "sa:ci-0a1b2c") == ""
 
@@ -1118,7 +1118,7 @@ def test_a_blank_or_star_org_refuses_a_subject_of_one_org(store: _Store) -> None
         return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
 
     for org in ("", "*"):
-        assert "names no tenant" in refusal(org, "ida"), org
+        assert "names no one org" in refusal(org, "ida"), org
         assert refusal(org, "sa:ci-0a1b2c") == refusal(org, "acme/user:u-1") == "", org
 
 

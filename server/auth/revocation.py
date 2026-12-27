@@ -372,8 +372,8 @@ def keeps_own_key(subject: str) -> bool:
 
 
 def subject_key(org: str, subject: str) -> str:
-    """The key a revocation of `subject` in `org` is stored under: its own for a subject that
-    `keeps_own_key` and for a revocation for every org ('' or `*`)."""
+    """The key a revocation of `subject` in `org` is stored under: its own for a subject
+    that `keeps_own_key` and for a revocation for every org ('' or `*`)."""
     if org in _EVERY_ORG or keeps_own_key(subject):
         return subject
     return in_org_key(org, subject)

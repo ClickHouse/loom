@@ -59,28 +59,12 @@ from server.memory.domain.trust import subject_of
 from server.memory.store import change_requests, pg_record_schemas, stewardship
 from server.settings import settings
 
-# SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
-_SCIM = SCIM_PREFIX.replace("\x00", "\\0")
-# The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
-# case (grants fold case), each as its key holds it, read through `revoked_among`. This
-# read and `_REVOKED_IN_ORG` fold the keys asked and the keys stored with lowerUTF8, and
-# their callers fold what they return with Python's `str.lower`, as the server does:
-# lowerUTF8 may know letters of a later Unicode version than `str.lower`, so a key folded
-# by one would miss a row folded by the other.
+# Every unexpired outright revocation, each key as stored, as each replica holds them
+# (`revocation.refresh`): `revoked_among` and `org_revoked` fold the keys in Python, as the
+# server's check does, since lowerUTF8 may know other letters than `str.lower`.
 REVOKED = (
-    f"SELECT replaceOne(jti, '{_SCIM}', '') AS subject, reason "
-    "FROM loom.revoked_tokens FINAL "
-    f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN "
-    "(SELECT lowerUTF8(arrayJoin({lowered:Array(String)}))) "
-    "AND issued_before IS NULL AND expires_at > now()"
-)
-# The revocations in one org whose key is among {keys} (`revocation.in_org_key` of an org
-# and a subject) under any case, revoked outright, each with its key as stored, for
-# `org_revoked`.
-_REVOKED_IN_ORG = (
-    "SELECT jti AS key, reason FROM loom.revoked_tokens FINAL "
-    "WHERE lowerUTF8(jti) IN (SELECT lowerUTF8(arrayJoin({keys:Array(String)}))) "
-    "AND issued_before IS NULL AND expires_at > now()"
+    "SELECT jti, reason FROM loom.revoked_tokens FINAL "
+    "WHERE issued_before IS NULL AND expires_at > now()"
 )
 # The registry rows naming one of {emails} (lower-cased) as their contact, in any org
 # and any state (a deleted row keeps it), each with its org, for `revocations`.
@@ -367,12 +351,13 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
     a revocation there of the key in any case or by the org's own SCIM token
     (`revocation.scim_org`, under the Postgres authority alone), each with its reason, the
     least of two: from Postgres under the Postgres authority, `PG_PAGE` pairs a statement;
-    else `_REVOKED_IN_ORG`, in parts one form field carries."""
-    from server.auth.revocation import in_org_key, in_org_parts
-    from server.core.ch_params import chunks
+    else from `REVOKED`."""
+    from server.auth.revocation import IN_ORG_PREFIX, in_org_parts
 
     wanted = set(named)
     pairs = sorted(wanted)
+    if not pairs:
+        return {}
     if pg.enabled():
         rows = [
             r
@@ -380,14 +365,15 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
             for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
         ]
     else:
-        keys = sorted({in_org_key(org, k) for org, k in pairs})
         rows = []
-        for part in chunks(keys):
-            for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part}):
-                org, subject = in_org_parts(str(r["key"]))
+        for r in await ch.query_all(REVOKED):
+            key = str(r["jti"])
+            if key.startswith(IN_ORG_PREFIX):
+                org, subject = in_org_parts(key)
                 rows.append({"org": org, "subject": subject.lower(), "reason": r["reason"]})
-    # Both stores match the key lower-cased whole, so a row may be of another org spelt with
-    # other capitals: each row names its org as stored, and only an asked pair is kept.
+    # Postgres matches the key lower-cased whole and ClickHouse returns every revocation, so
+    # a row may be of another org, or of one spelt with other capitals: each row names its
+    # org as stored, and only an asked pair is kept.
     found: dict[tuple[str, str], str] = {}
     for r in rows:
         pair, why = (str(r["org"]), str(r["subject"])), str(r["reason"])
@@ -417,22 +403,24 @@ async def _deactivated(ch: Any, users: Sequence[tuple[str, str]]) -> list[tuple[
 
 
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
-    """The subjects among `lowered` revoked outright, each lower-cased by Python: `REVOKED`,
-    in parts one form field carries (`ch_params.chunks`); from Postgres under the Postgres
-    authority, `PG_PAGE` subjects a statement."""
-    from server.core.ch_params import chunks
-
+    """The subjects among `lowered` (lower-cased by Python) revoked outright, on their own
+    key or SCIM's and under any case, each with its reason: from Postgres under the Postgres
+    authority, `PG_PAGE` subjects a statement; else from `REVOKED`."""
+    if not lowered:
+        return []
     if pg.enabled():
         return [
             r
             for start in range(0, len(lowered), PG_PAGE)
             for r in await pg_revocation.outright_among(lowered[start : start + PG_PAGE])
         ]
-    return [
-        {"subject": str(r["subject"]).lower(), "reason": r["reason"]}
-        for part in chunks(lowered)
-        for r in await ch.query_all(REVOKED, params={"lowered": part})
-    ]
+    asked = set(lowered)
+    found: list[dict[str, Any]] = []
+    for r in await ch.query_all(REVOKED):
+        subject = str(r["jti"]).removeprefix(SCIM_PREFIX).lower()
+        if subject in asked:
+            found.append({"subject": subject, "reason": r["reason"]})
+    return found
 
 
 async def _identity_sections(
