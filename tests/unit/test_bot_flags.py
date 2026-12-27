@@ -397,13 +397,14 @@ async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_
     assert seen == ([tool] if screened else [])
 
 
+@pytest.mark.parametrize("name", ["code.search", "knowledge.vector_search_set"])
 async def test_a_grants_only_bots_branch_name_is_resolved_for_no_op_the_gate_refuses(
-    monkeypatch: pytest.MonkeyPatch,
+    name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a `<repository>@<branch>` namespace is resolved for a grants-only bot's
-    call of an op the gate refuses whatever it names: an unindexed branch would answer
-    the repository's branches, where the gate answers a namespace that does not exist.
-    An unflagged bot's call still resolves it."""
+    call of an op the gate refuses whatever it names, a code op or a vector search op: an
+    unindexed branch would answer the repository's branches, where the gate answers its
+    own refusal. An unflagged bot's call still resolves it."""
     from server.transport import gates
     from server.transport import namespace_resolve as nr
 
@@ -414,7 +415,7 @@ async def test_a_grants_only_bots_branch_name_is_resolved_for_no_op_the_gate_ref
         return "code-main"
 
     monkeypatch.setattr(nr, "resolve_branch", resolve)
-    op = OPERATIONS_BY_NAME["code.search"]
+    op = OPERATIONS_BY_NAME[name]
     args = {"org": "acme", "namespace": "acme/app@main"}
     assert await gates.with_branch_name(op, args, _bot(BotFlags(grants_only=True))) is args
     assert asked == []

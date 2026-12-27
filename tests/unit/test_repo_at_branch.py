@@ -24,6 +24,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
+from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo, TokenError
 from server.code.domain.index import repos
 from server.operations.base import Operation, Role
@@ -480,6 +481,31 @@ def test_an_unreadable_or_unindexed_branch_is_refused_before_the_gate_on_both(
         assert out["structuredContent"]["branches"] == ["master", "26.10"]
     assert probe["authz"] == [] and probe["ran"] == []
     assert probe["ledger"] == [("http", "UNKNOWN_BRANCH"), ("mcp", "UNKNOWN_BRANCH")] * 2
+
+
+def test_a_grants_only_bots_branch_name_is_refused_as_given_on_both(
+    probe: dict[str, Any],
+) -> None:
+    """Fails when either transport resolves a branch name for a grants-only bot: the gate
+    refuses the call on the name as given, so an indexed branch answers as one that is
+    not."""
+    probe["tokens"]["courier"] = AuthInfo(
+        subject="sa:courier",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        bot_flags=BotFlags(grants_only=True),
+    )
+    answers = []
+    for name in ("kj@26.7", "kj@26.9"):
+        r = _http(probe, "courier", name)
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text
+        out = _mcp(probe, "courier", name)
+        assert out["isError"] and out["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+        answers.append((r.json(), out))
+    assert answers[0] == answers[1]
+    assert probe["authz"] == [] and probe["ran"] == []
 
 
 def test_a_check_that_could_not_run_is_refused_as_the_servers_failure_on_both(
