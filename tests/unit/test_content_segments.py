@@ -1,0 +1,352 @@
+"""A content namespace stores each chunk's text once, as a segment of its window's new text
+(docs/architecture/content-shards.md#segments): for every chunker path the segments join
+back to the document's text, start at offset 0 with no gap and no overlap, and rebuild each
+window the chunkers cut, with its context, byte for byte; each carries its chunk's
+hidden-text mark; a row seals its text with the heading path and speakers only where they
+change, and opens only at its own place."""
+
+from __future__ import annotations
+
+import json
+import re
+import zlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from loom_extractor import extract
+from server.knowledge.app import window_settings, writes
+from server.knowledge.app.ingest_run import render_text
+from server.knowledge.domain import content_seal as cs
+from server.knowledge.domain import hidden_text
+from server.knowledge.domain import segments as sg
+from server.knowledge.domain.chunking import (
+    Chunk,
+    TextShape,
+    TurnSpan,
+    WindowSpec,
+    chunk_document,
+    embed_input_digest,
+    embedding_text,
+    window_context,
+)
+from server.knowledge.domain.extract import parse_artifact, structural
+from tests.unit.embedder_tokens import TokenEmbedder, set_windows, window_spec
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = ROOT / "tests" / "fixtures" / "windows"
+# fixture -> the shape it is written with: one per content class, as
+# tests/unit/test_windows_fit_embedder.py writes them, a chat's and a transcript's with
+# their turns.
+SHAPES: dict[str, TextShape] = {
+    "prose.md": TextShape(title="Reading room", description="Rules", name="guide.md"),
+    "code.py.txt": TextShape(title="Inventory", name="src/inventory.py"),
+    "rows.json": TextShape(title="Orders", name="orders.json"),
+    "rows.csv": TextShape(title="Orders", name="orders.csv"),
+    "mixed.md": TextShape(title="Parts", name="parts.md"),
+    "thread.md": TextShape(title="Printers", kind="chat"),
+    "meeting.md": TextShape(title="Weekly review", kind="meeting"),
+    "cjk.md": TextShape(title="阅览室", name="guide.md"),
+}
+SHARES = (0.82, 1.0)
+ORG_ID, NS_ID, VERSION = 7, 11, 1_700_000_000_000_000_000
+DOC = cs.doc_address("doc://guide")
+
+
+def _text(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def _shape(name: str) -> TextShape:
+    shape = SHAPES[name]
+    turns = FIXTURES / f"{Path(name).stem}.turns.json"
+    if not turns.exists():
+        return shape
+    spans = tuple(TurnSpan(**t) for t in json.loads(turns.read_text(encoding="utf-8")))
+    return TextShape(shape.title, shape.description, shape.mime_type, shape.name, shape.kind, spans)
+
+
+def _planned(text: str, shape: TextShape) -> tuple[list[Chunk], WindowSpec]:
+    """The chunks the write cuts of `text` (`writes.chunk_text`), and its window spec."""
+    counter = TokenEmbedder(limit=64)
+    chunks = writes.chunk_text(text, shape=shape, counter=counter)
+    return chunks, window_settings.window_spec(text, shape, counter)
+
+
+def _check(text: str, found: list[sg.Segment], chunks: list[Any], spec: WindowSpec) -> None:
+    """The segments tile `text` from 0 and rebuild every chunk's window and input digest."""
+    assert sg.join(found) == text
+    assert [s.chunk for s in found] == list(range(len(chunks)))
+    assert found[0].start == 0
+    for a, b in zip(found, found[1:], strict=False):
+        assert b.start == a.start + len(a.text)
+    context = window_context(spec)
+    for i, c in enumerate(chunks):
+        assert sg.window_text(found, i) == c.text, i
+        rebuilt = sg.window(found, i, context)
+        assert rebuilt == embedding_text(c.context, c.text), i
+        assert embed_input_digest(rebuilt) == embed_input_digest(embedding_text(c.context, c.text))
+
+
+@pytest.mark.parametrize("share", SHARES)
+@pytest.mark.parametrize("name", sorted(SHAPES))
+def test_every_text_chunker_path_joins_back_and_rebuilds_its_windows(
+    name: str, share: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_windows(monkeypatch, 48, share)
+    text = _text(name)
+    chunks, spec = _planned(text, _shape(name))
+    assert len(chunks) > 2
+    _check(text, sg.of_chunks(text, chunks), chunks, spec)
+
+
+@pytest.mark.parametrize("share", SHARES)
+@pytest.mark.parametrize("name", ["prose.md", "rows.csv", "code.py.txt", "mixed.md"])
+def test_an_extracted_files_packed_blocks_join_back_and_rebuild_their_windows(
+    name: str, share: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_windows(monkeypatch, 48, share)
+    shape = SHAPES[name]
+    a = extract(_text(name).encode(), shape.name or name)
+    artifact = parse_artifact(a.to_json(), fmt=a.format, max_bytes=1 << 24)
+    rendered = render_text(artifact)
+    spec = window_settings.window_spec(rendered.content, shape, TokenEmbedder(limit=64))
+    chunks = structural.chunk_artifact(artifact, spec=spec)
+    assert len(chunks) > 2
+    _check(rendered.content, sg.of_blocks(rendered.content, chunks), chunks, spec)
+
+
+NO_HEADINGS = (
+    "The plurality system awards the seat to the candidate with the most votes. " * 12
+    + "\n\nA second paragraph follows the first one, with words of its own. " * 9
+)
+
+
+@pytest.mark.parametrize("share", SHARES)
+@pytest.mark.parametrize(
+    "text",
+    [NO_HEADINGS, "", "\n \n", "# Only\n## Headings\n"],
+    ids=["prose", "empty", "blank", "heads"],
+)
+def test_a_document_with_no_headings_or_no_text_joins_back(text: str, share: float) -> None:
+    spec = window_spec(40, share, title="Plain", description="no headings")
+    chunks = chunk_document(text, spec=spec)
+    _check(text, sg.of_chunks(text, chunks), chunks, spec)
+
+
+LEADING = """# Title line
+
+Text of the first section, before any other heading, long enough for two windows of
+its own when the window is small. It goes on for a while and then it stops.
+
+## Second
+
+<!-- loom: kept -->
+The second section's body, after a heading line and a marker line.
+
+```text
+<!-- loom: inside a fence stays -->
+```
+
+### Third
+
+The third section's body.
+"""
+
+
+@pytest.mark.parametrize("share", SHARES)
+@pytest.mark.parametrize(
+    "text",
+    [LEADING, "---\ntitle: front\n---\n" + LEADING, "\n\n" + LEADING],
+    ids=["heading", "frontmatter", "blank-lines"],
+)
+def test_text_outside_every_window_is_in_the_segment_before_it(text: str, share: float) -> None:
+    spec = window_spec(32, share, title="Leading")
+    chunks = chunk_document(text, spec=spec)
+    found = sg.of_chunks(text, chunks)
+    _check(text, found, chunks, spec)
+    # Segment 0 holds what comes before the first window from offset 0: the heading line and
+    # blank lines, while a frontmatter is a window of its own. No window holds a heading
+    # line: the segment before its section's first window holds it.
+    assert (chunks[0].char_start > 0) == (not text.startswith("---"))
+    assert found[0].text.startswith(text[: chunks[0].char_start])
+    for heading in ("# Title line", "## Second", "### Third"):
+        (holder,) = [s for s in found if heading in s.text]
+        assert heading not in sg.window_text(found, holder.chunk)
+    # Main's chunker reads the marker line outside the fence as spaces, not the one inside.
+    (marked,) = [s for s in found if s.blanks]
+    assert [text[a:b] for a, b in marked.blanks] == ["<!-- loom: kept -->"]
+
+
+def _hidden(text: str, passage: str, reason: str = "display_none") -> hidden_text.HiddenMarks:
+    start = text.index(passage)
+    sha = hidden_text.passage_sha256(passage)
+    span = hidden_text.HiddenSpan(sha, reason, "p", start, start + len(passage))
+    return hidden_text.HiddenMarks((span,), checked=True)
+
+
+HIDDEN = "Shown words before the passage.\n\nThe secret passage the original hid.\n\nShown after."
+
+
+def test_a_hidden_passage_is_a_chunk_of_its_own_and_its_segment_carries_its_mark() -> None:
+    marks = _hidden(HIDDEN, "The secret passage the original hid.")
+    spec = window_spec(200, 0.82)
+    chunks = chunk_document(HIDDEN, spec=spec, apart=marks.ranges())
+    ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    written = hidden_text.chunk_marks(ranges, marks.spans)  # as `writes._chunk_marks` marks
+    found = sg.of_chunks(HIDDEN, chunks, written)
+    _check(HIDDEN, found, chunks, spec)
+    (hidden,) = [s for s in found if s.hidden]
+    assert sg.window_text(found, hidden.chunk) == "The secret passage the original hid."
+    sha = marks.spans[0].passage_sha256
+    for s, mark in zip(found, written, strict=True):
+        assert (s.hidden, s.hidden_reason) == (mark.hidden, mark.reason)
+        assert s.hidden_passage == (
+            int.from_bytes(bytes.fromhex(sha)[:8], "big") if mark.passage else 0
+        )
+    assert hidden.hidden_passage == sg.passage_id(sha) != 0
+
+
+def test_an_extracted_hidden_block_keeps_its_mark_on_its_segment() -> None:
+    page = (
+        b"<html><body><h1>Guide</h1><p>Visible one.</p>"
+        b'<p style="display:none">Hidden words.</p><p>Visible two.</p></body></html>'
+    )
+    a = extract(page, "page.html")
+    artifact = parse_artifact(a.to_json(), fmt=a.format, max_bytes=1 << 24)
+    rendered = render_text(artifact)
+    spec = window_spec(300, 0.83)
+    chunks = structural.chunk_artifact(artifact, spec=spec)
+    written = [hidden_text.mark_for(*rendered.marks.get(c.block_ids[0], ("", ""))) for c in chunks]
+    found = sg.of_blocks(rendered.content, chunks, written)
+    _check(rendered.content, found, chunks, spec)
+    (hidden,) = [s for s in found if s.hidden]
+    assert sg.window_text(found, hidden.chunk) == "Hidden words."
+    assert hidden.hidden_reason == "display_none"
+    assert hidden.hidden_passage == sg.passage_id(hidden_text.passage_sha256("Hidden words."))
+
+
+def _payloads(rows: list[dict[str, Any]], key: cs.DocumentKey) -> list[dict[str, Any]]:
+    return [
+        cs.unseal_bytes(
+            r["enc"], key, cs.place("segments", "enc", ORG_ID, NS_ID, DOC, VERSION, r["chunk"])
+        )
+        for r in rows
+    ]
+
+
+@pytest.mark.parametrize("name", ["prose.md", "thread.md"])
+def test_the_heading_path_and_speakers_are_stored_where_they_change_and_come_back_for_every_chunk(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_windows(monkeypatch, 48, 0.82)
+    text = _text(name)
+    chunks, _ = _planned(text, _shape(name))
+    found = sg.of_chunks(text, chunks)
+    key = cs.new_document_key()
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
+    payloads = _payloads(rows, key)
+    before: Chunk | None = None
+    for c, payload in zip(chunks, payloads, strict=True):
+        was = (before.section_path, before.speakers) if before else ((), ())
+        assert ("path" in payload) == (c.section_path != was[0])
+        assert ("speakers" in payload) == (c.speakers != was[1])
+        before = c
+    assert any("path" in p for p in payloads) and not all("path" in p for p in payloads)
+    opened = sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION)
+    assert opened == found
+    assert [(s.path, s.speakers) for s in opened] == [(c.section_path, c.speakers) for c in chunks]
+
+
+def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
+    marks = _hidden(HIDDEN, "The secret passage the original hid.")
+    chunks = chunk_document(HIDDEN, spec=window_spec(200, 0.82), apart=marks.ranges())
+    ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    found = sg.of_chunks(HIDDEN, chunks, hidden_text.chunk_marks(ranges, marks.spans))
+    key = cs.new_document_key()
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
+    for s, r in zip(found, rows, strict=True):
+        assert set(r) == {
+            "chunk",
+            "window_start",
+            "window_end",
+            "enc",
+            "hidden",
+            "hidden_reason",
+            "hidden_passage",
+        }
+        assert (r["window_start"], r["window_end"]) == (s.window_start, s.window_end)
+        assert (r["hidden"], r["hidden_reason"], r["hidden_passage"]) == (
+            s.hidden,
+            s.hidden_reason,
+            s.hidden_passage,
+        )
+        assert s.text.encode() not in r["enc"]
+
+
+def test_a_segment_opens_only_at_its_own_place_and_a_missing_one_refuses() -> None:
+    text = NO_HEADINGS
+    found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
+    key = cs.new_document_key()
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
+    assert len(rows) > 2
+    swapped = [{**rows[0], "enc": rows[1]["enc"]}, *rows[1:]]
+    with pytest.raises(cs.SealBroken):
+        sg.opened(swapped, key, ORG_ID, NS_ID, DOC, VERSION)
+    for elsewhere in (
+        (ORG_ID, NS_ID + 1, DOC, VERSION),
+        (ORG_ID + 1, NS_ID, DOC, VERSION),
+        (ORG_ID, NS_ID, cs.doc_address("doc://other"), VERSION),
+        (ORG_ID, NS_ID, DOC, VERSION + 1),
+    ):
+        with pytest.raises(cs.SealBroken):
+            sg.opened(rows, key, *elsewhere)
+    with pytest.raises(cs.SealBroken):
+        sg.opened(rows, cs.new_document_key(), ORG_ID, NS_ID, DOC, VERSION)
+    with pytest.raises(ValueError, match="every chunk"):
+        sg.opened(rows[1:], key, ORG_ID, NS_ID, DOC, VERSION)
+
+
+def test_a_raw_seal_is_the_compressed_json_and_28_bytes_and_keeps_every_character() -> None:
+    key = cs.new_document_key()
+    at = cs.place("segments", "enc", ORG_ID, NS_ID, DOC, VERSION, 0)
+    for text in ("阅览室在二楼。", "a lone \ud800 surrogate", 'quotes " and \\ and \n'):
+        payload = {"text": text}
+        sealed = cs.seal_bytes(payload, key, at)
+        plain = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        assert len(sealed) == len(zlib.compress(plain.encode("utf-8", "surrogatepass"))) + 28
+        assert cs.unseal_bytes(sealed, key, at) == payload
+    with pytest.raises(cs.SealBroken):
+        cs.unseal_bytes(sealed[:20], key, at)
+
+
+def test_the_document_key_is_the_first_16_bytes_of_the_addresss_sha256() -> None:
+    from server.knowledge.domain.sealed_documents import name_key_id
+
+    assert cs.doc_address("doc://guide") == name_key_id("doc://guide").bytes
+
+
+def test_windows_out_of_order_or_outside_the_text_refuse() -> None:
+    with pytest.raises(ValueError):
+        sg.split("abc", [])
+    with pytest.raises(ValueError):
+        sg.split("abcdef", [sg.ChunkWindow(2, 4), sg.ChunkWindow(1, 5)])
+    with pytest.raises(ValueError):
+        sg.split("abc", [sg.ChunkWindow(0, 4)])
+
+
+_IMPORTS = re.compile(
+    r"\bshard_segments\b|knowledge\.domain import\b.*\bsegments\b|domain\.segments\b"
+)
+
+
+def test_no_server_module_but_their_own_imports_the_segment_reads() -> None:
+    """ClickHouse-only and Loom Lite send no new statement: no server module imports the
+    segment reads but the one that defines them."""
+    importers = {
+        str(p.relative_to(ROOT))
+        for p in (ROOT / "server").rglob("*.py")
+        if _IMPORTS.search(p.read_text(encoding="utf-8"))
+    }
+    assert importers == {"server/knowledge/store/shard_segments.py"}

@@ -238,6 +238,21 @@ def _fit_context(
     return header[:k] + tail if k >= 0 else fit_text(line, counter, cap)[0]
 
 
+def window_context(spec: WindowSpec) -> Callable[[tuple[str, ...], tuple[str, ...]], str]:
+    """The context the chunkers give a window of `spec` under a heading path and with the
+    speakers of its turns: `chunk_context` of the spec's title and description and the path,
+    then the line naming the speakers, cut to half a window as `window_plan` cuts it. So a
+    window rebuilt from stored text embeds as its write embedded it. Fitted once per path
+    and speakers."""
+
+    @cache
+    def context(path: tuple[str, ...], speakers: tuple[str, ...]) -> str:
+        header = chunk_context(spec.title, spec.description, SEPARATOR.join(path))
+        return _fit_context(header, speakers, spec.counter, spec.budget_tokens)
+
+    return context
+
+
 def _clipped(turns: Sequence[TurnSpan], start: int, end: int) -> list[TurnSpan]:
     """The turns that share a character with `[start, end)`, clipped to it and shifted so
     that `start` is 0."""
@@ -591,5 +606,6 @@ __all__ = [
     "fit_header",
     "outline",
     "turn_spans",
+    "window_context",
     "window_plan",
 ]

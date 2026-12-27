@@ -59,7 +59,7 @@ rebuilds them on its target.
 | Table                                                | Engine and key                                                                                                                       | Read                                                                                                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heads`                                              | ReplacingMergeTree(`head_version`), `(org_id, ns_id, doc_key, content_version)`                                                      | one row per document version: state, address, access group, wrapped document key and `key_no`, sealed metadata `enc`, label head columns, person columns |
-| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed segment and its chunk's `hidden`, `hidden_passage` and `hidden_reason`                                                                        |
+| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span and its chunk's `hidden`, `hidden_passage` and `hidden_reason`                                        |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
@@ -306,6 +306,36 @@ their distances in the search statement; the erasure passes remove them as they 
 postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
 matches nothing.
+
+## Segments
+
+A shard stores a document's text once, in `segments`: one row per chunk, holding the
+chunk's segment, the text its window adds (`server/knowledge/domain/segments.py`). The
+chunkers cut the windows as they do on the cell, and the segments tile the text from offset
+0 with no gap and no overlap: segment 0 runs from 0 to window 1's start, segment i from
+window i's start to window i + 1's start, and the last to the end of the text. So the text
+is the segments joined in chunk order, and text no window holds, such as a heading line or
+a preamble, is in the segment before it. A row keeps plain its window's `window_start` and
+`window_end`, in characters, `window_end` exclusive, and its chunk's `hidden`,
+`hidden_reason` and `hidden_passage`, so a read picks the segments a window reaches into,
+and leaves out hidden chunks, without opening any. Chunk i's window is rebuilt from segment
+i and the segments after it that start before its end, and embedded under the context its
+chunker gave it (`chunking.window_context`): the characters the write embedded, so the
+embedding input's digest is the same.
+
+`enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
+zlib-compressed JSON of the segment's text, its heading path and speakers where they differ
+from the chunk before's, and the spans of marker lines its windows read as spaces
+(`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON.
+
+`shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads the versions it
+is asked for in one statement on each shard that holds them, every segment of each version
+joined with the version's newest head row, both read by their keys, and the source keys
+those heads name in one Postgres statement. Versions whose keys pass what one form field
+carries take as many statements as their keys need (`ch_params.chunks_multi`). A version
+the shard does not hold, whose newest head holds no wrapped key, or whose source key was
+deleted, is left out, and its caller answers it as missing. A wrapped key or a segment that
+does not open is an internal error.
 
 ## Postings and term counts
 

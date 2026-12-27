@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
+import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -123,6 +125,12 @@ def _fields(*values: int | str | bytes) -> bytes:
     return out
 
 
+def doc_address(source_uri: str) -> bytes:
+    """A document's `doc_key` on its shard: the first 16 bytes of the SHA-256 of its source
+    address, as its content key id is on the cell (`sealed_documents.name_key_id`)."""
+    return hashlib.sha256(source_uri.encode()).digest()[:DOC_ADDRESS_BYTES]
+
+
 def place(
     table: str,
     column: str,
@@ -155,6 +163,29 @@ def unseal(sealed: str, key: DocumentKey, at: bytes) -> Any:
         return unseal_content(sealed, key.secret, at)
     except (InvalidTag, ValueError):
         raise SealBroken("a sealed value did not open under its key and place") from None
+
+
+def seal_bytes(content: Any, key: DocumentKey, at: bytes) -> bytes:
+    """`content` sealed under `key` for the place `at` as raw bytes, for a column that holds
+    bytes (`segments.enc`): a fresh nonce, then the AES-256-GCM ciphertext and tag of its
+    JSON compressed by zlib at its default level, 28 bytes over the compressed JSON. Text
+    stays UTF-8 in the JSON, a lone surrogate included, so no character takes an escape."""
+    _expect(key, DocumentKey)
+    plain = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    nonce = os.urandom(_NONCE_BYTES)
+    packed = zlib.compress(plain.encode("utf-8", "surrogatepass"))
+    return nonce + AESGCM(key.secret).encrypt(nonce, packed, at)
+
+
+def unseal_bytes(sealed: bytes, key: DocumentKey, at: bytes) -> Any:
+    """What `seal_bytes` sealed; `SealBroken` when it was sealed under another key or place,
+    or the stored bytes are cut short."""
+    _expect(key, DocumentKey)
+    try:
+        packed = AESGCM(key.secret).decrypt(sealed[:_NONCE_BYTES], sealed[_NONCE_BYTES:], at)
+    except (InvalidTag, ValueError):
+        raise SealBroken("a sealed value did not open under its key and place") from None
+    return json.loads(zlib.decompress(packed).decode("utf-8", "surrogatepass"))
 
 
 def original_place(org_id: int, ns_id: int, sha256: str, hold_no: int, part: int) -> bytes:
