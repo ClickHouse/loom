@@ -1908,7 +1908,7 @@ A graph is built for each active part, and a search plans over the parts of the 
 it reads, so the active parts of each graph table are kept within a budget, without ever
 refusing an insert for it. The document index has four graph tables, `chunk_vectors`
 and `chunk_vectors_2` to `chunk_vectors_4`, each with the columns, keys and index of the
-first (migration 470); each memory index, `memory_vectors` and `memory_chunk_vectors`,
+first (migration 477); each memory index, `memory_vectors` and `memory_chunk_vectors`,
 and each other class have one ([the class graph tables](#the-class-graph-tables)). An
 index's graph tables are those of the base table it indexes (`IndexSpec.tables`).
 A build that begins from nothing (no `build` row, `off`, `queued`, or held before it was
@@ -1946,7 +1946,7 @@ table, against `loom.vector_index.part_budget` fires `LoomVectorIndexBudget`
 ([alerts](../operations/alerts.md#loomvectorindexbudget)). A count that cannot be read
 raises, and the build begins nothing.
 
-While a process older than migration 470 is live (`IndexSpec.tables_migration`), every
+While a process older than migration 477 is live (`IndexSpec.tables_migration`), every
 build is placed in `chunk_vectors` with no count read, none is held, and no slot row is
 written: such a process writes, reads and erases only `chunk_vectors`, holds no build for
 the part budget, and reads a `held` row as a build that holds partitions, which it would
