@@ -172,6 +172,7 @@ def test_an_op_a_refusal_sends_the_agent_to_is_on_mcp():
 
 
 # The value of each person field that is no yes-or-no one, by op.
+_DISCLOSURE: dict[str, object] = {"disclosure": {"target": "eng"}, "preview_sha256": "a" * 64}
 _PERSON_VALUES: dict[str, dict[str, object]] = {
     "blacklist.add": {"scope": "org"},
     "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
@@ -185,6 +186,8 @@ _PERSON_VALUES: dict[str, dict[str, object]] = {
         "profile_digest": "a" * 64,
     },
     "knowledge.source.exclude": {"mode": "privacy"},
+    "memory.set": _DISCLOSURE,
+    "memory.update_by_id": _DISCLOSURE,
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }
 

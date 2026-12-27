@@ -43,6 +43,10 @@ ReaderCode = Literal[
     # The row names an object outside the buckets and prefixes its profile allows: no
     # request was made for it.
     "object_outside",
+    # An issue thread's record could not be built: a value it needs is missing, or a
+    # column of its comments or changes is no JSON array of objects (`issue_thread`).
+    "shape_record_incomplete",
+    "shape_column_invalid",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -56,6 +60,8 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
         "profile_refused",
         *get_args(Withheld),
         "object_outside",
+        "shape_record_incomplete",
+        "shape_column_invalid",
     }
 )
 
@@ -202,9 +208,10 @@ class OriginalRow:
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
-    mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
-    `text/markdown`. `access` is the upstream's list of who may read it, from a reader
-    that reads one; None when the document carries none. `created_at` (ISO 8601 with an
+    mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
+    `text/markdown` or an issue thread's record (`issue_thread.MEDIA_TYPE`). `access`
+    is the upstream's list of who may read it, from a reader that reads one; None when
+    the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream

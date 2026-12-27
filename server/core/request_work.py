@@ -287,6 +287,9 @@ class RequestWork:
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
     # and a copy (`dataclasses.replace`) gets its own.
     share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
+    # Facts a request reads once and shares between its reads, by name (`memo`). Kept with
+    # the bag, so none outlives the request, and out of the repr.
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -931,6 +934,16 @@ def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
     return bag.audience_labels if bag is not None else {}
 
 
+def memo(name: str) -> dict[Any, Any]:
+    """The request's memo `name`: one dict shared by every read of the request that names
+    it, so a fact read once is not read again. Outside a request, a fresh dict kept
+    nowhere."""
+    bag = _current.get()
+    if bag is None:
+        return {}
+    return bag.memos.setdefault(name, {})
+
+
 def note_live_legs(legs: Iterable[Any]) -> None:
     """Add the results of the live legs a broker run answered to the request's record.
     Kept under private work too: it is what the request read, not a diagnostic."""
@@ -1377,6 +1390,7 @@ __all__ = [
     "filed_in",
     "keep_policy_call",
     "mark_stage",
+    "memo",
     "next_query_seq",
     "note_argument_clamp",
     "note_ch_refused",

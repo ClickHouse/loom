@@ -17,7 +17,7 @@ from itertools import chain
 from typing import Any, Literal, Protocol
 
 from server.core.hashing import sha256_text, sha256_value
-from server.core.principals import UNMAPPED, USER
+from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.person_hash import (
     HashedNeedles,
     Needles,
@@ -351,6 +351,43 @@ def receipt_spellings(
         elif "@" in v and person.has_email(v):
             addresses.add(v.lower())
     return frozenset(unmapped), frozenset(addresses)
+
+
+def _other_principal(value: str, spellings: Collection[str]) -> bool:
+    """`value` names someone other than the person: no one, a bot or an unmapped id
+    aside, a Loom user id. The person's end-user principal (`user:<s>`, an end-user
+    token's subject) names the person, as `predicates.SPEAKER_NAMES` reads it."""
+    folded = value.lower()
+    return (
+        value not in ("", "-")
+        and not value.startswith((SERVICE_ACCOUNT, UNMAPPED))
+        and folded not in spellings
+        and not (folded.startswith(USER) and folded[len(USER) :] in spellings)
+    )
+
+
+def run_read_is_persons(row: Mapping[str, Any], spellings: Collection[str]) -> bool:
+    """Whether a run's row whose `subjects` hold one of `spellings` (the person's, folded
+    by `str.lower()` as `receipt_spellings` folds them), or one as the person's end-user
+    principal (`user:<s>`), names no Loom user id in a role of the person read for:
+    `predicates.SPEAKER_RUN_READ_SQL`'s rule, folded here as the spellings were, whatever
+    a column's collation folds. The roles are the end user (`user_id`), the token's
+    subject (`actor`, `user:<s>` for the person's end-user token), an item entry's person
+    read as (`reader_person`) and the one it was read for (`delegator`), and a `user:`
+    audience. An unmapped person's row skips the trusted caller acting as itself: its
+    `actor` and the person read as."""
+    other = {k: _other_principal(str(row.get(k) or ""), spellings) for k in _RUN_READ_ROLES}
+    if other["user_id"] or other["delegator"]:
+        return False
+    if not str(row.get("user_id") or "").startswith(UNMAPPED) and (
+        other["actor"] or other["reader_person"]
+    ):
+        return False
+    audience = str(row.get("audience") or "").lower()
+    return not (audience.startswith(USER) and audience[len(USER) :] not in spellings)
+
+
+_RUN_READ_ROLES = ("user_id", "actor", "reader_person", "delegator")
 
 
 @dataclass(frozen=True, slots=True)

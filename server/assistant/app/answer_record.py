@@ -16,7 +16,7 @@ from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.core.principals import USER
 from server.erasure.app import ledger_reads
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.scopes import may_cover_read_records
 from server.knowledge.app import citation_credits
 from server.knowledge.domain.citation_credits import CreditItem
 from server.memory.domain.trust import actor_subject
@@ -71,17 +71,21 @@ async def erasure_may_have_passed(
 ) -> bool:
     """Whether an erasure that deletes a feedback row of `namespaces` or of `people` had not
     finished at `since_s` (wall-clock seconds), or finished since
-    (`ledger_reads.unfinished_since`): its step for the table may already have passed, so
-    a row written now would keep what it erased. Any scope but a user's counts when it may
-    cover one of `namespaces` (`may_cover`); a user's only when it names a spelling of one
-    of `people` (`ledger_reads.names_a_person`). One ledger read for every namespace, a
-    full page of which counts as one. An abandoned saga is left out, since it would stay
-    unfinished for good. Resumed, its census counts what was written meanwhile that it
-    deletes: a row of its namespace, and a row of its user stamped up to the second it was
-    recorded, such as a close's copy, which keeps the label's `ts`. An answer row is
-    stamped when written, after the erasure was recorded, so it is no residue of a user's.
-    Raises when the ledger or the directory cannot be read, and the caller writes
-    nothing."""
+    (`ledger_reads.unfinished_since`): its step for the table may already have passed, so a
+    row written now would keep what it erased. Any scope but a user's counts when it may
+    cover one of `namespaces` (`may_cover_read_records`), a person erasure among them, whose
+    `speaker.receipts` deletes the rows that name its person by an address that is no Loom
+    account of an answer asked in or reading its namespaces or any mirror they have had.
+    Such an erasure counts for a namespace of its scope or a mirror it includes, and for
+    any mirror's name, since the scope alone cannot tell whose mirror a name is. A
+    user's counts only when it names a spelling of one of `people`
+    (`ledger_reads.names_a_person`). One ledger read for every namespace, a full page of
+    which counts as one. An abandoned saga is left out, since it would stay unfinished for
+    good. Resumed, its census counts what was written meanwhile that it deletes: a row of
+    its namespace, and a row of its user or person stamped up to the second it was recorded,
+    such as a close's copy, which keeps the label's `ts`. An answer row is stamped when
+    written, after the erasure was recorded, so it is no residue of a user's or a person's.
+    Raises when the ledger or the directory cannot be read, and the caller writes nothing."""
     rows = await ledger_reads.unfinished_since(
         org, since_s, ledger_reads.LEDGER_CLOCK_MARGIN_S, limit=_LEDGER_ROWS, skip_abandoned=True
     )
@@ -93,7 +97,7 @@ async def erasure_may_have_passed(
         scope, value = str(row["scope_type"]), str(row["scope_value"])
         if scope == "user_id":
             users.add(value.lower())
-        elif any(may_cover(scope, value, namespace) for namespace in names):
+        elif any(may_cover_read_records(scope, value, namespace) for namespace in names):
             return True
     return await ledger_reads.names_a_person(org, users, people)
 
@@ -103,10 +107,11 @@ async def record_answer(
 ) -> bool:
     """Write the answer row; False, writing nothing, while a live replica lacks the
     table's migration, read from the heartbeat rows in memory, or while an erasure of a
-    namespace the answer read or of a person the row names may have passed the answer
-    (`erasure_may_have_passed`). Raises on a failed insert or an unread erasure ledger or
-    directory, and ValueError, with nothing written, on a citation outside the namespaces
-    the answer read."""
+    namespace the answer read, a person erasure of one included, or of a person the row
+    names may have passed the answer (`erasure_may_have_passed`): the answer is still
+    returned, without a record its run could be labelled by. Raises on a failed insert or
+    an unread erasure ledger or directory, and ValueError, with nothing written, on a
+    citation outside the namespaces the answer read."""
     if not instances.every_live_replica_at(feedback_store.ANSWER_FEEDBACK_MIGRATION):
         return False
     row = feedback_store.answer_row(

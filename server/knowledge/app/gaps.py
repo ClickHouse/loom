@@ -139,20 +139,22 @@ def reads_whole_namespace() -> bool:
 async def _insert(row: dict[str, Any], started_s: int) -> None:
     """Insert the miss behind the erasure fence: skip it if an erasure reaching it was
     unfinished at `started_s` or has finished since, and delete it if one starts before
-    the row lands."""
+    the row lands. A person erasure of the namespace reaches it whoever it names
+    (`read_records`): the row is stamped when it lands, after the erasure was recorded,
+    so its census would not count a miss its step ran before."""
     try:
         asker = await one_person(row["org"], row["asker"])
         if not asker:
             return
         org, namespace = row["org"], row["namespace"]
         reaching = {asker, row["user_id"]} - {"-"}
-        if await erasure_since(org, namespace, started_s, reaching):
+        if await erasure_since(org, namespace, started_s, reaching, read_records=True):
             return
         miss_id = uuid.uuid4().hex
         await gaps_store.insert_miss({**row, "asker": asker, "miss_id": miss_id})
         # Read again once the row is visible: an erasure that began meanwhile may have run
         # its step before the row landed.
-        if await erasure_since(org, namespace, started_s, reaching):
+        if await erasure_since(org, namespace, started_s, reaching, read_records=True):
             with governance_journal.not_journalled("erasure.fence"):
                 await gaps_store.delete_miss(org, namespace, miss_id)
     except Exception as e:  # noqa: BLE001 — a miss is telemetry; it never fails a search
@@ -168,20 +170,30 @@ async def erasure_since(
     askers: set[str] | None,
     *,
     links: bool = False,
+    read_records: bool = False,
     conn: Any = None,
 ) -> bool:
     """Whether an erasure that may have deleted what was read was unfinished at `since_s`
     or has finished since. The namespace's erasure, or a list naming it, always counts. A
     user erasure counts when it names one of the askers' spellings, or always when
     `askers` is None: one directory read per asker, lower-cased, however many erasures
-    are open. A speaker erasure counts only for a reader of mention links (`links`), in
-    the namespaces its entity step reaches (`scopes.may_cover_links`). An unreadable
-    ledger or directory counts as one. Under the Postgres authority a caller inside a
-    transaction passes its connection (`conn`) for the ledger and directory reads."""
+    are open. A speaker erasure counts for a reader of mention links (`links`) in the
+    namespaces its entity step reaches (`scopes.may_cover_links`), and for a reader of
+    every asker's misses (`askers` None: the gap pass and its drafts) or a writer of a
+    miss (`read_records`) in its namespaces, its included mirrors and any mirror's name
+    (`scopes.may_cover_read_records`); any other reader goes on while it runs. An
+    unreadable ledger or directory counts as one. Under the Postgres authority a caller
+    inside a transaction passes its connection (`conn`) for the ledger and directory
+    reads."""
     from server.erasure.app import ledger_reads
-    from server.erasure.domain.scopes import may_cover, may_cover_links
+    from server.erasure.domain.scopes import may_cover, may_cover_links, may_cover_read_records
 
-    covers = may_cover_links if links else may_cover
+    if links:
+        covers = may_cover_links
+    elif askers is None or read_records:
+        covers = may_cover_read_records
+    else:
+        covers = may_cover
     try:
         # An abandoned saga stays unfinished for good: counting it would stop every build
         # and recording in the org, while a resumed one is in progress again.
