@@ -777,6 +777,7 @@
   "memory.timeline::reply_set": 1,
   "memory.unlock::unlocked_by": 1,
   "memory.update_by_id::evidence_class": 1,
+  "memory.update_by_id::per_item_outcome": 1,
   "memory_schema.list::audience": 1,
   "memory_schema.list::include_per_item": 1,
   "memory_schema.list::reply_chars": 1,

@@ -221,8 +221,14 @@ A name can identify an implementation file. A question such as
 be qualified, and all matching declarations must belong to one file.
 A question that asks for an implementation also requires every match
 to be a function. A declaration alone can point to an interface that
-another file implements. A condition or follow-up in the question
-rules out this shortcut.
+another file implements.
+
+You can ask two or three independent questions in separate sentences,
+such as “Where is `Resize` defined? Which file declares `Rotate`?”
+The catalog checks each name separately and returns paths in question
+order only if each question identifies a distinct file. A condition or
+a follow-up about behavior rules out this shortcut.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it

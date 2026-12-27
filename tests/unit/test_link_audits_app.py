@@ -10,16 +10,16 @@ retaining the proof of the copies it rests on, a mirrored sample read, drawn pas
 labelled under a per-item scope that serves no copy, a label of a sample the caller may
 not read answered otherwise than a missing one, a label of a sample whose text changed, a
 sample or label of a version the profile no longer runs, a label written as its version
-stops running left counting, a mirrored source left out of its audit, waiting samples
-read past those a call answers, a sample whose owner or match is gone read again by every
-call, a link of a retired sample that a later draw cannot take again, a draw that keeps
-two samples of one arm in a round while as many starts as samples wanted have links left,
-or opens the same starts first in every call, draw
-positions kept past the hour from the first draw or moved by a draw whose samples were
-not stored, a serving index read per source or with no source to list, a due index read
-on a links read's path or answering past its life, an index read begun before a label
-answering the read after it, an index that cannot be read serving extractor rows strong
-or saying nothing of it, a downgrade bound past what one parameter holds as it is
+stops running left counting, a mirrored source left out of its audit, waiting samples read
+past those a call answers, a sample whose owner or match is gone read again by every call,
+a link of a retired sample that a later draw cannot take again, a draw that keeps two
+samples of one arm in a round while as many starts as samples wanted have links left,
+leaves the samples past an even share to a later round, or opens the same starts first in
+every call, draw positions kept past the hour from the first draw or moved by a draw whose
+samples were not stored, a serving index read per source or with no source to list, a due
+index read on a links read's path or answering past its life, an index read begun before a
+label answering the read after it, an index that cannot be read serving extractor rows
+strong or saying nothing of it, a downgrade bound past what one parameter holds as it is
 rendered, a floor count a deadline leaves short of some org at every pass, a source list
 or worklist that names a version's audit wrongly, and a mirrored sample call run again
 that draws or stores a sample a second time."""
@@ -256,7 +256,7 @@ class World:
             # A draw's reads of the links wait on no other replica's writes.
             assert not sequential_reads_active()
             w.candidate_calls.append(
-                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn)}
+                {"asserter": asserter, "arms": list(arms), "drawn": list(drawn), "per": per}
             )
             links = sorted(w.candidates, key=_key)
             return [
@@ -541,13 +541,20 @@ async def test_sample_skips_drawn_and_invisible(world: World) -> None:
     # The version holds one sample, so the draw opens the second start and the third,
     # then the first in place of the two that read to the end, which takes both samples
     # still wanted and reads to the end too; a link drawn already, or examined in a round
-    # before, is not read again.
+    # before, is not read again. Every arm reads PER_START links for each sample of the
+    # round's largest share.
     assert world.candidate_calls == [
-        {"asserter": ASSERTER, "arms": [Position(B), Position(C)], "drawn": ["00000000000000aa"]},
+        {
+            "asserter": ASSERTER,
+            "arms": [Position(B), Position(C)],
+            "drawn": ["00000000000000aa"],
+            "per": link_audits.PER_START,
+        },
         {
             "asserter": ASSERTER,
             "arms": [Position(A)],
             "drawn": ["00000000000000aa", "00000000000000b1"],
+            "per": 2 * link_audits.PER_START,
         },
     ]
     [shown] = answer.samples
@@ -629,8 +636,35 @@ async def test_a_draw_from_fewer_starts_than_samples_keeps_the_count_asked(
 
     assert len({s.sample_id for s in answer.samples}) == 10
     assert {s.owner.address for s in answer.samples} == {owner}
-    # One arm takes the ten in one statement.
+    # One arm takes the ten in one statement, reading PER_START links for each.
     assert [len(c["arms"]) for c in world.candidate_calls] == [1]
+    assert [c["per"] for c in world.candidate_calls] == [10 * link_audits.PER_START]
+
+
+async def test_a_draw_that_does_not_divide_over_the_starts_gives_the_first_arm_one_more(
+    world: World,
+) -> None:
+    """Two starts' owners hold three readable links each and a call asks three samples.
+    The first arm keeps two and the second one, in one statement that reads PER_START
+    links for each sample of the larger share. Fails when no arm takes the sample past
+    the even share, which leaves it to a second round, or when the statement reads for
+    the smaller share."""
+    owners = [f"https://tracker.example.com/OPS/{100 + i}" for i in range(2)]
+    refs = [f"OPS-{200 + j}" for j in range(3)]
+    world.docs = {u: _doc(u, "Ticket", f"Blocked by {', '.join(refs)}.") for u in owners}
+    world.candidates = [
+        _link(u, f"https://tracker.example.com/OPS/{200 + j}", f"{i:08x}{j:08x}")
+        for i, u in enumerate(owners)
+        for j in range(len(refs))
+    ]
+    world.starts = owners
+
+    answer = await link_audits.handle_knowledge_links_audit(_input(action="sample", count=3))
+
+    assert sorted(s.owner.address for s in answer.samples) == [owners[0], owners[0], owners[1]]
+    assert [(len(c["arms"]), c["per"]) for c in world.candidate_calls] == [
+        (2, 2 * link_audits.PER_START)
+    ]
 
 
 async def test_the_starts_of_a_draw_are_the_same_under_every_label_scope(

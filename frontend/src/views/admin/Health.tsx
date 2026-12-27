@@ -268,7 +268,7 @@ export function Health() {
   // Sources lists every source of the org for an org or platform admin, and those of the
   // namespaces they administer for a namespace admin; it is hidden from anyone else.
   const mine = useStore((s) => s.myNamespaces);
-  const seesSources = seesOrg || seesWorkers || administered(whoami, mine).length > 0;
+  const seesSources = seesOrg || seesWorkers || administered(whoami, mine, identity.org).length > 0;
   // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
   // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
   // for every role: a role that cannot read or repair sees the section with what it needs,

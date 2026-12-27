@@ -8,7 +8,8 @@ a token, runs the authorization code flow, lets bots read as people, and fetches
 from that host alone: its address is in `outbound_hosts_allowlist` and in
 `oauth_client_metadata_private_hosts`, and its certificate is the one the server trusts
 (`SSL_CERT_FILE`). `authorize` signs a person in and answers the page they are shown,
-`approve` sends their Approve and answers the code, and `redeem` the access token.
+`approve` sends their Approve and answers the code, `tokens` the token answer for the code
+(`redeem` its access token alone), and `refresh` the answer to a refresh.
 """
 
 from __future__ import annotations
@@ -180,6 +181,11 @@ class Flow:
 
     def redeem(self, code: str) -> str:
         """The access token the client gets for `code` with its verifier alone."""
+        return str(self.tokens(code)["access_token"])
+
+    def tokens(self, code: str) -> dict[str, Any]:
+        """The token answer the client gets for `code` with its verifier alone: the access
+        token and, once every replica can find one, a refresh token."""
         grant = {
             "grant_type": "authorization_code",
             "client_id": self.client_id,
@@ -189,4 +195,14 @@ class Flow:
         }
         r = httpx.post(f"{self.base}/oauth/token", data=grant, timeout=_TIMEOUT_S)
         assert r.status_code == 200, r.text[:300]
-        return str(r.json()["access_token"])
+        return dict(r.json())
+
+    def refresh(self, refresh_token: str) -> httpx.Response:
+        """The token endpoint's answer to the client's refresh with `refresh_token` and its
+        client id alone."""
+        grant = {
+            "grant_type": "refresh_token",
+            "client_id": self.client_id,
+            "refresh_token": refresh_token,
+        }
+        return httpx.post(f"{self.base}/oauth/token", data=grant, timeout=_TIMEOUT_S)

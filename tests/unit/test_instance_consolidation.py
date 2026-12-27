@@ -832,13 +832,13 @@ def test_an_orgs_own_refusal_holds_in_that_org_alone() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
+async def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
     """Each namespace's name and owner, each grant's subject, each end user of the rows,
     an end user's under its org, whether it wrote rows or only holds a grant, and each
     subject that verified or locked a row or wrote a policy or guide revision: one the
     source revoked outright reaches the bundle, a lapsed revocation and a subject the
     bundle does not bring do not. Case folds beyond ASCII, as the server's check does."""
-    from server.cli.instance_export import REVOKED, _revocation_keys
+    from server.cli.instance_export import _revocation_keys, revoked_among
 
     rows = [
         {"org": "acme", "namespace": "Alice", "owner_email": "alice"},
@@ -869,7 +869,7 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
         "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op'), "
         "('\\0scim:Zed', now() + 3600, 'scim')",  # SCIM's key, its prefix stripped
     ]
-    revoked = run(setup, REVOKED, {"lowered": [*(k for _, k in keys), "zed"]})
+    revoked = await revoked_among(LocalCH(*setup), [*(k for _, k in keys), "zed"])
     assert sorted(r["subject"] for r in revoked) == [
         "acme/user:7",
         "beta/user:9",
@@ -885,8 +885,8 @@ async def test_rows_folding_to_one_subject_carry_one_reason_whatever_their_order
     from server.cli import instance_export as exp
 
     rows = [
-        {"subject": "bob", "reason": "scim: deactivated"},
-        {"subject": "bob", "reason": "left the team"},
+        {"jti": "\x00scim:bob", "reason": "scim: deactivated"},
+        {"jti": "Bob", "reason": "left the team"},
     ]
 
     class Returning:
@@ -965,9 +965,9 @@ def test_an_email_signs_in_as_the_owner_of_an_active_row() -> None:
 async def test_the_lists_a_statement_binds_fit_one_form_field_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A list parameter travels as one HTTP form field, which ClickHouse caps: the
-    revocations, the held keys and the stored refusals are read in parts that each fit,
-    every value asked for once, and their answers joined."""
+    """A list parameter travels as one HTTP form field, which ClickHouse caps: the contact
+    emails, the held keys and the stored refusals are read in parts that each fit, every
+    value asked for once, and their answers joined."""
     from types import SimpleNamespace
 
     from server.cli import instance_export as exp
@@ -976,9 +976,8 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
 
     parts: list[tuple[str, list[str]]] = []
 
-    async def query_all(sql: str, params: dict[str, Any]) -> Any:
-        if "revoked_tokens" in sql and "keys" in params:  # the revocations in one org
-            parts.append(("in_org", params["keys"]))
+    async def query_all(sql: str, params: dict[str, Any] | None = None) -> Any:
+        if params is None:  # `REVOKED`: every revocation, matched in Python
             return []
         if "keys" in params:  # a held-key read: its namespace, and a part of the keys
             parts.append(("keys", params["keys"]))
@@ -1001,12 +1000,10 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
         ]
 
     ch: Any = SimpleNamespace(query_all=query_all)
-    many = [f"subject-{i:06d}" for i in range(20_000)]
     long_keys = [f"{i:03d}" + "k" * 3000 for i in range(100)]  # a key has no length cap
     ids = [str(uuid.uuid4()) for _ in range(5000)]
     emails = [f"person-{i:06d}@x" for i in range(10_000)]
     for name, values, read in (
-        ("lowered", many, lambda: exp.revoked_among(ch, many)),
         ("keys", long_keys, lambda: imp._held_keys(ch, "o", "n", long_keys)),
         ("ids", ids, lambda: imp._stored(ch, ids)),
         ("emails", emails, lambda: exp.revocations(ch, [("o", e) for e in emails])),
@@ -5020,12 +5017,14 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
 
     from server.auth import self_signup
     from server.cli import instance_import as imp
+    from server.cli.instance_export import REVOKED
     from server.cli.instance_plan import Plan
 
-    async def query_all(sql: str, params: dict[str, Any]) -> Any:
-        if "keys" in params:  # the revocations in one org: none
+    async def query_all(sql: str, params: Any = None) -> Any:
+        if sql != REVOKED:
             return []
-        return [{"subject": s, "reason": "operator"} for s in ("alice", "carol")]
+        # Every revocation: alice's and carol's in every org, none in one org.
+        return [{"jti": s, "reason": "operator"} for s in ("alice", "carol")]
 
     async def empowered(ch: Any, org: str, name: str) -> None:
         if name in ("bob", "dan"):
@@ -5125,17 +5124,15 @@ async def test_a_handle_revoked_in_the_target_org_alone_is_refused_there_under_c
     from server.auth import self_signup
     from server.auth.revocation import in_org_key
     from server.cli import instance_import as imp
+    from server.cli.instance_export import REVOKED
     from server.cli.instance_plan import Plan
     from server.core import pg
 
-    held = {in_org_key("acme", "erin"): "left"}
-    reads: list[list[str]] = []
-
-    async def query_all(sql: str, params: dict[str, Any]) -> Any:
-        if "keys" not in params:  # the revocations in every org: none
+    async def query_all(sql: str, params: Any = None) -> Any:
+        if sql != REVOKED:
             return []
-        reads.append(params["keys"])
-        return [{"key": k, "reason": held[k]} for k in params["keys"] if k in held]
+        # Every revocation: erin's in acme alone, stored under other capitals.
+        return [{"jti": in_org_key("acme", "ERIN"), "reason": "left"}]
 
     async def nothing(*_: Any) -> None:
         return None
@@ -5162,7 +5159,6 @@ async def test_a_handle_revoked_in_the_target_org_alone_is_refused_there_under_c
         "acme: account 'Erin': 'Erin' is revoked in the target org, by an operator or its own "
         "SCIM token: no token for it would sign in there"
     ]
-    assert reads == [[in_org_key("acme", "erin"), in_org_key("beta", "erin")]]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -5218,6 +5214,27 @@ async def test_a_revocation_in_one_org_holds_in_no_org_spelt_with_other_capitals
     assert await exp.org_revoked(Local(), [("acme", "ida")]) == {}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_keeps_a_revocation_python_and_clickhouse_fold_apart() -> None:
+    """The server folds a subject with Python's `str.lower`, which leaves some letters
+    ClickHouse's `lowerUTF8` lowers, such as U+A7CB before Python 3.14. Fails when the
+    export folds as ClickHouse does, so it leaves a subject's revocation out, in its org or
+    on its own key, or carries another subject's that only ClickHouse folds alike."""
+    from server.cli import instance_export as exp
+
+    ida = "\ua7cbda"  # lowerUTF8 lowers its first letter to the first of "ɤda"
+    assert ida.lower() == ida, "this Python lowers U+A7CB: pick a letter it does not"
+    db = LocalCH(
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, reason, expires_at) VALUES "
+        f"('\\0in_org:acme/{ida}', 'left', now() + 3600), ('{ida}', 'op', now() + 3600), "
+        "('\\0in_org:acme/ɤda', 'other', now() + 3600), ('ɤda', 'bare', now() + 3600)",
+    )
+    for name, in_org, bare in ((ida, "left", "op"), ("ɤda", "other", "bare")):
+        assert await exp.org_revoked(db, [("acme", name)]) == {("acme", name): in_org}
+        assert await exp.revoked_among(db, [name]) == [{"subject": name, "reason": bare}]
+
+
 async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5234,7 +5251,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
     from server.cli import instance_import as imp
     from server.cli.instance_plan import Plan
 
-    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+    async def query_all(sql: str, params: Any = None) -> Any:
         return []
 
     async def empowered(ch: Any, org: str, name: str) -> None:
@@ -5533,3 +5550,77 @@ async def test_a_grant_the_target_would_store_under_public_is_left_out(
     await imp._grants(run)
     assert counted == {"grants": 1, "grants_public_reserved": 1}
     assert [(r["subject"], r["namespace"]) for r in written] == [("bob", "team")]
+
+
+async def test_a_target_row_under_public_is_no_grant_or_revocation_of_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import reads the target's row under `public`, the public principal's,
+    as held by a person an account whose handle is `public` is tied to: the live one as a
+    grant that already covers theirs, the revoked one as their own revocation, either of
+    which leaves their grant out. The target's directory is read as the import reads it."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        row = {"org": "t", "subject": "public", "role": "viewer", "version": 1}
+        row |= {"pending_role": None, "pending_since": None, "expires_at": None}
+        return [
+            {**row, "namespace": "team", "revoked": False, "live": True},
+            {**row, "namespace": "lab", "revoked": True, "live": False},
+        ]
+
+    async def accounts(
+        org: str, subject: str, ch: Any, *, verified: bool, **_: Any
+    ) -> list[dict[str, Any]]:
+        # ann's email is verified on her own account and on a second one, whose handle is
+        # `public`; another account under that handle names bea's address, unverified.
+        held = [
+            ("ann", "ann@x.io", True),
+            ("public", "ann@x.io", True),
+            ("public", "bea@x.io", False),
+        ]
+        return [
+            {"owner_email": owner, "contact_email": address}
+            for owner, address, proved in held
+            if subject.lower() in (owner, address) and (proved or not verified)
+        ]
+
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", accounts)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [
+        {"org": "s", "namespace": "n", "subject": "ann@x.io", "role": "viewer"},
+        {"org": "s", "namespace": "m", "subject": "bea@x.io", "role": "viewer"},
+    ]
+    counted: Counter[str] = Counter()
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
+        by_source={
+            ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
+            ("s", "m"): NsDecision("s", "m", "t", "lab", "create"),
+        },
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 2}
+    assert [(r["subject"], r["namespace"]) for r in written] == [
+        ("ann", "team"),
+        ("bea@x.io", "lab"),
+    ]

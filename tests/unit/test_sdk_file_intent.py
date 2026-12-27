@@ -270,3 +270,82 @@ def test_a_declared_field_set_can_be_excluded_from_an_input_copy(binding):
     )
     local, _ = copies._catalog(source=src)
     assert local.shortlist(_EXTRA, expected_commit=copies._REV) == ("src/transform.py",)
+
+
+@pytest.mark.parametrize(
+    ("text", "parts"),
+    [
+        (
+            "My rate is 3.10. Can you follow api.Reader's input?",
+            [("My rate is 3.10", False), ("Can you follow api.Reader's input", True)],
+        ),
+        (
+            "Who drops this? I’m still debugging it.",
+            [("Who drops this", True), ("I'm still debugging it", False)],
+        ),
+        (
+            "What fails?  Where is it checked? Which value wins?",
+            [("What fails", True), ("Where is it checked", True), ("Which value wins", True)],
+        ),
+        ("Parse read_item(a.b, 1.0)", [("Parse read_item(a.b, 1.0)", False)]),
+    ],
+)
+def test_sentence_roles_preserve_code_and_requested_actions(text, parts):
+    from loom.file_intent import sentences
+
+    assert [(s.text, s.asked) for s in sentences(text)] == parts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "?",
+        "a. b. c. d.",
+        "Where??",
+        "x" * 257,
+        "b\na",
+        "a\tb",
+        "b?c",
+        "a...",
+        "In café",
+        " . a",
+    ],
+)
+def test_unsupported_queries_have_no_sentence_roles(text):
+    from loom.file_intent import sentences
+
+    assert not sentences(text)
+
+
+def test_a_negative_condition_stays_with_its_operand():
+    from loom.file_intent import sentences
+
+    question, report = sentences(
+        "Which item comes first? I don’t want read_item after an invalid write."
+    )
+    assert question.has("item") and not question.has("items")
+    assert report.lower.startswith("i don't")
+    assert report.words == ("I", "don't", "want", "read_item", "after", "an", "invalid", "write")
+    assert report.has("before", "after") and not report.has("read")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Could you trace Pi’s value?", "trace Pi's value"),
+        ("I'm trying to follow the arguments.", "follow the arguments"),
+        ("Please check the default of Output.", "check the default of Output"),
+        ("Can you please not include a method?", "not include a method"),
+        ("I can't trace the arguments.", "I can't trace the arguments"),
+        ("Only show the end.", "Only show the end"),
+        ("Can you save only the alias?", "save only the alias"),
+        ("I'm trying to see why Input changes.", "see why Input changes"),
+        ("I'd like to check item.value.", "check item.value"),
+    ],
+)
+def test_a_request_prefix_cannot_remove_a_condition(text, expected):
+    from loom.file_intent import sentences
+
+    (part,) = sentences(text)
+    assert part.action == expected

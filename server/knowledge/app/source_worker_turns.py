@@ -66,7 +66,8 @@ protocol words this server serves (`server_features`), so a worker sends a field
 a server that reads it; `upstream_disabled`, the commit's error code for an API the
 upstream's admin turned off, only once every live process takes it, and `originals`, a
 put of a file uploaded under the turn's claim or of a transcript
-(`app.worker_originals`), likewise.
+(`app.worker_originals`), likewise, and `issue_thread_put`, a put of an issue thread's
+record the server composes (`app.worker_threads`), likewise.
 
 The copies of a source assigned with `access: mirrored` live in its namespace's mirror,
 the turn's `home` (`mirrors.assigned_home`), each with the access list its upload
@@ -209,7 +210,15 @@ from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
-from server.knowledge.domain import access_list, card_tags, convert, entry_links, hidden_text, media
+from server.knowledge.domain import (
+    access_list,
+    card_tags,
+    convert,
+    entry_links,
+    hidden_text,
+    issue_thread,
+    media,
+)
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
@@ -596,6 +605,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(ORIGINALS)
     if await instances.fleet_at_cached(MAIL_SOURCES_MIGRATION):
         features.append(mail_guard.FEATURE)
+    if await instances.fleet_at_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION):
+        features.append(issue_thread.PUT_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -2823,6 +2834,7 @@ async def keeps_chunks(
     *,
     access: access_list.AccessList | None,
     item_sha256: str = "",
+    route: str = WORKER_PUT,
 ) -> bool:
     """Write the copy at `uri` in `home` as its document row alone when it holds the
     `upload`'s title, text and tags, character for character, and say whether it did. The
@@ -2839,7 +2851,7 @@ async def keeps_chunks(
     `guard`, as the upsert's writes are. A copy another write changed since the put read
     it is left to the upsert, and so is one whose claim another write holds: the upsert
     waits for the claim. A mirrored source's row takes the upload's `access` list, which
-    may differ from the copy's."""
+    may differ from the copy's. `route`: the op that uploads it, which its effects name."""
     # not served: compares an upload with the stored text
     title, text, tags = upload
     async with source_claims.claim_source(src.org, home, uri, wait_s=0) as held:
@@ -2872,9 +2884,7 @@ async def keeps_chunks(
             except PublicationPending:  # committed; the worker publishes it
                 return True
         await document_effects.after_publish(
-            WriteContext.stored(
-                row, route="knowledge.source.worker.put", actor=SYNC_WORKER_ACTOR, prior=live
-            )
+            WriteContext.stored(row, route=route, actor=SYNC_WORKER_ACTOR, prior=live)
         )
     return True
 
@@ -3001,6 +3011,13 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         from server.knowledge.app import worker_originals  # it builds on this module
 
         return await worker_originals.put(turn, input, declared, now)
+    if input.mime_type == issue_thread.MEDIA_TYPE:
+        # An older build refuses the record as invalid input, so the worker would count
+        # its document failed.
+        await machines.require_fleet_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
+        from server.knowledge.app import worker_threads  # it builds on this module
+
+        return await worker_threads.put(turn, input, declared, now)
     homed = await put_home(turn, input, now)
     if isinstance(homed, KnowledgeSourceWorkerPutOutput):
         return homed
@@ -3284,11 +3301,12 @@ async def unfurled_upload(
     (`screening.masking_policy`), its original kept as `seen` keeps it
     (`screening.quoted`); `seen` itself when nothing was quoted. With it, the unfurl: the
     whole text and the sections over it; None for a writer with no option. Only a copy
-    about to be written is unfurled."""
+    about to be written is unfurled. A put batch's copy fetches under the batch's
+    deadline (`w.unfurl_by`): UnfurlDeferred when its timeout does not fit before it."""
     if w.unfurl is None:
         return seen, None
-    if w.turn is not None:  # a put's: a media job answers no op
-        note_costlier_budget_shape(WORKER_PUT, "unfurl")
+    if w.turn is not None:  # an upload's: a media job answers no op
+        note_costlier_budget_shape(w.op, "unfurl")
     address, erased = quoting
     u = await unfurl_app.apply(
         w.unfurl,
@@ -3296,6 +3314,7 @@ async def unfurled_upload(
         item_sha256=item_digest(seen),
         where=unfurl_app.source_key(w.src),
         skip=hidden.ranges() if hidden is not None else (),
+        deadline=w.unfurl_by,
         held=functools.partial(erased.held_pages, address),
     )
     if u.content == copy.text:
@@ -3445,11 +3464,13 @@ class Copy(NamedTuple):
 class CopyWriter(NamedTuple):
     """What a source's copy is written under: the source, the guard its storage writes
     run in, its secret policy, its bound on a copy's list (`assigned_bound_s`, 0 for a
-    namespace source), its copy cap, the time lists are judged at, its label and its
-    unfurl option (`_unfurl_option`, None for none). A put's label is the declaration its
-    copy is labelled from, and its writer names its turn, whose access probe takes none of
-    the cap and whose record each outcome updates; a media job's is the label the put that
-    queued it computed (`upload_label`), and its writer names no turn."""
+    namespace source), its copy cap, the time lists are judged at, its label, its unfurl
+    option (`_unfurl_option`, None for none), the op that uploads it, which labels,
+    routes, counts and audits the copy, and a put batch's unfurl deadline (`unfurl_by`,
+    None for any other writer). A put's label is the declaration its copy is labelled
+    from, and its writer names its turn, whose access probe takes none of the cap and
+    whose record each outcome updates; a media job's is the label the put that queued it
+    computed (`upload_label`), and its writer names no turn."""
 
     src: KnowledgeSource
     guard: Callable[[], contextlib.AbstractAsyncContextManager[None]]
@@ -3460,11 +3481,22 @@ class CopyWriter(NamedTuple):
     label: LabelSet | write_labels.Declared
     turn: Turn | None = None
     unfurl: UnfurlConfig | None = None
+    op: str = WORKER_PUT
+    # The `monotonic()` time the batch's fetches start by, taken at its first fetch.
+    unfurl_by: Callable[[], float] | None = None
 
 
-async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime) -> CopyWriter:
-    """The writer of a put's copy under `turn`, under the turn's commit guard and the
-    controls the turn read (`turn_controls`)."""
+async def turn_writer(
+    turn: Turn,
+    declared: write_labels.Declared,
+    now: datetime,
+    *,
+    op: str = WORKER_PUT,
+    unfurl_by: Callable[[], float] | None = None,
+) -> CopyWriter:
+    """The writer of a copy `op` uploads under `turn`, under the turn's commit guard and
+    the controls the turn read (`turn_controls`), and a put batch's unfurl deadline
+    (`unfurl_by`)."""
     controls = await turn_controls(turn)
     return CopyWriter(
         src=turn.src,
@@ -3476,6 +3508,8 @@ async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime
         label=declared,
         turn=turn,
         unfurl=controls.unfurl,
+        op=op,
+        unfurl_by=unfurl_by,
     )
 
 
@@ -3532,10 +3566,11 @@ async def write_copy(
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
     pages its links point to after its text, less each those entries hold
-    (`unfurled_upload`). `hidden`: the passages the file hid, whose links are left alone
-    and which the description, built from the screened text, leaves out. `turn_map`: a
-    transcript's. `stored_original`: the file the text was read from, already stored in
-    `copy.home`."""
+    (`unfurled_upload`; UnfurlDeferred, writing nothing, past a put batch's deadline).
+    `hidden`: the passages the file hid, whose links are left alone and which the
+    description, built from the screened text, leaves out. `turn_map`: a transcript's or
+    an issue thread's. `stored_original`: the file the text was read from, already stored
+    in `copy.home`."""
     src, turn = w.src, w.turn
     # Screened before the hash below, which is then the one the row builder writes, or the
     # one its quoted sections record.
@@ -3562,6 +3597,7 @@ async def write_copy(
                     {**copy.metadata, "source_worker_subject": src.worker_subject},
                     access=copy.access,
                     item_sha256=item_digest(seen),
+                    route=w.op,
                 )
             ):
                 if turn is not None:
@@ -3573,7 +3609,7 @@ async def write_copy(
     stored, unfurled = await unfurled_upload(w, copy, seen, quoting, hidden)
     label = w.label
     if not isinstance(label, LabelSet):
-        label = await upload_label(src.org, copy.home, label)
+        label = await upload_label(src.org, copy.home, label, op=w.op)
 
     async def record() -> None:
         await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
@@ -3599,7 +3635,7 @@ async def write_copy(
                 author=src.worker_subject,
                 commit_guard=w.guard,
                 duplicate_hints=False,  # no caller reads a sync write's answer
-                review_route=WORKER_PUT,
+                review_route=w.op,
                 embed_path="worker_put",
                 before_store=record,
                 screened=stored,
@@ -3627,10 +3663,10 @@ async def write_copy(
         raise
     if turn is not None:
         await admitted(turn, copy.uri)
-    write_labels.count_stored(WORKER_PUT, label)
+    write_labels.count_stored(w.op, label)
     # The address only by its hash: the audit log outlives the document.
     await audit.emit(
-        event_type=WORKER_PUT,
+        event_type=w.op,
         org=src.org,
         namespace=copy.home,
         actor=writer_actor() or "-",

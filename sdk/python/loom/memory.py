@@ -1202,10 +1202,10 @@ class MemoryClient:
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
-        those plus `found`, `unchanged` and `source_class`; `resolved_from`,
-        `next`, `searched`, `audience`, `private`, `private_to` and `namespace`
-        when set; and with a time field `verdict`, `coverage`, `withheld` and
-        `since`. None = every field.
+        those plus `found`, `unchanged`, `coverage` and `source_class`;
+        `resolved_from`, `next`, `searched`, `audience`, `label`, `private`,
+        `private_to` and `namespace` when set; and with a time field `verdict`,
+        `withheld` and `since`. None = every field.
         """
         payload: dict[str, Any] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id
@@ -2105,9 +2105,10 @@ class MemoryClient:
         matches exactly); `tags_every=True` needs every one. `fields`
         whitelists the entry fields, e.g. `["value", "tags"]`; each entry also
         keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
-        `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
-        scope and code state fields and a copied row's `source_class`. An entry
-        of a list at another time also keeps `verdict`, `withheld`, `since` and
+        `protected`, `expired`, `restore_refused`, `instruction_refs`,
+        `private`, `private_to`, a labelled row's `label`, the scope and code
+        state fields and a copied row's `source_class`. An entry of a list at
+        another time also keeps `verdict`, `withheld`, `since` and
         `source_class`.
 
         The first page also carries `private_entries`, at most 50 of your own private

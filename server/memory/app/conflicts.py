@@ -89,6 +89,7 @@ from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
+    head_written_before,
     not_renamed_key,
     peer_candidates,
     pinned_peers_sql,
@@ -481,15 +482,19 @@ async def _peer_heads(
     params: Mapping[str, Any], candidates: list[dict[str, Any]], label: label_scope.LabelScope
 ) -> list[dict[str, Any]]:
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
-    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document) and
-    that `label` admits, as `peer_row` shapes it."""
+    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
+    `label` admits and, for a check made once its own row is in, written before it
+    (`head_written_before`), as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
     heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
-        if h.get("memory_type") == params["mt"] and _live_peer(h) and label_scope.admits(h, label)
+        if h.get("memory_type") == params["mt"]
+        and _live_peer(h)
+        and label_scope.admits(h, label)
+        and head_written_before(h, params)
     ]
 
 
@@ -809,9 +814,9 @@ async def check_on_commit(
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
     lookups are skipped.
 
-    `inserted`: the write's own row and search document are in already, under ClickHouse
-    alone: the `updated_at` second and `version` it was stored at. Only rows whose value was
-    written before it are scoped peers (`written_before`), so of two close writes that both
+    `inserted`: the write's own row and search document are in already: the `updated_at`
+    second and `version` it was stored at. Only rows whose value was written before it are
+    scoped peers (`written_before`, `head_written_before`), so of two close writes that both
     answer before their verdict, the later judges the earlier and not the reverse. A write
     that stamps `updated_at` (a lock, a label, an unpin) dates a row too, so a row written
     that way after that second is not a peer; a verdict's mark and a verification keep its

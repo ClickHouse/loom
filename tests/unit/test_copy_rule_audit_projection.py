@@ -65,7 +65,7 @@ DESTINATION_FIELDS = {
 
 
 def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
-    answered = caller_audit_subject(RUN_EVENT, STORED, readable_sources=frozenset({"other"}))
+    answered = caller_audit_subject(RUN_EVENT, STORED, readable_names=frozenset({"other"}))
     assert json.loads(answered) == DESTINATION_FIELDS
     assert not set(RUN_SUBJECT_WITHHELD) & set(json.loads(answered))
     # The stored form a withheld answer falls back to keeps the name; the answer does not.
@@ -79,7 +79,7 @@ def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
 
 
 def test_a_reader_of_the_source_gets_the_subject_whole() -> None:
-    answered = caller_audit_subject(RUN_EVENT, STORED, readable_sources=frozenset({"notes"}))
+    answered = caller_audit_subject(RUN_EVENT, STORED, readable_names=frozenset({"notes"}))
     # Byte for byte: no key is added, sorted or spaced again.
     assert answered == STORED
 
@@ -91,11 +91,11 @@ def test_the_default_withholds() -> None:
 @pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"notes"', "", "null"])
 def test_a_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
     for readable in (frozenset(), frozenset({"notes"})):
-        answered = caller_audit_subject(RUN_EVENT, stored, readable_sources=readable)
+        answered = caller_audit_subject(RUN_EVENT, stored, readable_names=readable)
         assert json.loads(answered) == {"source_counts": "withheld"}
     # A source that is not a name is no source a caller reads.
     odd = json.dumps({**SUBJECT, "from_namespace": ["notes"]})
-    answered = caller_audit_subject(RUN_EVENT, odd, readable_sources=frozenset({"notes"}))
+    answered = caller_audit_subject(RUN_EVENT, odd, readable_names=frozenset({"notes"}))
     assert "matched" not in json.loads(answered)
 
 
@@ -108,9 +108,9 @@ def test_a_save_or_a_copy_names_its_source_only_to_a_reader_of_it(event: str) ->
     fields = {"rule_id": "runbooks", "from_namespace": "notes", "to_namespace": "team"}
     for row in (fields, {**fields, "from_memory_id": "m-1", "to_memory_id": "m-2"}):
         stored = json.dumps(row)
-        assert caller_audit_subject(event, stored, readable_sources=frozenset({"notes"})) == stored
+        assert caller_audit_subject(event, stored, readable_names=frozenset({"notes"})) == stored
         for readable in (frozenset(), frozenset({"other"})):
-            answered = caller_audit_subject(event, stored, readable_sources=readable)
+            answered = caller_audit_subject(event, stored, readable_names=readable)
             assert json.loads(answered) == {
                 **row,
                 "from_namespace": "",
@@ -124,7 +124,7 @@ def test_a_save_or_a_copy_names_its_source_only_to_a_reader_of_it(event: str) ->
 def test_other_events_are_untouched() -> None:
     readable = frozenset({"notes"})
     failed = json.dumps({"saga_id": "s", "error": "memory.delete: Code: 60. DB::Exception: x"})
-    cut = json.loads(caller_audit_subject("erasure.failed", failed, readable_sources=readable))
+    cut = json.loads(caller_audit_subject("erasure.failed", failed, readable_names=readable))
     assert cut == {"saga_id": "s", "error": "memory.delete"}
     written = json.dumps({"memory_key": "k", "matched": 3, "from_namespace": "elsewhere"})
     assert caller_audit_subject("memory.set", written) == written
@@ -161,7 +161,7 @@ def test_the_event_name_is_the_ops() -> None:
 
 
 class _Checks:
-    """The scope check and the restricted-access note of `readable_sources`: the caller
+    """The scope check and the restricted-access note of `readable_names`: the caller
     reads `reads`, a check of a namespace in `raises` fails, the grant of one in `unread`
     could not be read, and each call is kept."""
 
@@ -204,14 +204,14 @@ async def test_rows_of_other_events_cost_no_scope_check(monkeypatch: pytest.Monk
         _run(7),
         _run(""),
     ]
-    assert await copy_rule_audit.readable_sources("acme", others, op="audit.list") == frozenset()
-    assert await copy_rule_audit.readable_sources("acme", [], op="audit.list") == frozenset()
+    assert await copy_rule_audit.readable_names("acme", others, op="audit.list") == frozenset()
+    assert await copy_rule_audit.readable_names("acme", [], op="audit.list") == frozenset()
     assert (checks.asked, checks.noted) == ([], [])
     # A run, a save and a copy that name a source make one check for each source, and
     # a source the caller reads is noted for the op.
     saved = ("memory.copy_rule.set", json.dumps({"from_namespace": "notes"}))
     copied = ("memory.copy_to", json.dumps({"from_namespace": "kept"}))
-    readable = await copy_rule_audit.readable_sources(
+    readable = await copy_rule_audit.readable_names(
         "acme", [*others, _run("notes"), _run("hidden"), saved, copied], op="erasure.export"
     )
     assert readable == frozenset({"notes"})
@@ -225,11 +225,11 @@ async def test_a_scope_check_that_raises_withholds_that_source(
     checks = _Checks(monkeypatch, {"down", "notes"}, {"down"})
     rows = [_run("down"), _run("notes")]
     with caplog.at_level("WARNING"):
-        readable = await copy_rule_audit.readable_sources("acme", rows, op="audit.list")
+        readable = await copy_rule_audit.readable_names("acme", rows, op="audit.list")
     assert readable == frozenset({"notes"}) and checks.asked == ["down", "notes"]
     assert "BackendUnavailableError" in caplog.text and "grant read failed" not in caplog.text
     down, notes = (
-        json.loads(caller_audit_subject(event, subject, readable_sources=readable))
+        json.loads(caller_audit_subject(event, subject, readable_names=readable))
         for event, subject in rows
     )
     assert "matched" not in down and down["source_counts"] == "withheld"
@@ -242,7 +242,7 @@ async def test_a_source_whose_grant_could_not_be_read_is_withheld_and_marks_the_
     checks = _Checks(monkeypatch, {"notes"}, set(), frozenset({"unread"}))
     rows = [_run("notes"), _run("unread")]
     request_work.begin()
-    readable = await copy_rule_audit.readable_sources("acme", rows, op="audit.list")
+    readable = await copy_rule_audit.readable_names("acme", rows, op="audit.list")
     assert readable == frozenset({"notes"}) and checks.asked == ["notes", "unread"]
     # Only the source the caller reads is noted, and the unread grant marks the request.
     assert checks.noted == [("audit.list", "notes")]
@@ -255,7 +255,7 @@ async def test_a_page_of_500_run_rows_checks_each_source_once(
     sources = [f"source-{n}" for n in range(10)]
     checks = _Checks(monkeypatch, set(sources[:5]), set())
     page = [_run(sources[n % 10]) for n in range(500)]
-    readable = await copy_rule_audit.readable_sources("acme", page, op="audit.list")
+    readable = await copy_rule_audit.readable_names("acme", page, op="audit.list")
     assert readable == frozenset(sources[:5])
     assert checks.asked == sorted(sources)
     assert len(checks.noted) == 5
@@ -284,7 +284,7 @@ async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(
         {"operation": "memory.copy_to", "args": {"memory_key": "k"}},
         {"operation": "memory.copy_to", "args": {}},
     ]
-    readable = await copy_rule_audit.readable_sources(
+    readable = await copy_rule_audit.readable_names(
         "acme", [_run("hidden")], op="erasure.export", ledger_rows=[*copies, *runs, *others]
     )
     assert readable == frozenset({"notes"}) and checks.asked == ["hidden", "notes"]

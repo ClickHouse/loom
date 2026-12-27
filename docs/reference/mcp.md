@@ -132,7 +132,8 @@ lessons together. Supply multiple literal clues from the same definition to
 resolve it when individual clues also appear in other definitions. A method
 with no direct tests or lessons can receive
 examples or notes labeled with its verified owning type. Clients can discover
-the other listed tools as needed. Every other toolset, a union such as
+the other listed tools as needed. The `recall` toolset loads only `memory.get`
+up front. Every other toolset, a union such as
 `coding+tracker` included, loads `code.search`, `code.symbol`, `code.grep`,
 `search.query` and `loom_op` up front where listed.
 An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
@@ -179,7 +180,28 @@ only as the connection's `?include_per_item=` asks: with none named, a section t
 carries per-item content is inlined only when the token wrote it
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
 When the read leaves out sections the caller may read, the profile ends with one line that
-counts them and names `profile.render`, which serves them.
+counts them and names `profile.render`, which serves them. When it inlines sections the
+token wrote that carry per-item content, one more line names those sections, never an
+item, or counts them when their names are too long to list: inlining them is a per-item
+read, so the session's writes carry their items, and readers the items' access lists leave
+out cannot read those writes, whether a write is then kept in the writer's own scope or
+labelled ([outcomes](../architecture/labels.md#outcomes)). The line gives the ways to end
+that: reconnecting with `include_per_item=false` in the connection URL, or deleting the
+sections and reconnecting. On the Claude Code plugin's connection it names the plugin's
+options instead, as its SessionStart line does: `automatic_per_item` at `false` with
+`include_per_item=false` in `server_url`, or deleting the sections, and a new session. A
+per-item read counts toward the writes of the reader's sign-in
+session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a session
+that does not inline the sections stop carrying their items once that window, which the
+line names, has passed since they were last inlined.
+
+A primer that inlines a profile section records the read as the run's reads before it is
+sent, as a call of `profile.render` records them
+([run reads](../features/runs.md#run-reads-and-parent-runs)): the connection's default
+namespace and the label entries of each section it inlined, under the session's run and,
+for a bot, its token's run. A later write of that run or token into another namespace
+then carries the default namespace among its labels, as after any read of it. A primer
+that inlines no section records nothing.
 
 Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
@@ -188,7 +210,7 @@ argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
 hints are available in tool results and through `mentor.brief`.
 
-On a toolset without `coding`, other than `assistant`, the `initialize` instructions carry
+On a toolset without `coding`, other than `assistant` and `recall`, the `initialize` instructions carry
 a short form of the Loom-first rules: the routing paragraph, when to call
 `loom_context_pack` and `loom_search`, where each kind of write goes or the read-only
 line, and what to do with a listed skill. A client writes the instructions into the prompt
@@ -353,12 +375,13 @@ behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` w
 `WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` and an
 `error_description` that starts with the reason when a token was sent). The JSON-RPC error
 frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
-`expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
-claim condition of its end-user issuer. A token that cannot be checked yet, for example
-because the revocation list or the signing keyring has not loaded, is HTTP `503` with
-`Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so the client
-keeps the token and retries; so is a bot's token whose flags this server does not enforce,
-with `reason: bot_flags_pending` and `Retry-After: 30`.
+`expired`, `revoked`, `invalid`, `delegation_required` for a bot's token whose consent the
+person revoked (the person approves the bot again), or `authorized_party` for a token that
+misses a required claim condition of its end-user issuer. A token that cannot be checked
+yet, for example because the revocation list or the signing keyring has not loaded, is
+HTTP `503` with `Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so
+the client keeps the token and retries; so is a bot's token whose flags this server does
+not enforce, with `reason: bot_flags_pending` and `Retry-After: 30`.
 **Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a
 JSON-RPC error body would surface as a parse or tool error instead. The token
@@ -388,8 +411,13 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   its `client_id`, once an org admin registers that URL as a bot with
   `loom bot create --public-client` ([public clients](../operations/sso.md#public-clients)).
   A URL that no org registers is answered `invalid_client` and never fetched.
-  After sign-in, the person approves what the bot reads as them, and the token
-  issued for the code carries no refresh token.
+  After sign-in, the person approves what the bot reads as them. The code answers
+  an access token and, once every replica runs a build that reads one, a rotating
+  refresh token, which the client refreshes with its `client_id` alone while that
+  consent is live; once it lapses or is revoked, a refresh answers `invalid_grant`
+  with `reason` `delegation_required`, and the client signs in again. A tool call
+  that names `user:<another person>` as its audience is refused
+  `audience_not_permitted`.
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.
@@ -558,9 +586,12 @@ the session revisions.
   in any org, the same rule as over HTTP (`authz.may_act_in_org`). The refusal names the
   org the call sent as an error names any name ([Errors](#errors)): whole when it can be
   listed, else `(name not shown)`. A restricted namespace still refuses every other
-  org, platform admins included. `loom_search` takes no `namespace` argument: it
-  searches the caller's home namespace and its other memory-kind namespaces, up to the
-  fan-out cap. Under an `audience` that does not read that home, it addresses, among
+  org, platform admins included. On an authenticated connection `loom_search`
+  ignores a `namespace` argument. The [recall toolset](#the-recall-toolset) defaults
+  to one namespace for the main memory search. The [assistant toolset](#the-assistant-toolset) has its own
+  scope rules. On `core`, the default search covers the caller's home namespace
+  and its other memory-kind namespaces up to the fan-out cap. Under an `audience`
+  that does not read that home, it addresses, among
   the namespaces of its fan-out that both the caller and the audience read, the one
   named after the caller, else the first of them, such as a collection a group reads;
   a namespace that an admin role alone opens never counts. It is refused with
@@ -721,7 +752,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   tool (`loom_memory_update`), and an op it does not carry keeps its op name,
   the one `loom_op` takes, with "(via loom_op)" after its first mention when
   `loom_op` routes it on that connection; it does not route a hidden op, a
-  write on `readonly` or `context`, or anything on `assistant`. Input field descriptions, and
+  write on `readonly` or `context`, or any call on `assistant` or `recall`.
+  Input field descriptions, and
   the output schema the `full` profile keeps, are rendered the same way, and so
   is a hidden op's `instead` text; `loom_op`'s own text, which is about op
   names, is built per listing instead. Mentor text is rendered for the
@@ -762,7 +794,7 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   tools never runs a state change unprompted. They are hints; the role check at
   call time is the boundary.
 
-Three synthetic tools are listed on every toolset but `assistant`, which lists
+Three synthetic tools are listed on every toolset except `assistant` and `recall`, which list
 `loom_search` from the registry entry of `search.query` instead, and not on the listing
 of code tools alone ([Endpoint](#endpoint)), where they stay callable by name.
 A `plugin` connection on a toolset with a `coding` part leaves `loom_activate` out
@@ -864,7 +896,8 @@ source's setup and setting an org's sign-in connection. A call to one answers `i
 with code `OP_NOT_ON_MCP` and what to use instead; for a credential op, where the user
 sets the credential. They stay reachable over HTTP and the SDKs. On the `assistant`
 toolset `memory.search` is listed and callable, and a call to any other hidden op answers
-`UNKNOWN_OP`. The rule for hiding an op: would a typical end user, not an operator, reach
+`UNKNOWN_OP`. The `recall` toolset accepts only its two listed reads.
+The rule for hiding an op: would a typical end user, not an operator, reach
 for it in chat? An op whose input can carry a credential is hidden whatever the answer:
 an input field marked `CREDENTIAL` keeps its op off MCP
 (`tests/unit/test_mcp_credential_ops_hidden.py`). An org's administration is hidden too:
@@ -900,18 +933,18 @@ worker erases once idle, to a new name only, as over HTTP
 A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
 `namespace.list_mine` callable (listed on `all` and `readonly`, through `loom_op` on
-every other toolset except `assistant`); `memory.extraction_status` (every batch queued
+every other toolset except `assistant` and `recall`); `memory.extraction_status` (every batch queued
 in the namespace) is hidden and `memory.extraction_status_mine` (the batches the caller
 queued, by `queue_id`, at most 20 a call) is callable by name or through `loom_op`
-on every toolset except `assistant` (`readonly` included). Its write twin,
+on every toolset except `assistant` and `recall` (`readonly` included). Its write twin,
 `memory.extraction_retry_mine`, replays the caller's failed batches once more;
-`loom_op` routes it on every toolset but `readonly`, `context` and `assistant`.
+`loom_op` routes it on every toolset but `readonly`, `context`, `recall` and `assistant`.
 
 **Code index uploads.** `LOOM_MCP_CODE_UPLOAD_TOOLS=true` (default off) takes
 `code.scip_ingest`, `code.scip_status`, `code.paths_ingest` and `code.paths_status` off the
 hidden ops, for a deployment whose uploader of compiler-tier indexes, or of an index another
 Loom instance builds, reaches Loom through MCP only. The four are then callable on every
-toolset but `assistant`, by tool name and through `loom_op`, except that `loom_op` routes
+toolset but `assistant` and `recall`, by tool name and through `loom_op`, except that `loom_op` routes
 only the two status ops on `readonly`, and `context` serves only those two either way.
 `all` lists the compiler-tier pair by its own rules, so only with
 `LOOM_MCP_CODE_TOOLS=true`, and `readonly` then lists `code.scip_status`; no curated roster
@@ -933,13 +966,10 @@ the default: they report the four ops as hidden whatever the setting.
 
 ### Toolsets
 
-A toolset decides what is **listed**; every non-hidden op stays callable by
-tool name, or through `loom_op`, whatever the toolset. Three exceptions: on
-`assistant` only its own reads are callable; on `readonly`, named by
-`?toolset=` or by `LOOM_MCP_TOOLSET` when the request names none, `loom_op`
-routes read ops only; and on `context`, named either way, `loom_op` routes read ops
-only and a tool whose op is not a read is refused when called by name too
-([the `context` toolset](#the-context-toolset)).
+A toolset decides what is **listed**. Most toolsets also accept non-hidden operations
+by tool name or through `loom_op`. The `assistant` and [`recall`](#the-recall-toolset)
+toolsets accept only their listed reads. On `readonly`, `loom_op` routes reads only.
+The [`context` toolset](#the-context-toolset) also refuses writes called by name.
 
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | For                                            |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -947,6 +977,7 @@ only and a tool whose op is not a read is refused when called by name too
 | `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, `decision.record`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`. `tracker.duplicate_check` runs through `loom_op`.                                                                                                                                     | coding agents                                  |
 | `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                                                                                 | sessions working a failing test, crash or PR   |
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`, `run.active`, `question.ask`.                                                                                                                                                                                                                                                                                                                                                                                     | a session acting as an agent with a task inbox |
+| `recall`    | `loom_memory_get` and `loom_search`. No startup recall or profile.                                                                                                                                                                                                                                                                                                                                                                                                                                         | investigation handoffs                         |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                                                                            | minimal, policy-shaped agents                  |
 | `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                                                                                          | read-only registrations                        |
 | `context`   | The typed read tools `loom_search` (`search.query`), `loom_fetch` (`knowledge.get`) and `loom_query` (`live.query`), each with its fixed set of options, then `loom_op`, which routes read ops only; no `loom_activate`. Any op whose `readOnlyHint` is false, `assistant.ask` included, is refused, through `loom_op` or called by its tool name, whatever the token's role. Joins any curated roster: `core+context` and `coding+context` keep the other roster's tools and route writes by role.        | agents that read a team's content              |
@@ -955,7 +986,7 @@ only and a tool whose op is not a read is refused when called by name too
 
 Curated rosters combine: `?toolset=coding+tracker`, `coding,tracker`, or an
 unescaped `+` that arrives as a space. Only curated rosters join (`all`,
-`readonly` and `assistant` are whole surfaces), and an unknown part makes the whole value
+`readonly`, `recall` and `assistant` are whole surfaces), and an unknown part makes the whole value
 unknown, so the listing falls back to the deployment default. The rosters are
 the frozensets in `server/operations/toolsets.py`; `ops.capabilities` reports
 each op's `toolsets`. A second MCP registration on another toolset
@@ -967,23 +998,52 @@ minus a declared set: the identity and caller fields the server or the client fi
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
 ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`), the fixed sets of the
-`context` toolset, the `include_superseded` of the other roster's `loom_search` on a union
+`working_memory.set` and three options of `decision.record`), the fixed sets of
+`context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
 with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
-drops itself. A call that sends a left-out option is served under that option's own rules:
-an `org` the token cannot act in is refused, `loom_search` drops a `namespace` and names it
-in `ignored_args`, and `include_hidden` is refused over MCP. For each op with a contract,
+drops itself. Each omitted field keeps its own rules. On authenticated calls, the
+server refuses an `org` the token cannot act in, and `loom_search` drops a `namespace`
+and names it in `ignored_args`. MCP refuses `include_hidden`. For each op with a contract,
 its page in the [operations reference](operations.md) prints the set per toolset.
 `tests/unit/test_mcp_stable_parity.py` fails when a listing of such an op differs from its
 fields minus that set.
 
-**Why the listing is small.** Every listed tool's name, description and schema
-is paid for in tokens on every turn of every session, and tool-selection
-accuracy falls as the list grows. The measured size of each listing is
+**Why the listing is small.** Tool names, descriptions and schemas take up
+context when the client sends them to the model. Clients can load schemas on
+demand, and providers can charge a different rate for cached input. The
+measured size of each listing is
 [below](#tool-schema-footprint). `tests/unit/test_mcp_listing_budget.py`
 holds each roster under a token ceiling. Prefer leaving an op callable by name
 over listing it; [Adding an operation](../development/adding-an-operation.md) covers
 when and how to list one.
+
+### The `recall` toolset
+
+Use `/mcp?toolset=recall` for a reader that needs a [case handoff](../guides/investigation-agent-memory.md#hand-off-a-support-case).
+The server advertises tools alone. Startup instructions contain no profile, hints or
+memories. With automatic loading, only `loom_memory_get` asks to load up front.
+A `plugin` connection requesting on-demand loading marks neither tool.
+
+- `loom_memory_get` lists the key and its namespace, agent, user and session.
+  Supply the key alone when the connection already scopes the finding.
+  The listing omits `fields` and `follow`. Explicit calls can still use them.
+- `loom_search` defaults to three memory excerpts in the connection's namespace
+  (`top_k=3`, `bodies="excerpt"`, `sections=["memory"]`, `namespace_scope="this"`).
+  On an authenticated connection, a `namespace` argument on a search appears
+  in `ignored_args`. Connect with the team's namespace as the default. Without
+  one, search uses the token's first readable namespace claim if it has one.
+  Other search options can override the defaults. A readable repository named
+  by `X-Loom-Code-Scope` can contribute decisions alongside the main results.
+  Omit the header for a case-only connection. Keep any `memory.private_results`
+  separate from team findings. Results omit the instruction to answer from
+  memory alone so the reader can check current evidence.
+
+Other tools, including `loom_op` and `loom_activate`, are unavailable.
+A call that passes the initial access checks for one of those tools receives
+`UNKNOWN_OP` at dispatch.
+The selector applies to this connection. Give the reader a viewer token for the
+intended namespace. An older server can fall back to its default for an unknown
+selector. Check `tools/list` before using a deployment with mixed versions.
 
 ### The `context` toolset
 
@@ -1220,9 +1280,10 @@ served when sent. Here `search_mode` ranks by words alone:
 
 ### Tool-schema footprint
 
-The `tools` array is the fixed schema cost of a connection. A client that puts
-every listed schema in the prompt sends it on every turn, including for tools
-the session never calls.
+The `tools` array measures the schemas the server advertises. A client that
+includes the whole array in each request sends even the tools it never calls.
+Check model request logs for the schemas actually loaded, cache reads and
+writes before estimating cost.
 
 The default connection (`LOOM_MCP_TOOLSET=core`, `LOOM_MCP_SCHEMA_PROFILE=standard`,
 `LOOM_MCP_CODE_TOOLS` off) lists the `core` roster plus `loom_search`, `loom_activate`
@@ -1257,7 +1318,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 113,889 | 113.9 | 28,472 |
+| `core`, `full` | 9 | 114,949 | 114.9 | 28,737 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1265,12 +1326,13 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
+| `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
-| `assistant`, `standard` | 38 | 72,287 | 72.3 | 18,071 |
-| `all`, `standard` | 89 | 149,172 | 149.2 | 37,293 |
+| `readonly`, `standard` | 54 | 74,150 | 74.2 | 18,537 |
+| `assistant`, `standard` | 39 | 73,019 | 73.0 | 18,254 |
+| `all`, `standard` | 89 | 149,218 | 149.2 | 37,304 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
@@ -1283,17 +1345,17 @@ Other combinations of the selectors:
 | `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
-| `assistant`, `compact` | 38 | 57,757 | 57.8 | 14,439 |
+| `assistant`, `compact` | 39 | 58,443 | 58.4 | 14,610 |
 | `all`, `compact` | 89 | 110,871 | 110.9 | 27,717 |
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 708,504 | 708.5 | 177,126 |
+| `all`, `full` | 89 | 717,968 | 718.0 | 179,492 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,027 | 172.0 | 43,006 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,073 | 172.1 | 43,018 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,062 | 173.1 | 43,265 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,108 | 173.1 | 43,277 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1336,8 +1398,8 @@ What selects the array:
 - An unknown toolset or schema profile is the deployment default
   ([Endpoint](#endpoint)).
 - `POST /v1/<op>`, the SDKs and the `loom` CLI send no MCP tool schema. An unlisted
-  op stays callable by name and through `loom_op`, except on `assistant`, and
-  `loom_op` on `readonly` routes reads only. On `context` an unlisted read op stays
+  op stays callable by name and through `loom_op` except on `assistant` and `recall`.
+  On `readonly`, `loom_op` routes reads only. On `context` an unlisted read op stays
   callable both ways, and a write is refused both ways.
 
 ## Results
@@ -1587,8 +1649,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
   `limit`, and `truncated` says when more groups matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
-  `knowledge.search`, which `all` and `readonly` list and the other listings call by
-  name through `loom_op`, are listed here so an answer can come from one plane
+  `knowledge.search`, which `all` and `readonly` list and a `core` connection calls
+  through `loom_op`, are listed here so an answer can come from one plane
   at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
   written as (0 when none was recorded), and an ingested file's hit its `locator`. The

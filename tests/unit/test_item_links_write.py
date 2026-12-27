@@ -3057,8 +3057,9 @@ async def test_a_relabel_in_place_writes_the_owned_rows_under_the_new_label(
     links: Store, contributing: None, gate: dict[str, Any]
 ) -> None:
     """The links, a tombstone among them, the facet values and the record of an owner whose
-    head was relabelled in place are written again under its new label, each keeping its
-    writer; a relabel to the label they carry writes no link or record again."""
+    head was relabelled in place are written again under its new label at a later version,
+    every other column kept, the writer's among them; a relabel to the label they carry
+    writes no link or record again."""
     uri = "kb://docs/d.md"
     row = labelled(doc(uri, refs=["kb://docs/b.md", "kb://docs/c.md"]), 9, REMOVAL)
     await on_wave([stored(row)])
@@ -3067,16 +3068,27 @@ async def test_a_relabel_in_place_writes_the_owned_rows_under_the_new_label(
     await declare(held, assertion("kb://docs/e.md"))
     value = FacetValue("team", "billing", "keyword")
     links.facets.append(facets_store.facet_row(held, PERSON, value, version=1))
-    before = {k: r["actor"] for k, r in links.newest_links().items()}
-    assert set(before.values()) == {SYNC_WORKER_ACTOR, PERSON.actor}
+
+    def owned() -> dict[Any, dict[str, Any]]:
+        """The newest version of each row the owner holds, by key."""
+        record = links.record(uri)
+        assert record is not None
+        return {**links.newest_links(), **links.newest_facets(), uri: record}
+
+    def kept(rows: dict[Any, dict[str, Any]]) -> dict[Any, dict[str, Any]]:
+        """Each row's columns but the label columns and the version."""
+        changed = ("label_set_id", "reach_removed", "version")
+        return {k: {c: v for c, v in r.items() if c not in changed} for k, r in rows.items()}
+
+    before = owned()
+    newest = links.newest_links().values()
+    assert {r["actor"] for r in newest} == {SYNC_WORKER_ACTOR, PERSON.actor}
+    assert {r["removed"] for r in newest} == {0, 1}
     await item_links_write.relabel_owner(ORG, NS, uri, {"label_set_id": 4, "reach_removed": []})
-    newest = links.newest_links()
-    assert {k: r["actor"] for k, r in newest.items()} == before
-    assert {r["removed"] for r in newest.values()} == {0, 1}
-    owned = [*newest.values(), *links.newest_facets().values(), links.record(uri)]
-    assert {label_of(r) for r in owned if r is not None} == {(4, ())}
-    assert links.live_facet_values(uri) == {"team": ["billing"]}
-    assert links.record(uri)["state"] == "current"
+    after = owned()
+    assert kept(after) == kept(before)
+    assert all(r["version"] > before[k]["version"] for k, r in after.items())
+    assert {label_of(r) for r in after.values()} == {(4, ())}
     mark = links.mark()
     await item_links_write.relabel_owner(ORG, NS, uri, {"label_set_id": 4, "reach_removed": []})
     assert links.since(mark) == ["facets"]

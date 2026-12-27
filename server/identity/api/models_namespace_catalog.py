@@ -635,7 +635,8 @@ SOURCE_LABEL_MAX = 200
 class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    kind: OntologyKind | None = None  # None = both
+    # Only entries of this kind; None lists every kind.
+    kind: OntologyKind | None = None
     # Only entries with this status; None lists every status.
     status: _OntologyStatus | None = "accepted"
     # Only the entries of one layer: the seed's, the org's or the namespace's own; None

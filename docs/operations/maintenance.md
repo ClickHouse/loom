@@ -630,12 +630,14 @@ read of the table.
 ### Moving `chunks` off the codec
 
 A fresh install creates `chunks.embedding` plain: it holds the vectors of access
-mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
-`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
-keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
-placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
-nothing. Rebuild the column plain in a maintenance window, after the upgrade that
-applied migration 441:
+mirrors' and derived shadows' chunks alone, every other document chunk's vector of the
+copy's width, of a
+[model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors),
+being in `chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized
+codec keeps it coded, and a coded column cannot store an empty array: each chunk write
+keeps a placeholder as wide as a vector there, and the `chunk_vector_clear` worker
+empties nothing. Rebuild the column plain in a maintenance window, after the upgrade
+that applied migration 441:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run

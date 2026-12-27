@@ -41,17 +41,16 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.budget import clusters_in_flight
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
     BUILD,
-    CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
     METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
-    VERIFYING,
     IndexSpec,
 )
 from server.erasure.app import label_reach
@@ -751,12 +750,13 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
     which carry the step's tag, or with none of those pending, any other writer's, behind
     which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
-    in all. An own mutation still running then fails the run with `MutationStillRunning`,
-    and a key the purge after the wait still leaves unconfirmed fails it with
-    `MutationsAhead`. Both count the attempt: a mutation that keeps failing, or other
-    writers' that never leave the tables idle, end the saga abandoned for a person to see.
-    With none of them left, the step purges once more, then fails, and the saga runs it
-    again, which finds the key by its history."""
+    in all. An own mutation that keeps failing fails the run with `MutationFailed`
+    (`wait_for_mutation`), one still running when the wait runs out with
+    `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
+    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
+    writer's that keeps failing, or other writers' that never leave the tables idle, end
+    the saga abandoned for a person to see. With none of them left, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -1842,15 +1842,21 @@ async def _clustered_of(
     org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
-    whose `ivf` build is under way, whose generation goes with the user's erasure, since
-    a training it ran may have sampled the vectors of the user's chunk rows not copied
-    yet, and the build trains again (a build where the user wrote nothing keeps its
-    progress); and those that serve a generation, whose every cluster the erasure moves,
-    since a centroid may hold the vector of a row of the user's the copy's retention TTL
-    took."""
+    whose `ivf` build, or the clusters build of a namespace whose graph is asked for (its
+    `clusters` row, `IndexState.asks_graph`), is under way, whose generation goes with the
+    user's erasure, since a training it ran may have sampled the vectors of the user's
+    chunk rows not copied yet, and the build trains again (a build where the user wrote
+    nothing keeps its progress); and those that serve a generation, whose every cluster
+    the erasure moves, since a centroid may hold the vector of a row of the user's the
+    copy's retention TTL took."""
     states, rows = state
-    building = {
-        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    graphs = {s.namespace for s in states if s.asks_graph()}
+    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
+        str(r["namespace"])
+        for r in rows
+        if r["slot"] == methods.CLUSTERS_SLOT
+        and clusters_in_flight(str(r["value"]))
+        and r["namespace"] in graphs
     }
     serving = {
         str(r["namespace"])
@@ -2443,14 +2449,16 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     index the build has dropped since. No search reads them and no build fills them,
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to
-    the build (`vector_index.drop_to_come`): a search may still read that one."""
-    return await index_vector_steps.drop_partitions_by_namespace(org, namespace)
+    the build (`vector_index.drop_to_come`): a search may still read that one. Every
+    graph table of the index: the write put its rows in the one the namespace's state
+    named."""
+    return await index_vector_steps.drop_graph_partitions(org, namespace)
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
-    """Every partition of the namespace in the index table and its staging table, for
-    the index build: before it copies the namespace's chunks again, once the method is
-    turned off, and for a namespace that holds index rows and no method row. The build
+    """Every partition of the namespace in each document graph table and their staging
+    table, for the index build: before it copies the namespace's chunks again, once the
+    method is turned off, and for a namespace that holds index rows and no method row. The build
     waits out its own fill statements before it calls this; the rows are copies of
     chunks `loom.chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
@@ -2461,10 +2469,10 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 async def drop_vector_partitions_of_build(
     org: str, namespace: str, table: str, keep: Collection[str]
 ) -> int:
-    """The namespace's partitions of `table`, an index table or its staging table, but
+    """The namespace's partitions of `table`, a graph table or a staging table, but
     those whose id `keep` names, for the index build: a staging table's rows it no
-    longer needs, and the index table's partitions that the staging table's parts do
-    not replace."""
+    longer needs, the graph table's partitions that the staging table's parts do not
+    replace, and the rows a graph table holds of a namespace whose index is in another."""
     return await index_vector_steps.drop_partitions_by_namespace(
         org, namespace, table=table, keep=keep
     )

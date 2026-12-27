@@ -1,7 +1,9 @@
-"""The pull request gate on pinned contracts: a change to the schema of an op or route
-that carries a contract names it in the changelog entry, and a contract rise takes the
-Backward Incompatible Change category, says `contract N` and has its deprecation rows in
-the newest release.
+"""The pull request gate on pinned contracts.
+
+A first pin, an unpin or a change to the schema of an op or route that carries a contract
+names it in backticks in the changelog entry, under a category that takes one, and a
+contract rise takes the Backward Incompatible Change category, says `contract N` and has
+its deprecation rows in the newest release.
 
 It compares `tests/unit/snapshots/stable_op_contracts.json` at the head of the pull
 request and at its merge base with the base branch (`server.operations.stable_contracts`),

@@ -6,15 +6,18 @@ the fields the op serves once, before any read (`resolve_names`; an unknown name
 with reason `unknown_field`, never a silent drop), stores the set on the response model's
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
 every reader relies on (`found` / `unchanged`, the memory's `source_class`, the
-`coverage`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private
-note when set, on a get row, and with a time field also `verdict`, `withheld` and `since`;
-`memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`,
-`protected`, `expired`, `restore_refused`, the scope fields, what marks a private note, the
-code state and a copied row's `source_class` on a list entry, and on a list at another time
-also `verdict`, `withheld`, `since` and `source_class`; the address, what says which answer
-it is, the span, the class and `audience` on a document read). The class is what the prompt
-fence reads to tell copied text (`prompt_fence.fence_untrusted`), and so is the basis a
-decision's maker or owner keeps beside it wherever a projection keeps them (`with_bases`).
+`coverage`, and `resolved_from`, `next`, `searched`, `audience`, a labelled row's `label`
+and what marks a private note when set, on a get row, and with a time field also
+`verdict`, `withheld` and `since`; `memory_key`, `sensitivity`, `said_by`, `stage`,
+`kind_state`, `instruction_refs`, `protected`, `expired`, `restore_refused`, the scope
+fields, what marks a private note, a labelled row's `label`, the code state and a copied
+row's `source_class` on a list entry, and on a list at another time also `verdict`,
+`withheld`, `since` and `source_class`; the address, what says which answer it is, the
+span, the class, a labelled document's `label` and `audience` on a document read). The
+class is what the prompt fence reads to tell copied text (`prompt_fence.fence_untrusted`),
+and so is the basis a decision's maker or owner keeps beside it wherever a projection
+keeps them (`with_bases`). The `label` is what says a row or a document is hidden from
+readers without the namespaces it names.
 Unset, `_projection` is None and the payload is byte-identical to what every existing client
 sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
@@ -43,6 +46,9 @@ from server.core.errors import ValidationError
 # outside Loom (`prompt_fence.fence_untrusted`), as `FETCH_ALWAYS` keeps a document's.
 # `coverage` too: what the read covered, which says how far an answer that found nothing
 # proves anything.
+# `label` too, which names the namespaces a labelled row is hidden from readers without
+# (`labels.view_of`): a reader that narrows `fields` still tells such a row's text from
+# text every reader of the namespace reads. It is absent on an unlabelled row.
 GET_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -56,6 +62,7 @@ GET_ALWAYS: frozenset[str] = frozenset(
         "private_to",
         "namespace",
         "source_class",
+        "label",
     }
 )
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
@@ -70,10 +77,12 @@ GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "withheld", "since"}
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 # `source_class` comes with every entry too, so the prompt fence tells a copied memory's
 # text whatever the projection.
+# A labelled row's `label` comes with its entry for the reason `GET_ALWAYS` keeps it.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
     {
         "memory_key",
         "source_class",
+        "label",
         "sensitivity",
         "said_by",
         "stage",
@@ -102,10 +111,11 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # holds and how the read continues (`cut` holds the one continuation); its
 # `source_class`, by which the prompt fence tells the text of a document copied from
 # outside Loom (`prompt_fence.fence_untrusted`), and the rest of the document's
-# information-flow label (`audience_label`, `machine_authored`, `_meta`); with `fresh`,
-# what the source read now; with `links`, the graph and what says how it was read
-# (`applied`, `ignored_args`, `namespaces_unread_count`); and the audience the answer was
-# served for (`AudienceEcho`), which an item does not carry, as it carries no links.
+# information-flow label (`audience_label`, `machine_authored`, `_meta`); a labelled
+# document's `label`, for the reason `GET_ALWAYS` keeps a row's; with `fresh`, what the
+# source read now; with `links`, the graph and what says how it was read (`applied`,
+# `ignored_args`, `namespaces_unread_count`); and the audience the answer was served for
+# (`AudienceEcho`), which an item does not carry, as it carries no links.
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -116,6 +126,7 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "audience_label",
         "machine_authored",
         "_meta",
+        "label",
         "replaced_by",
         "your_draft",
         "draft",

@@ -6,6 +6,7 @@ write's own key."""
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -52,6 +53,14 @@ def written_before(params: Mapping[str, Any]) -> str:
         " AND (pinned OR (toUnixTimestamp(updated_at), version)"
         " < ({before_s:UInt32}, {before_version:UInt64}))"
     )
+
+
+def head_written_before(head: Mapping[str, Any], params: Mapping[str, Any]) -> bool:
+    """`written_before` for a head read from the Postgres authority."""
+    if "before_version" not in params:
+        return True
+    written = (calendar.timegm(head["updated_at"].utctimetuple()), int(head["version"]))
+    return bool(head.get("pinned")) or written < (params["before_s"], params["before_version"])
 
 
 async def peer_candidates(

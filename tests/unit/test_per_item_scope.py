@@ -18,6 +18,7 @@ from server.core.per_item_scope import (
     RECALL_LIMIT,
     CensusClass,
     Items,
+    OwnKept,
     PerItemScope,
     RequestFacts,
     Rows,
@@ -162,9 +163,44 @@ def test_a_scope_keeps_who_asked_and_what() -> None:
     assert (scope.caller_kind, scope.own_actor, scope.requested) == ("people", "user:ana", "own")
 
 
+ANA = OwnKept("ana", "human:ana")
+
+
+def _own_kept(cls: CensusClass | None, sent: per_item_scope.Sent, **facts: object) -> object:
+    base: dict[str, object] = {
+        "op": "memory.list",
+        "transport": "http",
+        "automatic": True,
+        "own_actor": ANA.actor,
+        "own_kept": ANA,
+    }
+    return resolve(cls, sent, RequestFacts(**{**base, **facts})).own_kept  # type: ignore[arg-type]
+
+
+def test_an_automatic_read_that_checks_items_by_a_person_carries_its_kept_rows() -> None:
+    ana = ANA
+    assert _own_kept(READ, True) == ana
+    assert _own_kept(BULK, True) == ana
+    assert _own_kept(RECALL, True) == ana
+    # A kept row's label carries items: a read that checks none could serve no such row,
+    # so it does not pay for the term.
+    assert _own_kept(BULK, "own") is None
+    assert _own_kept(READ, "own") is None
+    assert _own_kept(BULK, None) is None
+    assert _own_kept(READ, False) is None
+    assert _own_kept(RECALL, None) is None
+    assert _own_kept(RENDERED, True) is None
+    # Nor does a read the client did not make on its own, or one by a caller whose writes
+    # keep no rows for a person (`per_item_facts.caller_own_kept`).
+    assert _own_kept(READ, True, automatic=False) is None
+    assert _own_kept(READ, True, transport="mcp", automatic=False) is None
+    assert _own_kept(READ, True, own_kept=None) is None
+
+
 def test_nothing_bound_serves_nothing_and_counts_nothing(unbound: None) -> None:
     assert per_item_scope.current() == per_item_scope.UNBOUND
     assert (per_item_scope.UNBOUND.items, per_item_scope.UNBOUND.rows) == (Items.NONE, NONE)
+    assert per_item_scope.UNBOUND.own_kept is None
     per_item_scope.note_left_out([("acl-1", "doc://a")])
     assert per_item_scope.applied_entry() is None
 
@@ -185,6 +221,49 @@ def test_a_counting_scope_answers_one_entry_with_each_item_left_out_once(unbound
     per_item_scope.note_left_out([("acl-1", "doc://a")])  # another leg finds it again
     entry = per_item_scope.applied_entry()
     assert entry is not None and entry.left_out == 2
+
+
+def test_the_entry_names_the_callers_own_sections_it_served(unbound: None) -> None:
+    """Each once, sorted, and only once a read counted; nothing outside a request."""
+    per_item_scope.note_own_sections(["persona"])
+    assert per_item_scope.own_sections() == []
+    per_item_scope.bind(resolve(RECALL, "own", MCP))
+    per_item_scope.note_own_sections(["style", "persona"])
+    per_item_scope.note_own_sections(["style"])
+    assert per_item_scope.own_sections() == ["persona", "style"]
+    assert per_item_scope.applied_entry() is None
+    per_item_scope.note_left_out()
+    entry = per_item_scope.applied_entry()
+    assert entry is not None
+    assert entry.served == {"items": "none", "rows": "own", "own_sections": ["persona", "style"]}
+
+
+@pytest.mark.parametrize(
+    ("scope", "checks_rows"),
+    [
+        (resolve(RECALL, "own", PACK), True),
+        (resolve(RECALL, False, PACK), True),
+        (resolve(BULK, True, LIST), False),
+    ],
+    ids=["own", "false", "true, clamped"],
+)
+def test_a_read_that_checks_its_rows_items_checks_rows_alone_where_none_is_served(
+    scope: PerItemScope, checks_rows: bool, unbound: None
+) -> None:
+    """Every item its check admits, under no collection limit and counting nothing; a
+    request that serves documents still reads as one that serves them, and marks."""
+    sets = frozenset({("team~derived", 7)})
+    per_item_scope.bind(scope)
+    with per_item_scope.checking_rows(sets):
+        held = per_item_scope.current()
+    assert (held.items, held.rows, held.clamp, held.counts) == (
+        Items.ADMITTED,
+        scope.rows,
+        frozenset(),
+        False,
+    )
+    assert (held.checks_rows, held.checked_sets) == (checks_rows, sets)
+    assert per_item_scope.current() == scope
 
 
 def test_a_failed_count_names_no_number(unbound: None) -> None:

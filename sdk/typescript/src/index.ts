@@ -28,6 +28,9 @@ export type {
   AssistantUsage,
   ChartDropped,
   CitationDecision,
+  DecisionHistory,
+  HistoryVersion,
+  VersionState,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {
@@ -112,6 +115,8 @@ export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from 
 export { Publication, PublicationError, publishedOnly } from "./publication.js";
 export type { AccessList, PushDocument, PushErrorOptions, PushResult, PushSessionOptions } from "./push-session.js";
 export {
+  ISSUE_THREAD_MEDIA_TYPE,
+  ISSUE_THREAD_PUT,
   PUSH_CONTRACT,
   PUSH_PROFILE_DIGEST,
   PUSH_READER,

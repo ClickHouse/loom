@@ -42,6 +42,7 @@ from server.knowledge.domain import vector_copy
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_class import CONTENT_CLASSES
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store.chunks import build_chunk_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
@@ -173,8 +174,9 @@ def test_generated_rows_have_the_columns_the_row_builder_writes() -> None:
 def test_a_loaded_chunk_takes_its_copy_row_first_and_no_vector_outside_a_mirror(
     namespace: str, kept: bool
 ) -> None:
-    # A search reads every namespace's vectors from the copy: a load without copy rows
-    # would be searched as empty, and one whose chunks kept their vectors would be held
+    # A search's scans read every namespace's vectors but a derived shadow's from the copy,
+    # a mirror's too, whose chunks keep theirs for its per-item read: a load without copy
+    # rows would be searched as empty, and one whose chunks kept their vectors would be held
     # to the bytes of two full copies.
     store = _Store({})
     ds.insert_rows(store, namespace, "SELECT 1")
@@ -203,6 +205,8 @@ class _Stored:
         if "FROM loom.chunk_ivf" in sql:
             return _Result([(self.copies,)])
         if "FROM loom.chunk_vectors" in sql:
+            # One count of every document graph table, a namespace's index in any of them.
+            assert all(f"FROM {t})" in sql for t in DOCUMENT_INDEX.tables), sql
             return _Result([(self.indexed,)])
         assert "notEmpty(embedding)" in sql and "acl-" in sql
         return _Result([(self.kept,)])
@@ -211,13 +215,16 @@ class _Stored:
 def test_the_stored_bytes_are_held_to_one_full_copy_its_codes_and_the_index() -> None:
     run = _run()
     # 100 copy rows of 8 values: 1,600 bytes at full precision, 100 bytes of codes; 50
-    # index rows, 800 bytes; 10 mirror chunks that keep theirs, 160 bytes.
-    within = {"chunks": 160 + 16, "chunk_ivf": 1_700, "chunk_vectors": 800}
+    # index rows, 800 bytes, over two graph tables; 10 mirror chunks that keep theirs,
+    # 160 bytes.
+    within = {"chunks": 160 + 16, "chunk_ivf": 1_700, "chunk_vectors": 500, "chunk_vectors_3": 300}
     row = ds.stored_bytes(replace(run, ch=_Stored(within, 100, 50, 10)), lambda r: None)
-    assert row["misses"] == [] and row["stored_bytes"] == within
+    graphs = [t.removeprefix("loom.") for t in DOCUMENT_INDEX.tables]
+    assert row["misses"] == []
+    assert row["stored_bytes"] == {**dict.fromkeys(["chunks", "chunk_ivf", *graphs], 0), **within}
     assert (row["copy_rows"], row["index_rows"], row["kept_rows"], row["dim"]) == (100, 50, 10, 8)
     # a chunk table that still holds the copy's vectors, and a copy twice as large
-    both = {"chunks": 1_760, "chunk_ivf": 1_700, "chunk_vectors": 800}
+    both = {**within, "chunks": 1_760}
     row = ds.stored_bytes(replace(run, ch=_Stored(both, 100, 50, 10)), lambda r: None)
     assert [m.split(" ")[:3] for m in row["misses"]] == [
         ["the", "chunks'", "vector"],

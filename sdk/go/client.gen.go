@@ -1031,6 +1031,12 @@ type CodeRepoSetSourceOutput = wire.CodeRepoSetSourceOutput
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary = wire.CodeRepoSummary
 
+// CodeRepoUpdateInput is the request to code.repo.update.
+type CodeRepoUpdateInput = wire.CodeRepoUpdateInput
+
+// CodeRepoUpdateOutput is the response from code.repo.update.
+type CodeRepoUpdateOutput = wire.CodeRepoUpdateOutput
+
 // CodeReposInput is the request to code.repos.
 type CodeReposInput = wire.CodeReposInput
 
@@ -1784,6 +1790,9 @@ type DatasetRejectedOut = wire.DatasetRejectedOut
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut = wire.DecisionChangeOut
 
+// DecisionHistory is a model used by Loom operations.
+type DecisionHistory = wire.DecisionHistory
+
 // DecisionLabelInput is a model used by Loom operations.
 type DecisionLabelInput = wire.DecisionLabelInput
 
@@ -2354,6 +2363,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 // FailedCountsOut is a model used by Loom operations.
 type FailedCountsOut = wire.FailedCountsOut
 
+// FallbackCost is a model used by Loom operations.
+type FallbackCost = wire.FallbackCost
+
 // FamilySpec is a model used by Loom operations.
 type FamilySpec = wire.FamilySpec
 
@@ -2563,6 +2575,9 @@ type HiddenRef = wire.HiddenRef
 
 // HiddenTextTotals is a model used by Loom operations.
 type HiddenTextTotals = wire.HiddenTextTotals
+
+// HistoryVersion is a model used by Loom operations.
+type HistoryVersion = wire.HistoryVersion
 
 // Hold is a model used by Loom operations.
 type Hold = wire.Hold
@@ -6719,6 +6734,9 @@ type SettledRow = wire.SettledRow
 // ShadowedSpelling is a model used by Loom operations.
 type ShadowedSpelling = wire.ShadowedSpelling
 
+// SharedUnchanged is a model used by Loom operations.
+type SharedUnchanged = wire.SharedUnchanged
+
 // Silent is a model used by Loom operations.
 type Silent = wire.Silent
 
@@ -7639,6 +7657,9 @@ type VectorIvfStatus = wire.VectorIvfStatus
 
 // VectorLeg is a model used by Loom operations.
 type VectorLeg = wire.VectorLeg
+
+// VectorPartBudget is a model used by Loom operations.
+type VectorPartBudget = wire.VectorPartBudget
 
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput
@@ -9174,6 +9195,19 @@ func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetSourceOutput](s.client, ctx, "code.repo.set_source", in)
+}
+
+// RepoUpdate calls code.repo.update.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoUpdate(ctx context.Context, opts ...Option[CodeRepoUpdateInput]) (*CodeRepoUpdateOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoUpdateOutput](s.client, ctx, "code.repo.update", in)
 }
 
 // RepoGroupDelete calls code.repo_group.delete.
@@ -12329,9 +12363,8 @@ func (s KnowledgeService) Upsert(ctx context.Context, in KnowledgeUpsertInput) (
 
 // VectorSearchSet calls knowledge.vector_search_set.
 // Use WithInput to supply additional request fields.
-func (s KnowledgeService) VectorSearchSet(ctx context.Context, method string, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
+func (s KnowledgeService) VectorSearchSet(ctx context.Context, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
 	in := applyOptions(opts)
-	in.Method = method
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -16643,6 +16676,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.set_documents":                {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_pr_decisions":             {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false, replays: true},
+	"code.repo.update":                       {idempotent: true, readOnly: false, replays: true},
 	"code.repo_group.delete":                 {idempotent: true, readOnly: false, replays: true},
 	"code.repo_group.list":                   {idempotent: true, readOnly: true, replays: true},
 	"code.repo_group.set":                    {idempotent: true, readOnly: false, replays: true},
@@ -17368,7 +17402,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
 	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}, {"char_limit", ""}, {"citations", ""}, {"classify", ""}, {"clear_expiry", ""}, {"confidence", ""}, {"dry_run", ""}, {"entities", ""}, {"evidence_class", ""}, {"expire_reason", ""}, {"files", ""}, {"if_match_sha256", ""}, {"include_per_item", ""}, {"memory_key", ""}, {"memory_type", ""}, {"on_expire", ""}, {"pinned", ""}, {"proposed", ""}, {"relations", ""}, {"sensitivity", ""}, {"source_class", ""}, {"source_resource_id", ""}, {"source_trace", ""}, {"tags", ""}, {"ttl_seconds", ""}, {"valid_at", ""}, {"valid_to", ""}, {"value", ""}},
 	"memory.update":                          {{"entity_types", ""}},
-	"memory.update_by_id":                    {{"entity_types", ""}},
+	"memory.update_by_id":                    {{"entity_types", ""}, {"per_item_outcome", ""}},
 	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}, {"contextualize", ""}, {"detect_updates", ""}, {"entries", ""}, {"include_per_item", ""}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},

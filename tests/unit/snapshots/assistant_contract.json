@@ -54,6 +54,7 @@
       "clarification",
       "completion",
       "coverage",
+      "decision_history",
       "history_used",
       "id",
       "model",
@@ -620,7 +621,7 @@
             },
             "title": {
               "default": "",
-              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves.",
+              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `memory.history` source or a `search.query` hit serves.",
               "title": "Title",
               "type": "string"
             },
@@ -644,7 +645,7 @@
           "type": "object"
         },
         "AssistantCompletion": {
-          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
+          "description": "How an answer ran, and whether its run takes a label.\n\nIts cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended\nand its checks passed.",
           "properties": {
             "cost_status": {
               "description": "reported, estimated (part of the cost is a reservation) or unknown.",
@@ -907,7 +908,7 @@
           "type": "object"
         },
         "CitationDecision": {
-          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "description": "The decision a verified memory citation names, read off every read that holds its version.",
           "properties": {
             "decision_maker": {
               "default": "",
@@ -962,7 +963,7 @@
               "title": "Offset Ms"
             },
             "origin": {
-              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "description": "Where the decision's quote was said, else where the decision came from: meeting, chat, email, issue, document or recorded.",
               "enum": [
                 "meeting",
                 "chat",
@@ -1008,14 +1009,14 @@
             },
             "recording_file": {
               "default": 0,
-              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote.",
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 of a search hit or a history source.",
               "minimum": 0,
               "title": "Recording File",
               "type": "integer"
             },
             "said_at": {
               "default": "",
-              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "description": "When the quote was said, else when its decision version was, else when the decision was made, ISO UTC.",
               "title": "Said At",
               "type": "string"
             },
@@ -1029,6 +1030,17 @@
               "default": "",
               "description": "Who said the decision's quote, as the source labels them.",
               "title": "Speaker",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
               "type": "string"
             },
             "version": {
@@ -1519,6 +1531,22 @@
           "title": "Coverage",
           "type": "object"
         },
+        "DecisionHistory": {
+          "description": "One decision's cited versions, in the order they were said.\n\nThe answer's citations name one decision by one memory key, or by keys a decision link\nit read joins.",
+          "properties": {
+            "versions": {
+              "description": "The versions in the order they were said, one with no said time last, at most 50.",
+              "items": {
+                "$ref": "#/$defs/HistoryVersion"
+              },
+              "maxItems": 50,
+              "title": "Versions",
+              "type": "array"
+            }
+          },
+          "title": "DecisionHistory",
+          "type": "object"
+        },
         "DocSetWindow": {
           "description": "The dates a document set kept its documents between.",
           "properties": {
@@ -1626,6 +1654,63 @@
             "reason"
           ],
           "title": "HeldBack",
+          "type": "object"
+        },
+        "HistoryVersion": {
+          "description": "One cited version of a decision in its change history.",
+          "properties": {
+            "citation": {
+              "description": "The 1-based number of the citation it rests on in `citations`.",
+              "minimum": 1,
+              "title": "Citation",
+              "type": "integer"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows: `Version <n>[, <state>]: <decision line>`.",
+              "title": "Line",
+              "type": "string"
+            },
+            "memory_key": {
+              "description": "The decision's memory key.",
+              "title": "Memory Key",
+              "type": "string"
+            },
+            "namespace": {
+              "default": "",
+              "description": "The namespace the version was read in.",
+              "title": "Namespace",
+              "type": "string"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the version's quote was said, else when the version was, else when the decision was made, ISO UTC; '' when unknown.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "current or superseded, as its read gave it; '' when it did not.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version cited, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "citation",
+            "memory_key"
+          ],
+          "title": "HistoryVersion",
           "type": "object"
         },
         "KindCoverage": {
@@ -2205,6 +2290,15 @@
           ],
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
+        },
+        "decision_history": {
+          "description": "The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default.",
+          "items": {
+            "$ref": "#/$defs/DecisionHistory"
+          },
+          "maxItems": 20,
+          "title": "Decision History",
+          "type": "array"
         },
         "history_used": {
           "$ref": "#/$defs/AssistantHistoryUsed",
@@ -3039,6 +3133,7 @@
         ],
         "clarification": null,
         "coverage": null,
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3402,6 +3497,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3692,6 +3788,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3918,6 +4015,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -4236,6 +4334,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -4625,6 +4724,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,

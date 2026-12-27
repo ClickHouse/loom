@@ -178,6 +178,7 @@ from server.transport.mcp_tools import (
     listing_plane,
     plugin_listing,
     private_listing,
+    recall_connection,
     without_private,
 )
 from server.transport.reply_budget import (
@@ -374,7 +375,9 @@ def _capabilities(
     one paragraph in place of the rules. In code mode it lists no prompt either, so
     it declares tools alone."""
     lists: tuple[str, ...] = ("tools", "prompts", "resources")
-    if plugin_listing(toolset, schema_profile):
+    if recall_connection(toolset):
+        lists = ("tools",)
+    elif plugin_listing(toolset, schema_profile):
         lists = ("tools",) if code_only_listing(toolset, schema_profile) else ("tools", "prompts")
     declared = {name: {"listChanged": True} if modern else {} for name in lists}
     return {**declared, **mcp_skills.declared(params, toolset, schema_profile)}
@@ -493,8 +496,8 @@ async def _dispatch_request(
             # row like `loom_activate` does, and the Profile page's "read by"
             # chip stops saying "never read" to a client that reads it on
             # every connect. Anonymous probes carry no profile and no row, and neither
-            # does a primer that inlines none: the assistant toolset's, a plugin's in
-            # code mode, and one that withholds the caller's (`profile_withheld`).
+            # do assistant, recall, a plugin in code mode or a connection that
+            # withholds the caller's profile (`profile_withheld`).
             if (
                 auth is not None
                 and not profile_withheld(auth)
@@ -539,6 +542,8 @@ async def _dispatch_request(
             fence_structured(answer, agent), agent, caller_type=invocation.declared("caller_type")
         )
 
+    if method in ("prompts/get", "resources/read") and recall_connection(toolset):
+        return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {quoted_name(method)}")
     if method in ("prompts/get", "resources/read") and auth and bot_flags.refuses(auth):
         return _grants_only_err(req_id)
     if method in ("prompts/get", "resources/read") and audience_bound(auth):
@@ -601,8 +606,10 @@ async def _list_result(
         if record:
             _record_listing_size(tools, toolset, schema_profile)
         listed: dict[str, Any] = {"tools": tools}
-    elif code_only_listing(toolset, schema_profile) or (
-        method == "resources/list" and plugin_listing(toolset, schema_profile)
+    elif (
+        recall_connection(toolset)
+        or code_only_listing(toolset, schema_profile)
+        or (method == "resources/list" and plugin_listing(toolset, schema_profile))
     ):
         listed = {method.removesuffix("/list"): []}
     elif method == "prompts/list":
@@ -865,8 +872,11 @@ async def _screened(req: dict[str, Any], auth: Any, toolset: str | None) -> dict
     if auth is None or req.get("method") != "tools/call":
         return None
     # An assistant connection's refusals are its own, as its calls are.
-    consumer = ASSISTANT_CONSUMER if assistant_connection(toolset) else ""
-    screened = await _screen_tool_call(req, auth, consumer=consumer)
+    on_assistant = assistant_connection(toolset)
+    consumer = ASSISTANT_CONSUMER if on_assistant else ""
+    screened = await _screen_tool_call(
+        req, auth, consumer=consumer, no_router=on_assistant or recall_connection(toolset)
+    )
     if screened is None:
         return None
     return classify_tool_errors(_with_op_detail(screened, op_of(req)[0]))

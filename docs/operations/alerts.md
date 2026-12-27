@@ -1193,21 +1193,34 @@ memory budget (`loom.vector_index.budget_bytes`). A build is held once it has fi
 its staging table and its graphs would pass `vector_index_memory_budget_bytes` (unset:
 80% of each replica's `vector_similarity_index_cache_size`) or, for its org,
 `vector_index_memory_org_share_max` of it: a graph the cache cannot keep is loaded again
-by every read. The held namespace's searches rank by the exact scan meanwhile, correct
-and slower, except that a rebuild of a worn index keeps its previous graph serving for
-up to an hour from the build's start. Writers keep copying into its index, and each
-pass checks it again, so the build goes on once there is room and a build slot is free.
-An index that has been ready keeps serving past the budget, and only new builds are
-held.
+by every read. Meanwhile a held document namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan, except that a rebuild of a worn index keeps its
+previous graph serving for up to an hour from the build's start. Writers keep copying
+into its index, and each pass checks it again, so the build goes on once there is room
+and a build slot is free. An index that has been ready keeps serving past the budget,
+and only new builds are held.
+
+It also fires for 15 minutes of a vector graph table at 80% or more of
+`vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
+`loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
+table with the most room under that budget and stays there; with every table offered
+(`vector_index_tables_per_class`) at the budget, or on a managed service with its tables
+together at four times it (`loom.vector_index.service_parts`), a new documents build is
+held before it starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
+`vector_index_parts_per_org_max` of the budget in each table is held the same way, under
+that setting. No insert is refused at the budget, and a held namespace's searches read
+its fallback.
 
 First step: the held builds' rows in the index's state table name the setting under
 `limit`, and every row its graph's `graph_bytes` and whether they were `observed` or
 modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
 otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
-document namespace. Raise the setting the row names, or the cache on every replica
+document namespace, with the index table it is in and, to a platform admin, that
+table's active parts. Raise the setting the row names, or the cache on every replica
 ([document vector index](deployment.md#document-vector-index)), or set a namespace
-back to `brute_force` to give its graph's room to the others.
+back to `brute_force` to give its graph's room, and its parts, to the others.
 
 ## LoomVectorBuildsQueued
 
@@ -1247,6 +1260,15 @@ namespace's searches scan. A failed `ivf` build leaves the namespace's serving c
 as they were: its searches read the generation it served before, or the whole coded
 copy as one cluster when it served none.
 
+The clusters build of a namespace whose graph is asked for, past
+`vector_method_threshold_documents`, fails as an `ivf` build does and is counted under
+`chunk_ivf` too. A graph that serves keeps serving, its status that of the graph, and its
+fallback reads the whole coded copy until a build passes; the namespace's `clusters` row
+of `loom.chunk_vector_state` holds the failed build's `reason` and `recall`. A graph that
+waits for those clusters stays the scan: its scope's status reports the clusters build's
+phase `failed` and the recall its check found, beside the reason `copy_not_clustered`.
+The build begins again a day after it failed, or at the namespace's next reset.
+
 First step: `loom knowledge vector-search status` for the namespaces of the index the
 alert names: the failed scope reports its phase, its reason and its checked recall. Data
 whose vectors crowd together (many near-identical chunks) checks low. For
@@ -1265,7 +1287,7 @@ unapplied; the build begins again a day later.
 ## LoomDocumentIndexCacheMisses
 
 On one ClickHouse replica, the document searches of the last 10 minutes (the statements
-that read `loom.chunk_vectors`, outside the workers) missed the vector index cache more
+that read a document graph table, outside the workers) missed the vector index cache more
 often than `documentIndexCacheMissesPerRead` (0.5) per search, with at least 20 searches,
 for 30 minutes: the document graphs do not stay in that replica's
 `vector_similarity_index_cache_size`, so a search loads its graphs from disk again and
@@ -1283,7 +1305,8 @@ For 15 minutes a ClickHouse replica has not held the graphs of one or more vecto
 indexes a search may read (`loom.vector_index.cold_scopes`, by replica). A search reads
 an index's graphs only while every replica of `LOOM_CH_CLUSTER` has loaded them since it
 started and none of its searches missed them in its vector index cache since, so the
-searches of those namespaces scan their coded copies meanwhile: correct, and slower. The
+searches of those namespaces read their fallback meanwhile, the coded copy unless an
+admin chose the exact scan: correct, and slower. The
 index worker loads each ready index's graphs on every replica in each pass, the cold
 indexes first, until the pass's budget is spent, so a restart or an eviction is cold for
 a pass or two; one that stays cold is a replica that does not finish loading the graphs
@@ -1914,12 +1937,16 @@ The oldest pending memory delivery has been older than `deliveryOldestPendingSec
 for a minute: writes are not reaching ClickHouse. A publication lane sends a write within
 about one `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and takes what a stopped writer held
 once its lease ends, so a backlog this old for a minute means ClickHouse refuses, hangs or
-does not answer the inserts, or no lane runs. Searches, and revisions (`memory.update`,
+does not answer the inserts, or no lane runs. A delivery that owes only its search document
+counts from two seconds after its commit, when the lanes send a stub for vectors that did
+not come: a `memory.set` answered before its embed owes its document until its
+`loom-set-verdict` step embeds the row, so a slow or failing embedding provider shows in
+that step and in the embedding worker, not here. Searches, and revisions (`memory.update`,
 `memory.update_by_id`) of searchable rows, in namespaces that owe rows answer 503
 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`, and so do `memory.set` and
-`memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS`
-revisions, or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished
-revision is within a write's reach; other writes keep committing.
+`memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` revisions,
+or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished revision is within
+a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
@@ -2395,6 +2422,10 @@ each group's age and any group whose backup at a newer head is missing.
   `another backup or restore is running, and this server takes one backup or restore at a time (allow_concurrent_backups off)`:
   turn `allow_concurrent_backups` on in the server configuration.
 - No run at all since a restore: run a backup of every group.
+- No new row while each run prints
+  `the database is at migration head <h>, behind this build's <n>`: the schedule runs a
+  newer image than the database's migrations. Point it at the image that serves the
+  database, or wait until `loom migrate` has run, then run `loom backup run --group <group>`.
 - Every run of a group refuses with `a backup of <group> started at <t> is running` while
   none runs: a run killed mid-backup, such as an evicted CronJob pod, left its `running`
   row with no end. Such a row holds back each run of the group for 12 hours and pauses the

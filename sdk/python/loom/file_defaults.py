@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import Sentence, sentences
+
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
@@ -15,15 +17,22 @@ _BOTH = re.compile(
     rf"[Ww]here are (?:the )?([A-Z]\w*) interface and its {_DEFAULT} (?:defined|declared)\??"
 )
 _PRESERVES = re.compile(r" (?:keep|return|preserve|retain) ")
-_SUPPLIED = re.compile(r" (?:that )?(?:I|you) (?:pass|supply|provide)(?: in)?$")
+_SUPPLIED = re.compile(
+    r" (?:that )?(?:I|you) (?:(?:pass|supply|provide)(?: in| to it)?|give (?:it|to it))$"
+)
 _IDENTITY = {"same", "exact", "original", "specific", "concrete", "precise"}
 _VALUE = r"(unknown|any|number|string|boolean)"
+_INFERRED = re.compile(
+    r"(?:How|Why) does TypeScript (?:know|infer|determine) ([a-z]+(?: [a-z]+){1,5}) "
+    r"I get back from ([A-Z]\w*) when I use its default (?:call )?signature"
+)
 _TRACE = re.compile(
-    rf"(?:[Ff]ollow|[Tt]race) (?:([A-Z]\w*)'s|its) {_DEFAULT} to (?:the|its) "
-    r"(?:declaration|definition)\b"
+    r"(?:[Ff]ollow|[Tt]race|(?P<explain>[Ss]how (?:me )?how)) "
+    rf"(?:(?P<name>[A-Z]\w*)'s|its|the) {_DEFAULT} "
+    r"(?(explain)leads )(?:back )?to (?:the|its) (?:declaration|definition)\b"
 )
 _EXTRA = re.compile(
-    r" (?:that|which) (?:accepts|allows|supports|permits) "
+    r" (?:(?:that|which) (?:accepts|allows|supports|permits)|allowing|permitting) "
     r"(?:extra|additional|arbitrary|other) (properties|fields|keys) "
 )
 
@@ -81,13 +90,21 @@ def _signature(subject: str) -> str:
 
 
 def _argument(text: str) -> str:
-    words = _SUPPLIED.sub("", text).removeprefix("the ").split()
+    words = _SUPPLIED.sub("", text).split()
+    if len(words) > 1 and words[0] in {"the", "my", "a", "an"}:
+        words.pop(0)
     if len(words) > 1 and words[0] in _IDENTITY:
         words.pop(0)
     if words[:2] == ["type", "of"]:
-        words = words[3:] if words[2:3] == ["the"] else words[2:]
+        words = words[2:]
+        if len(words) > 1 and words[0] in {"the", "my", "a", "an"}:
+            words.pop(0)
     elif len(words) > 1 and words[-1] == "type":
         words.pop()
+        if words and words[0].endswith("'s"):
+            if len(words) > 1 and words[1] in _IDENTITY:
+                words.pop(1)
+            words[0] = words[0][:-2]
     return words[0] if len(words) == 1 and re.fullmatch(r"[a-z]\w*", words[0]) else ""
 
 
@@ -112,31 +129,46 @@ def _value(text: str) -> str | None:
     return value if role in allowed and re.fullmatch(_VALUE, value) else None
 
 
+def _binding(trace: Sentence, signature: Sentence | None) -> DefaultRequest | None:
+    action = trace.action
+    if not (link := _TRACE.match(action)):
+        return None
+    value = _value(action[link.end() :])
+    if value is None:
+        return None
+    # A default without a signature has to supply its own owner.
+    if signature is None:
+        return DefaultRequest(link["name"], "", value) if link["name"] else None
+    if inferred := _INFERRED.fullmatch(signature.text):
+        # A request for a returned value alone cannot establish type identity.
+        if "type" not in inferred[1].split() or _SUPPLIED.search(inferred[1]):
+            return None
+        name, argument = inferred[2], _argument(inferred[1])
+    else:
+        roles = _PRESERVES.split(signature.text, maxsplit=1)
+        if len(roles) != 2:
+            return None
+        name, argument = _signature(roles[0]), _argument(roles[1])
+    if not name or not argument or link["name"] and name != link["name"]:
+        return None
+    return DefaultRequest(name, argument, value)
+
+
 def _request(query: str) -> DefaultRequest | None:
     if both := _BOTH.fullmatch(query):
         return DefaultRequest(both[1], "", "")
-    question, separator, trace = query.rpartition("? ")
-    if trace.endswith((".", "?")):
-        trace = trace[:-1]
-    link = _TRACE.match(trace)
-    # A standalone trace names its owner. A follow-up refers back to the signature.
-    if not link or bool(separator) == bool(link[1]):
-        return None
-    value = _value(trace[link.end() :])
-    if value is None:
-        return None
-    if link[1]:
-        return DefaultRequest(link[1], "", value)
-    roles = _PRESERVES.split(question, maxsplit=1)
-    if len(roles) != 2:
-        return None
-    name, argument = _signature(roles[0]), _argument(roles[1])
-    return DefaultRequest(name, argument, value) if name and argument else None
+    parts = sentences(query)
+    if len(parts) == 1:
+        return _binding(parts[0], None)
+    if len(parts) == 2:
+        first, second = parts
+        return _binding(first, second) or _binding(second, first)
+    return None
 
 
 def default_request(query: str, catalog: FileCatalog) -> DefaultRequest | None:
     """Require a request for both ends, with no unaccounted names or clauses."""
-    if len(query) > 256 or not query.isascii() or not catalog._contracts:
+    if len(query) > 256 or not query.isprintable() or not catalog._contracts:
         return None
     request = _request(" ".join(query.split()).removeprefix("In TypeScript, "))
     if not request:
@@ -270,7 +302,9 @@ def read_interfaces(
             continue
         call = _CALL.fullmatch(body)
         argument = b""
-        if call and call[2] == param and call[1] != param:
+        # An explicit this parameter describes the receiver, even when
+        # there are also ordinary arguments in a rest parameter.
+        if call and call[2] == param and call[1] != param and call[3] != "this":
             argument = sha256(call[3].encode()).digest()
         found[name] = Interface(path, base or "", target, argument, b"")
     return found

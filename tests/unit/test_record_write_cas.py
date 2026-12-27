@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as ModelError
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.errors import PreconditionFailedError
 from server.core.naming import shadow_of, target_of
 from server.memory.api.models_records import MemoryRecordWriteInput
@@ -92,7 +92,9 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
     carries: in a shadow whose label sets the loader could not read whole, a record is
     judged by the entries the request holds, so one the request reads would be judged
     unread and a write against it would answer as over none. The store answers the
-    columns the statement names alone."""
+    columns the statement names alone, and the record's set, which the capped loader did
+    not reach, is read by id (`labels.with_capped_kept`)."""
+    from server.auth import namespace_labels
     from server.core import label_scope
     from server.memory.app import labels
 
@@ -119,7 +121,11 @@ async def test_a_capped_shadow_serves_the_active_record_its_request_holds(
             targets=targets, capped=frozenset({"notes~derived"}), admit=admit
         )
 
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        return {i: tuple(stored["input_namespaces"]) for i in ids}
+
     monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     pair = await labels.record_pair("acme", "notes", "contact", "k", ch=_CH())
     assert pair.served is not None and pair.served.input_namespaces == (held,)
     stored["input_namespaces"] = [held, "other#1"]
@@ -269,7 +275,7 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
             "created_at": datetime(2030, 1, 1),
             "source_class": "asserted",
         }
-        written = build(pg_records.Prior(head, []), 13)
+        written = build(pg_records.Prior(head, []), 13, label_scope.head_defaults())
         committed.append(written)
         return None, written, False
 
@@ -315,7 +321,7 @@ def _under_postgres(
 
     committed: list[Any] = []
 
-    async def write(build: Any, **_kw: Any) -> tuple[None, Any, bool]:
+    async def write(build: Any, **kw: Any) -> tuple[None, Any, bool]:
         head = {
             "namespace": "notes",
             "version": 12,
@@ -328,7 +334,9 @@ def _under_postgres(
             "user_id": "-",
             "session_id": "-",
         }
-        written = build(pg_records.Prior(head, [], label), 13)
+        # The writer's own row at the key: the head's writer's, or none.
+        own = label if label and kw["writer"][0] == _HEAD_WRITER else None
+        written = build(pg_records.Prior(head, [], label), 13, own or label_scope.head_defaults())
         committed.append(written)
         return None, written, False
 

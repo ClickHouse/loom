@@ -933,20 +933,24 @@ class _Pass:
         return self.slots.get((org, namespace, slot)) or {}
 
 
-# The rows a turn reads: the namespace's serving generation and its upkeep's.
-_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT]
+# The rows a turn reads: the namespace's serving generation, its upkeep's, and the
+# clusters build of a namespace whose graph is asked for.
+_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT, methods.CLUSTERS_SLOT]
 
 
 def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> bool:
     """Whether a namespace's clusters are its upkeep's to change: its method is `ivf`
-    with a build that is ready or failed, or `hnsw`, or its move away from `ivf` keeps
-    them serving (`_kept_by_move`), and it has a serving generation. A build under way
-    owns them."""
+    with a build that is ready or failed, or its graph is asked for
+    (`IndexState.asks_graph`) with no clusters build under way on its `clusters` row
+    (`vector_ivf_build`), or its move away from `ivf` keeps them serving
+    (`_kept_by_move`), and it has a serving generation. A build under way owns them."""
     if not methods.generation_of(str(slots(methods.GENERATION_SLOT).get("value") or "")):
         return False
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
-    return state.method == vi.HNSW or _kept_by_move(state)
+    if state.asks_graph():
+        return not budget.clusters_in_flight(str(slots(methods.CLUSTERS_SLOT).get("value") or ""))
+    return _kept_by_move(state)
 
 
 def _kept_by_move(state: IndexState) -> bool:
@@ -990,7 +994,8 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     asked = [
         s
         for s in after.states
-        if s.method in (vi.IVF, vi.HNSW)
+        if s.method == vi.IVF
+        or s.asks_graph()
         or _kept_by_move(s)
         or p.row(s.org, s.namespace, methods.MAINTENANCE_SLOT).get("value") == SPLIT
     ]

@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../../test/axe";
+import { decisionLines, servedHistoryCitations } from "../../test/decisionLines";
 import { useStore } from "../../lib/state";
 import { AssistantChat } from "./Chat";
 import { conversation, resetChat, useChat } from "./chatStore";
@@ -87,6 +88,9 @@ async function ask(question: string) {
   await user.click(screen.getByRole("button", { name: "Ask" }));
   return user;
 }
+
+/** The decision lines every client shows (null in a frontend-only checkout). */
+const lines = await decisionLines();
 
 /** The stream's citations event, with the answer's support. */
 const citationsEvent = (citations: object[], support: string) =>
@@ -644,6 +648,32 @@ describe("AssistantChat", () => {
     await userEvent.setup().click(within(lastAnswer()).getByRole("link", { name: "Source 1" }));
     expect(docsLink).toHaveFocus();
   });
+
+  it.skipIf(lines === null)(
+    "lists the change history of a decision the answer cites two or more versions of",
+    async () => {
+      if (lines === null) return;
+      const s = sse();
+      answers.push(() => s);
+      render(<AssistantChat namespace="team" blocked={null} />);
+      await ask("When did the launch date move?");
+      const cited = servedHistoryCitations(lines);
+      await act(async () => {
+        s.text(`It moved twice: ${cited.map((c) => c.text).join(", ")}.`);
+        s.raw(
+          `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: cited, support: "supported", decision_history: [lines.history] })}\n\n`,
+        );
+        s.done();
+      });
+      // Read in the order they are cited, each citation's row is numbered by its place.
+      const history = await within(lastAnswer()).findByRole("list", { name: "Change history" });
+      expect(
+        within(history)
+          .getAllByRole("listitem")
+          .map((r) => r.textContent),
+      ).toEqual(lines.history.versions.map((v) => `${v.citation}. ${v.line}`));
+    },
+  );
 
   it("names the op an answer may have invented in its label", async () => {
     const s = sse();

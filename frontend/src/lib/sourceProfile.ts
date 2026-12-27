@@ -151,8 +151,7 @@ export interface RuleChanges {
   changed: string[];
 }
 
-/** What a change would do to a stable sample of the source's readable items; nothing is
- *  written. */
+/** What a change would do to a sample of the source's readable items; nothing is written. */
 export interface ProfilePreview {
   /** The items read, at most 200. */
   sampled: number;

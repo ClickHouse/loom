@@ -136,6 +136,7 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownSectionsLine,
   ownsMcpEntry,
   primerBundleBudget,
   primerHolds,
@@ -608,6 +609,7 @@ async function main() {
       askedLine,
       runLine,
       sessionLine,
+      ownSectionsLine(result, { ownEntry: Boolean(endpoint) }),
       offerWords,
     ],
     // Without a namespace.get answer, the flusher's last append verdict. A
@@ -907,7 +909,7 @@ async function taskInbox(scope, token) {
 
 /** Ask the server each session so the line reflects the caller's current collection access. */
 async function collectionsLine(scope, token, endpoint) {
-  // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
+  // The assistant and recall toolsets lack the router. A readonly connection routes reads.
   // Without an endpoint, or with a roster left to the server, the line assumes both.
   if (!scope || !scope.org || (endpoint && !listsCollections(endpoint.toolset))) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });

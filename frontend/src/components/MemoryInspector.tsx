@@ -136,9 +136,10 @@ import {
 } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { docsText } from "../lib/docsText";
-import { isOwnPlace } from "../lib/namespace";
+import { isOwnPlace, kindOf } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
-import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { isOpAbsent } from "../lib/opAbsent";
 import { PRIVATE_TAG } from "../lib/privateNotes";
 import { ACCESS_LOADING, callReason, canCallPage, codeMember } from "../lib/callReason";
 import {
@@ -153,7 +154,7 @@ import {
 import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
-import { useRepositoryRoleRead } from "../lib/useGrantRows";
+import { useRoleRead } from "../lib/useGrantRows";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
@@ -900,11 +901,10 @@ export function MemoryInspector({
   const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
-  // On a trunk the role is the repository's own, as the trunk's page reads it: an org or
-  // platform admin's own reach covers no repository.
-  const namespaceRead = useNamespaceRoleRead(identity.namespace);
-  const repositoryRead = useRepositoryRoleRead(identity.org, identity.namespace, !!repository);
-  const roleRead = repository ? repositoryRead : namespaceRead;
+  // On a code namespace, a trunk or a branch's, the role is the repository's own, as the
+  // trunk's page reads it: an org or platform admin's own reach covers no repository.
+  const isCode = kindOf(identity.namespace, myNamespaces) === "code";
+  const roleRead = useRoleRead(identity.org, identity.namespace, isCode);
   const { role } = roleRead;
   const conflictsReadable = canCallPage("conflicts.list", role);
   const showActions = !reading && detail?.found;
@@ -4268,7 +4268,7 @@ const APPLY_EVERYWHERE_REASONS: Partial<Record<string, string>> = {
 /** What a refused apply everywhere says, or null for an error the toast words itself. */
 function applyEverywhereRefusal(e: unknown): string | null {
   if (!(e instanceof ApiError)) return null;
-  if (e.status === 404) return "Apply everywhere is not on this server yet; try again after the upgrade.";
+  if (isOpAbsent(e)) return "Apply everywhere is not on this server yet; try again after the upgrade.";
   if (e.status !== 409) return null;
   if (e.code === "PRECONDITION_FAILED") return "This memory changed since it was read; reload it.";
   if (e.code === "PINNED_CONFLICT")

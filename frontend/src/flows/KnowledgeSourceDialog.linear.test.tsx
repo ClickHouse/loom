@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getNamespace } from "../api";
 import { addKnowledgeSource, parseKnowledgeSourceLinks } from "../api/knowledgeSources";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "../lib/discussion";
 import {
   ARCHIVED_WORDS,
   PRIVATE_TEAMS_ATTESTATION,
@@ -189,6 +190,31 @@ describe("archived issues on a tracker add", () => {
     await check(2);
     expect(sentOptions(1)).toEqual({ archived: "retire" });
     expect(await axeViolations(container)).toEqual([]);
+  });
+});
+
+describe("the history fields of a tracker add", () => {
+  it("ticks the kind's default and sends the fields only once they change", async () => {
+    classified("standard");
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
+    const { container } = teams();
+    const group = screen.getByRole("group", { name: "History fields" });
+    const boxes = Array.from(group.querySelectorAll("button[role=checkbox]"));
+    expect(boxes.map((b) => b.getAttribute("aria-checked"))).toEqual(
+      EVENT_FIELDS.linear.map((f) => String((DEFAULT_EVENT_FIELDS.linear as readonly string[]).includes(f))),
+    );
+    await check(1);
+    expect(sentOptions(0)).toBeUndefined();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Priority" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Status" }));
+    await check(2);
+    expect(sentOptions(1)).toEqual({ issue_event_fields: ["assignee", "priority"] });
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("offers no history fields to a source of projects", () => {
+    open();
+    expect(screen.queryByRole("group", { name: "History fields" })).toBeNull();
   });
 });
 

@@ -163,11 +163,15 @@ link --email <their provider address> --org <org> --namespace <ns>` shows
   address is linked, grant them to the account's subject and revoke them first;
   when it was never verified, they admit no one: grant them to the account's
   subject if they were meant for it, and revoke them) or a pending request to
-  join (reject it). It refuses a new address that spells another subject (such as
-  `user:u-1@example.com`, `acme/user:u-1@example.com` or
-  `sa:ci@example.com-0a1b2c`) as it refuses one with no `@`: an account's
-  address is a spelling of its owner. It also refuses an address another
-  account already names. When that is a JIT
+  join (reject it). A row under `public` is the public principal's, whatever
+  account names it: the link reads none under an old address `public`, so it
+  neither refuses over one nor carries it, and it carries none to an account
+  whose subject is `public`, so a grant once revoked under that account's old
+  address stops capping its tokens. The link refuses a new address that
+  spells another subject (such as `user:u-1@example.com`,
+  `acme/user:u-1@example.com` or `sa:ci@example.com-0a1b2c`) as it refuses
+  one with no `@`: an account's address is a spelling of its owner. It also
+  refuses an address another account already names. When that is a JIT
   account an earlier SSO sign-in made, `loom claim-release` it first: its
   memories stay behind in it (carry them over with `namespace.snapshot` and
   `namespace.restore`), and grants made to it must be made again.
@@ -928,12 +932,39 @@ moved to another bot since the page, or the org was suspended. Deny records noth
 redeems the code at `/oauth/token` with its `client_id` and PKCE verifier alone. The token
 reads as the person under the consent and names its kind `public_client` in the `ck` claim, so
 its writes follow the person rules ([writer rules](../architecture/labels.md#writer-rules)). It
-comes with no refresh token, so the client authorizes again for the next one. As for a
-consented bot, a disable revokes the consents people gave the bot, and a move to another org
-or a replace that makes it another kind of bot is refused until a disable revokes them.
+comes with a refresh token once every replica runs a build that reads one; until then the client
+authorizes again for the next token. As for a consented bot, a disable revokes the consents
+people gave the bot, and a move to another org or a replace that makes it another kind of bot is
+refused until a disable revokes them.
+
+The client refreshes at `/oauth/token` with `grant_type=refresh_token`, its `client_id` and
+the refresh token: no key, and no page for the person. Each refresh answers a new access
+token and a new refresh token, and the old one is spent. A refresh token lasts 30 days from
+its issue and refreshes for its own client alone. It holds only while the consent the person
+approved on the device is live: a consent that expired or was revoked answers
+`invalid_grant` with `reason` `delegation_required`, and the client signs in again, which
+shows the person the approval page. A consent revoked and approved again starts no old
+session again, and neither does a URL the person's org no longer registers to that bot. A
+bot or a person revoked, or an account no longer active, answers `invalid_grant`. A spent
+refresh token presented again ends the session: its refresh tokens and every access token
+it minted are refused, as for a sign-in session (see below). Logging out at
+`/oauth/revoke` with the refresh token ends the session the same way. An access token
+whose consent was revoked is refused `delegation_required` on every replica within the
+revocation list's refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`), and `revoked` once
+the bot is disabled.
+
+The token reads for the person who signed in and for no other person. A content read under
+`user:<another person>` is refused 403 `AUTH_INSUFFICIENT` with `reason`
+`audience_not_permitted`. `user:<that person>`, a group, `everyone`, `public` and no audience
+read as for any bot that reads as a person. `/v1/whoami` says `client_kind: public` on such
+a token, and `confidential` on the token of a bot that holds a key. A public client has no
+`client_credentials` grant: a token request with its URL answers 401 `invalid_client`.
+
 `LOOM_AUTH_DELEGATION_ENABLED` governs public clients as it governs every bot that reads as a
-person. `loom bot list` names such a bot's URL as `client <url>` and labels it "public client:
-reads as the people who approve it".
+person: while it is off, the client's refresh is refused `unauthorized_client` and its refresh
+token is kept. `loom bot list` names such a bot's URL as `client <url>` and labels it "public
+client: reads as the people who approve it". Users → Bots in the dashboard marks it "Public
+client" and shows its URL as text, never fetched.
 
 ## Sessions and logout
 
@@ -1316,14 +1347,15 @@ working, and a person with accounts in several orgs is revoked by one request pe
 org. A token of no one org (`*`) is refused by its subject's revocation in any
 org; an `sa:` subject's revocation and one written before revocations named their
 org hold in every org ([tokens](../architecture/security.md#tokens)). An `org`
-this deployment does not know answers 422 and nothing is revoked, since a
-revocation there would refuse no token. `org` also picks the directory the
-spellings come from and the audit log each `token.revoked` row lands in, and an
-end user's subject, `<org>/user:<id>`, must name its own org. When the directory
-cannot be read, nothing is revoked and the request fails. A repeat answers the
-same and writes nothing more, so a caller retries until it gets a 200; a failure
-after the revocations landed (marking the tokens did not finish) is finished by
-the retry.
+that is blank or holds `*` answers 422 and nothing is revoked, since it names no
+one org. So does `-` or an org this deployment does not know, since a revocation
+there would refuse no token, except for an `sa:` subject, revoked on its own key.
+An end user's subject, `<org>/user:<id>`, must name its own org and is revoked on
+its own key in that org. `org` also picks the directory the spellings come from
+and the audit log each `token.revoked` row lands in. When the directory cannot
+be read, nothing is revoked and the request fails. A repeat answers the same and
+writes nothing more, so a caller retries until it gets a 200; a failure after the
+revocations landed (marking the tokens did not finish) is finished by the retry.
 
 Since the revocation also refuses the subject's tokens that act in every org,
 Loom writes it with auth off, or for a caller every org of the namespace

@@ -237,6 +237,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
+    # A content shard's merge figure, set again on each table of the shard's own database
+    # whose figure differs from the member's pool; a cell holds no content shard table.
+    "server/core/schema/content_migrate.py": {
+        ("set_figure", "ALTER TABLE", "{quote_identifier(name)}"): 1
+    },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
     # `loom instance absorb` pass's); a cell refuses both commands.
@@ -304,17 +309,17 @@ GENERIC_SQL_EXCLUSIONS = {
     # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
     "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 6,
+        ("sql", "INSERT INTO", "{t}"): 7,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # A vector index build's fill of an index table or its staging table (the documents'
+    # A vector index build's fill of a graph table or its staging table (the documents'
     # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
     # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
     # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
-    # staging partition and the swap of its parts into the index table.
+    # staging partition and the swap of its parts into a graph table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
-        ("replace_sql", "ALTER TABLE", "{spec.index_table}"): 1,
+        ("replace_sql", "ALTER TABLE", "{spec.checked_table(table)}"): 1,
     },
     "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
@@ -394,11 +399,13 @@ GENERIC_SQL_EXCLUSIONS = {
     # manage given the TTL it carried in the backup, read from a copy of its definition
     # there that the restore created, and each copy dropped. A table kept without the
     # block-number columns is first exchanged for its copy, so the drop of that copy's
-    # name removes the table the restore's own migrate created.
+    # name removes the table the restore's own migrate created. The copy a restore reads
+    # whether a path holds a table from is dropped too (`_read_unsure`).
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
         ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
+        ("_read_unsure", "DROP TABLE IF EXISTS", "{copy}"): 1,
     },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
@@ -498,9 +505,10 @@ GENERIC_SQL_EXCLUSIONS = {
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
     # items' links under its asserter prefixes, of the aliases they own and of the facets
     # they hold (`LINK_TABLE`, loom.item_links; `ALIAS_TABLE`, loom.address_aliases;
-    # `FACET_TABLE`, loom.document_facets).
+    # `FACET_TABLE`, loom.document_facets). A document relabelled in place writes its
+    # derivation record again under its head's new label columns (`relabel_record`).
     "server/knowledge/store/item_links.py": {
-        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
+        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 3,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
         ("", "INSERT INTO", "{FACET_TABLE}"): 1,

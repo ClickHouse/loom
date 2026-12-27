@@ -676,8 +676,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The `chunks` line
-   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
-   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   moves the other way, off the codec: once every server process runs migration 441,
+   `chunks.embedding` needs the vectors of access mirrors and derived shadows alone:
+   every other one of the copy's width, of a
+   [model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in
+   `chunk_ivf`, and no search reads the rest
    ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
    plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
@@ -801,10 +804,13 @@ has grown a namespace of 25,000 rows fails.
 
 A namespace whose document vector search method is `hnsw`
 ([document vector search](../features/document-vector-search.md)) keeps an HNSW index
-in `loom.chunk_vectors`. No namespace has one until its administrator sets the method,
-so a deployment that never does needs none of this. ClickHouse loads an index's whole
-graph to search it, and builds graphs on its own thread pool. Both are server settings
-of ClickHouse (`config.xml`), not of Loom:
+in one of the document graph tables, `loom.chunk_vectors` to `loom.chunk_vectors_4`,
+the one its build placed it in
+([part budget](../architecture/clickhouse.md#the-graph-tables-of-a-class-and-the-part-budget)).
+No namespace has one until its administrator sets the method, so a deployment that never
+does needs none of this. ClickHouse loads an index's whole graph to search it, and builds
+graphs on its own thread pool. Both are server settings of ClickHouse (`config.xml`), not
+of Loom:
 
 | ClickHouse server setting                            | Default | What to give it                                                                                                                                                                                 |
 | ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -846,9 +852,9 @@ release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`
-([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
-of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
-`loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
+([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). A ClickHouse
+of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds the document
+graph tables, or document graphs do not serve on every replica: under a name the
 server does not know, the check covers only the server each read reaches, and a cluster
 with a replica that does not answer leaves every graph cold.
 
@@ -881,9 +887,10 @@ uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job 
 | (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds held for the memory budget | no replica misses more than once per graph part since its start, and no held build                                                  |
 | (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                       | none: recorded                                                                                                                      |
 
-`--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
-misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
-it holds plus the parts with a graph that the window's part events name; one whose cache
+`--documents` runs (c) over the document graph tables alone, `loom.chunk_vectors` to
+`loom.chunk_vectors_4`, any of which may hold a namespace's index. A replica that keeps its
+graphs misses once on each part whose graph it loads, so (c) bounds its misses by the graph
+parts it holds plus the parts with a graph that the window's part events name; one whose cache
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
 each replica's reads from its start, and says so for one that started within the window; a
 replica that holds graph parts and has no read since its start or in the window leaves (c)

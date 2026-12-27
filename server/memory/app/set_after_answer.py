@@ -1,14 +1,17 @@
-"""memory.set of an ordinary memory under ClickHouse alone, a new key or a key's next value:
-the answer follows the row's insert, and its vectors and conflict verdict follow the answer.
+"""memory.set of an ordinary memory, a new key or under ClickHouse alone a key's next value:
+the answer follows the row's insert, under Postgres its commit, and its vectors and conflict
+verdict follow the answer.
 
 Before the answer the write stores what the answer and its refusals need: its label state,
-the `loom.memory` row through the write fence (the erased-content, review-rule, protection
-and required-suite refusals), its audit receipt, its same-key supersession and the entity
+the row through the write fence (the erased-content, review-rule, protection and
+required-suite refusals), its audit receipt, its same-key supersession and the entity
 projection's in-flight mark, which a graph walk on any process reads (`graph_write_marks`).
-The answer's `conflict_verdict` is "pending". A key's next value also stores, right after
-its row, a stub of its search document over the replaced value's (`_document_stub`), and its
-graph work runs beside the answer, in flight for every process from before it
-(`_revision_graph_beside`).
+The answer's `conflict_verdict` is "pending". Under Postgres the row is committed owing its
+search document, with no vectors staged, and the lanes publish it to ClickHouse after the
+answer; a read by key serves the committed head at once. A key's next value also stores,
+right after its row, a stub of its search document over the replaced value's
+(`_document_stub`), and its graph work runs beside the answer, in flight for every process
+from before it (`_revision_graph_beside`).
 
 After the answer (`after_write.schedule`, step `loom-set-verdict`) the write embeds the row,
 writes its search document, then reaches its verdict and lands it on the row while the row
@@ -21,12 +24,13 @@ restate probe of the value it replaced (`restates.after_set`). A step that fails
 identity: the request's own row took its total when it answered.
 
 Another op can change the row before its document is in, and then finds no document to
-mirror its change onto. So the document is built from the row as it is now, whatever its
-status, and written again when the row has a newer version after the insert
-(`_write_search_document`): it ends as the document of a write that waits does. A row
-retired or made a duplicate meanwhile keeps its document, which a search for replaced or
-past facts reads, and is not judged. A row that was deleted, holds other content or became
-`high` is owed neither.
+mirror its change onto. So the document is built from the row as it is now (under Postgres
+the authority's head), whatever its status, and written again when the row has a newer
+version after the insert (`_write_search_document`): it ends as the document of a write that
+waits does. Under Postgres the document goes in once the lanes published the row, or its
+lease ran out. A row retired or made a duplicate meanwhile keeps its document, which a
+search for replaced or past facts reads, and is not judged. A row that was deleted, holds
+other content or became `high` is owed neither.
 
 The check judges only the rows written before its own (`check_on_commit`'s `inserted`: each
 row's `updated_at` second, then its version): of two close writes that both answer before
@@ -38,13 +42,14 @@ retired its own since its check (`conflicts.apply_refines`), nor marks itself a 
 a row marked a duplicate of it (`_land_duplicate`).
 
 A step that fails or is cancelled before its document is in queues the row for the embedding
-worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
-worker's orphan scan. A key's next value keeps its held stub in either case, which the queue
-writes nothing over and the orphan scan passes over: the worker fills it once its hold ends.
-The row then gets its vector with no verdict, and a key's next value with no restate probe
-of the value it replaced; a later write close to it is judged against it. A step whose every
-insert dropped the document, since the row kept changing, queues the row too, records a
-`set.verdict` drop (`document_dropped`), and still reaches its verdict.
+worker (`embed_queue.queue_written`). A process that stops first leaves it to the worker's
+orphan scan, under Postgres to the stub the lanes send once its commit is
+`pg_memory.STAGE_MISS_AFTER_S` old. A key's next value keeps its held stub in either case,
+which the queue writes nothing over and the orphan scan passes over: the worker fills it
+once its hold ends. The row then gets its vector with no verdict, and a key's next value
+with no restate probe of the value it replaced; a later write close to it is judged against
+it. A step whose every insert dropped the document, since the row kept changing, queues the
+row too, records a `set.verdict` drop (`document_dropped`), and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -63,16 +68,26 @@ from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetOutput
-from server.memory.app import after_write, conflicts, embed_queue, restates, set_chunks
+from server.memory.app import (
+    after_write,
+    conflicts,
+    embed_queue,
+    pg_admission,
+    restates,
+    set_chunks,
+)
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.set_commit import (
+    _answers_at_commit,
     _entity_projection_tail,
     _land_plain_clickhouse,
+    _land_plain_row,
     _lift_before_insert,
     _note_revised_value,
     _only_reinforces,
     _peer_in_read_scope,
+    _receipt_for_set,
     _relations_and_follow,
     _revision_graph_beside,
     _set_embed,
@@ -90,7 +105,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.store import refusals
+from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
@@ -115,14 +130,17 @@ _admitted = 0
 
 
 def answers_before_verdict(w: _SetWrite) -> bool:
-    """Whether an embedded write answers once its row is in: under ClickHouse alone, stored
-    in the namespace it names (not a labelled write's shadow), no `relations`, not pinned,
-    not a proposal, no precondition, a value its excerpt holds whole (no chunks), no ask for
-    the verdict (`wait_for_verdict`, a dry run), and fewer than
-    `memory_set_verdict_steps_max` writes admitted on this process (`_admitted`)."""
+    """Whether an embedded write answers once its row is in: stored in the namespace it
+    names (not a labelled write's shadow), no `relations`, under Postgres a new key (no live
+    row under it; a deleted head counts as none) that answers at its commit (not over a
+    profile section, `_answers_at_commit`), not pinned, not a proposal, no precondition, a
+    value its excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a
+    dry run), and fewer than `memory_set_verdict_steps_max` writes admitted on this process
+    (`_admitted`)."""
     input = w.input
+    live_head = w.head is not None and w.head.tombstoned_at is None
     return not (
-        pg.enabled()
+        (pg.enabled() and (live_head or not _answers_at_commit(w)))
         or w.stored_apart
         or input.relations
         or input.pinned
@@ -147,11 +165,8 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
     try:
         await _store_label_state(w)
         cfg = await cfg_task
-        await _lift_before_insert(w, ch)
         try:
-            await _land_plain_clickhouse(
-                w, ch, high=False, verdict="pending", stub=_document_stub(w, embedder.model_name)
-            )
+            await _land_row(w, ch, embedder.model_name)
         finally:
             if w.inserted:
                 await finish_followups(
@@ -194,6 +209,23 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
     )
 
 
+async def _land_row(w: _SetWrite, ch: Any, model: str) -> None:
+    """The row and its receipt: under Postgres committed, its publication left to the lanes
+    (`_land_plain_row`); on ClickHouse inserted above a delete that landed meanwhile, with
+    its document's stub (`_document_stub`; `model`, the embedder's)."""
+    if pg.enabled():
+        try:
+            await _land_plain_row(w, ch, high=False, document_follows=True)
+        finally:
+            if w.inserted:
+                await _receipt_for_set(w, ch, "pending")
+    else:
+        await _lift_before_insert(w, ch)
+        await _land_plain_clickhouse(
+            w, ch, high=False, verdict="pending", stub=_document_stub(w, model)
+        )
+
+
 def _release(_step: asyncio.Task[Any] | None = None) -> None:
     """Give back an admitted write's place."""
     global _admitted
@@ -213,7 +245,11 @@ async def _tail_before_answer(w: _SetWrite, ch: Any, cfg: Any) -> None:
             supersede_same_key(w, ch, cfg),
             *(
                 _entity_projection_tail(
-                    input, memory_id=w.memory_id, content_sha256=w.new_sha, revised=False
+                    input,
+                    memory_id=w.memory_id,
+                    content_sha256=w.new_sha,
+                    revised=False,
+                    answered_at_commit=_answers_at_commit(w),
                 )
                 if w.projects_graph and not w.had_existing_row
                 else ()
@@ -277,6 +313,10 @@ async def judge_after_answer(
     cost_accumulator.begin_op()
     try:
         await _set_embed(w, embedder)
+        if pg.enabled():
+            # Until its document is in, a commit on this process measures the row by this
+            # vector and clears it when it is far.
+            pg_admission.remember(identity_key(w.memory_row), w.version, w.embedding)
         cfg = await cfg_task
         head, marked, owed = await _write_search_document(w, ch, cfg)
         if owed:
@@ -520,6 +560,8 @@ async def _write_search_document(
     head = await _document_head(w, ch)
     if head is None:
         return None, False, False
+    if pg.enabled():  # the lanes publish the row: its document goes in after it
+        await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     mark = await conflicts.same_key_mark(
         None,
         org=w.input.org,
