@@ -23468,6 +23468,33 @@ in ClickHouse as before.
      `tests/unit/test_correction_plan.py` and `tests/unit/test_run_ledger.py` check N's
      side; the mixed-version gate does not check this rule.
 
+956. **A person's kept version stands beside the shared one only once every live build
+     leaves it there** (`477_kept_sides_gate.sql`, a migration with no statement;
+     `label_scope.KEPT_SIDES_MIGRATION`, a fourth mark `labels.per_item_ready` reads). N
+     stores a kept write beside the version every other reader of its key reads, filed
+     under its person's `user_id` when the request named another, and no write, delete or
+     copy of N's removes that kept version in passing. N-1, a build at migration 463 or
+     above and below 477, reads a kept version beside a shared one as its key's other
+     version: its `memory.set`, `knowledge.upsert`, `working_memory.set`, deletes and
+     copies served the shared version remove it, and its working-memory read serves a
+     block's newest row, a tombstone included. So N refuses every write that per-item
+     reads attribute 503 `OVERLOADED`, reason `rollout_incomplete`, storing nothing, until
+     `machines.fleet_at` says every live process runs migration 477, and no kept version
+     beside a shared one is stored while N-1 serves. A write N serves that per-item reads
+     do not attribute leaves a kept version an older build stored live beside the row it
+     writes; N-1's next write or delete served the shared version removes it, as N-1 would
+     have with that first write. N-1 ignores `per_item_outcome` on `memory.update_by_id`
+     and names it in `ignored_args`, so a share sent to N-1 is a revision that keeps the
+     row kept. N-1 answers no `withheld.shared_unchanged`, which N's clients read as
+     absent, and never answers 422 `kept_beside_shared` or `row_key_held`, or 503
+     `label_state_unavailable`. Since N-1 would remove them, a rollback below migration
+     477 is refused by `loom doctor --rollback-to` while a live kept version in a shadow
+     stands beside a live row of its target under the same row key, and under the
+     Postgres memory authority while any label set holds a kept entry
+     (`rollback_kept_sides`). `tests/unit/test_per_item_ready.py` and
+     `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
