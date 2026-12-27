@@ -714,12 +714,13 @@ read:
 `search.query` takes `knowledge.search`'s options for its knowledge section:
 `search_mode`, `lexical_weight`, `narrow_spans`, `collapse_sections`, `session_ids`,
 `source_classes`, `formats`, `block_types` and `brute_force`, with the same bounds and
-defaults. A `search_mode` of `lexical` or `semantic` that the request sends ranks the
-memory section the same way, and the conversation section takes it unless the request
-asks for exact text. `session_ids`, `source_classes`, `formats` and `block_types` filter
-documents alone, so the other sections are listed `skipped` with reason `filtered_out`
-under any of them. The options only one of the two ops takes, and the shared ones they
-read differently, are listed with the reason on each op's reference
+defaults, except that `lexical_weight` defaults to 1 on `search.query` and to 0.5 on
+`knowledge.search`. A `search_mode` of `lexical` or `semantic` that the request sends
+ranks the memory section the same way, and the conversation section takes it unless the
+request asks for exact text. `session_ids`, `source_classes`, `formats` and
+`block_types` filter documents alone, so the other sections are listed `skipped` with
+reason `filtered_out` under any of them. The options only one of the two ops takes, and
+the shared ones they read differently, are listed with the reason on each op's reference
 ([`search.query`](../reference/operations/search.md#searchquery),
 [`knowledge.search`](../reference/operations/knowledge.md#knowledgesearch)). The MCP
 tool's schema names none of them.

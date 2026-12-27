@@ -1764,8 +1764,10 @@ first, so a search of one ingest gives one answer; ArguAna had no second pass.
   set here that the BM25 leg should carry, and at 14 queries in 10 clusters their interval
   is wide: at 0.5 it runs from -1.4 to +2.5 points. A corpus of identifiers, names or rare
   terms may still rank better at 1.0, which a request can send.
-- The run measures `knowledge.search` alone. `search.query`'s knowledge section,
-  `conversation.search` and the repository document search keep their own default of 1.0.
+- The run measures `knowledge.search` alone. `search.query`'s knowledge section and
+  `conversation.search` keep their own default of 1.0. The knowledge sections of
+  `context.pack` and `memory.ask` search through `knowledge.search` with no weight, hybrid
+  and without a reranker as the run did, and take 0.5.
 - Latency is not measured. The weight changes how the fused scores are summed, not the
   statements a search runs.
 
