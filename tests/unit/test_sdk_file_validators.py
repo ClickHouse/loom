@@ -54,6 +54,11 @@ _SECOND = (
     "For AccessKey, why does the name 'staff' bypass the pattern? "
     "Where does the internal filter run ahead of user filters?"
 )
+_SCHEDULED = (
+    "Where does a GroupCode field arrange for its built-in check to run before my rules? "
+    "What lets a code ending in ~pilot bypass the usual suffix pattern?"
+)
+_FIELD = _FORM.replace("class GroupCode(Base):", 'class GroupCode(Base):\n    """A code field."""')
 _FILES = ("src/acme/forms.py", "src/acme/rules.py")
 
 
@@ -127,6 +132,28 @@ def _catalog(caller=_FORM, validator=_RULE, *, extra="", mode="normal"):
             _FILES,
         ),
         (_FILTER, _ACCESS, _SECOND, _FILES[::-1]),
+        (_FIELD, _RULE, _SCHEDULED, _FILES),
+        (
+            _FORM,
+            _RULE,
+            "Where does GroupCode schedule the default rule to run ahead of custom rules, "
+            "and why can the suffix ~sandbox skip the regex?",
+            _FILES,
+        ),
+        (
+            _FILTER,
+            _ACCESS,
+            "Why does the name 'staff' bypass the pattern? "
+            "Where does AccessKey arrange for the internal filter to run before user filters?",
+            _FILES[::-1],
+        ),
+        (
+            _FILTER,
+            _ACCESS,
+            "Why does the name 'staff' bypass the pattern, "
+            "and where does AccessKey schedule its standard filter to run before user filters?",
+            _FILES[::-1],
+        ),
     ],
 )
 def test_both_operations_need_the_link_and_the_exact_literal(source, target, query, expected):
@@ -195,6 +222,52 @@ def test_an_ambiguous_or_indirect_relationship_needs_no_checkout(changes):
 )
 def test_unrelated_or_ambiguous_questions_stay_unresolved(query):
     catalog, texts = _catalog(_FILTER, _ACCESS) if "AccessKey" in query else _catalog()
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("built-in check", "custom rule"),
+        ("built-in check", "built-in suffix"),
+        ("built-in check", "built-in check and default rule"),
+        ("to run before", "to run after"),
+        ("to run before", "not to run before"),
+        ("to run before", "to run and skip"),
+        ("before my rules", "before my rules and the pattern"),
+        ("built-in check to run before my rules", "internal rule to run before my suffix"),
+        ("arrange for", "avoid scheduling"),
+        ("a GroupCode field", "a GroupCode suffix"),
+        ("~pilot", "~Pilot"),
+        ("suffix pattern", "custom pattern"),
+        ("suffix pattern", "field pattern"),
+        ("bypass", "arrange for a check to bypass"),
+    ],
+)
+def test_scheduling_binds_the_check_and_its_ordered_sequence(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(_SCHEDULED.replace(old, new), expected_commit=_SHA)
+
+
+def test_a_second_bypass_target_inside_the_first_question_is_still_ambiguous():
+    query = (
+        "Why does the name 'staff' bypass the filters and the pattern, "
+        "and where does AccessKey schedule its standard filter to run before user filters?"
+    )
+    catalog, texts = _catalog(_FILTER, _ACCESS)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert local and not local.shortlist(query, expected_commit=_SHA)
+
+
+def test_the_internal_check_cannot_identify_an_unrelated_user_sequence():
+    query = (
+        "For AccessKey, why does the name 'staff' bypass the pattern, "
+        "and where does the internal filter run ahead of user names?"
+    )
+    catalog, texts = _catalog(_FILTER, _ACCESS)
     local = catalog.with_sources(texts, expected_commit=_SHA)
     assert local and not local.shortlist(query, expected_commit=_SHA)
 
