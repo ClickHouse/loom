@@ -50,7 +50,7 @@ from server.code.app.index.bootstrap import (
     network_refusal,
     restrict_if_restricted,
 )
-from server.code.app.index.entry_paths import Held, held, physical, remove_dir
+from server.code.app.index.entry_paths import Held, held, no_directory, physical, remove_dir
 from server.code.app.index.mirror_locks import (
     fetch_lock_path,
     gc_lock_path,
@@ -676,11 +676,15 @@ async def sweep() -> list[str]:
     files no active entry names (a removed repository, restricted ones included, on
     every host, not only the one `code.repo.remove` reached) and clones a killed
     process left half done. A mirror whose clone, fetch or gc lock another process holds
-    is left to that job; a checkout is removed under no lock. Returns what it removed.
+    is left to that job; a checkout is removed under no lock. A root `no_directory` refuses,
+    the filesystem root for one, is neither locked nor swept. Returns what it removed.
     One process per host sweeps at a time."""
     if not settings.code_self_service_enabled:
         return []
     root = await asyncio.to_thread(physical, settings.code_repos_root)
+    if why := await asyncio.to_thread(no_directory, root):
+        logger.info("mirror sweep: %s (code_repos_root) not swept: %s", root, why)
+        return []
     if not await asyncio.to_thread(os.path.isdir, root):
         return []
     async with _host_lock(os.path.join(root, ".sweep-lock")) as held:

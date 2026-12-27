@@ -2717,7 +2717,8 @@ another interval and logs a warning), and sweeps `LOOM_CODE_REPOS_ROOT` of the m
 `scip_checkout_dir`, the checkout of each tier it may run and what a link at either leads
 to or through), so a removed repository leaves
 every host, not only the one `code.repo.remove` reached, and then the compiler tiers'
-cache roots ([tier cache directories](#tier-cache-directories)). A workers pod under the Postgres
+cache roots ([tier cache directories](#tier-cache-directories)). A `LOOM_CODE_REPOS_ROOT` that
+leads to the filesystem root is neither locked nor swept. A workers pod under the Postgres
 authority also sweeps those of the entries another pod owns ([entry shards](#entry-shards)).
 Between those gcs, a mirror or checkout with more than `LOOM_CODE_MIRROR_GC_PACK_LIMIT`
 (500 by default) packs a gc may rewrite gets `git repack -d -l --geometric=2`, which

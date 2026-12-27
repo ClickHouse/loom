@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import json
 import os
 import re
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -345,6 +346,27 @@ def test_a_path_that_leads_nowhere_is_not_read_as_the_one_beside_it(astray, monk
         scip_full.work_dir()
     assert sorted(astray.beside.rglob("kept.txt")) == kept
     assert _names(astray.tmp) == before
+
+
+@pytest.mark.parametrize("given", ["/", "//", "/usr/..", "up/..", "root"])
+def test_the_sweep_never_locks_the_filesystem_root(given: str, tmp_path, monkeypatch) -> None:
+    """`up` leads to `/usr` and `root` to `/`. The stub lets no sweep in, so one that asks for
+    the lock removes nothing here."""
+    asked: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def refused(path: str) -> AsyncIterator[bool]:
+        asked.append(path)
+        yield False
+
+    (tmp_path / "up").symlink_to("/usr", target_is_directory=True)
+    (tmp_path / "root").symlink_to("/", target_is_directory=True)
+    monkeypatch.setattr(mirrors, "_host_lock", refused)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "code_repos_root", os.path.join(tmp_path, given))
+    assert asyncio.run(mirrors.sweep()) == [] and asked == []
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    assert asyncio.run(mirrors.sweep()) == [] and asked == [f"{tmp_path}/.sweep-lock"]
 
 
 def test_a_tier_takes_no_checkout_its_path_does_not_lead_to(astray, monkeypatch) -> None:
