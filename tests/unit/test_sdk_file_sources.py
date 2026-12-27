@@ -65,6 +65,153 @@ def _catalog(sources: dict[str, str], **first: Any) -> FileCatalog:
     return catalog
 
 
+_BATCH = "src/batch/QueueWriter.java"
+_QUOTA = "Why can writeItem hit the record quota in the batch writer?"
+_TRACE = (
+    "Why can writeItem hit the record quota for an incoming item? "
+    "Trace the batch writer from receiving the item to the check that throws."
+)
+
+
+def _writers(
+    *,
+    call="reserve(Queue.INCOMING_ITEM);",
+    guard="if (total >= recordQuota) {",
+    action='throw new LimitException("Record quota exceeded");',
+    helper="private",
+    owner="QueueWriter",
+    tier="treesitter",
+    wrong_span=False,
+    overload=False,
+    rival="flush();",
+):
+    source = (
+        "public class QueueWriter {\n"
+        "  public void writeItem() throws LimitException {\n"
+        "    // Check incoming item when receiving the batch.\n"
+        f"    {call}\n"
+        "  }\n"
+        f"  {helper} void reserve(int kind) throws LimitException {{\n"
+        f"    {guard}\n"
+        f"      {action}\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
+    sources = {_BATCH: source, "src/cache/CacheWriter.java": other, "src/Pool.java": ""}
+
+    def method(name, owner, start, end):
+        return dict(
+            name=name,
+            qualified_name=f"src::{owner}.{name}",
+            kind="function",
+            start_line=start,
+            end_line=end,
+            tier=tier,
+        )
+
+    rows = [_row(p, t) for p, t in sources.items()]
+    offset = call.count("\n")
+    rows[0]["declarations"] = [
+        method("writeItem", "QueueWriter", 2, 3 if wrong_span else 5 + offset),
+        method("reserve", owner, 6 + offset, 10 + offset),
+    ]
+    if overload:
+        rows[0]["declarations"].append(method("reserve", owner, 6, 10))
+    rows[1]["declarations"] = [method("writeItem", "CacheWriter", 2, 4)]
+    reply = {
+        "files": rows,
+        "total": len(rows),
+        "truncated": False,
+        "as_of": {"commit": _COMMIT, "status": "fresh"},
+    }
+    catalog = from_files("org", "code-a", reply)
+    assert catalog is not None
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    return local, sources
+
+
+@pytest.mark.parametrize("query", [_QUOTA, _TRACE])
+def test_a_named_limit_needs_the_matching_writer_and_its_private_check(query):
+    local, sources = _writers()
+    catalog = local.catalog
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_BATCH,)
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    lazy = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert lazy is not None
+    assert lazy.shortlist(query, expected_commit=_COMMIT) == (_BATCH,)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(call="queue.reserve(Queue.INCOMING_ITEM);"),
+        dict(call="queue.\n    reserve(Queue.INCOMING_ITEM);"),
+        dict(call="/*\n    reserve(Queue.INCOMING_ITEM);\n    */"),
+        dict(call='String message = """\n    reserve(Queue.INCOMING_ITEM);\n    """;'),
+        dict(call="work(() -> {\n    reserve(Queue.INCOMING_ITEM);\n    });"),
+        dict(call="// reserve(Queue.INCOMING_ITEM);"),
+        dict(call='log("reserve(Queue.INCOMING_ITEM);");'),
+        dict(call="flush();"),
+        dict(helper="public"),
+        dict(owner="OtherWriter"),
+        dict(overload=True),
+        dict(rival="// writeItem record quota in the batch writer"),
+        dict(tier="scip"),
+        dict(wrong_span=True),
+        dict(guard="if (closed) {"),
+        dict(guard="if (total >= memoryLimit) {"),
+        dict(action='log("throw new LimitException(record quota)");'),
+        dict(action="// throw new LimitException();"),
+    ],
+)
+def test_an_unrelated_exception_cannot_explain_a_named_limit(changes):
+    local, _ = _writers(**changes)
+    assert not local.shortlist(_QUOTA, expected_commit=_COMMIT)
+
+
+def test_a_direct_throw_can_explain_a_different_limit():
+    local, _ = _writers(
+        call="if (bytes > memoryThreshold) {\n      throw new CapacityException();\n    }",
+    )
+    query = "Why does writeItem exceed the memory threshold in the batch writer?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == (_BATCH,)
+    assert not local.shortlist(_QUOTA, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUOTA.replace("record quota", "other quota"),
+        _QUOTA.replace("record quota", "record quota error 20"),
+        _QUOTA.replace("batch", "cache"),
+        _QUOTA.replace("batch", "batch or cache"),
+        _QUOTA.replace("batch", "batch and cache"),
+        _QUOTA.replace("batch", "no batch"),
+        _QUOTA.replace("batch writer", "writer"),
+        _QUOTA.replace("hit", "prevent"),
+        _QUOTA.replace("hit", "never hit"),
+        _QUOTA.replace("writer", "writer tests"),
+        _QUOTA.replace("writer", "writer after retrying"),
+        _QUOTA.replace("writer", "writer without reserving"),
+        _QUOTA.replace("writer", "writer but not the cache writer"),
+        _TRACE.replace("batch", "cache"),
+        _TRACE.replace("incoming item", "incoming record"),
+        _TRACE.replace("an incoming item", "a queue"),
+        _TRACE.replace("receiving", "refunding"),
+        _TRACE.replace("Trace", "Where does reserve throw? Trace"),
+        _TRACE.replace("that throws", "that prevents the error"),
+    ],
+)
+def test_a_limit_check_cannot_settle_another_operation_or_another_owner(query):
+    local, _ = _writers()
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
 def test_local_source_answers_only_the_questions_that_names_leave_open():
     sources = dict(_SOURCES)
     catalog = _catalog(sources)
