@@ -1579,11 +1579,11 @@ to the version left while a lock refuses its change of value, nothing is written
 privacy removal sends the decision whole to the delete, which no lock holds back, and
 any other removal waits until the lock lapses without keeping the namespace behind: the
 key's live edge at the gone document brings it back at the namespace's next sweep. When
-the plan makes another version active while an own edge names no version (one no
-placement pinned, written with no version named, which supports whichever version is
-active), that edge is first pinned to the active version, as a placement pins it, and
-the key is planned again at the next pass: a replay after the settle would read it as a
-source of the new one.
+the plan makes another version active while an own edge names no version (one written
+with no version named and never pinned, which supports whichever version is active),
+that edge is first pinned to the active version, as a placement pins it, and the key is
+planned again at the next pass: a replay after the settle would read it as a source of
+the new one.
 Then:
 
 1. The records of the versions that stay and change are restamped

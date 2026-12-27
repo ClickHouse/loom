@@ -309,9 +309,9 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    value is what the row holds is 422 `no_change`. A `procedure` item reads the
    procedure with sequential consistency. A key that holds no procedure, or one the
    author cannot read, is 409 `target_not_found`. A procedure whose row holds
-   `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom writes
-   is 422 `procedure_unreadable` with the `fields` at fault, as `procedure.revise`
-   refuses it at the accept
+   `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of its
+   writes, in another shape than Loom writes is 422 `procedure_unreadable` with the
+   `fields` at fault, as `procedure.revise` refuses it at the accept
    ([procedures](../features/memory/procedures-and-learnings.md#a-stored-procedure-in-another-shape)).
    A procedure that serves a graph of another digest is 409 `target_changed` with
    `current_digest`. The proposed graph is held to the rules of `procedure.revise`: a
@@ -620,11 +620,12 @@ stored the outcome. When none does, the promotion is made, with no recheck and n
 version of the row, before the plan's other items are judged: a stale item does not
 leave a written definition unpromoted. A procedure item is found again by the digest of
 the graph the procedure serves: when it is the digest of the item's graph, whoever
-revised to it, and the row holds its fields in the shape Loom writes, the item is
-`applied` with the procedure's current `revision`, the row's `version`, the `digest` and
-whether the row holds a revision under test. So an accept stopped between a write and a
-promotion, between a promotion and its outcome, or between a revision and its outcome
-ends with one row version, one served definition and one revision.
+revised to it, and the row holds its fields and its bookkeeping records in the shape
+Loom writes, the item is `applied` with the procedure's current `revision`, the row's
+`version`, the `digest` and whether the row holds a revision under test. So an accept
+stopped between a write and a promotion, between a promotion and its outcome, or between
+a revision and its outcome ends with one row version, one served definition and one
+revision.
 
 ### Outcomes
 

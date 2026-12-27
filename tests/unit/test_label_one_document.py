@@ -156,13 +156,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 def _scope(monkeypatch: pytest.MonkeyPatch, *, served: bool, unheld: str = "") -> None:
-    """The request reads the target, and the shadow's label set when `served`; a target
-    row carrying the removal entry `unheld` is one it does not read."""
+    """The request reads the target, and the shadow's label set, which its loader read,
+    when `served`; a target row carrying the removal entry `unheld` is one it does not
+    read."""
     shadows = {SHADOW: (LABELLED,)} if served else {}
+    loaded = {SHADOW: frozenset({LABELLED})}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         lapsed = {NS: (unheld,)} if unheld else {}
-        return label_scope.LabelScope(targets=targets, shadows=shadows, unheld=lapsed)
+        return label_scope.LabelScope(
+            targets=targets, shadows=shadows, unheld=lapsed, loaded=loaded
+        )
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 

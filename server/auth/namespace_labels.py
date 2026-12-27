@@ -53,7 +53,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Hashable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from itertools import batched
@@ -1042,10 +1051,20 @@ class ShadowSet(NamedTuple):
 class ShadowSets:
     """One shadow's live label sets in id order, as a read loaded them; `capped` when the
     read stopped at `SETS_READ_MAX` before it had them all, so a statement reads the rest in
-    SQL (`label_scope.LabelScope.capped`)."""
+    SQL (`label_scope.LabelScope.capped`). `ids` holds every loaded set's id and `kept` the
+    ids of those whose entries hold a kept entry (`label_scope.holds_kept`), each found once
+    as the sets are loaded, so a request's scope reads them from the cached copy
+    (`LabelScope.loaded`, `LabelScope.kept`)."""
 
     sets: tuple[ShadowSet, ...] = ()
     capped: bool = False
+    ids: frozenset[int] = field(init=False, repr=False, compare=False)
+    kept: frozenset[int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        kept = frozenset(s.label_set_id for s in self.sets if label_scope.holds_kept(s.entries))
+        object.__setattr__(self, "ids", frozenset(s.label_set_id for s in self.sets))
+        object.__setattr__(self, "kept", kept)
 
 
 # Each shadow's label sets as `shadow_sets` read them, keyed by the org's mark of `SETS`:
@@ -1072,6 +1091,18 @@ FROM loom.label_sets
 WHERE org = $1 AND namespace = ANY($2::text[]) AND NOT removed
 ORDER BY namespace, label_set_id
 LIMIT $3
+"""
+
+
+_SETS_BY_ID_SQL: Final = """
+SELECT label_set_id, input_namespaces
+FROM loom.label_sets FINAL
+WHERE org = {org:String} AND namespace = {shadow:String} AND label_set_id IN {ids:Array(UInt64)}
+"""
+_SETS_BY_ID_PG: Final = """
+SELECT label_set_id, input_namespaces
+FROM loom.label_sets
+WHERE org = $1 AND namespace = $2 AND label_set_id = ANY($3::bigint[])
 """
 
 
@@ -1318,8 +1349,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
+        loaded = {shadow: held.ids for shadow, held in sets.items()}
         if not any(held.sets for held in sets.values()):
-            return scope
+            return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
             label_scope.entry_namespace(e) for e in entries if not label_scope.is_person_entry(e)
@@ -1356,6 +1388,8 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         scope,
         shadows=shadows,
         capped=frozenset(s for s, held in sets.items() if held.capped),
+        loaded=loaded,
+        kept={shadow: held.kept for shadow, held in sets.items() if held.kept},
         allowed=scope.allowed | admit.allowed,
         org=org,
         admit=None if pg.enabled() else admit,
@@ -1370,6 +1404,32 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
 
 # Each shadow's label sets, by id.
 _SetsByShadow = dict[str, frozenset[int]]
+
+
+async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:
+    """The entries of each label set of `ids` that `shadow` holds, removed or not: one
+    primary-key read (`FINAL`, sequentially consistent, or from Postgres under its
+    authority), for the few sets of one key's heads a capped shadow's loaded sets lack
+    (`labels.with_capped_kept`). An id no set holds is absent. Raises what the read
+    raises."""
+    wanted = sorted({set_ids.u64(i) for i in ids if i})
+    if not wanted:
+        return {}
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            _SETS_BY_ID_PG, org, shadow, [set_ids.pg_int64(i) for i in wanted]
+        )
+    else:
+        with ch.query_tag("labels.sets_by_id"), ch.sequential_reads():
+            rows = await ch.get_client().query_all(
+                _SETS_BY_ID_SQL,
+                {"org": org, "shadow": shadow, "ids": wanted},
+                settings=ch.decision_settings(),
+            )
+    return {
+        set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
+        for r in rows
+    }
 
 
 async def _per_item_sets(

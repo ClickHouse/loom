@@ -644,7 +644,7 @@
           "type": "object"
         },
         "AssistantCompletion": {
-          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
+          "description": "How an answer ran, and whether its run takes a label.\n\nIts cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended\nand its checks passed.",
           "properties": {
             "cost_status": {
               "description": "reported, estimated (part of the cost is a reservation) or unknown.",
@@ -907,7 +907,7 @@
           "type": "object"
         },
         "CitationDecision": {
-          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "description": "The decision a verified memory citation names, read off every read that holds its version.",
           "properties": {
             "decision_maker": {
               "default": "",
