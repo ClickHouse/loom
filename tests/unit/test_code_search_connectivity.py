@@ -340,6 +340,19 @@ async def test_inbound_only_hop_needs_compiler_agreement_in_a_mixed_graph(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["handler", "serialize"])
+async def test_recursive_compiler_call_also_requires_outgoing_coverage(owner):
+    repo = _route_repo()
+    for site in repo.sites:
+        site.update(tier="treesitter", confidence=0.9)
+    repo.sites += [_site("convert", "Group::serialize", "scip"), _site(owner, owner, "scip")]
+    page = await _page(repo)
+    assert [u.symbol for u in page.units] == ["handler", "writer", "convert", "noise"]
+    assert page.retrieval_work["connectivity_edges"] == 4
+    assert len(repo.calls) == 4 and all("convert" not in ids for ids in repo.calls)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("hop", [0, 1, 3])
 async def test_outbound_coverage_keeps_an_uncontested_parser_hop(hop):
     repo = _route_repo()

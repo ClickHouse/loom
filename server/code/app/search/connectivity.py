@@ -276,6 +276,7 @@ async def _verify_files(repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Row
 class _RouteEvidence:
     request: DirectedRequest
     pin: IndexState
+    compiler_seen: bool = False
     outgoing: set[str] = field(default_factory=set)
     skipped: set[tuple[str, str]] = field(default_factory=set)
     sites: dict[tuple[str, int, str], dict[str, set[str]]] = field(default_factory=dict)
@@ -289,7 +290,7 @@ class _RouteEvidence:
         for owner, target in hops.items():
             if owner in self.outgoing or calls[owner, target] == "scip":
                 continue
-            if "scip" in calls.values() or any(
+            if self.compiler_seen or any(
                 self.pin.get(t.watermark_key, {}).get("value")
                 and owns_path(t.producer, nodes[owner]["path"])
                 for t in TIERS
@@ -361,6 +362,8 @@ async def _walk(
         rows = await _edges(repo, org, ns, frontier, remaining, sampled=sampled if hop else None)
         if evidence is not None:
             evidence.outgoing.update(frontier)
+            # Even a recursive call excluded from the graph reveals a mixed index.
+            evidence.compiler_seen |= any(e["tier"] == "scip" for e in rows)
         remaining -= len(rows)
         # An absent, ambiguous or out-of-scope symbol counts toward the node
         # limit but cannot become a candidate on a second read of this walk.
