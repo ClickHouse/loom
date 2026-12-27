@@ -466,13 +466,14 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
  *  refuses for its own configuration (`detail.category`) is kept; so is a
  *  request that never got an answer. Every other answer, a 403
  *  or 404 included, would come again for these bytes: the line is dropped and
- *  the next one tried. So is a cost.record_turns whose insert failed: the
- *  server answers it 200 with `recorded: 0`, and the same again for its key. */
+ *  the next one tried. "unrecorded" is a cost.record_turns whose insert failed,
+ *  which the server answers 200 with `recorded: 0` and stores under its key: the
+ *  line is dropped, and every later one waits for a server that inserts. */
 function verdict(res, { op, body }) {
   const status = Number(res?.status) || 0;
   const detail = res?.body?.detail;
   if (status >= 200 && status < 300) {
-    return op === "cost.record_turns" && body?.turns?.length && res.body?.recorded === 0 ? "refused" : "sent";
+    return op === "cost.record_turns" && body?.turns?.length && res.body?.recorded === 0 ? "unrecorded" : "sent";
   }
   if (status === 409 && detail?.code === "IDEMPOTENT_CONFLICT") return "conflict";
   // The server's own state (a store not set up, session protection off), not
@@ -515,7 +516,7 @@ function postOp(srv) {
  * record, fail closed, read again before each post and before the put-back, so
  * for a line the pass did not reach too) is dropped (`off_record`); one whose op
  * `allowed(op)` refuses is kept; a 2xx ends it, except a usage write the server
- * did not record, which is dropped (`refused`); a 409
+ * did not record, which is dropped (`refused`) and stops the pass; a 409
  * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a 503
  * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
  * configuration refusal keeps it and stops the pass (`verdict`), unless its
@@ -659,6 +660,11 @@ export async function replayWrites({
         if (isOff(line.session_id) === false) break;
         tally(e, "off_record"); // switched off during the post: the line leaves the disk now
         continue;
+      }
+      if (v === "unrecorded") {
+        tally(e, "refused");
+        at += 1; // the put-back starts after it
+        break;
       }
       if (v === "sent") sum.sent += 1;
       else tally(e, v);

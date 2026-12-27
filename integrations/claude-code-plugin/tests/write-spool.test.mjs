@@ -188,7 +188,7 @@ test("appendWrite: a 0600 spool of the named fields, with no bearer or cookie an
     const files = fs.readdirSync(tmp).filter((f) => f !== "home");
     assert.equal(files.length, 1);
     assert.match(files[0], SPOOL_RE);
-    if (process.platform !== "win32") assert.equal(fs.statSync(path.join(tmp, files[0])).mode & 0o777, 0o600);
+    assertMode(path.join(tmp, files[0]), 0o600);
     const text = fs.readFileSync(path.join(tmp, files[0]), "utf8");
     assert.ok(!text.includes(TOKEN) && !/authorization|cookie/i.test(text));
     const [line] = lines(tmp);
@@ -1319,21 +1319,25 @@ test("a replay drops an off-record line whose plane is off, one switched off aft
     assert.equal(spoolBacklog({ tmp, now }).drops.off_record, 2);
   }));
 
-test("a usage write answered 200 with nothing recorded counts as a drop, and the pass goes on", () =>
+test("a usage write answered 200 with nothing recorded counts as a drop, and the lines behind it wait", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
     const turns = [{ message_id: "m1" }];
     seed(tmp, [
-      { key: "lost", op: "cost.record_turns", body: { turns }, ts_ms: now - 4000 },
-      { key: "stored", op: "cost.record_turns", body: { turns }, ts_ms: now - 3000 },
-      { key: "empty", op: "cost.record_turns", body: { turns: [] }, ts_ms: now - 2000 },
+      { key: "stored", op: "cost.record_turns", body: { turns }, ts_ms: now - 5000 },
+      { key: "empty", op: "cost.record_turns", body: { turns: [] }, ts_ms: now - 4000 },
+      { key: "lost", op: "cost.record_turns", body: { turns }, ts_ms: now - 3000 },
+      { key: "usage", op: "cost.record_turns", body: { turns }, ts_ms: now - 2000 },
       { key: "event", ts_ms: now - 1000 },
     ]);
     const s = server((key) => ({ status: 200, body: { recorded: key === "stored" ? 1 : 0 } }));
     const out = await replayWrites({ tmp, now, post: s.post, isOff: () => false });
-    assert.equal(s.calls.length, 4);
-    assert.deepEqual([out.sent, out.refused, out.kept], [3, 1, 0]);
-    assert.deepEqual(keys(tmp), []);
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["stored", "empty", "lost"],
+    );
+    assert.deepEqual([out.sent, out.refused, out.kept], [2, 1, 2]);
+    assert.deepEqual(keys(tmp), ["usage", "event"]);
     assert.equal(spoolBacklog({ tmp, now }).drops.refused, 1);
   }));
 

@@ -210,9 +210,10 @@ is JSON on stdin.
   an answer, and drops a line of one that went off the record meanwhile and goes
   on. Before it puts the rest back it reads their sessions once more, so an
   off-record line it did not reach, or whose plane is off, leaves the disk too.
-  It also drops a line the server refuses for good (a 403 or 404 included), a
-  usage write answered 200 with `recorded: 0` (the insert failed) and a line past
-  24 hours less two minutes. A line whose cited run the server does
+  It also drops a line the server refuses for good (a 403 or 404 included) and a
+  line past 24 hours less two minutes. A usage write answered 200 with
+  `recorded: 0` (the insert failed) is dropped too, and the replay stops there, so
+  the lines behind it wait for a server that inserts. A line whose cited run the server does
   not know (422 `derivation_unknown`) is posted once more without the citation.
   Each post may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that is longer,
   within the replay's one minute. A line waits for the token that sent it: when a
@@ -2533,7 +2534,6 @@ in.
   those repositories: about three quarters of the pick's gain was on reports
   where the model could name the changed function with no index, so the gain
   on private code is unconfirmed.
-
 - **loom-prompt-rows.** A prompt that reads as a bug report carries the
   lines of three memory rows of the checkout's repository: one test cost
   line, at most two command conventions lines and one command cost line,
