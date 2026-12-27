@@ -2843,16 +2843,34 @@ key and `created_at`. Their layout is the document copy's: `cid` 0 is the fresh 
 embedding_model)` and then the cluster, and the vector column takes the Quantized codec.
 What differs is below.
 
-**No band.** Every memory copy row has `band` 0, so a namespace's rows share one of the
-64 partitions. A band places a namespace's rows in partitions of its own by cluster, so
-taking or freeing one moves every row the namespace holds, and the memory build's
-rewrite moves rows between clusters inside their partition only. The candidate read
-names the sort key's prefix, so a read of a large namespace touches the granules of its
-probed clusters alone either way. Writes pay for the shared partition: a part holds the
-rows of every namespace in its partition, so the build's rewrite deletes, its dead-row
-deletes and an erasure's delete of one namespace rewrite the row mask of parts that
-hold other namespaces' rows too, and merges merge those namespaces together. A large
-namespace's rewrite costs in proportion to the parts it touches, not to its own rows.
+**A band at the first training.** A namespace's build asks for a band when it first
+trains a copy, as the document build does ([partitions](#clusters-of-the-coded-copy)):
+the lowest of 64, 72, 80, ... that no namespace of that copy holds and whose partitions
+hold no active part, while every band and the new one keep their 8 partitions within
+`LOOM_VECTOR_INDEX_PART_BUDGET` (`budget.allocate_band`). The namespace's `band` row
+(for `memory_ivf`) or `band/memory/chunks` row (for `memory_chunk_ivf`) records it, its
+value the band's first partition; with no room the value is 0, the detail names the
+setting that held it, and the copy is clustered in its shared bucket and asks again at
+its next training. The document copy keeps its band in the detail of its
+`table/documents` row instead: a `table` row is one per class, and memory has two copies
+under one class, whose writes read the band from the cached state's values, which carry
+no detail, so each memory copy keeps a `band` row whose value is the band. A namespace
+below the scan threshold never trains and keeps its shared bucket. A write reads the
+band from its org's cached state (`copy_writes.ivf_bands`) and files its fresh-tier rows
+under it, and so does the build's fill. The rewrite and the moves of the fresh tier take
+every row of the namespace into the band, and read a row of another band as a row of no
+cluster: one filed before the band, by a writer whose cached state is older, or by a
+build that writes `band` 0, is inserted again in the band, and its former row is deleted
+by cluster, band and key, so the delete leaves the row inserted in its place under the
+same cluster. The build's rewrite deletes, its dead-row deletes and an erasure's delete
+of a namespace with a band then rewrite the row masks of its band's parts alone, and
+merges keep its rows apart from other namespaces'. No read names the band: the candidate
+read names `(org, namespace, embedding_model, scope, set_id)` and the clusters, so it
+reads the same rows whichever partition holds them. A band is freed with its row: the
+hourly sweep empties the `band` row of a namespace that left `ivf` once its rows are
+deleted, a namespace erasure deletes it with the namespace's state
+(`memory_vectors.drop`), and a user erasure keeps it for the build that fills the copy
+again. A band no row names is taken again once its partitions hold no active part.
 
 **Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
 rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.
@@ -2868,13 +2886,14 @@ begins, no search reads a copy and `knowledge.vector_search_set` refuses `ivf` f
 memory.
 
 **One build a copy.** `memory_ivf` clusters both scopes and both legs of a namespace
-under one generation, named by the namespace's bare `build` and `generation` rows, with
-centroids of scope `''`; `memory_chunk_ivf` under `build/memory/chunks`,
-`generation/memory/chunks` and centroids of scope `chunks`. Each build runs after the
-`hnsw` turns of its plane over the same state read (`build.Plane.after_pass`): it fills
-the copy from the base table's servable rows a range at a time, deletes the dead rows,
-and serves the copy as one cluster below the scan threshold (`thresholds.scan_rows`), or
-trains, rewrites and checks recall@10 on each leg as the document build does
+under one generation, named by the namespace's bare `build`, `generation` and `band`
+rows, with centroids of scope `''`; `memory_chunk_ivf` under `build/memory/chunks`,
+`generation/memory/chunks`, `band/memory/chunks` and centroids of scope `chunks`. Each
+build runs after the `hnsw` turns of its plane over the same state read
+(`build.Plane.after_pass`): it fills the copy from the base table's servable rows a
+range at a time, deletes the dead rows, and serves the copy as one cluster below the
+scan threshold (`thresholds.scan_rows`), or trains, rewrites and checks recall@10 on
+each leg as the document build does
 ([clusters of the coded copy](#clusters-of-the-coded-copy)): a check the pass's budget
 cuts keeps the exact neighbours it read in the build row and goes on from them in the
 next pass. A ready build moves its fresh tier into its clusters once it holds a
@@ -2928,8 +2947,10 @@ passes from a cursor the build row keeps
   since the memory build has no re-centre of single clusters.
 - The build's hourly sweep deletes the copy rows, centroids and `generation` row of a
   namespace whose method has left `ivf`, once no write and no read takes the row it
-  replaced. It walks the copy's namespaces in order inside the pass's budget, and a
-  sweep the budget cut goes on at the next pass from the namespace it stopped at.
+  replaced, and empties its `band` row. It walks in order the namespaces that hold the
+  copy's rows or a band of it inside the pass's budget, so a band whose rows went
+  another way is freed too, and a sweep the budget cut goes on at the next pass from the
+  namespace it stopped at.
 - A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
   `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
   from the new vectors.

@@ -65,12 +65,13 @@ async def meeting(
     again (the last part of its address), changed at `modified`. `permissions`: the list
     a mirrored source's turn read for it."""
     meeting_id = meeting_id or uuid.uuid4().hex[:10]
+    link = f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings"
     f = {
         "id": f"rec-{meeting_id}",
         "name": title,
         "modifiedTime": (modified or at).isoformat().replace("+00:00", "Z"),
         "start": at.isoformat().replace("+00:00", "Z"),
-        "uri": f"https://api.zoom.us/v2/meetings/{meeting_id}/recordings",
+        "uri": mirror_uri(link, src.source_id) if src.mirror else link,
         "meeting_id": meeting_id,
     }
     entries = [Entry(12.0 * n, 12.0 * n + 10.0, who, words) for n, (who, words) in enumerate(lines)]

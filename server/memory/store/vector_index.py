@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
 from server.core import instances
@@ -422,33 +423,34 @@ class Targets(NamedTuple):
     """Where a batch's index rows go: the model and width each namespace of an org takes
     index rows of, by org, whether a version takes its key row beside its value row
     (`key_leg`), and the (org, namespace) pairs whose memory scopes take `ivf`, whose
-    rows the coded copy `loom.memory_ivf` holds (`copies`)."""
+    rows the coded copy `loom.memory_ivf` holds, each with the band they take there
+    (`copy_bands`)."""
 
     orgs: dict[str, dict[str, tuple[str, int]]]
     key_leg: bool = False
-    copies: frozenset[tuple[str, str]] = frozenset()
+    copy_bands: Mapping[tuple[str, str], int] = MappingProxyType({})
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_embeddings`
     rows, from each org's cached state (`index_state.index_targets`,
-    `copy_writes.ivf_namespaces`), the orgs read concurrently, and, when one takes rows,
-    the key leg's gate (`key_leg`). An org whose state cannot be read takes none: the
+    `copy_writes.ivf_bands`), the orgs read concurrently, and, when one takes rows, the
+    key leg's gate (`key_leg`). An org whose state cannot be read takes none: the
     build's walk, and the `ivf` build's audit, copy its rows. With the index turned off
     for the deployment the copies' targets alone are read. A caller that holds locks to
     write the batch reads these once before it takes them, to warm both caches, and
     again inside them right before the index insert, which reads no state of its own."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies = await copy_writes.ivf_namespaces(rows)
+    copy_bands = await copy_writes.ivf_bands(rows, band_slot=copy_writes.BAND_SLOT)
     targets: dict[str, dict[str, tuple[str, int]]] = {}
     if not switched_off():
         found = await asyncio.gather(
             *(index_state.index_targets(MEMORY_INDEX, org) for org in orgs)
         )
         targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
-    if not targets and not copies:
+    if not targets and not copy_bands:
         return Targets({})
-    return Targets(targets, await key_leg(), copies)
+    return Targets(targets, await key_leg(), copy_bands)
 
 
 async def write_index_rows(
@@ -458,9 +460,9 @@ async def write_index_rows(
     the batch itself: every row that meets the row predicate, of a namespace `targets`
     names, with its key row when `targets` takes the key leg (`read_targets`,
     `vector_index.index_rows`, `vector_copy.copy_rows`). Copy rows go in the fresh tier,
-    which the namespace's `ivf` build moves into its clusters."""
-    if targets.copies:
-        copies = copy_rows(rows, namespaces=targets.copies, key_leg=targets.key_leg)
+    under the namespace's band, and its `ivf` build moves them into its clusters."""
+    if targets.copy_bands:
+        copies = copy_rows(rows, bands=targets.copy_bands, key_leg=targets.key_leg)
         await copy_writes.insert_copy_rows(COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.orgs.items():
