@@ -792,6 +792,15 @@ def test_a_lowercase_implementation_request_checks_the_declarations_before_the_f
     ) == ("src/open.ts",)
 
 
+def test_a_folded_filename_does_not_implement_the_interface_it_declares():
+    reader = _file("src/reader.ts", _symbol("Reader", "src.reader::Reader", kind="interface"))
+    catalog = _catalog(reader)
+    assert catalog.shortlist("Where is reader implemented?", expected_commit=_HEAD) == ()
+    assert catalog.shortlist("Where is Reader defined?", expected_commit=_HEAD) == (
+        "src/reader.ts",
+    )
+
+
 def test_a_lowercase_topic_can_still_refer_to_a_concrete_type():
     catalog = _catalog(_file("src/buffer.go", _symbol("buffer", "src::buffer", kind="struct")))
     assert catalog.shortlist("Where is buffer implemented?", expected_commit=_HEAD) == (

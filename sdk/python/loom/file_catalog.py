@@ -42,6 +42,25 @@ class _Declaration:
     name: str
 
 
+def _typescript_contracts(path: str, rows: list[_Declaration]) -> list[_Declaration]:
+    if not path.lower().endswith((".ts", ".tsx", ".mts", ".cts")):
+        return []
+    # Interface method signatures are functions in the listing. Match the full
+    # owner within this file once, even when many namespaces reuse a class name.
+    interfaces = {d.qualified.replace("::", ".") for d in rows if d.kind == "interface"}
+    return [
+        d
+        for d in rows
+        if d.kind in ("interface", "type")
+        or (
+            interfaces
+            and d.kind in ("function", "method")
+            and d.qualified.replace("::", ".").removesuffix("." + d.name.replace("::", "."))
+            in interfaces
+        )
+    ]
+
+
 def _module(path: str, rows: list[_Declaration], file: Mapping[str, Any]) -> Topic:
     size = file.get("size_bytes")
     return topic(
@@ -70,6 +89,7 @@ class FileCatalog:
     _modules: tuple[Topic, ...] = field(repr=False)
 
     _links: tuple[Link, ...] = field(default=(), repr=False)
+    _contracts: frozenset[_Declaration] = field(default_factory=frozenset, repr=False)
 
     def _matches(self, name: str, *, stored: bool = False) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
@@ -128,17 +148,10 @@ class FileCatalog:
             return None
         return DeferredSources(self, paths, read_at_commit)
 
-    def _typescript_contract(self, row: _Declaration) -> bool:
-        if not row.path.lower().endswith((".ts", ".tsx", ".mts", ".cts")):
-            return False
-        if row.kind in ("type", "interface"):
-            return True
-        # TypeScript labels an interface method signature as a function.
-        owner = row.qualified.replace("::", ".").removesuffix("." + row.name.replace("::", "."))
-        return any(
-            d.kind == "interface" and d.path == row.path and d.qualified.replace("::", ".") == owner
-            for d in self._owners.get(owner.rsplit(".", 1)[-1], ())
-        )
+    def _contract_at(self, path: str, name: str) -> bool:
+        # Topic and passage matching can fold case even for an explicit name.
+        folded = name.lower()
+        return any(d.path == path and d.name.lower() == folded for d in self._contracts)
 
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
@@ -166,7 +179,7 @@ class FileCatalog:
                 return ()
             # A contract and the code implementing it can live in different files.
             if implementation and any(
-                d.kind != "function" or self._typescript_contract(d) for d in matches
+                d.kind != "function" or d in self._contracts for d in matches
             ):
                 return ()
             paths = {d.path for d in matches}
@@ -190,9 +203,7 @@ class FileCatalog:
             query, connected(query, (), self._owners, self._links)
         )
         # A lowercase request can match the filename of the contract itself.
-        if implementation and any(
-            d.path in answer and self._typescript_contract(d) for d in self._owners.get(name, ())
-        ):
+        if implementation and any(self._contract_at(path, name) for path in answer):
             return ()
         return answer
 
@@ -317,6 +328,7 @@ def from_files(
     ):
         return None
     owners: dict[str, list[_Declaration]] = defaultdict(list)
+    contracts: set[_Declaration] = set()
     modules: list[Topic] = []
     by_file: list[list[_Declaration]] = []
     paths: set[str] = set()
@@ -339,6 +351,7 @@ def from_files(
         paths.add(path)
         by_file.append(records)
         if implementation_path(path):
+            contracts.update(_typescript_contracts(path, records))
             modules.append(_module(path, records, row))
             for record in records:
                 owners[record.name].append(record)
@@ -355,4 +368,5 @@ def from_files(
         by_name,
         tuple(modules),
         read_links(files, by_file) if include_links else (),
+        frozenset(contracts),
     )
