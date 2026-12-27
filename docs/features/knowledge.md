@@ -5158,16 +5158,17 @@ whose sync block the caller is shown, and null to every other caller: its switch
 it mines (`select`, each value with the name the source's items show for it), its
 exclusions, its daily budget and whether that is the deployment's, its quiet period and,
 while its switch is on, what it spent in the current UTC day, the documents queued for
-the next day's budget and pending, and whether its stored documents are still being found
-(`discovering`); a source whose switch is off answers 0 and false for them, and costs no
-read. Of those sources, one whose documents are never mined answers `not_mined`, the
-sentence that says why: a client reads it first, since the view's other fields are left
-at their zero values. A failed read of the spend or
-of the discovery state leaves its figures at 0 and names `mining_unread` in `degraded`.
-A switch sent to a source assigned to a worker subject, by `knowledge.source.update` or a
-later `knowledge.source.worker_assign`, stores `set_by_admin` with it. A native source's
-switch lives apart from its mining options, so an update of it stores no reason: a
-default whose value the switch no longer has reads `set_by_admin`.
+the next day's budget and pending, and whether its stored documents are still being
+found (`discovering`); a source whose switch is off answers 0 and false for them, and
+costs no read. Of those sources, one whose documents are never mined answers
+`not_mined`, the sentence that says why: a client reads it first, since the view's other
+fields are left at their zero values. A failed read of the spend or of the discovery
+state leaves its figures at 0 and names `mining_unread` in `degraded`. A switch sent to
+a source assigned to a worker subject, by `knowledge.source.update` or a later
+`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source
+holds already writes nothing and keeps its reason. A native source's switch lives apart
+from its mining options, so an update of it stores no reason: a default whose value the
+switch no longer has reads `set_by_admin`.
 
 `loom knowledge source inspect` prints the view in the lines the source card shows,
 from one set of cases both read (`sdk/testdata/mining_view_lines.json`):

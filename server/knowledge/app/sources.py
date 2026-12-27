@@ -5559,8 +5559,9 @@ async def _set_mining(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     """Set a source's mining options (`mining`, merged into the stored ones by
-    `merge_mining`) and, for a source assigned to a worker subject, turn its mining on or
-    off with the reason that an admin set it, sent with no other change, for a namespace
+    `merge_mining`) and, for a source assigned to a worker subject, turn its mining on
+    or off with the reason that an admin set it (a switch it holds already keeps its
+    reason, `mining_defaults.set_switch`), sent with no other change, for a namespace
     administrator. Both live in the source's controls row (`mining_json`), since every
     assignment rewrites its registration row's options: written under the sources lease
     with its other controls and every stored mining key it does not change carried, once
@@ -5600,7 +5601,7 @@ async def _set_mining(
         if sent is not None:
             after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
         if input.mine_decisions is not None:
-            after = {**after, **mining_defaults.admin_switch(input.mine_decisions)}
+            after = mining_defaults.set_switch(after, input.mine_decisions)
         if after != before:
             await source_controls.write_controls(
                 fresh,

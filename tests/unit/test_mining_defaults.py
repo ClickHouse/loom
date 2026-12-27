@@ -1,11 +1,12 @@
-"""A new source's decision mining default: the origin of each kind and declared shape, the
-switch an add or a first assignment stores with none sent (on only for an origin
-`knowledge_mine_decisions_default_origins` lists) or with that default sent, the answer's
-`applied` entry naming the setting, the reason stored with the source's mining options, a later assignment with none
-sent keeping the stored switch and one that sends it storing it as an admin's, and the
-mining options an add sends: stored beside the reason once every process mines within
-them, and refused before any probe for a source never mined, a field both sent and reset
-or a selection field the kind does not record."""
+"""A new source's decision mining default: the origin of each kind and declared shape,
+the switch an add or a first assignment stores with none sent (on only for an origin
+`knowledge_mine_decisions_default_origins` lists) or with that default sent, the
+answer's `applied` entry naming the setting, the reason stored with the source's mining
+options, a later assignment with none sent keeping the stored switch, one that sends
+another storing it as an admin's and one that sends the stored switch keeping its
+reason, and the mining options an add sends: stored beside the reason once every process
+mines within them, and refused before any probe for a source never mined, a field both
+sent and reset or a selection field the kind does not record."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from server.knowledge.domain.mining_defaults import (
     Choice,
     applied,
     choose,
+    set_switch,
     shown_reason,
     source_origin,
     stored_reason,
@@ -107,6 +109,20 @@ def test_a_default_reason_the_switch_no_longer_has_reads_as_set_by_an_admin() ->
     assert shown_reason(ORIGIN_NOT_LISTED, True) == SET_BY_ADMIN
     assert shown_reason(SET_BY_ADMIN, False) == SET_BY_ADMIN
     assert shown_reason("", True) == ""
+
+
+def test_an_admin_s_switch_the_source_holds_keeps_the_stored_reason() -> None:
+    """Fails when a sent switch the source already holds is stored as an admin's, so a
+    repeated call writes and the card says an admin set a switch that never changed."""
+    held = {"mine_decisions": True, "default_reason": ORIGIN_LISTED, "daily_budget_usd": 5.0}
+    assert set_switch(held, True) == held
+    assert set_switch(held, False) == {
+        **held,
+        "mine_decisions": False,
+        "default_reason": SET_BY_ADMIN,
+    }
+    # With no switch stored, the source reads off: either switch sent is the admin's.
+    assert set_switch({}, False) == {"mine_decisions": False, "default_reason": SET_BY_ADMIN}
 
 
 def test_the_setting_lists_the_released_origins_and_refuses_any_other() -> None:
@@ -357,6 +373,21 @@ def test_a_later_assignment_that_sends_only_the_switch_answers_and_previews_a_ch
     # Sent again, the switch is already as sent: nothing would be written, and nothing is.
     assert _preview(mine_decisions=True).changed is False
     assert _assign(mine_decisions=True).changed is False and len(kept["written"]) == 1
+
+
+def test_an_identical_assignment_again_keeps_the_switch_its_default_set(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the identical call that made a source, sent again with the switch its
+    origin's default holds, rewrites that switch as an admin's: it answers and previews a
+    change, and the card says an admin set a switch that never changed."""
+    kept = _assigned_controls(monkeypatch, registry)
+    monkeypatch.setattr(settings, SETTING, "document")
+    assert _assign(mine_decisions=True).created is True
+    assert _preview(mine_decisions=True).changed is False
+    assert _assign(mine_decisions=True).changed is False and kept["written"] == []
+    by_default = {"default_reason": ORIGIN_LISTED, "mine_decisions": True}
+    assert json.loads(kept["stored"].mining_json) == by_default
 
 
 def test_a_first_assignment_of_a_listed_origin_mines(

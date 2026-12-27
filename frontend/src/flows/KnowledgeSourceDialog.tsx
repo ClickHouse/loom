@@ -426,7 +426,7 @@ function SourceRegistration({
     notice: string;
     channels: KnowledgeSourceChannel[];
     /** The mining switch the check took by default, which the notice names, and its line;
-     *  null when the form sent one or none was taken. */
+     *  null when the form sent one other than the default, or none was taken. */
     mining: boolean | null;
     miningLine: string;
     /** A source with media: what transcribing it would take, or that it could not be read. */

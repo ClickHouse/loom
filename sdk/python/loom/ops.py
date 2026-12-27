@@ -11509,7 +11509,7 @@ class AuditReadsOutput(TypedDict, total=False):
 
 
 class Applied(TypedDict, total=False):
-    "A request option the read served differently from how it was asked."
+    "A request option served otherwise than asked, or whose default a write took."
 
     field: Required[str]
     requested: Required[Any]

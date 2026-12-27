@@ -3,17 +3,17 @@
 HTTP router in this process (`tests/integration/_archived.py`), the add's probe answered
 in-process.
 
-Two adds of one kind under the deployment's list of default origins: the one whose origin
-is not listed is stored off and the one whose origin is listed on, each answer naming the
-default in `applied` with the setting, and `list` and `inspect` saying why the switch
-holds; a switch sent with the add other than its origin's default is stored as sent, set
-by an admin (`loom knowledge source add --mining` sends `mine_decisions: true`, on for an
-origin not listed), and an update of a default reads as set by an admin. A source stored before the reason was
-kept reads its switch with no reason. The assignment that makes a worker source takes the
-default for its origin, and a later assignment that sends no switch keeps the stored one.
-An update of the budget alone (the body `--mining-budget 50` sends) keeps the stored
-selection and exclusions. A source kept in the mirror, never mined, is served why and no
-other mining field.
+Two adds of one kind under the deployment's list of default origins: the one whose
+origin is not listed is stored off and the one whose origin is listed on, each answer
+naming the default in `applied` with the setting, and `list` and `inspect` saying why
+the switch holds; a switch sent with the add other than its origin's default is stored
+as sent, set by an admin (`loom knowledge source add --mining` sends
+`mine_decisions: true`, on for an origin not listed), and an update of a default reads
+as set by an admin. A source stored before the reason was kept reads its switch with no
+reason. The assignment that makes a worker source takes the default for its origin, and
+a later assignment that sends no switch keeps the stored one. An update of the budget
+alone (the body `--mining-budget 50` sends) keeps the stored selection and exclusions.
+A source kept in the mirror, never mined, is served why and no other mining field.
 
 A defect these fail on: a default read from the wrong origin, a reason dropped by the
 controls write, a later assignment that writes the default again over an admin's switch,

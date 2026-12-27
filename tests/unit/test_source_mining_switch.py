@@ -147,9 +147,10 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
 ) -> None:
     """Fails when an assigned source reads on with no mining option, when its switch is
     written anywhere but its controls row's mining options (every assignment rewrites its
-    registration row's options) or without the reason that an admin set it, when it is
-    written before every process runs the table's migration, or when a mirrored source may
-    turn mining on."""
+    registration row's options) or without the reason that an admin set it, when a switch
+    the source holds is written again over the reason it holds by, when it is written
+    before every process runs the table's migration, or when a mirrored source may turn
+    mining on."""
     src = _assigned()
     fake.rows[(src.org, src.namespace, src.name)] = src
     assert not mining.mines(src, "")
@@ -171,6 +172,12 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
     written = governed.count_of("insert controls")
     turn(True)  # a value the source holds writes nothing
     assert governed.count_of("insert controls") == written
+    # Nor does it take the reason from a switch its origin's default set.
+    by_default = {"default_reason": "origin_listed", "mine_decisions": True}
+    governed.controls[src.name]["mining_json"] = json.dumps(by_default)
+    turn(True)
+    assert governed.count_of("insert controls") == written
+    assert json.loads(governed.controls[src.name]["mining_json"]) == by_default
     turn(False)
     off = {"default_reason": "set_by_admin", "mine_decisions": False}
     assert json.loads(governed.controls[src.name]["mining_json"]) == off

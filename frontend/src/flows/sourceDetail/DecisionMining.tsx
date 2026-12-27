@@ -277,7 +277,10 @@ function MiningBlock({
               busy={busy === "budget"}
               aria-disabled={!budgetChanged || (busy !== null && busy !== "budget") || undefined}
               onClick={() =>
-                budgetChanged && budget !== null && void setOptions("budget", { daily_budget_usd: budget })
+                busy === null &&
+                budgetChanged &&
+                budget !== null &&
+                void setOptions("budget", { daily_budget_usd: budget })
               }
             >
               {SAVE_BUDGET}
@@ -315,7 +318,9 @@ function MiningBlock({
               htmlType="button"
               busy={busy === "quiet"}
               aria-disabled={!quietChanged || (busy !== null && busy !== "quiet") || undefined}
-              onClick={() => quietChanged && quiet !== null && void setOptions("quiet", { quiet_period_s: quiet })}
+              onClick={() =>
+                busy === null && quietChanged && quiet !== null && void setOptions("quiet", { quiet_period_s: quiet })
+              }
             >
               {SAVE_QUIET}
             </BusyButton>

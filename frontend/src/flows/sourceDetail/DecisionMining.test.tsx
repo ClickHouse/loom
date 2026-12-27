@@ -205,6 +205,28 @@ describe("DecisionMining", () => {
     expect(reset).not.toHaveAttribute("aria-busy");
   });
 
+  // Fails when a save starts while another runs: the first to end clears the busy state
+  // of the one still in flight.
+  it("starts no budget save while a quiet period save runs", async () => {
+    let answer: (r: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    shown(source({ daily_budget_usd: 40, daily_budget_default: false }));
+    const user = userEvent.setup();
+    const quiet = screen.getByLabelText(QUIET_LABEL);
+    await user.clear(quiet);
+    await user.type(quiet, "90");
+    await user.click(screen.getByRole("button", { name: SAVE_QUIET }));
+    const budget = screen.getByLabelText(BUDGET_LABEL);
+    await user.clear(budget);
+    await user.type(budget, "50");
+    await user.click(screen.getByRole("button", { name: SAVE_BUDGET }));
+    expect(sent()).toEqual([{ name: "eng-chat", mining: { quiet_period_s: 5400 } }]);
+    expect(screen.getByRole("button", { name: SAVE_QUIET })).toHaveAttribute("aria-busy", "true");
+    answer(new Response(JSON.stringify({ name: "eng-chat" })));
+    await settle();
+    expect(sent()).toHaveLength(1);
+  });
+
   it("sends the quiet period in seconds alone, and offers the default only for a value of its own", async () => {
     shown(source({}));
     expect(screen.queryByRole("button", { name: new RegExp(USE_DEFAULT) })).toBeNull();

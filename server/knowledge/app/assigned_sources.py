@@ -747,7 +747,7 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         # Before the registry row: a controls row of a source id the registry never held
         # is read as no row.
-        switched = await _write_mining(plan, mined.keys)
+        switched = await _write_mining(plan, mined)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
         detail = plan.detail
@@ -806,11 +806,12 @@ async def handle_knowledge_source_worker_assign(
 
 @dataclasses.dataclass(frozen=True)
 class _Mining:
-    """What an assignment stores of its source's mining: the keys it sets in the source's
-    mining options (None sets none), the answer's `applied` and the origin of a source it
-    made."""
+    """What an assignment stores of its source's mining: the mining options of a source it
+    makes or the switch a later call sends (None for none), the answer's `applied` and the
+    origin of a source it made."""
 
     keys: dict[str, Any] | None = None
+    switch: bool | None = None
     applied: list[Applied] = dataclasses.field(default_factory=list)
     origin: str = ""
 
@@ -822,31 +823,31 @@ def _require_minable(input: WorkerAssignFields, plan: _Plan) -> None:
         raise BadConfigError(why, reason="mine_decisions")
 
 
-def _later_switch(input: WorkerAssignFields, plan: _Plan) -> dict[str, Any] | None:
-    """The mining options a later call's sent switch sets on a source that may mine, set by
-    an admin; None for the call that makes the source, a call that sends none, and a
-    source whose documents are never mined."""
-    if plan.created or input.mine_decisions is None or mining.refusal(plan.row):
+def _later_switch(input: WorkerAssignFields, plan: _Plan) -> bool | None:
+    """The switch a later call sends to a source that may mine; None for the call that
+    makes the source, a call that sends none, and a source whose documents are never
+    mined."""
+    if plan.created or mining.refusal(plan.row):
         return None
-    return mining_defaults.admin_switch(input.mine_decisions)
+    return input.mine_decisions
 
 
 async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _Mining:
     """The switch the assignment stores in its source's controls, checked before any
     write. The call that makes the source stores the switch sent, else the default for the
     origin of the shape it declares (`mining_defaults.choose`), with the reason; a later
-    call stores only a switch it sends, set by an admin. A sent switch waits for every live
-    process to mine assigned sources (503 `rollout_incomplete`); a default is stored once
-    this process last saw every live one do so (`fleet_at_cached`) and before then stores
-    nothing, so the source reads off. A source whose documents are never mined stores
-    none."""
+    call stores only a switch it sends that the source does not hold, set by an admin
+    (`mining_defaults.set_switch`). A sent switch waits for every live process to mine
+    assigned sources (503 `rollout_incomplete`); a default is stored once this process
+    last saw every live one do so (`fleet_at_cached`) and before then stores nothing, so
+    the source reads off. A source whose documents are never mined stores none."""
     _require_minable(input, plan)
     sent = input.mine_decisions
     if not plan.created or mining.refusal(plan.row):
         later = _later_switch(input, plan)
         if later is not None:
             await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
-        return _Mining(later)
+        return _Mining(switch=later)
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
     if sent is not None:
         await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
@@ -858,25 +859,29 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
         refused=False,
         listed=settings.knowledge_mine_decisions_default_origin_set(),
     )
-    return _Mining(mining_defaults.switch_options(choice), mining_defaults.applied(choice), origin)
+    return _Mining(
+        keys=mining_defaults.switch_options(choice),
+        applied=mining_defaults.applied(choice),
+        origin=origin,
+    )
 
 
-async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> bool:
-    """Set `keys` in the mining options of `plan`'s source under the sources lease, and
-    whether that wrote: a new controls row of the defaults for a source the assignment
-    makes, else the stored row with every other control and mining key kept; a row that
-    already holds them writes nothing."""
-    if keys is None:
-        return False
+async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
+    """Store `mined` in the mining options of `plan`'s source under the sources lease, and
+    whether that wrote: a new controls row of the defaults with its keys for a source the
+    assignment makes, else a later call's switch in the stored row with every other
+    control and mining key kept; a row that already holds that switch writes nothing."""
     row = plan.row
-    if plan.created:
+    if mined.keys is not None:
         defaults = controls_domain.defaults(row.kind, row.source_id)
-        mining_json = json.dumps(dict(keys), sort_keys=True)
+        mining_json = json.dumps(mined.keys, sort_keys=True)
         await source_ops._insert_add_controls(
             row, (dataclasses.replace(defaults, mining_json=mining_json), "")
         )
         return True
-    merged = await _merged_mining(row, keys)
+    if mined.switch is None:
+        return False
+    merged = await _merged_mining(row, mined.switch)
     if merged is None:
         return False
     stored, after = merged
@@ -890,13 +895,14 @@ async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> bool:
 
 
 async def _merged_mining(
-    row: KnowledgeSource, keys: Mapping[str, Any]
+    row: KnowledgeSource, on: bool
 ) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
-    """The stored controls of the existing source `row` and its mining options with `keys`
-    set; None when they already hold them."""
+    """The stored controls of the existing source `row` and its mining options with the
+    switch `on` an admin sent (`mining_defaults.set_switch`); None when they hold it
+    already."""
     stored = await source_controls.stored_controls(row)
     before = controls_domain.mining_options(stored.controls.mining_json)
-    after = {**before, **keys}
+    after = mining_defaults.set_switch(before, on)
     return None if after == before else (stored, after)
 
 
