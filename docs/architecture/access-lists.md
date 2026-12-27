@@ -344,8 +344,9 @@ Two request headers change how a call resolves:
   list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
   which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. The framework
   stores and sessions (LangGraph, Strands, OpenAI Agents, Agno, Mastra), the Haystack
-  `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents` and the lookup
-  before a write or delete) and the Java chat memories (Spring AI's
+  `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents`, the lookup
+  before a write or delete, and the get of each hit a `LoomRetriever` search returns)
+  and the Java chat memories (Spring AI's
   `LoomChatMemoryRepository` and LangChain4j's `LoomChatMemoryStore`, through
   `ConversationWindow`) send no mark.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or

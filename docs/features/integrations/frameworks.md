@@ -199,8 +199,9 @@ application's behalf, not at a model's or a person's choice, so they read throug
 `include_per_item` set to the client's `automatic_per_item` and the header
 `X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
 framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra), the
-Haystack `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents` and the
-lookup before a write or delete) and the Java chat memories (Spring AI's
+Haystack `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents`, the
+lookup before a write or delete, and the get of each hit a `LoomRetriever` search
+returns) and the Java chat memories (Spring AI's
 `LoomChatMemoryRepository` and LangChain4j's `LoomChatMemoryStore`) read without the
 mark.
 
@@ -216,14 +217,14 @@ Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
 `SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
 an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
 Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
-`automatic_per_item` itself and keeps it in `to_dict`; it governs the reads of the
+`automatic_per_item` itself and keeps it in `to_dict`; it governs the search of the
 store's `LoomRetriever` alone.
 
 | Adapter                           | Reads it makes on its own                                                                                                                         |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
 | LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                                                         |
-| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)                                                             |
+| Haystack                          | `LoomRetriever` (`knowledge.search`)                                                                                                              |
 | DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
 | CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                                                         |
 | AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read unless its caller owns automatic work (`family.automatic()`) |
@@ -477,9 +478,9 @@ carry the variable name. A token supplied with `Secret.from_token` works at runt
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
 `agent=` (default `haystack`), `store=` (default `default`) and
 [`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
-in `to_dict`), which applies to the reads of a `LoomRetriever` over the store and not
-to the store's own reads. Explicit endpoint URLs cannot contain credentials, query
-strings or fragments.
+in `to_dict`), which applies to the search of a `LoomRetriever` over the store and not
+to the store's own reads, among them the retriever's get of each hit. Explicit endpoint
+URLs cannot contain credentials, query strings or fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,

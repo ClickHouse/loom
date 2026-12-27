@@ -687,7 +687,7 @@ def test_failed_retained_native_observation_withholds_documents(
 
 @pytest.mark.parametrize("kind", ["knowledge", "memory"])
 @pytest.mark.parametrize("mode", ["async", "invoke", "thread"])
-def test_protected_native_retriever_tool_stays_explicit(
+def test_protected_native_retriever_tool_keeps_explicit_protection_and_the_automatic_mark(
     tmp_path: Path, kind: str, mode: str
 ) -> None:
     original = SessionProtection.create(base=tmp_path / "original")

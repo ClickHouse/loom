@@ -61,7 +61,9 @@ CALLBACKS: list[tuple[str, str, tuple[str, ...], frozenset[str]]] = [
         ("_sync_search", "_aget_relevant_documents"),
         frozenset({"knowledge.search", "memory.search"}),
     ),
-    ("haystack", "LoomRetriever", ("run",), frozenset({"knowledge.search", "knowledge.get"})),
+    # It reads each hit its search chose as the store reads its own documents
+    # (`LoomDocumentStore._get`, in NOT_AUTOMATIC).
+    ("haystack", "LoomRetriever", ("run",), frozenset({"knowledge.search"})),
     (
         "google_adk",
         "LoomMemoryService",

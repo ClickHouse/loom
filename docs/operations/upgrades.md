@@ -900,7 +900,11 @@ an answer says a collection's limit withheld keys.
 
 No migration runs. During the rollout a replica of the previous build serves the pack's
 mirrored passages, and the copies the adapters' knowledge readers leave out, as before,
-and names `include_per_item` in `ignored_args`. A rollback leaves nothing behind.
+and names `include_per_item` in `ignored_args`. The adapters send the field on
+`knowledge.search` and `memory.search` alone, and no SDK raises when an answer of either
+names it, so their reads return what such a replica serves. An `automatic_read` of an op
+that checks the field, such as `knowledge.get`, raises `NotAppliedError` there. A
+rollback leaves nothing behind.
 
 ## Writes drawn from per-item reads
 

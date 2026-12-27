@@ -209,7 +209,7 @@ import json
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from loom import cli_history_restore, cli_history_served, per_item
 from loom.cli_curator import _line, _plural, _session, _session_options
@@ -717,17 +717,27 @@ def render_entry(entry: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part) for part in parts), text))
 
 
-async def _list(
-    args: argparse.Namespace, base_url: str | None
-) -> tuple[bool, str, list[str], list[str]]:
+class _Listed(NamedTuple):
+    """What `_list` keeps of the pages it printed."""
+
+    # Some page was not complete.
+    incomplete: bool
+    # The coverage sentence to end on: that of the last page that is not complete, else of
+    # the last page.
+    sentence: str
+    # The notes of the pages printed as text.
+    notes: list[str]
+    # The lines that say what the pages left out (`left_out_lines`): the sum of the pages'
+    # counts, each of the keys of its own window, and the limits they name.
+    left_out: list[str]
+
+
+async def _list(args: argparse.Namespace, base_url: str | None) -> _Listed:
     """Prints the page asked for, or with `--all` every page to the last, each as it
-    arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
-    whether any page was incomplete, the coverage sentence to end on (that of the last
-    page that is not complete, else of the last page), the notes of the pages printed
-    as text and the lines that say what the pages left out (`left_out_lines`): the sum
-    of the pages' counts, each of the keys of its own window, and the limits they name.
-    Nothing else is kept of a page once it is printed, and a page that fails leaves the
-    cursor it was asked with, then the notes of the pages before it."""
+    arrives: its entries and its gaps, or with `--json` its answer on one line, and
+    returns what it keeps of them (`_Listed`). Nothing else is kept of a page once it is
+    printed, and a page that fails leaves the cursor it was asked with, then the notes of
+    the pages before it."""
     incomplete, sentence = False, ""
     said: list[str] = []
     left_out = 0
@@ -763,7 +773,7 @@ async def _list(
             elif not incomplete:
                 sentence = str(coverage.get("summary") or "")
             if not more:
-                return incomplete, sentence, said, left_out_lines(left_out, limits)
+                return _Listed(incomplete, sentence, said, left_out_lines(left_out, limits))
 
 
 def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -1163,15 +1173,15 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        incomplete, sentence, said, left_out_said = asyncio.run(_list(args, base_url))
+        listed = asyncio.run(_list(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
     if not args.json:
-        for line in left_out_said:
+        for line in listed.left_out:
             print(line)
-        print(_line(sentence))
-        print_note_lines(said)
-    return 3 if args.fail_incomplete and incomplete else 0
+        print(_line(listed.sentence))
+        print_note_lines(listed.notes)
+    return 3 if args.fail_incomplete and listed.incomplete else 0
 
 
 class _NotRead(Exception):

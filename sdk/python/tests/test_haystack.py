@@ -163,13 +163,12 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
-    # The search and each get after it are the client's own reads; the writes are not.
-    first = next(i for i, (op, _, _) in enumerate(calls) if op == "knowledge.search")
-    assert all("read" not in body for _, body, _ in calls[:first])
-    assert [(op, body["read"]) for op, body, _ in calls[first:]] == [
+    # The search is the client's own read; the writes and the get of the hit after it are not.
+    assert [(op, body.get("read")) for op, body, _ in calls[-2:]] == [
         ("knowledge.search", "automatic"),
-        ("knowledge.get", "automatic"),
+        ("knowledge.get", None),
     ]
+    assert [op for op, body, _ in calls if "read" in body] == ["knowledge.search"]
 
 
 def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):
@@ -283,6 +282,8 @@ class _SDKWire:
         self.requests = []
         self.clients = []
         self.mirrored = False
+        # A server a release behind, which names a sent `include_per_item` in `ignored_args`.
+        self.older = False
         self.auth = None
         self.on_response = None
         self.page_size = 1
@@ -314,6 +315,13 @@ class _SDKWire:
     def seed(self, db, document):
         self.documents[db._uri(document.id)] = document.to_dict(flatten=False)
 
+    def ignored(self, fields):
+        return (
+            {"ignored_args": ["include_per_item"]}
+            if self.older and "include_per_item" in fields
+            else {}
+        )
+
     def respond(self, request):
         path = request.url.path
         fields = (
@@ -330,7 +338,9 @@ class _SDKWire:
                 if uri.startswith(fields["uri_prefix"][0])
                 for _ in range(2)
             ]
-            return httpx.Response(200, json={"mirrored": self.mirrored, "results": results})
+            return httpx.Response(
+                200, json={"mirrored": self.mirrored, "results": results, **self.ignored(fields)}
+            )
         if path == "/v1/knowledge.list":
             start = int(fields.get("cursor") or 0)
             uris = list(self.documents)
@@ -350,6 +360,7 @@ class _SDKWire:
                     "mirrored": self.mirrored,
                     "found": fields["source_uri"] in self.documents,
                     "metadata": {"haystack_document": 1},
+                    **self.ignored(fields),
                 },
             )
         if path == "/v1/knowledge.download":
@@ -677,16 +688,25 @@ def test_clean_native_pipeline_keeps_full_document_payload_and_closes_each_facto
     assert wire.marks == [
         ("/v1/knowledge.upsert", None),
         ("/v1/knowledge.search", "automatic"),
-        ("/v1/knowledge.get", "automatic"),
+        ("/v1/knowledge.get", None),
         ("/v1/knowledge.download", None),
     ]
-    reads = [
-        body
-        for _, path, body in wire.requests
-        if path in ("/v1/knowledge.search", "/v1/knowledge.get")
-    ]
-    assert [body["include_per_item"] for body in reads] == ["own", "own"]
+    assert search["include_per_item"] == "own"
     assert len(wire.clients) == 4
+    wire.assert_closed()
+
+
+def test_retrieval_from_a_server_a_release_behind_returns_the_documents(wire):
+    # The SDK raises when such a server ignored a `knowledge.get` field it checks, so the get
+    # of each hit sends no `include_per_item`; the search sends it, and that is not checked.
+    wire.older = True
+    db = _wire_store()
+    wire.seed(db, _document())
+    documents = LoomRetriever(db).run(query="seat")["documents"]
+    assert [document.id for document in documents] == ["seat"]
+    sent = {path: body for _, path, body in wire.requests}
+    assert sent["/v1/knowledge.search"]["include_per_item"] == "own"
+    assert "include_per_item" not in sent["/v1/knowledge.get"]
     wire.assert_closed()
 
 

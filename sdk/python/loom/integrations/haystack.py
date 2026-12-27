@@ -56,7 +56,7 @@ class LoomDocumentStore:
     store calls retain response observation without becoming automatic. Protection
     state stays with the application and is not serialized with the connection.
     ``automatic_per_item`` is the clients' setting of the same name, which
-    ``LoomRetriever``'s reads send (``loom.per_item``); it is serialized.
+    ``LoomRetriever``'s search sends (``loom.per_item``); it is serialized.
     """
 
     def __init__(
@@ -131,10 +131,7 @@ class LoomDocumentStore:
         return self._prefix + _digest(document_id)
 
     def _get(self, source_uri: str) -> Document | None:
-        return self._document(source_uri, self._call("knowledge.get", source_uri=source_uri))
-
-    def _document(self, source_uri: str, result: dict[str, Any]) -> Document | None:
-        """The stored document a `knowledge.get` answer of `source_uri` found."""
+        result = self._call("knowledge.get", source_uri=source_uri)
         if not result.get("found"):
             return None
         if (result.get("metadata") or {}).get("haystack_document") != 1:
@@ -240,11 +237,13 @@ class LoomRetriever:
     requests and withholds an incomplete result. Explicit retrieval keeps its
     response observers without changing ownership.
 
-    The search and each get are reads the client makes on its own
-    (``Agent.automatic_read``), also when a pipeline hands the retriever to an agent
-    as a tool: per-item documents come back as the store's ``automatic_per_item``
-    says, and a search that left out some the caller may read warns once per process
-    (``loom.LoomPerItemWarning``).
+    The search is a read the client makes on its own (``Agent.automatic_read``), also
+    when a pipeline hands the retriever to an agent as a tool: per-item documents come
+    back as the store's ``automatic_per_item`` says, and a search that left out some the
+    caller may read warns once per process (``loom.LoomPerItemWarning``). Each hit is
+    then read as the store reads its own documents, with no ``include_per_item``: the
+    search chose it, and the SDK raises when a server a release behind leaves that field
+    of a ``knowledge.get`` unapplied.
     """
 
     def __init__(
@@ -281,7 +280,7 @@ class LoomRetriever:
                 uri = hit["source_uri"]
                 if uri in found or not uri.startswith(store._prefix):
                     continue
-                document = store._document(uri, store._read("knowledge.get", source_uri=uri))
+                document = store._get(uri)
                 if document is not None:
                     found[uri] = replace(document, score=hit.get("score", hit.get("similarity")))
                     if len(found) == limit:
