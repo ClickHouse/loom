@@ -209,10 +209,10 @@ async def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone(world
     world.check.clamps = {C}
     with per_item_scope.bound(_recall("process:sa:w")):
         scope = await _read()
+        # The item the limit refuses is refused to any other row.
+        assert await namespace_labels.items_admitted(ORG, [B, C]) == frozenset({B})
     assert scope.shadows == {SHADOW: (21, 24)} and scope.per_item == {SHADOW: frozenset({21})}
     assert scope.own_only == {SHADOW: frozenset({22})} and scope.own_actor == "process:sa:w"
-    # The item the limit refuses is refused to any other row.
-    assert await namespace_labels.items_admitted(ORG, [B, C]) == frozenset({B})
     assert world.counted == [("admitted", 2), ("refused", 1)]
 
 

@@ -1798,6 +1798,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.restore": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.rollback": (

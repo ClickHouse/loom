@@ -552,8 +552,12 @@ async def test_a_snapshot_exports_only_the_heads_the_scope_admits(
         # The namespace's heads; its derived shadow holds none.
         return pages[0 if after is None and namespace == NS else 1]
 
+    async def no_kept_head(org: str, shadow: str) -> int:
+        return 0  # the shadow, whose rows the scope reads none of, holds no kept row
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(pg_memory, "kept_head_count", no_kept_head)
     monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
     rows = (await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)).rows
     assert [r["k"] for r in rows] == [1]
