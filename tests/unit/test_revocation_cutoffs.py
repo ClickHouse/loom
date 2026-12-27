@@ -136,9 +136,9 @@ def test_scims_revocation_counts_as_the_subjects_own(table, own, scim) -> None:
 
 @pytest.mark.parametrize("asked", ["Σ-team", "σ-team"])
 def test_scims_revocation_of_a_capital_sigma_holds_under_any_case(table, asked) -> None:
-    """Lowered with its prefix, SCIM's key would put the prefix's `m:` before the subject,
-    and Python lowers a capital sigma after a letter as the final `ς`, a spelling no check
-    asks for. SCIM's release (its row narrowed to a cutoff) lets the subject go."""
+    """SCIM's revocation of `Σ-team` holds for either spelling, before and after a refresh
+    (`_fold` says why the capital sigma matters); SCIM's release (its row narrowed to a
+    cutoff) lets the subject go."""
     asyncio.run(revocation.scim_revoke("Σ-team", reason="r", revoked_by="scim"))
     for refreshed in (False, True):
         if refreshed:
@@ -167,8 +167,8 @@ def test_scims_revocation_of_a_capital_sigma_holds_under_any_case(table, asked) 
     ],
 )
 def test_a_key_folds_its_subject_as_the_subject_alone_folds(key: str, folded: str) -> None:
-    """The fold `revoked_outright_any_case` matches a key by: the subject lowered by itself,
-    a revocation in one org keeping its org as spelt."""
+    """The fold `revoked_outright_any_case` matches a key by: the subject lowered apart from
+    its prefix, a revocation in one org keeping its org as spelt."""
     assert revocation._fold(key) == folded
 
 
