@@ -1691,12 +1691,16 @@ type CategoryHit struct {
 
 // ChainEdge is a model used by Loom operations.
 type ChainEdge struct {
-	FromKey  string  `json:"from_key"`
-	ToKey    string  `json:"to_key"`
-	Relation string  `json:"relation"`
-	Author   *string `json:"author,omitempty"`
-	At       string  `json:"at"`
-	Sentence string  `json:"sentence"`
+	FromKey       string  `json:"from_key"`
+	ToKey         string  `json:"to_key"`
+	Relation      string  `json:"relation"`
+	FromNamespace *string `json:"from_namespace,omitempty"`
+	ToNamespace   *string `json:"to_namespace,omitempty"`
+	FromVersion   *string `json:"from_version,omitempty"`
+	ToVersion     *string `json:"to_version,omitempty"`
+	Author        *string `json:"author,omitempty"`
+	At            string  `json:"at"`
+	Sentence      string  `json:"sentence"`
 }
 
 // ChainNode is a model used by Loom operations.
@@ -1705,6 +1709,8 @@ type ChainNode struct {
 	Hop       int64      `json:"hop"`
 	Direction string     `json:"direction"`
 	Rows      []ChainRow `json:"rows"`
+	Namespace *string    `json:"namespace,omitempty"`
+	VersionID *string    `json:"version_id,omitempty"`
 }
 
 // ChainRow is a model used by Loom operations.

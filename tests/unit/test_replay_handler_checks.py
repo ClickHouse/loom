@@ -1459,12 +1459,12 @@ _NOTES_NOTHING = {
     "Role": "the role type",
 }
 # The functions above that judge a principal on a namespace or in an org, or read its
-# grant there, three of `authz` that `__all__` does not name and that read a grant
-# (`subject_grant_role`, `_lookup_grant`, `delegated_role`), and the caller's own check
-# that `check_authorized` notes after (`_CALLER_CHECK`). A handler that decides with
-# one notes its check (`authz.note_admitted`), sets `replays=False` on its op, or is
-# listed in `_UNNOTED_CALLERS`, by file and function, with why its stored answer records
-# no check of it, or which function notes its verdict.
+# grant there, four of `authz` that `__all__` does not name and that read a grant
+# (`subject_grant_role`, `account_grant_role`, `_lookup_grant`, `delegated_role`), and the
+# caller's own check that `check_authorized` notes after (`_CALLER_CHECK`). A handler that
+# decides with one notes its check (`authz.note_admitted`), sets `replays=False` on its
+# op, or is listed in `_UNNOTED_CALLERS`, by file and function, with why its stored answer
+# records no check of it, or which function notes its verdict.
 _CALLER_CHECK = "_check_caller"
 _DECIDES_UNNOTED = {
     _CALLER_CHECK,
@@ -1482,6 +1482,7 @@ _DECIDES_UNNOTED = {
     "grant_role_for",
     "read_grant_role",
     "subject_grant_role",
+    "account_grant_role",
     "_lookup_grant",
     "delegated_role",
     "claim_cap",
@@ -1642,6 +1643,10 @@ _UNNOTED_CALLERS = {
     ),
     ("server/knowledge/app/connected_accounts.py", "team_owner_standing"): (
         "judges a source's owner, not the caller"
+    ),
+    ("server/knowledge/app/access_explain.py", "_granted"): (
+        "judges the person an explanation names, not the caller; `knowledge.access.explain` "
+        "keeps no answer (`replays=False`)"
     ),
     ("server/identity/app/namespace_membership.py", "_inherited_role"): (
         "reads the role a join would replace, which an inheriting account holds through "

@@ -277,16 +277,17 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     a version stays (`plan.current` set); the caller holds the decision's review lease,
     then runs `purge_versions` and writes the plan's edges. The kept versions are
     restamped first, without the people fields their removed author's source gave them
-    (the erasure form, which deletes their lower rows) and marked `source_gone` once no
-    live source is left; then the settle (`decision_current.retire_versions`) tombstones
-    the retired versions, gives each purged version an empty interval (an active one
-    superseded), makes the latest said of the rest the active record, its revision above
-    the ordinal read while the purged versions' records still stand, and moves the memory
-    row to it; then the people tags the row holds that the current version does not hold
-    leave it. So neither the row nor a read about any time states a version that goes,
-    and each step is one a replay finds settled: the plan reads the tags off the row, so
-    a replay after the restamp still finds them. A record or row moved since the plan's
-    read raises PreconditionFailedError, and the next pass plans again."""
+    (the erasure form, which deletes their lower rows), marked `source_gone` once no live
+    source is left, or the mark taken off one a live source supports again; then the
+    settle (`decision_current.retire_versions`) tombstones the retired versions, gives
+    each purged version an empty interval (an active one superseded), makes the latest
+    said of the rest the active record, its revision above the ordinal read while the
+    purged versions' records still stand, and moves the memory row to it; then the people
+    tags the row holds that the current version does not hold leave it. So neither the
+    row nor a read about any time states a version that goes, and each step is one a
+    replay finds settled: the plan reads the tags off the row, so a replay after the
+    restamp still finds them. A record or row moved since the plan's read raises
+    PreconditionFailedError, and the next pass plans again."""
     namespace, memory_key = key[0], key[4]
     await _restamp_kept(org, namespace, memory_key, plan)
     current = await decision_current.retire_versions(

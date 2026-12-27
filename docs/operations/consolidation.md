@@ -274,9 +274,10 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   characters is copied as a token id, and revokes the person in every org here, when it
   was revoked until a given time (until then) or is no UUID.
 - **Grants under `public`.** A grant the team holds under the reserved subject `public`
-  ([upgrades](upgrades.md#the-reserved-subject-public)) lands as stored and keeps serving
-  its email here, as it does there: the absorb copies the team's rows, as a move does,
-  where an import writes each grant anew and leaves such a grant out.
+  ([upgrades](upgrades.md#the-reserved-subject-public)) lands as stored. Here, as there,
+  it is not the grant of a person whose account has that login handle. The absorb copies
+  the team's rows, as a move does, where an import writes each grant anew and leaves such
+  a grant out.
 - **What stays behind.** Tokens and sign-in sessions, which the source's keys signed:
   people sign in here again, and agents and bots take new tokens here. A bot whose name
   another org's bot holds here, or one that wields `platform_admin`, stays behind. Under
@@ -901,18 +902,19 @@ and a map naming more than 10,000 orgs, counting those prefixes.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there
-  under any spelling the directory ties to the subject or on the row it would write. No
-  grant lands under the reserved subject `public`: a source grant to it, or to an email
-  the target ties to an account whose login handle is `public`, is counted as
-  `grants_public_reserved` on its namespace. A grant keeps its expiry and reason: one
-  past its expiry is left out (`grants_expired`), and so is one that would replace a
-  live grant there that ends later or never (`grants_outlasted_on_target`). An expiry
-  before 1970 or from 2100 on, or a reason with a NUL character, refuses the plan. A
-  person is matched as the gate matches them, with the ASCII letters of a stored subject
-  folded to lower case and other letters left as they are. As with `grants.create`, a
-  request to raise a grant the person holds there past the new role stays pending, and
-  the grant answers any other request on its row, a request to join included; one under
-  another spelling stays for the target's admins.
+  under any spelling the directory ties to the subject or on the row it would write: any
+  spelling but `public`, whose rows are the public principal's. No grant lands under the
+  reserved subject `public`: a source grant to it, or to an email the target ties to an
+  account whose login handle is `public`, is counted as `grants_public_reserved` on its
+  namespace. A grant keeps its expiry and reason: one past its expiry is left out
+  (`grants_expired`), and so is one that would replace a live grant there that ends
+  later or never (`grants_outlasted_on_target`). An expiry before 1970 or from 2100 on,
+  or a reason with a NUL character, refuses the plan. A person is matched as the gate
+  matches them, with the ASCII letters of a stored subject folded to lower case and
+  other letters left as they are. As with `grants.create`, a request to raise a grant
+  the person holds there past the new role stays pending, and the grant answers any
+  other request on its row, a request to join included; one under another spelling stays
+  for the target's admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again
