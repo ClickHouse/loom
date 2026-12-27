@@ -565,12 +565,8 @@ class _Merge:
         return group
 
     def add_rows(
-        self,
-        rows: Iterable[Mapping[str, Any]],
-        twins: Iterable[Mapping[str, Any]],
-        conversions: Iterable[tuple[str, str, int]],
+        self, rows: Iterable[Mapping[str, Any]], twins: Iterable[Mapping[str, Any]]
     ) -> None:
-        converted = {(self.now.unit(c, line), t) for c, t, line in conversions}
         stood_for: dict[tuple[str, str, str, int], set[str]] = {}
         for t in map(self._followed, twins):
             stood_for.setdefault(_twin_key(t), set()).add(str(t["to_qualified_name"]))
@@ -581,11 +577,7 @@ class _Merge:
             line, callee = int(r["line"]), str(r["to_qualified_name"])
             was = self.was.caller_of(r)
             now = self._now_of(was, line)
-            # A Go conversion still writes T(x). Neither the site nor the word T
-            # can restore a call to that local type in this unshadowed function.
-            if now is None or (
-                converted and r["edge_kind"] == "calls" and (now, callee) in converted
-            ):
+            if now is None:
                 self._remove(r)
                 continue
             kind = f"{_SQL if _reference(r) in in_sql else ''}{r['edge_kind']}"
@@ -607,11 +599,12 @@ class _Merge:
             caller = self.now.unit(norm(e.from_qualified_name), e.line)
             self._group(e.edge_kind, caller, e.to_qualified_name).parsed.append(e)
 
-    def settle(self) -> None:
+    def settle(self, conversions: Iterable[tuple[str, str, int]]) -> None:
         """Find each call of a group in the sent text: at an import in its function, then by a
         parsed edge of its target, then by one the parser is not sure of, then by a call site
         no edge uses, then by its name on a line, last at a site that does not write its name.
         A call not found is removed; a parsed edge left over is new."""
+        converted = {(self.now.unit(c, line), t) for c, t, line in conversions}
         for group in self.groups.values():
             self._keep_imports(group)
             for target in dict.fromkeys(e.to_qualified_name for e in group.parsed):
@@ -625,6 +618,8 @@ class _Merge:
                 self._not_lost(group.calls),  # its target is known better than a guess
                 [e for e in group.parsed if e.confidence < SURE],
             )
+            if converted and group.kind == "calls" and group.calls:
+                self._remove_conversions(group, converted)
             # once each: two functions can import it under one name, or under its own
             names = dict.fromkeys((group.name, *self.text.aliases.get(group.name, ())))
             self._look_for(group, list(names))
@@ -637,6 +632,19 @@ class _Merge:
                     self._remove(r)
             for e in group.parsed:
                 self._add(e, group)
+
+    def _remove_conversions(self, group: _Group, converted: set[tuple[_Caller, str]]) -> None:
+        """A real call such as d.Size(n) can already have matched a parsed edge.
+        The remaining rows cannot use a Go conversion Size(n) as evidence of a call."""
+        for call in group.calls:
+            keep = []
+            for row in call.rows:
+                if (group.caller, str(row["to_qualified_name"])) in converted:
+                    self._remove(row)
+                else:
+                    keep.append(row)
+            call.rows = keep
+        group.calls = [call for call in group.calls if call.rows]
 
     def _keep_imports(self, group: _Group) -> None:
         """Place the rows the compiler writes where a function imports what it calls. Such a
@@ -966,9 +974,9 @@ def merge_file(
         declined=declined,
         lost=lost,
     )
-    merge.add_rows(rows, twins, conversions)
+    merge.add_rows(rows, twins)
     merge.add_parsed(parsed)
-    merge.settle()
+    merge.settle(conversions)
     merge.misses += [m for m in missed if (m.name, m.line) not in merge.bound]
     return FileMerge(
         edges=tuple(merge.edges),

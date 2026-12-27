@@ -185,3 +185,23 @@ func init() { _ = Size(4) }
     merged = _merged(source, source)
     assert [e.line for e in merged.edges] == [5]
     assert not merged.changes
+
+
+@pytest.mark.parametrize("call", [b"d.Size(n)", b"Size(n /* units */)"])
+@pytest.mark.parametrize("old_parser", [False, True])
+def test_the_overlay_matches_other_calls_before_retiring_a_conversion(
+    call: bytes, old_parser: bool
+) -> None:
+    source = (
+        b"""package p
+type Size int
+func use(n int, d interface{ Size(int) int }) Size {
+    _ = %s
+    return Size(n)
+}
+"""
+        % call
+    )
+    merged = _merged(source, source, old_parser=old_parser)
+    assert [(e.line, e.to_qualified_name) for e in merged.edges] == [(4, "/.p::Size")]
+    assert [(c.change, c.line) for c in merged.changes] == ([("removed", 5)] if old_parser else [])
