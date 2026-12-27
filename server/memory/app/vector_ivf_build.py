@@ -26,11 +26,15 @@ for `loom.memory_chunk_ivf`, whose build row is `build/memory/chunks`. Each row
   below the scan threshold (`thresholds.scan_rows`) is then `ready` as one cluster: its
   reads scan the scope's copy rows. A larger one goes on to `train`.
 - `train` writes a generation of centroids whole (`vector_centroids`): mini-batch k-means
-  on a sample, numbered above every cluster id the copy holds.
-- `rewrite` moves every row of no cluster of the generation (the fresh tier, an earlier
-  generation's ids) into its cluster, a batch at a time: inserted again first, then its
-  former row deleted by key and former cluster, applied before the next batch reads. A
-  row a stopped turn inserted before its delete is not inserted again.
+  on a sample, numbered above every cluster id the copy holds. A copy with no band asks
+  for one within the part budget first (`budget.allocate_band`) and records the answer
+  in its `band` row (`Copy.band_slot`): the band's first partition, or 0 and the setting
+  that kept the copy in its shared bucket, and then its next training asks again.
+- `rewrite` moves every row of no cluster of the generation in the copy's band (the
+  fresh tier, an earlier generation's ids, a row of another band) into its cluster and
+  the band, a batch at a time: inserted again first, then its former row deleted by key,
+  former cluster and former band, applied before the next batch reads. A row a stopped
+  turn inserted before its delete is not inserted again.
 - `verify` checks recall@10 of the clustered read on each leg's stored vectors against
   an exact read of the copy, raising the codes multiplier, then the probes, until it
   reaches `vi.RECALL_FLOOR_METHOD` or the clamp would cut the probes. A check the pass's
@@ -58,13 +62,19 @@ reset newer than their build's: an erasure that resets the namespace waits out e
 start inside the fill limit before it deletes copy rows, centroids or state rows, so
 none writes back a row it deleted.
 
+The fill, the moves and every write file a row under the band the namespace's `band`
+row names, which a pass reads once for every namespace of the copy (`Pass.bands`).
+
 An hourly sweep deletes the copy rows, centroids and `generation` rows of every
 namespace whose `method` row no longer says `ivf`, once no write and no read still takes
-the row it replaced, inside the pass's budget: the next pass goes on with a sweep the
-budget cut from the namespace it stopped at, and one with no budget left reads nothing.
-A namespace whose delete failed waits for the next sweep. Nothing runs
-while a process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`),
-or with every index turned off for the deployment.
+the row it replaced, and empties its `band` row, inside the pass's budget: the next
+pass goes on with a sweep the budget cut from the namespace it stopped at, and one with
+no budget left reads nothing. A namespace whose delete failed waits for the next sweep.
+The sweep walks the namespaces that hold a band too, so it frees a band whose rows went
+another way. A band no row names is free once its partitions hold no active part
+(`budget.allocate_band`). Nothing runs while a process below the copies' migration is
+live (`vector_copy.MEMORY_COPY_MIGRATION`), or with every index turned off for the
+deployment.
 """
 
 from __future__ import annotations
@@ -91,7 +101,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.embedding import get_embedder
-from server.memory.domain.vector_copy import CHUNK_SCOPE, MEMORY_COPY_MIGRATION
+from server.memory.domain.vector_copy import CHUNK_SCOPE, MEMORY_COPY_MIGRATION, band_of
 from server.memory.domain.vector_index import (
     DEAD_ROWS_SHARE,
     FILL_BATCH_ROWS,
@@ -160,6 +170,10 @@ class Kind:
         return methods.slot("generation", _CLASS, self.scope)
 
     @property
+    def band_slot(self) -> str:
+        return self.copy.band_slot
+
+    @property
     def table_name(self) -> str:
         """The copy table's name without its database: its failures are counted under it."""
         return split_table(self.copy.table)[1]
@@ -183,10 +197,17 @@ class Pass:
     dim: int
     flights: budget.Flights
     started: float = field(default_factory=time.monotonic)
+    # The band each namespace's `band` row names for the copy, 0 for one held to the
+    # shared buckets (`read_bands`); a band a turn takes joins it.
+    bands: dict[tuple[str, str], int] = field(default_factory=dict)
 
     @property
     def deadline(self) -> float:
         return self.started + build.PASS_BUDGET_SECONDS
+
+    def held_bands(self) -> set[int]:
+        """The bands the copy's namespaces hold."""
+        return set(self.bands.values()) - {0}
 
     def spent(self) -> bool:
         """Whether the pass's budget is used up; raises when the pass was stopped."""
@@ -201,6 +222,12 @@ class _Turn:
         self.state, self.env, self.kind = state, env, env.kind
         self.org, self.namespace = state.org, state.namespace
         self.detail: dict[str, Any] = {k: v for k, v in state.detail.items() if k not in _TIMES}
+
+    @property
+    def band(self) -> int:
+        """The band the namespace's rows of the copy take; 0, its shared bucket, with
+        none."""
+        return self.env.bands.get((self.org, self.namespace), 0)
 
     async def write(self, value: str, *stamp: str) -> str:
         """Write the build row; `value` back. A stopped pass writes none."""
@@ -364,6 +391,7 @@ async def back_fill(t: _Turn, after: str, *, value: str) -> tuple[str, bool]:
                 after=after,
                 upto=upto,
                 rows=2 * FILL_BATCH_ROWS,
+                band=t.band,
             )
         after = upto
         if last:
@@ -483,7 +511,8 @@ async def next_generation(t: _Turn) -> int:
 async def _train(t: _Turn) -> str | None:
     """Write a generation of centroids for the copy, trained on a sample of its rows,
     numbered above every cluster id it holds, and go on to `rewrite`; `waiting` when a
-    reset stopped it. A sample with no row serves the copy as one cluster."""
+    reset stopped it. A sample with no row serves the copy as one cluster. A copy with
+    no band takes one first (`take_band`), after the stamp an erasure waits out."""
     env, d, kind = t.env, t.detail, t.kind
     if not await t.stamp_start():
         return "waiting"
@@ -515,6 +544,7 @@ async def _train(t: _Turn) -> str | None:
     rows = [round(int(c) * total / taken) for c in trained.counts]
     if not await t.stamp_start():
         return "waiting"
+    await take_band(t)
     await vector_centroids.write_generation(
         t.org,
         t.namespace,
@@ -539,35 +569,69 @@ async def _train(t: _Turn) -> str | None:
     return None
 
 
+async def take_band(t: _Turn) -> None:
+    """Give the namespace's copy a band of its own when it holds none: the lowest free one
+    within the part budget (`budget.allocate_band`, which raises when it cannot count
+    the parts), or none where the budget leaves no room, the setting that held it named
+    in the `band` row beside it, so its rows stay in their shared bucket and its next
+    training asks again."""
+    if t.band:
+        return
+    env, kind = t.env, t.kind
+    band, held_by = await budget.allocate_band(kind.table_name, held=env.held_bands())
+    await index_state.write_slot(
+        kind.spec,
+        t.org,
+        t.namespace,
+        kind.band_slot,
+        str(band),
+        detail=json.dumps({"band_held_by": held_by or ""}),
+        actor=kind.spec.actor,
+    )
+    env.bands[(t.org, t.namespace)] = band
+    t.log("asked for a band", band=band, held_by=held_by or "")
+
+
 async def move_rows(
     t: _Turn, cents: ivf.Centroids, ids: tuple[int, int], *, value: str
 ) -> bool | None:
-    """Move every copy row outside the id range `ids` into its cluster of `cents`, a
-    batch at a time, each batch stamped first with the build row left as `value`: True
-    once none is left, False when the pass's budget ran out first, None when a reset
-    stopped it. A batch's rows are inserted again under their cluster, but those a
-    stopped turn inserted already, then their former rows deleted by key and former
-    cluster, applied before the next batch reads."""
-    env, kind = t.env, t.kind
+    """Move every copy row outside the id range `ids` in the namespace's band into its
+    cluster of `cents` and the band, a batch at a time, each batch stamped first with
+    the build row left as `value`: True once none is left, False when the pass's budget
+    ran out first, None when a reset stopped it. A batch's rows are inserted again
+    under their cluster, but those a stopped turn inserted already, then their former
+    rows deleted by key, former cluster and former band, applied before the next batch
+    reads: a row of another band in a cluster of the range is moved into the band under
+    the same cluster, and its delete leaves the row in the band."""
+    env, kind, band = t.env, t.kind, t.band
     size = batch_rows(env.dim)
     while not env.spent():
         if not await t.stamp_start(value):
             return None
         began = time.monotonic()
         rows = await copy_repo.rewrite_rows(
-            kind.copy, t.org, t.namespace, model=env.model, dim=env.dim, ids=ids, rows=size
+            kind.copy,
+            t.org,
+            t.namespace,
+            model=env.model,
+            dim=env.dim,
+            ids=ids,
+            band=band,
+            rows=size,
         )
         if not rows:
             return True
         keys = [kind.copy.key_of(r) for r in rows]
         held = await copy_repo.held_in_range(
-            kind.copy, t.org, t.namespace, model=env.model, ids=ids, keys=keys
+            kind.copy, t.org, t.namespace, model=env.model, ids=ids, band=band, keys=keys
         )
         fresh = [r for r, key in zip(rows, keys, strict=True) if key not in held]
         cids = await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in fresh], cents)
         if time.monotonic() > began + INSERT_BY_SECONDS:
             continue  # too late to commit inside the fill limit: read again
-        moved = [copy_repo.moved_row(kind.copy, r, c) for r, c in zip(fresh, cids, strict=True)]
+        moved = [
+            copy_repo.moved_row(kind.copy, r, c, band) for r, c in zip(fresh, cids, strict=True)
+        ]
         with governance_journal.not_journalled("vector_index.ivf_build"):
             await copy_repo.insert_moved(kind.copy, moved)
             await copy_repo.delete_moved(
@@ -575,7 +639,9 @@ async def move_rows(
                 t.org,
                 t.namespace,
                 model=env.model,
-                moved=[(int(r["cid"]), key) for r, key in zip(rows, keys, strict=True)],
+                moved=[
+                    (int(r["cid"]), int(r["band"]), key) for r, key in zip(rows, keys, strict=True)
+                ],
             )
         t.detail["rewritten"] = int(t.detail.get("rewritten") or 0) + len(rows)
     return False
@@ -940,22 +1006,27 @@ async def sweep(
     kind: Kind,
     states: Sequence[IndexState],
     *,
+    bands: dict[tuple[str, str], int],
     deadline: float,
     after: tuple[str, str] = copy_repo.FIRST_NAMESPACE,
 ) -> tuple[Counter[str], tuple[str, str] | None]:
-    """Delete the copy rows, the centroids and the `generation` row of every namespace
-    after `after` holding copy rows whose `method` row no longer says `ivf`, once every
-    write and every read that took the row it replaced has ended, until `deadline`
-    (`time.monotonic()`), the pass's budget. The namespaces cleared (`swept`) and those
-    whose delete failed (`errors`), each left for the next sweep, and where a sweep the
-    deadline cut goes on from: the last namespace it went past, None once it went
-    through every one. Past the deadline already it reads nothing."""
+    """Delete the copy rows, the centroids and the `generation` row, and empty the `band`
+    row, of every namespace after `after` holding copy rows or a band (`bands`, each
+    namespace's band as `read_bands` read it) whose `method` row no longer says `ivf`,
+    once every write and every read that took the row it replaced has ended, until
+    `deadline` (`time.monotonic()`), the pass's budget. A namespace cleared leaves
+    `bands`. The namespaces cleared (`swept`) and those whose delete failed (`errors`),
+    each left for the next sweep, and where a sweep the deadline cut goes on from: the
+    last namespace it went past, None once it went through every one. Past the deadline
+    already it reads nothing."""
     outcome: Counter[str] = Counter()
     if time.monotonic() > deadline:
         return outcome, after
     hold_ms = max(build.whole_after_ms(), build.unread_after_ms())
     by_ns = {(s.org, s.namespace): s for s in states}
-    for org, namespace in await copy_repo.namespaces(kind.copy, after=after):
+    held = await copy_repo.namespaces(kind.copy, after=after)
+    banded = [n for n, band in bands.items() if band and n > after]
+    for org, namespace in sorted({*held, *banded}):
         state = by_ns.get((org, namespace))
         if state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms):
             after = (org, namespace)
@@ -977,28 +1048,33 @@ async def sweep(
             )
             outcome["errors"] += 1
         else:
+            bands.pop((org, namespace), None)
             outcome["swept"] += 1
     return outcome, None
 
 
 async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
-    """Delete the namespace's copy rows and centroids, and empty its `generation` row
-    when it has state rows (`stated`)."""
+    """Delete the namespace's copy rows and centroids, then empty its `generation` and
+    `band` rows when it has state rows (`stated`): the band is free once its partitions
+    hold no active part."""
     with governance_journal.not_journalled("vector_index.ivf_build"):
         await copy_repo.delete_namespace(kind.copy, org, namespace)
         await vector_centroids.delete_other_generations(
             org, namespace, _CLASS, kind.scope, generation=0
         )
     if stated:
-        await index_state.write_slot(
-            kind.spec,
-            org,
-            namespace,
-            kind.generation_slot,
-            "",
-            detail="{}",
-            actor=kind.spec.actor,
-        )
+        for slot in (kind.generation_slot, kind.band_slot):
+            await index_state.write_slot(
+                kind.spec, org, namespace, slot, "", detail="{}", actor=kind.spec.actor
+            )
+
+
+async def read_bands(kind: Kind) -> dict[tuple[str, str], int]:
+    """The band each namespace's `band` row of the copy names, of the deployment, read
+    now (`band_of`): one read a pass, for the allocation's held bands, the turns and the
+    sweep."""
+    rows = await index_state.read_slots(kind.spec, [kind.band_slot])
+    return {(str(r["org"]), str(r["namespace"])): band_of(str(r["value"] or "")) for r in rows}
 
 
 async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
@@ -1020,11 +1096,13 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
     _age_ms, below_live = await instances.read_below(get_client(), MEMORY_COPY_MIGRATION)
     if below_live:
         return {f"{_OUTCOME}waiting": len(asked)} if asked else {}
+    bands = await read_bands(kind)
     if due:
         table = kind.copy.table
         swept, cut = await sweep(
             kind,
             after.states,
+            bands=bands,
             deadline=after.started + build.PASS_BUDGET_SECONDS,
             after=_sweep_after.get(table, copy_repo.FIRST_NAMESPACE),
         )
@@ -1044,6 +1122,7 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
         dim=int(embedder.dim),
         flights=await after.flights(),
         started=after.started,
+        bands=bands,
     )
     for state in sorted(scopes, key=_turn_order):
         try:

@@ -5,12 +5,12 @@ clusters, and how a search plans a clustered read.
 A defect these fail on: a gate that names another migration than the one that creates
 both tables; a copy row for a namespace not set to `ivf`, for a stub, a tombstone or a
 hidden version, a key row of another width than the value's, or a row a write files
-under a cluster; a candidate read whose `WHERE` does not lead with the tenant prefix of
-the sort key before the probed clusters; a dead-row delete that is not keyed, or whose
-wait for its replicas is not the caller's, or a dead-row read with no bound or not paged
-by key; a memory scope served from clusters while
-its `build` row is a graph's, building, of an older reset or under an erasure's drop to
-come; a reset row's detail parsed on a request's path where it names no drop; a
+under a cluster, outside its namespace's band, or under the band of the other copy; a
+candidate read whose `WHERE` does not lead with the tenant prefix of the sort key before
+the probed clusters; a dead-row delete that is not keyed, or whose wait for its replicas
+is not the caller's, or a dead-row read with no bound or not paged by key; a memory
+scope served from clusters while its `build` row is a graph's, building, of an older
+reset or under an erasure's drop to come; a reset row's detail parsed on a request's path where it names no drop; a
 clustered read that skips the fresh tier or hides the clamp that cut its probes; and an
 `ivf` scope read while a process below the copies' migration is live.
 """
@@ -29,11 +29,13 @@ from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf, methods
 from server.core.vectors.index import state as index_state
+from server.memory.app import vector_ivf_build as ivf_build
 from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain import vector_copy as copies
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import copy_writes
 from server.memory.store import vector_copy as store
 from server.settings import settings
 
@@ -84,7 +86,8 @@ def _chunk(**over: Any) -> dict[str, Any]:
     return {**row, **over}
 
 
-IVF_NS = frozenset({(ORG, NS)})
+# The one namespace set to `ivf`, whose copies hold the band from partition 64.
+IVF_BANDS = {(ORG, NS): 64}
 
 
 def test_the_gate_is_the_migration_that_creates_both_copies() -> None:
@@ -95,11 +98,11 @@ def test_the_gate_is_the_migration_that_creates_both_copies() -> None:
 
 
 def test_a_servable_version_takes_a_value_row_and_a_key_row_in_the_fresh_tier() -> None:
-    value, key = copies.copy_rows([_version()], namespaces=IVF_NS, key_leg=True)
+    value, key = copies.copy_rows([_version()], bands=IVF_BANDS, key_leg=True)
     assert (value["leg"], value["embedding"]) == ("value", [0.1, 0.2, 0.3])
     assert (key["leg"], key["embedding"]) == ("key", [0.3, 0.2, 0.1])
     for row in (value, key):
-        assert (row["set_id"], row["cid"]) == (0, 0)
+        assert (row["set_id"], row["cid"], row["band"]) == (0, 0, 64)
         assert (row["memory_key"], row["version"], row["scope"]) == ("deploy_window", 7, "private")
         assert "embedding_dim" not in row and "status" not in row
 
@@ -115,22 +118,22 @@ def test_a_servable_version_takes_a_value_row_and_a_key_row_in_the_fresh_tier() 
     ids=["not-ivf", "stub", "tombstone", "unserved-status"],
 )
 def test_a_version_a_search_cannot_serve_takes_no_row(over: dict[str, Any]) -> None:
-    assert copies.copy_rows([_version(**over)], namespaces=IVF_NS, key_leg=True) == []
+    assert copies.copy_rows([_version(**over)], bands=IVF_BANDS, key_leg=True) == []
 
 
 def test_a_key_vector_of_another_width_or_before_the_key_leg_takes_no_key_row() -> None:
     narrow = _version(memory_key_embedding=[0.5, 0.5], memory_key_embedding_dim=2)
-    assert [r["leg"] for r in copies.copy_rows([narrow], namespaces=IVF_NS, key_leg=True)] == [
+    assert [r["leg"] for r in copies.copy_rows([narrow], bands=IVF_BANDS, key_leg=True)] == [
         "value"
     ]
-    assert [r["leg"] for r in copies.copy_rows([_version()], namespaces=IVF_NS, key_leg=False)] == [
+    assert [r["leg"] for r in copies.copy_rows([_version()], bands=IVF_BANDS, key_leg=False)] == [
         "value"
     ]
 
 
 def test_a_chunk_row_takes_a_copy_row_unless_it_is_no_live_chunk_with_a_vector() -> None:
-    (row,) = copies.chunk_copy_rows([_chunk()], namespaces=IVF_NS)
-    assert (row["set_id"], row["cid"], row["created_at"]) == (0, 0, NOW)
+    (row,) = copies.chunk_copy_rows([_chunk()], bands=IVF_BANDS)
+    assert (row["set_id"], row["cid"], row["band"], row["created_at"]) == (0, 0, 64, NOW)
     assert row["content_sha256"] == "a" * 64 and "embedding_dim" not in row
     for over in (
         {"tombstoned_at": NOW},
@@ -138,7 +141,39 @@ def test_a_chunk_row_takes_a_copy_row_unless_it_is_no_live_chunk_with_a_vector()
         {"embedding": [], "embedding_dim": 0},
         {"namespace": "other"},
     ):
-        assert copies.chunk_copy_rows([_chunk(**over)], namespaces=IVF_NS) == [], over
+        assert copies.chunk_copy_rows([_chunk(**over)], bands=IVF_BANDS) == [], over
+
+
+async def test_a_write_files_each_copys_rows_under_the_band_its_band_row_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org's cached state: `team` set to `ivf`, its memory copy in the band from 72 and
+    its chunk copy in none yet; `held` set to `ivf`, its memory copy held to the shared
+    buckets; `other` not set to `ivf`, with a band row a sweep has not emptied yet."""
+    values = index_state.SlotValues(
+        {
+            ("team", vi.METHOD): vi.IVF,
+            ("team", copy_writes.BAND_SLOT): "72",
+            ("held", vi.METHOD): vi.IVF,
+            ("held", copy_writes.BAND_SLOT): "0",
+            ("other", vi.METHOD): "hnsw",
+            ("other", copy_writes.BAND_SLOT): "80",
+        }
+    )
+
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
+        return values
+
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+    rows = [{"org": ORG, "namespace": ns} for ns in ("team", "held", "other")]
+    facts = await copy_writes.ivf_namespaces(rows, band_slot=copy_writes.BAND_SLOT)
+    assert facts == {(ORG, "team"): 72, (ORG, "held"): 0}
+    chunks = await copy_writes.ivf_namespaces(rows, band_slot=copy_writes.CHUNK_BAND_SLOT)
+    assert chunks == {(ORG, "team"): 0, (ORG, "held"): 0}
+    assert [copies.band_of(v) for v in ("72", "0", "", "-8", "x")] == [72, 0, 0, 0, 0]
+    # The build writes the rows a write reads.
+    assert (ivf_build.FACTS.band_slot, ivf_build.CHUNKS.band_slot) == ("band", "band/memory/chunks")
+    assert (copy_writes.BAND_SLOT, copy_writes.CHUNK_BAND_SLOT) == ("band", "band/memory/chunks")
 
 
 def test_the_candidate_reads_name_the_tenant_prefix_before_the_probed_clusters() -> None:

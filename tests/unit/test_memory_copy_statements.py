@@ -1,11 +1,12 @@
 """The statements of memory's coded copies (`server/memory/store/vector_copy.py`) run on
 clickhouse-local against the tables as `schemas/schema.sql` declares them: the back-fill
-of each copy from its base table's servable heads, the dead rows of versions a revision
-replaced, counted, read by key and deleted, the rewrite's read of the rows outside a
-generation's ids, the keys a stopped turn moved already and the delete of moved rows by
-their former cluster, the build's move of the chunk copy's rows, the clustered
-candidate read, the sweep's read of the namespaces after its cursor, and a user
-erasure's one read of the namespaces both copies hold. The client hands a FixedString
+of each copy from its base table's servable heads, under a band, the dead rows of
+versions a revision replaced, counted, read by key and deleted, the rewrite's read of
+the rows outside a generation's ids in a band, the keys a stopped turn moved already and
+the delete of moved rows by their former cluster and band, the build's move of the chunk
+copy's rows into its band, the clustered candidate read, the sweep's read of the
+namespaces after its cursor, and a user erasure's one read of the namespaces both copies
+hold. The client hands a FixedString
 back as bytes, as the server's driver does, and the process's zone is behind UTC where
 a chunk key is read.
 
@@ -14,7 +15,9 @@ row of another width, or a row the copy holds already; a dead-row count, read or
 that takes a live row or misses a dead one; a key `key_of` reads differently from a
 rewrite's row and from a held row, as for a hash read as bytes or a `created_at` read
 in the process's zone, so a moved row is inserted twice, its former row stays, and the
-move never ends; a delete of moved rows that takes the rows inserted in their place; a
+move never ends; a delete of moved rows that takes the rows inserted in their place, a
+row of no band moved into the band under its own cluster among them; a row the fill or
+a move files outside its band's partitions; a
 candidate read that returns a row of a cluster it did not probe, or a key twice; a sweep
 that reads again the namespaces before its cursor; and an erasure that misses a copy's
 namespace of the user, or names one twice.
@@ -141,12 +144,13 @@ def _chunk_copy(**over: Any) -> dict[str, Any]:
     return row | {"embedding": [1.0, 0.0, 0.0], "created_at": OLD, **over}
 
 
-async def _filled(copy: store.Copy) -> int:
-    """The copy filled from the start of its base table's walk: the rows it lacked."""
+async def _filled(copy: store.Copy, band: int = 0) -> int:
+    """The copy filled from the start of its base table's walk, under `band`: the rows it
+    lacked."""
     upto, last = await store.batch_end(copy, ORG, NS, **_SPAN, after="", rows=100)
     assert last
     lacking = await store.missing(copy, ORG, NS, **_SPAN, after="", upto=upto)
-    await store.fill(copy, ORG, NS, **_SPAN, after="", upto=upto, rows=100)
+    await store.fill(copy, ORG, NS, **_SPAN, after="", upto=upto, rows=100, band=band)
     assert await store.missing(copy, ORG, NS, **_SPAN, after="", upto=upto) == 0
     return lacking
 
@@ -162,6 +166,22 @@ async def _keys(ch: KeptCH, copy: store.Copy) -> list[tuple[int, tuple[Any, ...]
     """Every row of the copy: its cluster and its key, as `key_of` reads it."""
     rows = await ch.query_all(f"SELECT cid, {copy.key_select} FROM {copy.table}")
     return sorted((int(r["cid"]), copy.key_of(r)) for r in rows)
+
+
+async def _placed(ch: KeptCH, copy: store.Copy) -> set[tuple[int, int, int]]:
+    """Each row's cluster, band and partition."""
+    rows = await ch.query_all(f"SELECT cid, band, part_key FROM {copy.table}")
+    return {(int(r["cid"]), int(r["band"]), int(r["part_key"])) for r in rows}
+
+
+async def _versions_or_chunks(ch: KeptCH, copy: store.Copy) -> None:
+    """Three base rows the copy takes a row of each, with no key row."""
+    if copy is store.FACTS:
+        for key in ("k1", "k2", "k3"):
+            await _version(ch, key, 1, memory_key_embedding=[], memory_key_embedding_dim=0)
+    else:
+        for i in range(3):
+            await _chunk(ch, i)
 
 
 async def test_the_memory_copy_takes_each_servable_head_and_deletes_dead_rows_by_key(
@@ -230,35 +250,66 @@ def test_a_chunk_rows_key_reads_the_drivers_hash_and_time_as_statements_return_t
 async def test_a_rewrite_moves_each_row_once_into_its_cluster(
     ch: KeptCH, behind_utc: None, copy: store.Copy
 ) -> None:
-    """Three rows in the fresh tier, moved into clusters 1 and 2 two at a time. The first
-    batch is inserted and stopped before its delete: the next read returns its former
-    rows again, the held read names them, and the delete by former cluster and key takes
-    them and none of the rows inserted in their place."""
-    if copy is store.FACTS:
-        for key in ("k1", "k2", "k3"):
-            await _version(ch, key, 1, memory_key_embedding=[], memory_key_embedding_dim=0)
-    else:
-        for i in range(3):
-            await _chunk(ch, i)
+    """Three rows in the fresh tier, moved into clusters 1 and 2 of the band from 64 two at
+    a time. The first batch is inserted and stopped before its delete: the next read
+    returns its former rows again, the held read names them, and the delete by former
+    cluster, band and key takes them and none of the rows inserted in their place. Each
+    row then lies in its band's partition of its cluster."""
+    await _versions_or_chunks(ch, copy)
     assert await _filled(copy) == 3
-    ids = (1, 2)
+    ids, band = (1, 2), 64
+    span = {**_SPAN, "ids": ids, "band": band, "ch": ch}
 
-    first = await store.rewrite_rows(copy, ORG, NS, **_SPAN, dim=DIM, ids=ids, rows=2, ch=ch)
+    first = await store.rewrite_rows(copy, ORG, NS, **span, dim=DIM, rows=2)
     assert [int(r["cid"]) for r in first] == [0, 0]
-    await store.insert_moved(copy, [store.moved_row(copy, r, 1) for r in first], ch=ch)
+    await store.insert_moved(copy, [store.moved_row(copy, r, 1, band) for r in first], ch=ch)
 
-    rows = await store.rewrite_rows(copy, ORG, NS, **_SPAN, dim=DIM, ids=ids, rows=10, ch=ch)
+    rows = await store.rewrite_rows(copy, ORG, NS, **span, dim=DIM, rows=10)
     keys = [copy.key_of(r) for r in rows]
     assert keys[:2] == [copy.key_of(r) for r in first] and len(keys) == 3
-    held = await store.held_in_range(copy, ORG, NS, **_SPAN, ids=ids, keys=keys, ch=ch)
+    held = await store.held_in_range(copy, ORG, NS, **span, keys=keys)
     assert held == set(keys[:2])
-    await store.insert_moved(copy, [store.moved_row(copy, rows[2], 2)], ch=ch)
-    moved = [(int(r["cid"]), key) for r, key in zip(rows, keys, strict=True)]
+    await store.insert_moved(copy, [store.moved_row(copy, rows[2], 2, band)], ch=ch)
+    moved = [(int(r["cid"]), int(r["band"]), key) for r, key in zip(rows, keys, strict=True)]
     await store.delete_moved(copy, ORG, NS, **_SPAN, moved=moved, ch=ch)
 
-    assert await store.rewrite_rows(copy, ORG, NS, **_SPAN, dim=DIM, ids=ids, rows=10, ch=ch) == []
+    assert await store.rewrite_rows(copy, ORG, NS, **span, dim=DIM, rows=10) == []
     assert await store.cluster_sizes(copy, ORG, NS, **_SPAN, ch=ch) == {1: 2, 2: 1}
     assert sorted(key for _cid, key in await _keys(ch, copy)) == sorted(keys)
+    assert await _placed(ch, copy) == {(1, band, band + 1), (2, band, band + 2)}
+
+
+@pytest.mark.parametrize("copy", [store.FACTS, store.CHUNKS], ids=["memory", "chunks"])
+async def test_a_row_of_no_band_in_its_cluster_moves_into_the_band_under_it(
+    ch: KeptCH, behind_utc: None, copy: store.Copy
+) -> None:
+    """Rows filed in cluster 1 of no band, as a copy clustered before it took the band from
+    72: the rewrite reads each as a row of no cluster of the band, none is held there,
+    and each moved into the band under cluster 1 survives the delete of its former row.
+    The back-fill files a head under the band it is given."""
+    await _versions_or_chunks(ch, copy)
+    await _filled(copy)
+    span = {**_SPAN, "ids": (1, 1), "ch": ch}
+    fresh = await store.rewrite_rows(copy, ORG, NS, **span, band=0, dim=DIM, rows=10)
+    await store.insert_moved(copy, [store.moved_row(copy, r, 1, 0) for r in fresh], ch=ch)
+    gone = [(0, 0, copy.key_of(r)) for r in fresh]
+    await store.delete_moved(copy, ORG, NS, **_SPAN, moved=gone, ch=ch)
+    assert {(cid, band) for cid, band, _part in await _placed(ch, copy)} == {(1, 0)}
+
+    rows = await store.rewrite_rows(copy, ORG, NS, **span, band=72, dim=DIM, rows=10)
+    keys = [copy.key_of(r) for r in rows]
+    assert len(keys) == 3 and {int(r["cid"]) for r in rows} == {1}
+    assert await store.held_in_range(copy, ORG, NS, **span, band=72, keys=keys) == set()
+    await store.insert_moved(copy, [store.moved_row(copy, r, 1, 72) for r in rows], ch=ch)
+    moved = [(1, 0, key) for key in keys]
+    await store.delete_moved(copy, ORG, NS, **_SPAN, moved=moved, ch=ch)
+    assert await store.rewrite_rows(copy, ORG, NS, **span, band=72, dim=DIM, rows=10) == []
+    assert await _placed(ch, copy) == {(1, 72, 73)}
+    assert sorted(key for _cid, key in await _keys(ch, copy)) == sorted(keys)
+
+    await ch.execute(f"TRUNCATE TABLE {copy.table}")
+    assert await _filled(copy, band=72) == 3
+    assert await _placed(ch, copy) == {(0, 72, 72)}
 
 
 @dataclasses.dataclass
@@ -288,13 +339,19 @@ async def test_the_builds_move_takes_each_chunk_row_into_a_cluster_once_and_ends
     matrix = np.eye(2, DIM, dtype=np.float32)
     cents = ivf.Centroids(1, matrix, np.asarray([1, 2], dtype=np.uint32), {}, 0)
     state = vi.index_state({"org": ORG, "namespace": NS, "method": vi.IVF})
-    env = _Batches(ivf_build.CHUNKS, model=MODEL, dim=DIM, flights=budget.Flights())
+    env = _Batches(
+        ivf_build.CHUNKS, model=MODEL, dim=DIM, flights=budget.Flights(), bands={(ORG, NS): 64}
+    )
     turn = ivf_build._Turn(state, env)
 
     assert await ivf_build.move_rows(turn, cents, (1, 2), value=vi.READY) is True
     assert turn.detail["rewritten"] == 3
     sizes = await store.cluster_sizes(store.CHUNKS, ORG, NS, **_SPAN, ch=ch)
     assert set(sizes) <= {1, 2} and sum(sizes.values()) == 3
+    assert {(band, part) for _cid, band, part in await _placed(ch, store.CHUNKS)} <= {
+        (64, 65),
+        (64, 66),
+    }
 
 
 @pytest.mark.parametrize("copy", [store.FACTS, store.CHUNKS], ids=["memory", "chunks"])
@@ -312,16 +369,18 @@ async def test_a_clustered_read_proposes_each_key_of_the_probed_clusters_once(
         for i in range(3):
             await _chunk(ch, i)
     await _filled(copy)
-    rows = await store.rewrite_rows(copy, ORG, NS, **_SPAN, dim=DIM, ids=(1, 2), rows=10, ch=ch)
+    rows = await store.rewrite_rows(
+        copy, ORG, NS, **_SPAN, dim=DIM, ids=(1, 2), band=0, rows=10, ch=ch
+    )
     keys = list(dict.fromkeys(_proposed(copy, r) for r in rows))
     assert len(keys) == 3
     # The first key's rows stay in the fresh tier, the second's go to cluster 1 and the
     # third's to cluster 2.
     placed = {key: cid for cid, key in enumerate(keys)}
     moving = [r for r in rows if placed[_proposed(copy, r)]]
-    moved = [store.moved_row(copy, r, placed[_proposed(copy, r)]) for r in moving]
+    moved = [store.moved_row(copy, r, placed[_proposed(copy, r)], 0) for r in moving]
     await store.insert_moved(copy, moved, ch=ch)
-    gone = [(0, copy.key_of(r)) for r in moving]
+    gone = [(0, 0, copy.key_of(r)) for r in moving]
     await store.delete_moved(copy, ORG, NS, **_SPAN, moved=gone, ch=ch)
 
     asked: dict[str, Any] = {"model": MODEL, "vector": [1.0, 0.0, 0.0], "count": 10}

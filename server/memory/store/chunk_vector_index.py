@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
 from server.core.repo_base import _CHClient, _default_client, _Reads
@@ -269,10 +270,11 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
 class Targets(NamedTuple):
     """Where a batch's index rows go: the model and width each namespace of an org takes
     index rows of, by org, and the (org, namespace) pairs whose `chunks` scope takes
-    `ivf`, whose rows the coded copy `loom.memory_chunk_ivf` holds (`copies`)."""
+    `ivf`, whose rows the coded copy `loom.memory_chunk_ivf` holds, each with the band
+    they take there (`copies`)."""
 
     orgs: dict[str, dict[str, tuple[str, int]]]
-    copies: frozenset[tuple[str, str]] = frozenset()
+    copies: Mapping[tuple[str, str], int] = MappingProxyType({})
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
@@ -283,7 +285,10 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
     index turned off for the deployment the copies' targets alone are read."""
     orgs = sorted({str(r["org"]) for r in rows})
-    copies, targets = await asyncio.gather(copy_writes.ivf_namespaces(rows), _index_targets(orgs))
+    copies, targets = await asyncio.gather(
+        copy_writes.ivf_namespaces(rows, band_slot=copy_writes.CHUNK_BAND_SLOT),
+        _index_targets(orgs),
+    )
     return Targets(targets, copies)
 
 
@@ -304,10 +309,11 @@ async def write_index_rows(
     """The copy and index rows of a batch of `loom.memory_chunks` rows, sent before the
     batch itself: one for every row with no tombstone, of a namespace `targets` names,
     whose vector is of the model and width it names (`chunk_vector_index.index_rows`),
-    and one in the fresh tier of its copy for every such row with a vector of a
-    namespace whose `chunks` scope is `ivf` (`vector_copy.chunk_copy_rows`)."""
+    and one in the fresh tier of its copy, under the namespace's band, for every such row
+    with a vector of a namespace whose `chunks` scope is `ivf`
+    (`vector_copy.chunk_copy_rows`)."""
     if targets.copies:
-        copies = chunk_copy_rows(rows, namespaces=targets.copies)
+        copies = chunk_copy_rows(rows, bands=targets.copies)
         await copy_writes.insert_copy_rows(CHUNK_COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
     for org, of_org in targets.orgs.items():

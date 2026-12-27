@@ -23543,6 +23543,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      check N's readers against both shapes; the mixed-version gate does not check this
      rule.
 
+959. **A memory copy row takes its namespace's band** (no migration; `band` is a column
+     of `469_memory_ivf.sql`): N's memory `ivf` build gives a namespace's copy a band at
+     its first training and records it in the namespace's `band` or `band/memory/chunks`
+     row of `loom.memory_vector_state`, and N's writes, fill and moves file the
+     namespace's rows under it
+     ([the memory coded copies](clickhouse.md#the-memory-coded-copies)). N-1 files every
+     row with `band` 0 and reads no `band` row; its build's moves keep each row's band,
+     and delete a moved row's former row by its cluster and key, a cluster outside the
+     generation's ids, so the delete never takes a row N moved into the band. Every read
+     of either build names `(org, namespace, embedding_model, scope, set_id)` and the
+     clusters, never the band, so it reads the same rows whichever band holds them, and
+     N's next move takes a row N-1 filed in band 0 into the band. After a rollback,
+     N-1's sweep deletes the rows of a namespace that left `ivf` and keeps its `band`
+     row; N's next sweep empties that row, since it walks the namespaces that hold a
+     band too. `tests/unit/test_memory_ivf_phases.py` and
+     `tests/unit/test_memory_copy_statements.py` check N's side; the mixed-version gate
+     does not check this rule: it runs every build with its workers off.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

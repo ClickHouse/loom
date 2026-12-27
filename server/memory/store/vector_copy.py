@@ -8,9 +8,14 @@ it moves and of dead rows (`vector_copy` in the memory domain). The centroids ar
 
 A write files every copy row in the fresh tier (`cid` 0), which every read probes, and
 the build moves it into its clusters (`rewrite_rows`, `moved`): no write assigns by a
-generation a read may have stopped routing by. The candidate read names the namespace's
-primary key prefix (`org`, `namespace`, `embedding_model`, then `scope` and `set_id`)
-before the probed clusters, so ClickHouse reads only their granules.
+generation a read may have stopped routing by. A row takes the band of its namespace's
+copy (`band`, which places it through the table's `part_key` default): a write and the
+back-fill file it under the band its state row names, and the build's moves take every
+row of the namespace into the band, a row of another band (one written before the copy
+took it, or by a build that writes none) as a row of no cluster. No read names the
+band. The candidate read names the namespace's primary key prefix (`org`, `namespace`,
+`embedding_model`, then `scope` and `set_id`) before the probed clusters, so ClickHouse
+reads only their granules.
 
 A row a revision or a tombstone replaced stays in its cluster until the build deletes it
 by key (`dead_keys`, `delete_dead`): the keyed read of the base table's live heads drops
@@ -53,6 +58,8 @@ _UNSYNCED: Final = {"lightweight_deletes_sync": 0}
 # What the build's reads of a copy allow, as a fill does.
 _BUILD_READ: Final = {"max_execution_time": FILL_SECONDS}
 _SAMPLE_ROW: Final = (("cid", "<u4"), ("v", ch_stream.VECTOR))
+# The rows of a generation's id range in the namespace's band.
+_IN_RANGE = "cid BETWEEN {lo:UInt32} AND {hi:UInt32} AND band = {band:UInt32}"
 
 
 class Copy(NamedTuple):
@@ -62,6 +69,8 @@ class Copy(NamedTuple):
     table: str
     # Whether its statements name a scope (`{scope}`) and a leg: `memory_ivf`'s.
     scoped: bool
+    # The state row that names the band of a namespace's rows (`copy_writes.BAND_SLOT`).
+    band_slot: str
     # A row's key as statements compare it, and as they return it (`key_of`).
     key: str
     key_select: str
@@ -71,14 +80,15 @@ class Copy(NamedTuple):
     candidates: str
     every_cluster: str
     # The back-fill: how many rows a range of the base table's heads lacks, and the
-    # insert of at most `rows` of them, in the fresh tier.
+    # insert of at most `rows` of them, in the fresh tier under `{band}`.
     missing: str
     fill: str
-    # The rows of no cluster of a generation's id range, in key order.
+    # The rows of no cluster of a generation's id range in the band `{band}`, in key
+    # order.
     rewrite_rows: str
-    # Of a batch's keys, those that hold a row in the id range already.
+    # Of a batch's keys, those that hold a row in the id range and the band already.
     held_in_range: str
-    # The delete of moved rows by key and former cluster.
+    # The delete of moved rows by key, former cluster and former band.
     delete_moved: str
     # The rows of each cluster.
     cluster_sizes: str
@@ -218,6 +228,7 @@ def _fact_dead_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
 FACTS: Final = Copy(
     table=COPY_TABLE,
     scoped=True,
+    band_slot=copy_writes.BAND_SLOT,
     key=_FACT_KEY,
     key_select=_FACT_KEY_SELECT,
     key_type=_FACT_KEY_TYPE,
@@ -225,23 +236,22 @@ FACTS: Final = Copy(
     every_cluster=_fact_candidates(""),
     missing=f"SELECT count() AS n {_FACT_MISSING_ROWS}",
     fill=(
-        f"INSERT INTO {COPY_TABLE} ({_FACT_PLAIN}, embedding, leg, set_id, cid) "
+        f"INSERT INTO {COPY_TABLE} ({_FACT_PLAIN}, embedding, leg, set_id, cid, band) "
         f"SELECT {_FACT_PLAIN}, if(leg_name = 'key', memory_key_embedding, embedding) AS vector, "
-        f"leg_name, 0, 0 {_FACT_MISSING_ROWS} LIMIT {{rows:UInt32}}"
+        f"leg_name, 0, 0, {{band:UInt32}} {_FACT_MISSING_ROWS} LIMIT {{rows:UInt32}}"
     ),
     rewrite_rows=(
         f"SELECT {_FACT_COLUMNS}, cid, CAST(embedding AS Array(Float32)) AS embedding "
-        f"FROM {COPY_TABLE} WHERE {_OF_COPY} AND NOT (cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}) "
+        f"FROM {COPY_TABLE} WHERE {_OF_COPY} AND NOT ({_IN_RANGE}) "
         f"AND length(embedding) = {{dim:UInt32}} ORDER BY cid, {_FACT_KEY} LIMIT {{n:UInt32}}"
     ),
     held_in_range=(
-        f"SELECT {_FACT_KEY_SELECT} FROM {COPY_TABLE} WHERE {_OF_COPY} "
-        "AND cid BETWEEN {lo:UInt32} AND {hi:UInt32} "
+        f"SELECT {_FACT_KEY_SELECT} FROM {COPY_TABLE} WHERE {_OF_COPY} AND {_IN_RANGE} "
         f"AND ({_FACT_KEY}) IN {{keys:Array({_FACT_KEY_TYPE})}}"
     ),
     delete_moved=(
-        f"DELETE FROM {COPY_TABLE} WHERE {_OF_COPY} AND (cid, {_FACT_KEY}) IN "
-        "{moved:Array(Tuple(UInt32, String, String, String, String, String, UInt64, String))}"
+        f"DELETE FROM {COPY_TABLE} WHERE {_OF_COPY} AND (cid, band, {_FACT_KEY}) IN {{moved:"
+        "Array(Tuple(UInt32, UInt32, String, String, String, String, String, UInt64, String))}"
     ),
     cluster_sizes=f"SELECT cid, count() AS n FROM {COPY_TABLE} WHERE {_OF_COPY} GROUP BY cid",
     sample=(
@@ -366,6 +376,7 @@ def _chunk(row: Mapping[str, Any]) -> tuple[Any, ...]:
 CHUNKS: Final = Copy(
     table=CHUNK_COPY_TABLE,
     scoped=False,
+    band_slot=copy_writes.CHUNK_BAND_SLOT,
     key=_CHUNK_KEY,
     key_select=_CHUNK_KEY_SELECT,
     key_type=_CHUNK_KEY_TYPE,
@@ -373,23 +384,22 @@ CHUNKS: Final = Copy(
     every_cluster=_chunk_candidates(""),
     missing=f"SELECT count() AS n {_CHUNK_MISSING_ROWS}",
     fill=(
-        f"INSERT INTO {CHUNK_COPY_TABLE} ({_CHUNK_PLAIN}, set_id, cid) "
-        f"SELECT {_CHUNK_PLAIN}, 0, 0 {_CHUNK_MISSING_ROWS} LIMIT {{rows:UInt32}}"
+        f"INSERT INTO {CHUNK_COPY_TABLE} ({_CHUNK_PLAIN}, set_id, cid, band) "
+        f"SELECT {_CHUNK_PLAIN}, 0, 0, {{band:UInt32}} {_CHUNK_MISSING_ROWS} "
+        "LIMIT {rows:UInt32}"
     ),
     rewrite_rows=(
         f"SELECT {_CHUNK_COLUMNS}, cid, CAST(embedding AS Array(Float32)) AS embedding "
-        f"FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} "
-        "AND NOT (cid BETWEEN {lo:UInt32} AND {hi:UInt32}) "
+        f"FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND NOT ({_IN_RANGE}) "
         f"AND length(embedding) = {{dim:UInt32}} ORDER BY cid, {_CHUNK_KEY} LIMIT {{n:UInt32}}"
     ),
     held_in_range=(
-        f"SELECT {_CHUNK_KEY_SELECT} FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} "
-        "AND cid BETWEEN {lo:UInt32} AND {hi:UInt32} "
+        f"SELECT {_CHUNK_KEY_SELECT} FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND {_IN_RANGE} "
         f"AND ({_CHUNK_KEY}) IN {{keys:Array({_CHUNK_KEY_TYPE})}}"
     ),
     delete_moved=(
-        f"DELETE FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND (cid, {_CHUNK_KEY}) IN "
-        "{moved:Array(Tuple(UInt32, String, UInt32, String, UInt32))}"
+        f"DELETE FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND (cid, band, {_CHUNK_KEY}) IN "
+        "{moved:Array(Tuple(UInt32, UInt32, String, UInt32, String, UInt32))}"
     ),
     cluster_sizes=(
         f"SELECT cid, count() AS n FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} GROUP BY cid"
@@ -611,12 +621,20 @@ async def missing(
 
 
 async def fill(
-    copy: Copy, org: str, namespace: str, *, model: str, after: str, upto: str, rows: int
+    copy: Copy,
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    after: str,
+    upto: str,
+    rows: int,
+    band: int,
 ) -> None:
-    """Copy at most `rows` of those rows into the fresh tier, inside ClickHouse: no
-    vector passes through the process."""
+    """Copy at most `rows` of those rows into the fresh tier under `band`, inside
+    ClickHouse: no vector passes through the process."""
     params = {**_ns(org, namespace, model), "after": copy.parse_cursor(after), "rows": rows}
-    params["upto"] = copy.parse_cursor(upto)
+    params |= {"upto": copy.parse_cursor(upto), "band": band}
     await index_store.fill(copy.fill, params, None)
 
 
@@ -675,12 +693,15 @@ async def rewrite_rows(
     model: str,
     dim: int,
     ids: tuple[int, int],
+    band: int,
     rows: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The first `rows` copy rows, in cluster and key order, whose cluster is outside the
-    id range `ids` (first, last): the fresh tier and the ids of an earlier generation."""
+    """The first `rows` copy rows, in cluster and key order, outside the id range `ids`
+    (first, last) in `band`: the fresh tier, the ids of an earlier generation, and any
+    row of another band."""
     params = {**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1], "n": rows, "dim": dim}
+    params["band"] = band
     with statement_timeout(FILL_SECONDS):
         return await (ch or _default_client()).query_all(
             copy.rewrite_rows, params=params, settings=_BUILD_READ
@@ -694,22 +715,25 @@ async def held_in_range(
     *,
     model: str,
     ids: tuple[int, int],
+    band: int,
     keys: Sequence[tuple[Any, ...]],
     ch: _CHClient | None = None,
 ) -> set[tuple[Any, ...]]:
-    """Of `keys`, those that hold a row in the id range `ids` already: rows a stopped
-    turn inserted there before it deleted their former rows."""
+    """Of `keys`, those that hold a row in the id range `ids` in `band` already: rows a
+    stopped turn inserted there before it deleted their former rows."""
     if not keys:
         return set()
     params = {**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1], "keys": list(keys)}
+    params["band"] = band
     rows = await (ch or _default_client()).query_all(copy.held_in_range, params=params)
     return {copy.key_of(r) for r in rows}
 
 
-def moved_row(copy: Copy, row: Mapping[str, Any], cid: int) -> dict[str, Any]:
-    """A copy row inserted again under the cluster `cid`: every other column its own."""
-    out = {k: v for k, v in row.items() if k not in ("cid", "part_key")}
-    out["cid"] = cid
+def moved_row(copy: Copy, row: Mapping[str, Any], cid: int, band: int) -> dict[str, Any]:
+    """A copy row inserted again under the cluster `cid` and `band`: every other column
+    its own, and `part_key` the table's default."""
+    out = {k: v for k, v in row.items() if k != "part_key"}
+    out |= {"cid": cid, "band": band}
     if copy.scoped:
         out["scope"] = str(row["scope"])
         out["leg"] = str(row["leg"])
@@ -729,14 +753,15 @@ async def delete_moved(
     namespace: str,
     *,
     model: str,
-    moved: Sequence[tuple[int, tuple[Any, ...]]],
+    moved: Sequence[tuple[int, int, tuple[Any, ...]]],
     ch: _CHClient | None = None,
 ) -> None:
-    """Delete the former rows of rows moved into a cluster, by their former cluster and
-    key, applied before it returns: the next batch reads the rows left to move."""
+    """Delete the former rows of rows moved into a cluster, by their former cluster, band
+    and key (`moved`), applied before it returns: the next batch reads the rows left to
+    move, and a row moved into the band under its own cluster stays."""
     if not moved:
         return
-    params = {**_ns(org, namespace, model), "moved": [(cid, *key) for cid, key in moved]}
+    params = {**_ns(org, namespace, model), "moved": [(c, b, *key) for c, b, key in moved]}
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(copy.delete_moved, params=params)
 
