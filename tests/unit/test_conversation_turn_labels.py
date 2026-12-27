@@ -321,7 +321,8 @@ async def test_an_import_kept_in_the_shadow_takes_the_window_the_sweep_applies_t
     at = datetime.now(UTC) - timedelta(days=30)
     out = await app.handle_conversation_import(ConversationImportInput(**_system_turn(ts=at)))
     assert (out.stored, out.reason) == (False, "deleted")
-    assert turns.rows == []
+    # refused before its label set is recorded
+    assert turns.rows == [] and turns.recorded == []
 
 
 async def test_a_turn_kept_for_its_person_names_no_other_user(
@@ -389,6 +390,31 @@ async def test_a_save_of_a_turn_drawn_from_a_read_is_kept_in_the_shadow(
     assert out.indexed is True and out.reason == ""
     assert out.withheld is not None and out.withheld.kept_in is not None
     assert homes == [None, None]
+
+
+async def test_a_save_of_a_kept_turn_names_its_persons_handle_as_spelled(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a save of a kept turn takes the handle in another case for its person's:
+    the turn would be stored and saved under the handle, and the saved-message reads and
+    the unsave, which find a saved turn by `user_id` as sent, would never find it again."""
+    person_read(1)
+    world.admitted = frozenset({P1})
+    turns = _Turns(monkeypatch)
+    store = _Store(monkeypatch, [None, _SAVED], StoredEmbedding(current=0, unsaved=0, foreign=0))
+
+    async def no_home(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(repo, "message_home", no_home)
+    with pytest.raises(ValidationError) as e:
+        await app.handle_conversation_save_message(
+            _save().model_copy(update={"user_id": P1.upper()})
+        )
+    assert e.value.extra == {"reason": "person_entry_user"}
+    assert repr(P1) in e.value.message
+    # nothing stored, and no label set recorded for it
+    assert (store.appends, store.embeddings, turns.recorded) == ([], [], [])
 
 
 async def test_a_refused_save_of_a_turn_it_stored_answers_the_turns_outcome(
@@ -715,13 +741,17 @@ def _as(monkeypatch: pytest.MonkeyPatch, person: str) -> LabelSet:
     async def turn_label(*_a: Any, **_k: Any) -> tuple[LabelSet, str]:
         return label, person
 
+    async def recorded(*_a: Any, **_k: Any) -> None:
+        return None
+
     monkeypatch.setattr(app, "_turn_label", turn_label)
+    monkeypatch.setattr(labels, "record_write", recorded)
     _reads_sets(monkeypatch, label.label_set_id)
     return label
 
 
 def _import(
-    agent: str = "a", content: str = "the same words", **kw: Any
+    agent: str = "a", content: str = "the same words", ago: timedelta = timedelta(days=1), **kw: Any
 ) -> ConversationImportInput:
     return ConversationImportInput(
         org="acme",
@@ -731,7 +761,7 @@ def _import(
         msg_id="m1",
         role="user",
         content=content,
-        ts=datetime.now(UTC) - timedelta(days=1),
+        ts=datetime.now(UTC) - ago,
         **kw,
     )
 
@@ -807,6 +837,47 @@ async def test_a_save_and_an_import_under_another_readers_kept_msg_id_answer_as_
     assert await _rows(ch, "conversation_embeddings") == held
 
 
+_BATCH = "imp_0123456789abcdef"
+
+
+async def _undo_one_of_two_imports(
+    monkeypatch: pytest.MonkeyPatch, ch: _Deduplicating, undone: str, *, y_ago: timedelta
+) -> None:
+    """x, then y, import one turn into `team`'s shadow in one batch, y's stamped `y_ago`,
+    and `undone` undoes the batch: x's copy holds the key's one vector row, y's none."""
+    from server.knowledge.api.models_conversations import ConversationUndoImportInput
+    from server.knowledge.app import conversation_undo
+    from server.knowledge.store import conversation_batches
+
+    ch.create(ddl("conversation_threads"))
+    monkeypatch.setattr(conversation_batches, "_default_client", lambda: ch)
+    batch = {"import_batch": _BATCH}
+    for person, ago in (("x", timedelta(days=1)), ("y", y_ago)):
+        _as(monkeypatch, person)
+        monkeypatch.setattr(app, "session_owner", lambda person=person: f"human:{person}")
+        await app.handle_conversation_import(_import(metadata=batch, ago=ago))
+
+    async def writers(org: str, me: str) -> tuple[str, ...]:
+        return (me,)
+
+    _as(monkeypatch, undone)
+    monkeypatch.setattr(conversation_undo, "session_owner", lambda: f"human:{undone}")
+    monkeypatch.setattr(conversation_undo, "my_writer_list", writers)
+    out = await conversation_undo.handle_conversation_undo_import(
+        ConversationUndoImportInput(org="acme", namespace="team", batch_id=_BATCH)
+    )
+    assert (out.turns_removed, out.more) == (1, False)
+
+
+async def _live(ch: KeptCH, table: str) -> list[tuple[Any, ...]]:
+    """Each row of `table` as its user, label set and whether it is live."""
+    rows = await ch.query_all(
+        "SELECT user_id, label_set_id, tombstoned_at IS NULL AS live"
+        f" FROM loom.{table} ORDER BY user_id"
+    )
+    return [tuple(r.values()) for r in rows]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
 async def test_an_undo_of_one_readers_import_leaves_another_readers_vector_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -815,33 +886,70 @@ async def test_an_undo_of_one_readers_import_leaves_another_readers_vector_row(
     key's one vector row is the first reader's, which the reconcile does not count as held
     by that reader's turn under the same agent, so the second reader's undo would tombstone
     it and the first reader's live turn would lose its vector search for good."""
-    from server.knowledge.api.models_conversations import ConversationUndoImportInput
-    from server.knowledge.app import conversation_undo
-    from server.knowledge.store import conversation_batches
+    ch = _readers(monkeypatch, tmp_path)
+    await _undo_one_of_two_imports(monkeypatch, ch, "y", y_ago=timedelta(days=1))
+    x, y = (_as(monkeypatch, p).label_set_id for p in ("x", "y"))
+    assert await _live(ch, "conversations") == [("x", x, 1), ("y", y, 0)]
+    assert await _live(ch, "conversation_embeddings FINAL") == [("x", x, 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_the_walk_embeds_a_copy_whose_undone_sibling_held_the_keys_vector_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the walk or the repair counts a retired vector row: x's copy held the
+    key's one row and y's wrote none, so once x's import is undone y's live copy holds no
+    vector. The walk would pass it over as embedded, the repair would take x's retired row
+    for a row another reader's copy holds and store none, and a row stored at y's older
+    time would lose to x's tombstone."""
+    from server.knowledge.workers import conversation_embed_repair
 
     ch = _readers(monkeypatch, tmp_path)
-    ch.create(ddl("conversation_threads"))
-    monkeypatch.setattr(conversation_batches, "_default_client", lambda: ch)
-    batch = {"import_batch": "imp_0123456789abcdef"}
-    for person in ("x", "y"):
-        _as(monkeypatch, person)
-        monkeypatch.setattr(app, "session_owner", lambda person=person: f"human:{person}")
-        await app.handle_conversation_import(_import(metadata=batch))
-
-    async def writers(org: str, me: str) -> tuple[str, ...]:
-        return (me,)
-
-    monkeypatch.setattr(conversation_undo, "session_owner", lambda: "human:y")
-    monkeypatch.setattr(conversation_undo, "my_writer_list", writers)
-    out = await conversation_undo.handle_conversation_undo_import(
-        ConversationUndoImportInput(org="acme", namespace="team", batch_id=batch["import_batch"])
+    ch.create(ddl("namespaces"))
+    await ch.execute(
+        "INSERT INTO loom.namespaces (org, namespace, active, conversation_logging_enabled)"
+        " VALUES ('acme', 'team', true, true)"
     )
-    assert (out.turns_removed, out.more) == (1, False)
-    live = "SELECT user_id, tombstoned_at IS NULL AS live FROM loom.{} ORDER BY user_id"
-    turns = await ch.query_all(live.format("conversations"))
-    assert [(r["user_id"], r["live"]) for r in turns] == [("x", 1), ("y", 0)]
-    vectors = await ch.query_all(live.format("conversation_embeddings FINAL"))
-    assert [(r["user_id"], r["live"]) for r in vectors] == [("x", 1)]
+    await _undo_one_of_two_imports(monkeypatch, ch, "x", y_ago=timedelta(days=1, hours=1))
+    y = _as(monkeypatch, "y").label_set_id
+    after = repo.WalkedTurn(datetime(2000, 1, 1), "", "", "", "", "")
+    until = datetime.now(UTC).replace(tzinfo=None)
+    turns = await repo.turns_to_embed(after, since=after.ts, until=until, limit=10, ch=ch)
+    # x's undone copy carries a stamp and is not walked
+    assert [(t.namespace, t.user_id, t.label_set_id) for t in turns] == [(SHADOW, "y", y)]
+    assert await conversation_embed_repair._repair(turns[0]) == "embedded"
+    assert await _live(ch, "conversation_embeddings FINAL") == [("y", y, 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+@pytest.mark.parametrize("again", ["import", "save"])
+async def test_a_copy_whose_undone_sibling_held_the_keys_vector_row_is_embedded_when_sent_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, again: str
+) -> None:
+    """Fails when a re-sent import or a save counts a retired vector row of another reader's
+    copy as holding the key: y's copy would answer `indexed` with no vector under its
+    msg_id, and no vector search would ever find it."""
+    ch = _readers(monkeypatch, tmp_path)
+    await _undo_one_of_two_imports(monkeypatch, ch, "x", y_ago=timedelta(days=1, hours=1))
+    y = _as(monkeypatch, "y").label_set_id
+    if again == "import":
+        out = await app.handle_conversation_import(_import(ago=timedelta(days=1, hours=1)))
+        assert (out.stored, out.reason, out.indexed) == (True, "duplicate", True)
+    else:
+        saved = await app.handle_conversation_save_message(
+            ConversationSaveMessageInput(
+                org="acme",
+                namespace="team",
+                agent="a",
+                conversation_id="t",
+                message_id="m1",
+                role="user",
+                content="the same words",
+                user_id="y",
+            )
+        )
+        assert (saved.indexed, saved.reason) == (True, "")
+    assert await _live(ch, "conversation_embeddings FINAL") == [("y", y, 1)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")

@@ -1,9 +1,10 @@
 """`conversation.undo_import`: a call tombstones the next page of one import batch (the
 caller's live, unsaved turns of it in the namespace and its derived shadow, at most ten
-threads and one bound parameter of keys) under every page thread's lease, with the embeddings reconciled before and after its one
-waited mutation and the title of each thread it emptied blanked after it; the call that
-reads the last page blanks the titles a failed call left; a dry run counts the batch's
-distinct turns, and the threads an apply changes."""
+threads and one bound parameter of keys) under every page thread's lease, with the
+embeddings reconciled before and after its one waited mutation and the title of each
+thread it emptied blanked after it; the call that reads the last page blanks the titles a
+failed call left; a dry run counts the batch's distinct turns, and the threads an apply
+changes."""
 
 from __future__ import annotations
 

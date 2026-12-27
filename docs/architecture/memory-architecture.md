@@ -4465,10 +4465,12 @@ both tables (`server/memory/app/webhook_boot.py`).
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
   a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
-  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)), and a
+  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)), a
   person erasure erases, or scrubs the earlier versions of, the documents, memories and
   shadow rows any writer derived from the person's items that quote the person's words
-  from those items ([derived rows](speaker-erasure.md#derived-rows)).
+  from those items ([derived rows](speaker-erasure.md#derived-rows)), and a session
+  delete erases the turns its derived shadow holds for readers other than the caller
+  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's

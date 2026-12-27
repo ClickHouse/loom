@@ -269,7 +269,7 @@ DIGESTS = {
     "conversation_turn_numbers": "725182be4be5fd92",
     "conversation_window": "df736562ab3df860",
     "count_thread_msgs": "3070c2c43af3aeaa",
-    "embedding_state": "0029d83dc3c08fcf",
+    "embedding_state": "52b7b0923efa9a9f",
     "export_conversations": "0eddae3339b3a76e",
     "export_conversations.user": "d815c39efe319c8b",
     "instance_export._left_behind": "a6bb97e78233e42a",

@@ -942,6 +942,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             unsaved=0,
             foreign=0,
             version_ts=entry[2] if entry is not None else None,
+            key_version_ts=entry[2] if entry is not None else None,
         )
 
     async def fake_embed(
@@ -1034,7 +1035,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     )
     assert stored_embs["m-cancel"][1].dim == 2
 
-    # Replay repairing a dim=0 failure placeholder keeps ts >= version_ts
+    # Replay repairing a dim=0 failure placeholder keeps ts >= key_version_ts
     # without crossing a toYYYYMM(ts) partition boundary at month-end.
     month_end_ts = datetime.now(UTC).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None
@@ -1066,7 +1067,8 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     )
 
     # A concurrent dim=0 placeholder written while _embed_turn is in flight still loses
-    # to the subsequent _store_turn_embedding write because version_ts is checked inside the lock.
+    # to the subsequent _store_turn_embedding write because key_version_ts is checked inside the
+    # lock.
     late_ts = recent.replace(tzinfo=None, microsecond=456000)
     stored_msgs["m-race"] = {
         "role": "user",

@@ -2995,9 +2995,11 @@ answer `withheld`, `withheld_from_readers` and `applied` as an op that stores co
 A turn no item attributes is stored in the thread's namespace. A kept turn carries its
 person's kept entry and is filed under their login handle (`labels.person_user`), so a user
 erasure under that handle reaches it, and a request that names another user is refused 422
-`person_entry_user`; a withheld one carries its writer identity's entry; either, and a
-labelled one, carries the items as an item set and is stored in the thread's derived shadow
-with its label set, which its vector row carries too. The label set and its items are
+`person_entry_user`, as is a save that spells the handle any other way, since the
+saved-message reads and the unsave find a saved turn by the user as sent; a withheld one
+carries its writer identity's entry; either, and a labelled one, carries the items as an
+item set and is stored in the thread's derived shadow with its label set, which its vector
+row carries too. The label set and its items are
 stored before the turn (`labels.record_write`). A request that served an item itself and
 whose reads attribute its turn to nothing is refused 503 `derivation_pending`: the item's
 read is not recorded yet, and the turn would be stored for every reader of the thread.
@@ -3016,13 +3018,16 @@ turn is stored without the label its writer's reads give it. Each copy keeps its
 identity, saved owner and saved flags, and a save, an unsave or an undo reads and changes
 only the copies the request admits; an undo reconciles the vector rows of its own copies
 alone. Two copies under one msg_id in the shadow share that key's vector row, as two agents'
-turns under one msg_id do in a namespace: the copy stored second writes no vector
-(`StoredEmbedding.key_held`), sends its text to no embedder and answers as one stored with
-its own, so its reader finds it by the thread's reads and the lexical search, never by the
-vector search. Under the Postgres authority a turn's head is keyed
-without its label set: a save of one copy refuses another reader's save of theirs under the
-same key, and an undo of one reader's import tombstones another's unsaved copy under it. The
-reads of a thread take the label condition on each row, so a shared conversation serves a
+turns under one msg_id do in a namespace: while the first copy's row is live, the copy
+stored second writes no vector (`StoredEmbedding.key_held`), sends its text to no embedder
+and answers as one stored with its own, so its reader finds it by the thread's reads and
+the lexical search, never by the vector search. A row the first copy's undo or erasure
+retired holds the key for nobody: the repair walk, a re-sent import or a save embeds the
+second copy, and its row is stamped at or past every version under the key
+(`StoredEmbedding.key_version_ts`), so it replaces the retired one. Under the Postgres
+authority a turn's head is keyed without its label set: a save of one copy refuses another
+reader's save of theirs under the same key, and an undo of one reader's import tombstones
+another's unsaved copy under it. The reads of a thread take the label condition on each row, so a shared conversation serves a
 kept turn to its person alone and a labelled one to the readers every item admits. A
 session's numbering numbers the turns of both names together under the thread's namespace,
 and a shadow turn the condition hides is not numbered, so the thread counts nothing of it
@@ -3032,7 +3037,8 @@ namespace, never the shadow. No derivation reads a shadow turn (`labels.derivabl
 title, summary or extraction holds its text, and compaction leaves it live and verbatim.
 The embedding repair walk reads a shadow turn with its namespace's recording state and as
 the copy it walked, by its label set, so a vector its append did not store is repaired from
-that copy's own text.
+that copy's own text. It counts only live vector rows under a turn's key, and passes over a
+turn whose rows carry a removal stamp.
 
 A session delete, its census and its Postgres heads cover both names
 (`predicates.SESSION_THREAD`); a namespace erasure reaches the shadow with its target, and
@@ -3043,9 +3049,27 @@ clears the session's `deletable`, so the answer tells the caller nothing of it, 
 erased with the session. `conversation.undo_import` reads, counts and tombstones a batch
 under both names.
 
+That erasure is an exception to the rule that Loom deletes only what its writer asked to
+delete ([invariants](memory-architecture.md#invariants)): the writer of a shadow turn the
+caller does not read did not ask for the session's delete. Each way to keep the rule breaks a
+stronger one or cannot be built on what a session's state holds:
+
+- A refusal, or a `deletable` cleared because of the turn, tells the caller that the
+  session holds a turn they cannot read, which its label exists to hide.
+- Leaving the turn behind needs a session erasure scoped by label set. The Postgres heads
+  and the `conversation_states` projection carry no label set, so a delete under the
+  Postgres authority cannot tell the copies apart, and the erasure census would count the
+  turns left behind as residue of a session it erased.
+
+The exception is narrow: it reaches only the derived shadow's turns of the one session
+deleted, by a caller who wrote every turn of it they read, the turns an admin's delete of
+the session erases already.
+
 A turn's row keeps its namespace's retention by the name it is stored under: a shadow turn
 takes its org's default, as every shadow row does, whatever its namespace sets. An import
-drawn into the shadow is held to that window, and one already past it answers `deleted`. A
+of a new turn is held to its namespace's window and, drawn into the shadow, to the
+shadow's as well: one already past either answers `deleted`, before its label set is
+recorded. A re-sent import is judged by the window of the name that holds it. A
 declassification lifts namespace entries, which no turn carries, so it reaches no turn
 (`declassify.NOT_REWRITTEN`).
 

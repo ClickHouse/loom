@@ -541,9 +541,9 @@ def _with_head(
 
 class StoredEmbedding(BaseModel):
     """The live embedding rows of one message, as save_message repairs them. With
-    `label_sets` (`TurnHome.label_sets`) every count but `key_held` reads only the rows and
-    copies of those label sets: in a derived shadow, another reader's copy of the turn under
-    the same msg_id is not the request's to own, conflict with or repair."""
+    `label_sets` (`TurnHome.label_sets`) every value but `key_held` and `key_version_ts` reads
+    only the rows and copies of those label sets: in a derived shadow, another reader's copy
+    of the turn under the same msg_id is not the request's to own, conflict with or repair."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -570,11 +570,14 @@ class StoredEmbedding(BaseModel):
     key_other_turn: int = 0
     # Live rows under this key, of any model, that hold a vector.
     key_any_vector: int = 0
-    # Rows under this key and model, live or not, of a label set the request does not read:
-    # the key's one row is another reader's copy's, which a row written for this turn would
+    # Live rows under this key and model of a label set the request does not read: the key's
+    # one row is another reader's live copy's, which a row written for this turn would
     # replace. A store writes none and answers as if it had, so the answer shows nothing of
-    # that copy.
+    # that copy. A row that copy's undo or erasure retired holds the key for nobody.
     key_held: int = 0
+    # The newest version under this key and model of any copy, retired ones included: a row
+    # written for this turn must replace it, another reader's retired row among them.
+    key_version_ts: datetime | None = None
 
 
 async def embedding_state(
@@ -629,7 +632,9 @@ async def embedding_state(
                    maxOrNullIf(ts, ours AND embedding_model = {{model:String}}) AS version_ts,
                    countIf(ours AND tombstoned_at IS NULL AND embedding_dim > 0)
                        AS key_any_vector,
-                   countIf(NOT ours AND embedding_model = {{model:String}}) AS key_held,
+                   countIf(NOT ours AND tombstoned_at IS NULL
+                           AND embedding_model = {{model:String}}) AS key_held,
+                   maxOrNullIf(ts, embedding_model = {{model:String}}) AS key_version_ts,
                    (SELECT count() FROM loom.conversations
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
                       AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
@@ -670,6 +675,7 @@ async def embedding_state(
         key_other_turn=int(row.get("key_other_turn") or 0),
         key_any_vector=int(row.get("key_any_vector") or 0),
         key_held=int(row.get("key_held") or 0),
+        key_version_ts=row.get("key_version_ts"),
     )
 
 
@@ -2110,17 +2116,19 @@ async def turns_to_embed(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[WalkedTurn]:
-    """The user and assistant turns stored in (`since`, `until`] that hold no embedding row
-    with a vector under any model, past `after` in the walk's order (ts, org, namespace,
-    thread_id, agent, msg_id), at most `limit` of them, in namespaces that are live and
-    record conversations, as the titler reads them, and in those namespaces' derived
-    shadows, which hold their turns drawn from per-item reads (`naming.target_sql`). A
-    turn whose embed failed holds a row with no vector and is read, unless the walk stored
+    """The user and assistant turns stored in (`since`, `until`] that hold no live embedding
+    row with a vector under any model, past `after` in the walk's order (ts, org,
+    namespace, thread_id, agent, msg_id), at most `limit` of them, in namespaces that are
+    live and record conversations, as the titler reads them, and in those namespaces'
+    derived shadows, which hold their turns drawn from per-item reads (`naming.target_sql`).
+    A turn whose embed failed holds a row with no vector and is read, unless the walk stored
     that row: the walk stores a failed row only when the text was the cause, and records
     its attempt (`embed_attempts`). A vector of another model is a re-embed's to replace,
-    not the walk's. An embedding row's ts is its turn's or later, so the rows that count
-    are read from the walk's place on, and the bound on `ts` lets both reads skip the
-    parts before it."""
+    not the walk's. A retired row holds no vector, so a shadow copy whose sibling under the
+    same msg_id held the key's row and was undone is read; a turn whose rows carry a stamp
+    is removed and is not (`turn_liveness.stamp_sql`). An embedding row's ts is its turn's
+    or later, so the rows that count are read from the walk's place on, and the bound on
+    `ts` lets both reads skip the parts before it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "since": since,
@@ -2156,14 +2164,14 @@ async def turns_to_embed(
             ) AS n ON c.org = n.org AND {naming.target_sql("c.namespace")} = n.namespace
             WHERE c.ts >= {{ats:DateTime64(3)}} AND c.ts > {{since:DateTime64(3)}}
               AND c.ts <= {{until:DateTime64(3)}}
-              AND c.role IN ('user', 'assistant')
+              AND c.role IN ('user', 'assistant') AND {turn_liveness.stamp_sql("c")}
               AND (c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id)
                   > ({{ats:DateTime64(3)}}, {{aorg:String}}, {{ans:String}}, {{atid:String}},
                      {{aagent:String}}, {{amid:String}})
               AND (c.org, c.namespace, c.thread_id, c.msg_id) NOT IN (
                   SELECT org, namespace, thread_id, msg_id
-                  FROM loom.conversation_embeddings
-                  WHERE ts >= {{ats:DateTime64(3)}}
+                  FROM loom.conversation_embeddings FINAL
+                  WHERE ts >= {{ats:DateTime64(3)}} AND tombstoned_at IS NULL
                     AND (embedding_dim > 0 OR embed_attempts > 0)
               )
             ORDER BY c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id

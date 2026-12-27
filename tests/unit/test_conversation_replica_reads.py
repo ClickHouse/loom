@@ -61,6 +61,7 @@ class _Replicas:
                 "unsaved": sum(not row["is_saved"] for row in vectors),
                 "foreign": 0,
                 "version_ts": vectors[-1]["ts"] if vectors else None,
+                "key_version_ts": vectors[-1]["ts"] if vectors else None,
             }
         if "max(tombstoned_at) AS gone" in sql:
             return {"n": len(messages), "gone": None}

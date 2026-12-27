@@ -505,8 +505,8 @@ async def _store_locked(
             if not should_store:
                 # A concurrent write stored this key's row first: report the vector it holds.
                 has_vector = existing.key_current > 0
-        if should_store and existing.version_ts is not None:
-            ver = to_naive_utc(existing.version_ts)
+        if should_store and existing.key_version_ts is not None:
+            ver = to_naive_utc(existing.key_version_ts)
             if to_naive_utc(msg_row.ts) < ver:
                 msg_row = msg_row.model_copy(update={"ts": ver})
     # A save or unsave can finish while embedding runs. Read the live saved owner under the
@@ -649,25 +649,25 @@ def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
 async def _turn_label(
     org: str, namespace: str, op: str, *, user_id: str, requested: Outcome
 ) -> tuple[LabelSet | None, str]:
-    """The label of a turn the request writes into `namespace` by `op` (`labels.turn_label`),
-    its label set and items recorded before the turn (`labels.record_write`), and the user
-    the turn is stored under: a kept turn's person by their login handle
+    """The label of a turn the request writes into `namespace` by `op` (`labels.turn_label`)
+    and the user the turn is stored under: a kept turn's person by their login handle
     (`labels.person_user`), so a user erasure under that handle reaches it, else
-    `user_id`. None and `user_id` for a turn no item attributes. Raises as those do."""
+    `user_id`. None and `user_id` for a turn no item attributes. Not recorded yet: the
+    caller records it (`_record_label`) once nothing refuses the turn. Raises as those do."""
     ctx = labels.WriteContext.current(org, namespace, op, user_id=user_id, requested=requested)
     label = await labels.turn_label(ctx)
     if label is None:
         return None, user_id
     if person := await labels.person_user(ctx, label, user_id):
         user_id, label = person, labels.stored_under(label, person)
-    await labels.record_write(org, namespace, label, actor=writer_actor())
     return label, user_id
 
 
-def _home_retention(home: str, read: str, retention_days: int | None) -> int | None:
-    """`retention_days`, the window read for the name `read`, when it is the window of the
-    name `home` that holds a turn; None, read again for `home`, when it is not."""
-    return retention_days if home == read else None
+async def _record_label(org: str, namespace: str, label: LabelSet | None) -> None:
+    """Record the label set and items of `label` (`labels.record_write`) before a turn of it
+    is written; nothing for a turn no item attributes."""
+    if label is not None:
+        await labels.record_write(org, namespace, label, actor=writer_actor())
 
 
 def _turn_home(namespace: str, label: LabelSet | None) -> TurnHome:
@@ -756,13 +756,15 @@ async def _append_turn(
     if found is not None:
         key = _key(input.org, found, input.agent, input.thread_id, msg_id)
         if once_per_identity:
+            # The window read above is the namespace's; a turn its shadow holds reads its own.
+            home_days = retention_days if found.namespace == input.namespace else None
             return await _replay_import_turn(
                 conversation_repo,
                 key,
                 input.user_id,
                 msg_ts,
                 now=now,
-                retention_days=_home_retention(found.namespace, input.namespace, retention_days),
+                retention_days=home_days,
             )
         # A re-sent append writes nothing and repairs nothing; it answers at this call's
         # time.
@@ -780,12 +782,14 @@ async def _append_turn(
     )
     home = _turn_home(input.namespace, label).namespace
     if ts is not None and home != input.namespace:
-        # Stored in the shadow, the turn takes the window the sweep applies there too.
+        # Stored in the shadow, the turn is held to the window the sweep applies there as
+        # well as to its namespace's, before its label is recorded.
         retention_days = await _conversation_retention_days(input.org, home)
         if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
+    await _record_label(input.org, input.namespace, label)
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -866,13 +870,16 @@ async def _store_turn(
                     conversation_repo, msg_row, input, msg_id, once_per_identity=True
                 )
         if found is not None:
+            # `retention_days` is the window of the name the row was built for; a turn found
+            # under the other name reads its own.
+            home_days = retention_days if found.namespace == msg_row.namespace else None
             return await _replay_import_turn(
                 conversation_repo,
                 _key(org, found, agent, thread_id, msg_id),
                 input.user_id,
                 msg_ts,
                 now=now,
-                retention_days=_home_retention(found.namespace, msg_row.namespace, retention_days),
+                retention_days=home_days,
             )
 
     if never_embedded:
@@ -1406,15 +1413,32 @@ async def _saved_turn_home(input: ConversationSaveMessageInput) -> TurnHome | No
         )
 
 
+# A save of a kept turn that spelled its person's handle another way.
+_SAVED_TURN_USER_TEXT = (
+    "A save of a turn kept for its person names that person by their handle, as the "
+    "saved-message reads and conversation.unsave_message do: send user_id {handle!r}."
+)
+
+
 async def _saved_turn_label(input: ConversationSaveMessageInput) -> tuple[LabelSet | None, str]:
-    """The label and user of the turn the save writes (`_turn_label`)."""
-    return await _turn_label(
+    """The label and user of the turn the save writes (`_turn_label`), recorded. The saved
+    reads and the unsave find a saved turn by `user_id` as sent, so a save of a kept turn
+    names its person's handle as the directory spells it: any other spelling, the handle in
+    another case or an address tied to it, is refused 422 `person_entry_user`, which names
+    the handle, before anything is recorded."""
+    label, user_id = await _turn_label(
         input.org,
         input.namespace,
         "conversation.save_message",
         user_id=input.user_id,
         requested=input.per_item_outcome,
     )
+    if user_id != input.user_id:
+        raise ValidationError(
+            _SAVED_TURN_USER_TEXT.format(handle=user_id), reason="person_entry_user"
+        )
+    await _record_label(input.org, input.namespace, label)
+    return label, user_id
 
 
 async def _claim(
@@ -1546,7 +1570,7 @@ async def _save_message(
                 run_id=stored.run_id,
                 is_saved=True,
                 saved_at=stored.saved_at,
-                ts=max(stored.ts, emb.version_ts or stored.ts),
+                ts=max(stored.ts, emb.key_version_ts or stored.ts),
                 writer=stored.writer,
                 label_set_id=stored.label_set_id,
             ),

@@ -328,6 +328,7 @@ class _MemoryStore:
             foreign=0,
             key_current=vectors,
             version_ts=rows[-1]["ts"] if rows else None,
+            key_version_ts=rows[-1]["ts"] if rows else None,
             key_any_vector=len(any_model),
         )
 
