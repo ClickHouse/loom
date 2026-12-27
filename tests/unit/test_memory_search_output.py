@@ -1038,6 +1038,62 @@ async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("kept", [0, 1])
+@pytest.mark.parametrize("explain, warned", [(True, False), (True, True), (False, True)])
+@pytest.mark.parametrize("removed", ["", "old", "new"])
+async def test_a_short_reply_keeps_independent_history_and_its_warning(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    kept: int,
+    explain: bool,
+    warned: bool,
+    removed: str,
+) -> None:
+    """A predecessor can qualify on its own, even with no successor in the reply."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "live", 2)
+    first, new, _, old = world.hits_by_ns["ns"]
+    if warned:
+        monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.34)
+        monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+        first = replace(new, distance=0.59, rank_score=0.41)
+    world.hits_by_ns["ns"] = [first, replace(old, distance=0.6, rank_score=0.4)]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=2,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+        explain=explain,
+    )
+    out = await handle_search(asked)
+    keys = ["new" if warned else "first", "old"]
+    assert [h.memory_key for h in out._memory_hits] == keys
+    assert [bool(h.get("below_threshold")) for h in out.model_dump()["memory"]["results"]] == [
+        warned
+    ] * 2
+    cut = await parked.park(
+        op="search.query", auth=None, input=asked, result=out, kept=kept, dropped=2 - kept
+    )
+    assert cut
+    if removed:
+        world.heads.setdefault(removed, {}).update(status="deleted")
+    again = await handle_search(SearchInput.model_validate({**cut.arguments, "query": "next"}))
+    expected = [k for k in keys[kept:] if k != removed]
+    assert [h.memory_key for h in again._memory_hits] == expected
+    assert [bool(h.get("below_threshold")) for h in again.model_dump()["memory"]["results"]] == [
+        warned
+    ] * len(expected)
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("kept", [0, 1, 2, 3])
 @pytest.mark.parametrize(
     "state", ["live", "edited", "deleted", "scoped", "include_scoped", "stale"]

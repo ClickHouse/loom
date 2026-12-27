@@ -153,6 +153,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
             k: scores[k] for k in ("named_match", "identifier_lift", "below_floor") if k in scores
         }:
             out["score_components"] = marks
+    if getattr(hit, "_kept_warning", False):
+        out["kept_warning"] = True
     if basis := getattr(hit, "_named_basis", ""):
         out["named_basis"] = basis
     if floor := getattr(hit, "_named_floor", ""):
@@ -205,6 +207,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
     digest = str(r.pop("guidance_content_sha256", "") or "")
+    warned = r.pop("kept_warning", False) is True
     basis = str(r.pop("named_basis", "") or "")
     floor = str(r.pop("named_floor", "") or "")
     try:
@@ -224,6 +227,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
     hit._guidance_content_sha256 = digest
+    hit._kept_warning = warned
     hit._named_basis = basis
     hit._named_floor = floor
     if unlinked(hit):
@@ -243,6 +247,7 @@ def history_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "source",
         "memory_type",
         "below_threshold",
+        "kept_warning",
         "distance",
         "similarity",
         "created_at",

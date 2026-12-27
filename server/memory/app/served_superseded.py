@@ -93,13 +93,15 @@ def superseded_label(m: Any) -> str:
 def supports_history(
     hit: Any, check: Callable[[Any, float, bool], bool], *, explain: bool | None
 ) -> bool:
-    """Only a current answer can bring a weaker predecessor onto a page."""
-    if hit.governed or (explain and hit.status == "active"):
+    """A predecessor kept only for its link still needs a current answer.
+    Explain keeps low scores. A section of weak evidence keeps its warnings."""
+    warned = hit.below_threshold and not hit._kept_warning
+    if hit.governed or (explain and (hit.status == "active" or not warned)):
         return True
     named = bool(hit.score_components.get("named_match")) and not (
         hit._code_settled or code_change.moved_for_stale_code(hit)
     )
-    return check(hit, 1.0 if hit.below_threshold else 0.0, named)
+    return check(hit, 1.0 if warned else 0.0, named)
 
 
 def replaced_facts[RowT](

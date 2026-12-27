@@ -677,6 +677,36 @@ async def test_a_parked_target_row_carrying_a_removal_its_reader_lacks_is_not_se
     assert kept == ([page] if holds_removal else [])
 
 
+@pytest.mark.parametrize(
+    ("left", "limit", "wait"),
+    [(6, None, 1.0), (0.8, None, 0.4), (0.1, None, 0.05), (6, 0.1, 0.1), (6, 0, 0)],
+)
+async def test_the_label_check_has_time_to_read_a_parked_fact(monkeypatch, left, limit, wait):
+    """The label check can remove a fact before the page checks its evidence."""
+    from server.core import cut_deadline
+
+    waits = []
+
+    async def read(query, *, timeout_s, parked):
+        assert parked
+        waits.append(timeout_s)
+        return await query
+
+    async def heads(keys):
+        assert keys == [_SHADOW_KEY]
+        return {_SHADOW_KEY: _head(label_set_id=7)}
+
+    _reader_holds(monkeypatch, 7)
+    monkeypatch.setattr(guidance, "_read_heads", read)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    row = search_pages.label_row(search_pages.first_page_row(_shadow_hit(), history=True))
+    assert row is not None
+    options = {} if limit is None else {"timeout_s": limit}
+    with cut_deadline.cut_by(lambda: left):
+        assert await guidance.label_withheld(_INPUT, [row], **options) == set()
+    assert waits == [wait]
+
+
 @pytest.mark.asyncio
 async def test_a_parked_shadow_row_whose_head_was_not_read_is_left_out(monkeypatch):
     """The label test alone, apart from the evidence a head gives: a row of a derived

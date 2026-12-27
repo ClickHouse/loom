@@ -833,6 +833,9 @@ class _MemorySearchHit(
     _named_basis: str = ""
     # How the original floor would treat this row without the name match.
     _named_floor: str = ""
+    # The answer kept this warning. A reply cut must not treat this
+    # result as a predecessor admitted only by its link to another hit.
+    _kept_warning: bool = False
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`

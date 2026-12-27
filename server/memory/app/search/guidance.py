@@ -504,6 +504,12 @@ async def _unconfirmed_names(
     return denied
 
 
+def _required_head_timeout() -> float:
+    # Losing this read removes a hit. Leave half the remaining time
+    # for the other checks and the rest of the answer.
+    return max(0.0, min(REQUIRED_HEAD_TIMEOUT_S, cut_deadline.left_s() / 2))
+
+
 async def _head_evidence(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -527,13 +533,7 @@ async def _head_evidence(
     # Replacements are checked after the original names have been read.
     current_required = bool(named) or replacing_name
     if timeout_s is None:
-        # A missing head removes a named fact or a fact on a later page.
-        # Leave half the remaining time for the rest of the answer.
-        timeout_s = (
-            max(0.0, min(REQUIRED_HEAD_TIMEOUT_S, cut_deadline.left_s() / 2))
-            if current_required or parked
-            else MARK_TIMEOUT_S
-        )
+        timeout_s = _required_head_timeout() if current_required or parked else MARK_TIMEOUT_S
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
     if keys or shared_keys or label_keys:
@@ -564,7 +564,7 @@ async def _head_evidence(
 
 
 async def label_withheld(
-    input: MemorySearchInput, hits: Sequence[_LabelTested], *, timeout_s: float = MARK_TIMEOUT_S
+    input: MemorySearchInput, hits: Sequence[_LabelTested], *, timeout_s: float | None = None
 ) -> set[int]:
     """The indexes of parked `hits` the reading caller's label condition leaves out
     (`_label_denied`). A parked page counts them with the rows it withholds, not with the
@@ -591,6 +591,8 @@ async def label_withheld(
     }
     rows: dict[IdentityKey, dict[str, Any]] | None = {}
     if keys:
+        if timeout_s is None:
+            timeout_s = _required_head_timeout()
         rows = await _read_heads(
             guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
         )
