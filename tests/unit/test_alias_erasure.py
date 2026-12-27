@@ -409,7 +409,7 @@ async def test_an_entry_is_matched_by_the_spellings_that_name_the_user_alone(
     assert "FROM loom.person_aliases" in aliases.sql and aliases.params["persons"] == ["lee"]
     assert aliases.params["addresses"] == ["lee@example.com", "lee@typed.example.com"]
     assert "FROM loom.namespaces" in admitted.sql
-    # Named by the verified email of the account, the list is the same.
+    # Given the same spellings, the helper answers the same list for the account's verified email.
     assert await saga_steps.naming_spellings("acme", "lee@example.com", _USER_SPELLINGS) == named
 
 
@@ -428,9 +428,65 @@ async def test_an_address_another_person_proved_as_an_alias_names_that_person(
         "lee@example.com",
         "lee@old.example.com",
     ]
-    # No account of that person is read: the last read judges the user's own aliases.
+    # The last of the four reads judges the user's own aliases: it names no other person.
     judged = ["lee", "lee@held.example.com", "lee@old.example.com"]
+    assert len(directory.calls) == 4
     assert directory.calls[-1].params["names"] == judged
+
+
+async def test_the_entry_list_holds_the_accounts_verified_email_another_person_proved_as_an_alias(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entry list of a user erasure leaves out the verified email of the
+    user's account because another person holds a verified alias row at it: the account's
+    hold decides whom the address names."""
+    proved = ("pat", "lee@example.com", alias_rows.VERIFIED)
+    monkeypatch.setitem(globals(), "_ALIASES", [*_ALIASES, proved])
+    assert await saga_steps.naming_spellings("acme", "lee", _USER_SPELLINGS) == [
+        "lee",
+        "lee@example.com",
+        "lee@old.example.com",
+        "lee@typed.example.com",
+    ]
+    # The ties, the holders, the alias rows, then the read that judges lee's own aliases.
+    assert len(directory.calls) == 4
+
+
+async def test_no_read_judges_an_alias_for_an_account_that_holds_no_verified_alias(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a user erasure whose account holds no verified alias sends a read to
+    judge aliases, or keeps in its entry list an email the account stores unverified that
+    another person holds as a verified alias."""
+    # Of lee's alias rows, the one not proved and the removed one; pat's is verified.
+    unverified = [alias for alias in _ALIASES if alias[2] != alias_rows.VERIFIED]
+    proved = ("pat", "lee@typed.example.com", alias_rows.VERIFIED)
+    monkeypatch.setitem(globals(), "_ALIASES", [*unverified, proved])
+    assert await saga_steps.naming_spellings("acme", "lee", _USER_SPELLINGS) == [
+        "lee",
+        "lee@example.com",
+    ]
+    # Three reads, the ties, the holders and the alias rows: no account is read after them.
+    assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True, False]
+
+
+async def test_the_entry_list_holds_an_unverified_email_of_the_account_the_user_proved_as_an_alias(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entry list of a user erasure leaves out an email the user's account
+    stores unverified because the user holds a verified alias row at it that the directory
+    does not admit, the account having no verified email: the user's own alias takes no
+    address out of the list."""
+    # lee's account with the email lee typed as its one email, and lee's alias at it.
+    typed = [row for row in _DIRECTORY if row["contact_email"] == "lee@typed.example.com"]
+    monkeypatch.setitem(globals(), "_DIRECTORY", typed)
+    own = ("lee", "lee@typed.example.com", alias_rows.VERIFIED)
+    monkeypatch.setitem(globals(), "_ALIASES", [own])
+    spellings = ["lee", "lee@typed.example.com"]
+    assert await saga_steps.naming_spellings("acme", "lee", spellings) == spellings
+    # The last of the four reads judges that alias, of an account with no verified email.
+    assert len(directory.calls) == 4
+    assert directory.calls[-1].params["addresses"] == ["lee@typed.example.com"]
 
 
 @pytest.mark.parametrize("user_id", ["sam", "sam@example.com"])
