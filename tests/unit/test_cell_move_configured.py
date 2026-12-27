@@ -71,9 +71,11 @@ async def test_the_routers_refusal_of_the_cells_read_is_a_refusal(
 
     monkeypatch.setattr(cell_control, "request", request)
     directory = cell_move.Directory(httpx.URL("http://router.example.test"))
-    answer.append(cell_control.RouterRefused([Refusal("cell control", "NO_SUCH_CELL")]))
-    with pytest.raises(cell_move.Refused, match="refused the read of cell 'eu-9'"):
+    said = "router refused the read (404 NO_SUCH_CELL): cell 'eu-9' is not in the directory"
+    answer.append(cell_control.RouterRefused([Refusal("cell control", said)]))
+    with pytest.raises(cell_move.Refused) as refused:
         await directory.cell("eu-9")
+    assert str(refused.value) == f"cell control: {said}"
     answer[0] = cell_control.refused("router reply unknown (ReadTimeout): stop and rerun")
     with pytest.raises(cell_control.Refused) as raised:
         await directory.cell("eu-9")

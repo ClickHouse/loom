@@ -1989,8 +1989,8 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   end-user issuer C1 trusts for the org, the same `LOOM_JWT_END_USER_ISSUERS_JSON` entry
   with patterns that match it, since from the flip the router sends its tokens to C2 by
   their `org` claim. `apply` checks the rows and jobs again after its delta, under the
-  fence, and the issuers again before its drain and its seal: either cell's entries may
-  change while a precopy keeps the move open.
+  fence, and the issuers again before its drain: either cell's entries may change while a
+  precopy keeps the move open.
 - **A later cell's configured org.** `plan` and `precopy` accept an org C1's configuration
   names and print the step it needs: the drain, the seal and `flipping` refuse while C1's
   current or pending fingerprint lists it, so `loom cell update` drops it from C1 before

@@ -1,9 +1,9 @@
 """What `loom cell retire` and `loom cell move remove` find left of moved orgs at a cell
-(`cell_move_remove.residues`), over a migrated Postgres and a ClickHouse database: each org
-is named with every table that still holds a row of it, a table removal empties or one the
-move's inventory does not name, in Postgres and in ClickHouse; an org with no row left is
-named nowhere; and every batch of orgs reads each table once, every Postgres table of the
-schema with an `org` column included.
+(`cell_move_remove.residues`), over a migrated Postgres and a ClickHouse database, two orgs
+to a read: each org is named with every table that still holds a row of it (a table removal
+empties, one whose rows refuse a move at `plan`, or one the move's inventory does not name),
+in Postgres and in ClickHouse; an org with no row left is named nowhere; and neither a view
+nor a table with no `org` column is read. The unit tests count the statements.
 
 Needs LOOM_PG_DSN and LOOM_CH_HOST."""
 
@@ -20,6 +20,8 @@ from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_target
 
 _UNNAMED = "(a table the move's inventory does not name)"
+# A table whose rows of an org refuse its move at `plan`, so removal deletes none there.
+_REFUSED = "org_token_issuers"
 
 
 def _client(database: str) -> ExternalCHClient:
@@ -63,11 +65,18 @@ async def test_residues_name_each_org_with_the_tables_left_holding_its_rows(
             try:
                 await conn.execute("CREATE TABLE loom.retire_probe (org text NOT NULL, id int)")
                 await conn.execute("INSERT INTO loom.retire_probe VALUES ('b', 1), ('c', 1)")
+                await conn.execute(
+                    f"INSERT INTO loom.{_REFUSED} (org, issuer, jwks_url) "
+                    "VALUES ('b', 'https://idp.example.test', 'https://idp.example.test/jwks')"
+                )
                 store = remove.Store(conn, ch, {"loom": db})
                 monkeypatch.setattr(remove, "ORGS_PER_READ", 2)
                 assert await remove.residues(store, ["a", "b", "c", "d"]) == {
                     "a": [f"clickhouse loom.{removed}"],
-                    "b": [f"postgres loom.retire_probe {_UNNAMED}"],
+                    "b": [
+                        f"postgres loom.{_REFUSED} (refused at plan)",
+                        f"postgres loom.retire_probe {_UNNAMED}",
+                    ],
                     "c": [
                         f"postgres loom.retire_probe {_UNNAMED}",
                         f"clickhouse loom.stray_probe {_UNNAMED}",

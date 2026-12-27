@@ -25,7 +25,7 @@ that exits 4 had an unknown outcome: run the same command again.
   `LOOM_JWT_END_USER_ISSUERS_JSON` too, with the same entry (its JWKS URL, keys and required
   claims) and `orgs` that match the org: its tokens go by their `org` claim to the org's
   cell, so from the flip C2 verifies them. `plan` names an issuer C2 lacks, and `apply`
-  checks again before its drain and its seal.
+  checks again before its drain.
 - The org is not a configured org of the first cell, which keeps them. A later cell's
   configured org moves as [below](#a-configured-org-of-a-later-cell).
 - Plan the backups: removal waits for a backup of each of C2's stores that started an hour

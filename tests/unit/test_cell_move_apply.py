@@ -602,14 +602,21 @@ async def test_the_fences_last_try_lifts_without_another_drain(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cause", ["configured", "issuer"])
-@pytest.mark.parametrize(("from_check", "error"), [(1, cell_move.Refused), (2, cell_move.Lifted)])
+@pytest.mark.parametrize(
+    ("cause", "from_check", "error"),
+    [
+        ("configured", 1, cell_move.Refused),
+        ("configured", 2, cell_move.Lifted),
+        ("issuer", 1, cell_move.Refused),
+    ],
+)
 async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
     monkeypatch: pytest.MonkeyPatch, cause: str, from_check: int, error: type[Exception]
 ) -> None:
     """C1's configuration naming the org, or an end-user issuer C1 trusts for it that this
-    cell does not, refuses before the drain; one found only after the drain (an update
-    pending at C1, an issuer entry changed since `plan`) lifts the run before the seal."""
+    cell does not, refuses before the drain. An update pending at C1 found only after the
+    drain lifts the run before the seal; the issuers, read from this command's
+    `--source-env` and settings, are checked once."""
     done: list[str] = []
     run = _run()
     configured = from_check if cause == "configured" else 0
@@ -620,7 +627,7 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
 
     def issuer_refusal(_source: Any, org: str) -> str:
         checks.append(org)
-        if cause == "issuer" and len(checks) >= from_check:
+        if cause == "issuer":
             return f"end-user issuer 'https://idp.example.test' signs for org {org!r}"
         return ""
 
@@ -630,6 +637,7 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert ("drain" in done) is (from_check == 2)
     assert "seal" not in done and done[-1] == "lift"
+    assert checks == ["x"]
 
 
 @pytest.mark.asyncio

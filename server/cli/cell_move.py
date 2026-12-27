@@ -177,7 +177,7 @@ class Directory:
         try:
             return await cell_control.request(self._router, name, None, "", method="GET")
         except cell_control.RouterRefused as e:
-            raise Refused(f"the router refused the read of cell {name!r}: {e}") from None
+            raise Refused(str(e)) from None
 
 
 def new_owner(kind: str) -> dict[str, str]:
