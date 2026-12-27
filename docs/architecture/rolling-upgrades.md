@@ -23343,6 +23343,56 @@ in ClickHouse as before.
      N-1's next write of such a record publishes its versions without them. `tests/unit/test_pg_records.py` checks N's side;
      the mixed-version gate does not check this rule.
 
+953. **An audit row whose subject leaves a name out answers no row hash** (no migration,
+     no stored form): N's `audit.list` answers `row_hash` as `''` for a row whose answered
+     subject leaves a name, a count or an error's text out: a `namespace.label_settings`
+     row of rule 933, a copy's row answered without its source's name or counts, a
+     repository group edit or a trunk access change answered without a member or a branch,
+     and an `erasure.failed` or `erasure.abandoned` row answered with its reason cut. A
+     row answered as stored, or without its labels alone, answers the hash it stores. N-1
+     answers the stored hash of every row. While both builds serve, and after a rollback,
+     a reader of such a row is answered its hash, which covers the stored subject, by an
+     N-1 replica and `''` by an N one. No reader of an answer compares the hash of such a
+     row: the dashboard's review queue reads the `row_hash` of `memory.conflict_resolver`
+     rows, which both builds answer with the stored hash, and the `audit_verifier` worker
+     and `loom compliance verify-chain` read the stored rows. Both builds store the same
+     row, so a rollback leaves nothing behind
+     ([audit](../features/observability/audit.md#the-row)).
+     `tests/unit/test_audit_row_hash_served.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+954. **A settings call's ledger row leaves out its lists of namespaces and people, and its
+     audit row counts the namespaces** (no migration, no statement; the stored forms are
+     the `args` map of a `namespace.register` or `collection.settings_set` row of
+     `loom.agent_events`, its `_sha256`, and the `subject` of the op's row of
+     `loom.audit_log`): N marks `default_label`, `preferred_namespaces`,
+     `assistant_default_namespaces`, `attribution_opt_out_add` and
+     `attribution_opt_out_remove` `LEDGER_HIDDEN`, as rule 712 marks its fields, so N
+     builds the map of such a call and its digest without them and without every argument
+     the input does not declare, except a key the transports read and the mark of a
+     restricted namespace (`event_args.read_args`); the row of a `policy.check` call reads
+     the call it judges the same way. N-1 digests them. For a call that sends none of
+     those lists and only declared arguments both builds store the same map and digest,
+     and a call left with no other argument has no `_sha256` on N. One reader compares
+     these digests: a history rule whose leaf names `_sha256` in `args_equal`, on the gate
+     and in `policy.check`. On N two such calls that differ only in those lists or in
+     undeclared arguments are one call to such a leaf, and for a call left with no
+     `_sha256` the leaf does not hold (`skipped: args reference unresolved`), as rule 712
+     says; for a call that sends such a list, such a leaf matches only the rows of the
+     build that judges the call, until every replica runs N and the leaf's window has
+     passed. N's audit row of either op keeps `default_label`, `preferred_namespaces` and
+     `assistant_default_namespaces` as how many namespaces each names, null for one the
+     call leaves out; N-1's keeps each as `{"chars": <n>}`, the length of the list's JSON.
+     The dashboard's Audit log words the row from other keys and shows either form in the
+     row's details. Each build writes its own rows and no build rewrites one, so a row N-1
+     wrote keeps the length or the digest, which cover the names: an audit row for as long
+     as `LOOM_RETENTION_AUDIT_LOG_DAYS` keeps it, forever at its default of 0, and a
+     ledger row for the window of rule 712. Rolled back, N-1 writes both again
+     ([audit](../features/observability/audit.md#what-leaves-an-audit-row)).
+     `tests/unit/test_ledger_keyed_args.py` and
+     `tests/unit/test_attribution_optout_change.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 953. **A large document namespace's coded copy is clustered for its graph, and a
      namespace admin chooses what a search reads while its graph cannot serve** (no
      migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
