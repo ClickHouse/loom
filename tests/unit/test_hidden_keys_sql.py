@@ -15,7 +15,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.naming import shadow_of
-from server.memory.store import HiddenKeys, WriterKey, reads
+from server.memory.store import WriterKey, reads
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -129,7 +129,13 @@ async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(local: _Answe
     # Neither the deleted rows' keys nor the digest's is a live row's; a key whose rows are
     # all deleted is hidden by the newest of them, and a live row outranks a deleted one.
     live = set(_KEYS) - {"gone", "secret", "redone", "summary:s1"}
-    assert found == HiddenKeys({"lapsed", "labelled", "secret", "redone"}, live)
+    assert found[:2] == ({"lapsed", "labelled", "secret", "redone"}, live)
+    # Of a key it keeps, the rows the caller reads: not `prefs`' row with the removal.
+    read = {
+        k: [(r["namespace"], list(r["reach_removed"])) for r in found.read[k]]
+        for k in ("prefs", "derived")
+    }
+    assert read == {"prefs": [("team", [])], "derived": [(_SHADOW, [])]}
     # `shared`'s rows of two users and writers, under one label set, answer as one row:
     # only a shadow row is judged by its writer.
     (answer,) = local.answers[-1:]

@@ -303,9 +303,10 @@ release's client makes, or one sent with `own`, ranks none of them. The profile 
 sections under a scope bound for its statement that serves every row the check admits
 with no collection limit, and a snapshot reads its memories under one that admits every
 item too; each then serves them as the call's `rows` and limits say and counts the rest.
-An evidence export under `own` reads, of a set that carries items, only the chunks cut
-from the caller's own live rows of it, and keeps each chunk by the row it was cut from,
-judged by those key reads
+An evidence export under `own` reads, of a set that carries items, only the chunks whose
+agent, user, parent key and set match a live row of it the caller wrote, and keeps each
+chunk by the row it was cut from, judged by those key reads, which leave out another
+writer's chunk that matches on those four
 ([labels](labels.md#reading-labelled-rows)).
 
 A request under `none` or `own` rows that counts what it leaves out, the keyed read of an

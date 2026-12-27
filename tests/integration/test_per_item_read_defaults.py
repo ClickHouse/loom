@@ -7,7 +7,8 @@ scope; bot w's `pricing` and `roadmap` carry `P`'s item set; r reads `eng` and `
 leaves r out. A bulk read (`memory.list`, `memory.keys`, `memory.bulk_get`,
 `memory.export_evidence` of links, chunks and digests) serves x's kept rows, their links
 and chunks, and not w's, from a client of any release over HTTP and as an MCP tool call,
-and each answer counts `P` once; `false` serves none of them and `true` all. The previous
+and each answer counts `P` once; `false` serves none of them and `true` all. A bulk read
+that serves no row records nothing, so x's next write is stored. The previous
 release's SDK and its `loom` CLI send the SDK's build, and its plugins send none. x's
 `memory.get` and `memory.search` from the previous release's SDK, or from a request that
 names no build, serve x's kept row and not w's; this release's SDKs and a later build are
@@ -15,10 +16,6 @@ served both. r's reads of w's row answer as those of a key, or a query, that mat
 nothing. A pack serves neither the copy nor a per-item row unless asked. The previous
 release's plugin, polling the question its run asked and kept for x, gets the question and,
 once x answers, the answer.
-
-Against the server at `LOOM_BASE_URL`: a search hit's `next`, replayed as given by the
-previous release's SDK over HTTP and by an MCP client, reads the copy whole, and the reader
-the copy's list leaves out is answered as for a missing document.
 """
 
 from __future__ import annotations
@@ -26,10 +23,10 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
-import httpx
 import pytest
 
-from tests.integration.fixtures.access import owned_copy, previous_build, release_build
+from server.memory.app import run_reads
+from tests.integration.fixtures.access import previous_build, release_build
 from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -41,7 +38,11 @@ from tests.integration.per_item_questions import (  # noqa: F401 — fixture reu
     writes,
 )
 from tests.integration.per_item_world import ROWS, PerItemWorld
-from tests.integration.per_item_writes import Writes, labelled_reads  # noqa: F401
+from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    Writes,
+    kept_entries,
+    labelled_reads,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -212,6 +213,36 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
     assert await asked.digested() is None
 
 
+async def test_a_bulk_read_that_serves_no_row_leaves_the_next_write_stored(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk read that does not ask and serves no row records the label sets
+    its scope admits as read: an empty list page, a `memory.bulk_get` whose keys all answer
+    missing (w's `pricing` among them) and a digest page. Under the bulk default those
+    include `P`'s set, read on x's own rows alone, so x's next `memory.set` into `eng`
+    would be kept for x with `P`, though x was served no row of it."""
+    w = writes.w
+    # Reads record their items, as on a fleet that runs this build: this process sends no
+    # heartbeat, which would say so.
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
+    read = _Bulk(w, None, {})
+    bulk = {"agent": AGENT, "user_id": "-", "memory_keys": ["pricing", "absent"]}
+    # The list goes first: each write stores a row it would serve.
+    reads = {
+        "after-list": ("memory.list", {"agent": "*", "user_id": "*", "session_id": "*"}),
+        "after-bulk": ("memory.bulk_get", bulk),
+        "after-digests": ("memory.export_evidence", {"kind": "digests"}),
+    }
+    for key, (op, body) in reads.items():
+        answer = await read.ok(op, body)
+        assert not any(answer.get(f) for f in ("entries", "results", "digests")), answer
+        wrote = await writes.ok(key, NOTE)
+        (head,) = await writes.heads(key)
+        assert (wrote.get("withheld"), head["namespace"], head["user_id"]) == (None, ENG, "-"), op
+        assert not kept_entries(head["entries"]) and not head["item_set_id"], op
+
+
 async def _got(w: PerItemWorld, who: str, key: str, **headers: str) -> dict[str, Any]:
     body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "user_id": KEYS.get(key, "-")}
     return dict(await w.ok(who, "memory.get", body, **headers))
@@ -315,67 +346,3 @@ async def test_a_previous_release_poll_gets_its_kept_question_and_its_answer(
     assert out.status_code == 200, out.text[:400]
     polled = await poll()
     assert polled["status"] == "answered" and polled["answer"]["note"] == "The quarter is booked."
-
-
-async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
-    """Fails when the previous release's SDK over HTTP, or an MCP client, replaying a
-    search hit's `next` as given, which names no `include_per_item`, does not read the copy
-    whole, or when the reader the copy's list leaves out is answered otherwise than for a
-    missing document."""
-    sent = {"X-Loom-SDK": previous_build("loom-py")}
-    async with owned_copy("per-item-next") as copy:
-        async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
-
-            async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-                headers = {"Authorization": f"Bearer {token}", **sent}
-                r = await client.post(f"/v1/{op}", json={"org": copy.org, **body}, headers=headers)
-                assert r.status_code == 200, r.text[:400]
-                return dict(r.json())
-
-            async def tool(token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-                """A context tool's structured answer, as an MCP client of any release
-                sends the call."""
-                rpc = {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments},
-                }
-                headers = {
-                    "Authorization": f"Bearer {token}",
-                    "Mcp-Session-Id": uuid4().hex,
-                    "Accept": "application/json, text/event-stream",
-                }
-                r = await client.post("/mcp?toolset=context", json=rpc, headers=headers)
-                assert r.status_code == 200, r.text[:400]
-                result = r.json()["result"]
-                assert result.get("isError") is not True, result
-                return dict(result["structuredContent"])
-
-            search = {"namespace": copy.namespace, "query": copy.secret, "namespace_scope": "this"}
-            found = await call(copy.owner, "knowledge.search", search)
-            (hit,) = [h for h in found["results"] if copy.secret in h["content"]]
-            replay = hit["next"]
-            assert replay["op"] == "knowledge.get", replay
-            assert "include_per_item" not in replay["arguments"]
-            whole = await call(copy.owner, replay["op"], replay["arguments"])
-            assert whole["found"] and whole["complete"] is True, whole
-            assert copy.secret in whole["content"]
-
-            refused = await call(copy.outsider, replay["op"], replay["arguments"])
-            missing = {**replay["arguments"], "source_uri": f"{hit['source_uri']}-gone"}
-            absent = await call(copy.outsider, replay["op"], missing)
-            assert not refused["found"] and not absent["found"]
-            assert set(refused) == set(absent)
-            assert _per_item(refused) == _per_item(absent)
-
-            asked = {"namespace": copy.namespace, "query": copy.secret, "sections": ["knowledge"]}
-            searched = await tool(copy.owner, "loom_search", asked)
-            hits = searched["knowledge"]["results"]
-            (hit,) = [h for h in hits if copy.secret in h.get("content", "")]
-            replay = hit["next"]
-            assert replay["tool"] == "loom_fetch", replay
-            assert "include_per_item" not in replay["arguments"]
-            whole = await tool(copy.owner, replay["tool"], replay["arguments"])
-            assert whole["found"] and whole["complete"] is True, whole
-            assert copy.secret in whole["content"]

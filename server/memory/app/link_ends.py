@@ -7,8 +7,8 @@ beside the items at both its ends.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Iterable
-from typing import Any
+from collections.abc import Awaitable, Iterable, Mapping
+from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
 from server.core import ch_params, label_scope
@@ -18,12 +18,25 @@ from server.memory.app.digest_chain import DIGEST_KEY_PREFIX, digest_key
 from server.memory.store.reads import HiddenKeys
 
 
+class Ends(NamedTuple):
+    """Of some link ends, those the request is not served (`unserved`), and of each other
+    end a row holds, the rows of it the request reads (`HiddenKeys.read`)."""
+
+    unserved: set[str]
+    read: Mapping[str, list[dict[str, Any]]]
+
+
 async def unserved_ends(org: str, namespace: str, keys: Iterable[str]) -> set[str]:
-    """Of `keys`, the link ends the request is not served: a key whose rows the request's
-    label scope hides (`hidden_keys`), and a session digest key no live row holds whose
-    session's latest digest the request is not served (`withheld_digests`), since a link to
-    it names the session and its place in the chain of digests. Both reads run side by
-    side."""
+    """Of `keys`, the link ends the request is not served (`judged_ends`)."""
+    return (await judged_ends(org, namespace, keys)).unserved
+
+
+async def judged_ends(org: str, namespace: str, keys: Iterable[str]) -> Ends:
+    """Of `keys`, the link ends the request is not served, and the rows it reads of the
+    others: a key whose rows the request's label scope hides (`hidden_keys`) is not served,
+    nor is a session digest key no live row holds whose session's latest digest the request
+    is not served (`withheld_digests`), since a link to it names the session and its place
+    in the chain of digests. Both reads run side by side."""
     asked = {k for k in keys if k}
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Awaitable[Any], ...] = (
@@ -34,7 +47,7 @@ async def unserved_ends(org: str, namespace: str, keys: Iterable[str]) -> set[st
     unserved: set[str]
     found, unserved = await gather_or_cancel(*reads)
     # A `summary:` key names a session's digest only when no live row holds it.
-    return found.hidden | (unserved - found.live)
+    return Ends(found.hidden | (unserved - found.live), found.read)
 
 
 async def withheld_digests(org: str, namespace: str, keys: Iterable[str]) -> set[str]:

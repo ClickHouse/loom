@@ -29,7 +29,9 @@ from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
 from server.identity.app import account_admin
-from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_bulk import MemoryBulkGetOutput
+from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput
+from server.memory.api.models_evidence_transfer import MemoryExportEvidenceOutput
 from server.memory.api.models_profile import ProfileRenderOutput
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app import read_receipts, run_reads
@@ -1638,6 +1640,29 @@ async def test_a_profile_render_records_the_sections_it_served_alone(store: _CH)
         _bot(), _noted(("team~derived", 42, []), admitted=admitted), op=render, answer=one
     )
     assert _recorded(store) == [("r2", 0), ("team", 0)] and FALLBACKS == []
+
+
+@pytest.mark.parametrize(
+    ("op", "answer"),
+    [
+        ("memory.list", MemoryListOutput(entries=[], truncated=False)),
+        ("memory.bulk_get", MemoryBulkGetOutput(missing=["absent"])),
+        ("memory.export_evidence", MemoryExportEvidenceOutput()),
+    ],
+    ids=["list", "bulk_get", "export"],
+)
+async def test_a_bulk_answer_that_holds_no_row_records_no_shadows_sets(
+    store: _CH, op: str, answer: Any
+) -> None:
+    """Fails when an empty list page, a bulk read whose keys all answer missing or an empty
+    export page records the sets its label scope admits: under the bulk default those
+    include the per-item sets read on the caller's own rows, so the run's next write would
+    carry items it was served no row of."""
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    await _record(
+        _bot(), _noted(admitted={"team~derived": (41,)}), op=OPERATIONS_BY_NAME[op], answer=answer
+    )
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
 
 
 async def test_a_get_miss_that_names_the_user_of_a_shadow_row_records_its_set(

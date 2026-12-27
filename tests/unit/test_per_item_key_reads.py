@@ -25,7 +25,8 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryKeysInput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import evidence_transfer, query
-from server.memory.store import HiddenKeys, reads
+from server.memory.app.link_ends import Ends
+from server.memory.store import reads
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.observability import audit
 from tests.unit.ch_fake import RecordingCH
@@ -116,7 +117,7 @@ async def test_a_key_read_judges_each_row_under_the_requests_rows(
     ch = RecordingCH().on("FROM loom.memory FINAL", _KEYS)
     with per_item_scope.bound(bound):
         found = await reads.hidden_keys("acme", "team", _ASKED, ch=ch)  # type: ignore[arg-type]
-    assert found == HiddenKeys(hidden, set(_ASKED) - {"gone"})
+    assert found[:2] == (hidden, set(_ASKED) - {"gone"})
     (read,) = ch.statements()
     _assert_shadow_writer(read)
 
@@ -364,11 +365,11 @@ async def test_an_edge_page_counts_alike_whether_or_not_it_read_a_hidden_link(
     async def list_live(_org: str, _ns: str, **_k: Any) -> list[dict[str, Any]]:
         return list(links)
 
-    async def every_end_hidden(_org: str, _ns: str, keys: Any) -> set[str]:
-        return set(keys)
+    async def every_end_hidden(_org: str, _ns: str, keys: Any) -> Ends:
+        return Ends(set(keys), {})
 
     monkeypatch.setattr(operator_edges, "list_live", list_live)
-    monkeypatch.setattr(evidence_transfer, "unserved_ends", every_end_hidden)
+    monkeypatch.setattr(evidence_transfer, "judged_ends", every_end_hidden)
     answers = []
     for held in ([], [{"from_key": "theirs", "to_key": "anchor", "relation": "related_to"}]):
         links[:] = held

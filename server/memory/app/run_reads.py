@@ -586,11 +586,15 @@ async def _record_served(
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
-# read's `found`, the items of a search, a history or a timeline, the sections of a
-# profile. An answer whose fields are all empty served no row (`_served_none`).
+# read's `found`, the items of a search, a list page, a bulk read, an export page, a
+# history or a timeline, the sections of a profile. An answer whose fields are all empty
+# served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
     "memory.search": ("results", "taken_up_results", "private_results"),
+    "memory.list": ("entries", "private_entries"),
+    "memory.bulk_get": ("results",),
+    "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
     "knowledge.get": ("found",),

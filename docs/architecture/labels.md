@@ -1990,8 +1990,13 @@ reply whose handler noted no row records, for each shadow the request's label sc
 admitted, every set the request reads there, which over-records and never under-records. A
 reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
-`memory.history` page or `memory.timeline`. A `memory.get` miss that names the user who
-holds the key records that row as served, since its hint is read from it.
+`memory.list` page, a `memory.bulk_get` whose keys all answer missing, an empty
+`memory.export_evidence` page, an empty `memory.history` page or `memory.timeline`. A
+`memory.get` miss that names the user who holds the key records that row as served, since
+its hint is read from it. An evidence export notes each chunk it serves with the label
+columns of its row, and a digest or a typed link as a row of its namespace, a link with the
+rows read at its ends (`link_ends.judged_ends`), whose writer may have drawn its
+explanation from them.
 Each such fallback is counted once per namespace and reply
 (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
 not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A

@@ -11,7 +11,9 @@ withheld when it leaves out any of that writer's rows of it, so a deleted row st
 from a caller who could not read it; a key no row holds (a digest's) is neither. A page
 reads on past the items it leaves out until it holds `limit` items or the listing ends, and
 its cursor names the last item it serves; one that reads its whole scan budget short of
-that refuses. The export reads the whole namespace: a request bound below it is refused
+that refuses. Each page notes what it serves for the run's record: a chunk with the label
+columns of its row, a digest or a link as a row of the namespace, a link with the rows read
+at its ends. The export reads the whole namespace: a request bound below it is refused
 before any read."""
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer, filled_pages, link_ends
+from server.memory.app.link_ends import Ends
 from server.memory.store import HiddenKeys, operator_edges, reads, summary_sources
 from server.observability import audit
 from tests.unit.ch_fake import RecordingCH
@@ -105,7 +108,17 @@ async def test_a_key_is_hidden_when_no_row_it_is_judged_by_is_read(scope: None) 
     # One row the caller reads keeps a key, a key whose rows are all deleted is judged by
     # the newest of them, and a key no row holds is no row's.
     live = {"plain", "labelled", "shared", "lapsed", "moved", "revived"}
-    assert found == HiddenKeys({"labelled", "lapsed", "secret", "redone", "tied"}, live)
+    assert found[:2] == ({"labelled", "lapsed", "secret", "redone", "tied"}, live)
+    # Of each key it keeps, the rows the caller reads, which a link's record takes.
+    assert {
+        k: [(r["namespace"], r["label_set_id"]) for r in rows] for k, rows in found.read.items()
+    } == {
+        "plain": [("team", 0)],
+        "shared": [("team~derived", 7)],
+        "moved": [("team", 0)],
+        "revived": [("team", 0)],
+        "dropped": [("team", 0)],
+    }
     (read,) = ch.statements()
     assert "tombstoned_at IS NULL" not in read.sql and "isNull(tombstoned_at)" in read.sql
     assert read.params["keys"] == sorted(set(asked))
@@ -378,6 +391,40 @@ async def test_the_sessions_a_page_of_links_names_are_bound_a_form_field_at_a_ti
     assert all(f"{{{name}:Array(String)}}" in sql for name in bound)
 
 
+async def test_a_link_page_notes_each_link_and_the_rows_read_at_its_ends(
+    monkeypatch: pytest.MonkeyPatch, scope: None
+) -> None:
+    """Fails when a link page serves a link its handler does not note, so the run's record
+    falls back to every label set the request may read, or notes the rows at the ends of a
+    link it leaves out: the record takes a link as a row of the namespace, with the rows
+    read at its ends, whose writer may have drawn its explanation from them."""
+    read = {
+        "mine": [_row("mine", "team~derived", label_set_id=7)],
+        "theirs": [_row("theirs", "team~derived", label_set_id=8)],
+    }
+
+    async def judged(_org: str, _ns: str, keys: Any) -> Ends:
+        return Ends({"secret"} & set(keys), {k: v for k, v in read.items() if k in keys})
+
+    stored = [_edge("mine", "anchor"), _edge("theirs", "secret")]
+    monkeypatch.setattr(evidence_transfer, "judged_ends", judged)
+    monkeypatch.setattr(operator_edges, "list_live", _listing(stored))
+    with request_work.collect_served() as served:
+        page = await evidence_transfer._export_edges(
+            MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
+        )
+    assert [(e.from_key, e.to_key) for e in page.edges] == [("mine", "anchor")]
+    assert (served.namespaces, served.label_sets) == ({"team"}, {("team~derived", 7)})
+    assert not served.fallback_shadows
+    # A page that serves no link notes nothing.
+    stored[:] = [_edge("theirs", "secret")]
+    with request_work.collect_served() as served:
+        await evidence_transfer._export_edges(
+            MemoryExportEvidenceInput(org="o", namespace="team", kind="edges")
+        )
+    assert not served.namespaces and not served.label_sets
+
+
 def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[str, Any]:
     return {
         "session_id": "s",
@@ -478,6 +525,47 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     ]
 
 
+async def test_a_chunk_page_notes_each_chunk_it_serves_with_its_label_columns(
+    monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]], no_blacklisted_values: None
+) -> None:
+    """Fails when a chunk page serves a chunk its handler does not note with the label
+    columns of its row, so the run's record falls back to every label set the request may
+    read, or notes a chunk it leaves out or holds back as high."""
+
+    def labelled(chunk: dict[str, Any], namespace: str, label_set_id: int) -> dict[str, Any]:
+        return {**chunk, "namespace": namespace, "label_set_id": label_set_id, "reach_removed": []}
+
+    stored = [
+        labelled(_chunk(0, "plain talk"), "team", 0),
+        labelled(_chunk(1, "the kept note", "note"), "team~derived", 7),
+        labelled(_chunk(2, "the restricted plan", "secret"), "team~derived", 9),
+        # Stored without a vector: held back as high unless asked.
+        {**labelled(_chunk(3, "the held plan", "held"), "team~derived", 8), "embedding_dim": 0},
+    ]
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            assert "namespace, label_set_id, reach_removed" in sql
+            return stored[: params["lim"]]
+
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
+        return {}
+
+    async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks(set(), set(keys))
+
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
+    monkeypatch.setattr(memory_repo, "evidence_marks", marks)
+    with request_work.collect_served() as served:
+        page = await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=5)
+        )
+    assert [c.chunk_index for c in page.chunks] == [0, 1] and page.held_high == 1
+    assert (served.namespaces, served.label_sets) == ({"team"}, {("team~derived", 7)})
+    assert not served.fallback_shadows and not served.fallback_targets
+
+
 @pytest.mark.parametrize("kind", ["chunks", "digests", "edges"])
 async def test_a_request_bound_below_the_namespace_is_refused_before_any_read(
     monkeypatch: pytest.MonkeyPatch, kind: str
@@ -525,8 +613,11 @@ async def test_a_digest_of_a_row_the_caller_does_not_read_is_left_out(
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
-    page = await evidence_transfer.handle_memory_export_evidence(
-        MemoryExportEvidenceInput(org="o", namespace="team", kind="digests")
-    )
+    with request_work.collect_served() as served:
+        page = await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org="o", namespace="team", kind="digests")
+        )
     assert [d.session_id for d in page.digests] == ["s1"]
     assert page.held_high == 0
+    # A digest stands on rows of the namespace alone: the run's record takes it as one.
+    assert served.namespaces == {"team"} and not served.fallback_shadows

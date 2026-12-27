@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
+from types import MappingProxyType
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -2497,18 +2498,21 @@ class WriterKey(NamedTuple):
 
 
 class HiddenKeys(NamedTuple):
-    """Of some keys, those a live row holds (`live`), and those the request reads none of
-    the rows it judges them by (`hidden`, `_judged`)."""
+    """Of some keys, those a live row holds (`live`), those the request reads none of the
+    rows it judges them by (`hidden`, `_judged`), and of each other key a row holds, the
+    rows it reads of those, with their namespace and label columns (`read`)."""
 
     hidden: set[str]
     live: set[str]
+    read: Mapping[str, list[dict[str, Any]]] = MappingProxyType({})
 
 
 class _Judged(NamedTuple):
-    """Whether a live row holds a key, or a writer's key, and whether the request's label
-    scope admits each row the key is judged by (`label_scope.judged_rows`)."""
+    """Whether a live row holds a key, or a writer's key, the rows it is judged by
+    (`label_scope.judged_rows`), and whether the request's label scope admits each."""
 
     live: bool
+    rows: list[dict[str, Any]]
     admitted: list[bool]
 
 
@@ -2519,18 +2523,21 @@ async def hidden_keys(
     its status (`live`), and those the request's label scope admits none of the rows there
     it judges them by (`hidden`): a key's live rows, else its newest deleted one, so a
     deleted row stays hidden from a caller who could not read it. A key no row holds is not
-    hidden: a typed link can name a session's digest, or a key never written. Reads as
-    `_judged`."""
+    hidden: a typed link can name a session's digest, or a key never written. Of each other
+    key, the rows the scope admits (`read`), which a run's record takes for a link that
+    names the key. Reads as `_judged`."""
     if not keys:
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     judged = await _judged(
         org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
     )
-    return HiddenKeys(
-        {k for k, j in judged.items() if not any(j.admitted)},
-        {k for k, j in judged.items() if j.live},
-    )
+    read = {
+        k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
+        for k, j in judged.items()
+        if any(j.admitted)
+    }
+    return HiddenKeys(judged.keys() - read.keys(), {k for k, j in judged.items() if j.live}, read)
 
 
 async def withheld_writer_keys(
@@ -2563,10 +2570,12 @@ async def withheld_writer_keys(
     return {w for w, j in judged.items() if not all(j.admitted)}
 
 
-# Every chunk but those of the shadow's label sets `own_sets` not cut from a live row of
-# their set that `own_actor` wrote. A chunk names its row's agent, user and key, and not
-# always its session; '' and '-' are both no user. Like the label condition beside it, it
-# needs no decision settings: a stale condition cache entry hides a chunk, never serves one.
+# Every chunk but those of the shadow's label sets `own_sets` whose agent, user, parent key
+# and set match no live row of that set `own_actor` wrote; '' and '-' are both no user. A
+# chunk names no writer, and not the session of its row: another writer's chunk that
+# matches on those four passes, and `withheld_writer_keys` leaves it out. Like the label
+# condition beside it, it needs no decision settings: a stale condition cache entry hides a
+# chunk, never serves one.
 _OWN_CHUNKS_SQL = """(
     NOT (namespace = {own_shadow:String} AND label_set_id IN {own_sets:Array(UInt64)})
     OR (agent, if(user_id = '', '-', user_id), parent_memory_key, label_set_id) IN (
@@ -2583,10 +2592,10 @@ def own_chunks_sql(
     params: dict[str, Any], *, shadow: str, sets: Collection[int], actor: str
 ) -> str:
     """A term of a statement over `loom.memory_chunks` that keeps, of the chunks of
-    `shadow`'s label sets `sets`, those cut from a live row of their set that `actor`
-    wrote, and every other chunk: what an evidence export under `own` reads of the sets
-    that carry items, beside a label condition that reads every row of them. Binds its
-    values in `params`, beside the statement's `org`."""
+    `shadow`'s label sets `sets`, those whose agent, user, parent key and set match a live
+    row of that set `actor` wrote, and every other chunk: what an evidence export under
+    `own` reads of the sets that carry items, beside a label condition that reads every row
+    of them. Binds its values in `params`, beside the statement's `org`."""
     params.update(own_shadow=shadow, own_sets=sorted(sets), own_actor=actor)
     return _OWN_CHUNKS_SQL
 
@@ -2639,6 +2648,7 @@ async def _judged[K](
         judged = label_scope.judged_rows(of, deleted_column="deleted_at", version_column="newest")
         out[k] = _Judged(
             judged[0]["deleted_at"] is None,
+            judged,
             [label_scope.admits(r, label, table="loom.memory") for r in judged],
         )
     return out
