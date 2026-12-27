@@ -801,8 +801,8 @@ flowchart TD
   spellings when they run, in up to three directory reads; a read that fails stops the
   step, and `erasure_recovery` runs it again. The entity step and the census find the
   user's entity rows by the verified emails among the spellings, read once at the saga's
-  start: one directory read of the verified ties and, where it answers an email, the
-  reads of the spellings once more.
+  start: one directory read of the verified ties and, where it answers an email or the id
+  is itself an address, the reads of the spellings once more.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account

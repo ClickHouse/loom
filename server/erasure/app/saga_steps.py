@@ -273,8 +273,8 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     spelling, the census, a replay and the export's receipts select a row by; the entity
     step keys the verified emails among them (`_verified_person_hashes`). The user id, and
     each spelling the directory ties to it (`_tied_spellings`) that names no other account
-    (`_named_alone`). The id alone where the directory ties nothing to it, from the one
-    registry read, and nothing for an empty id, with no read. A spelling left out is
+    (`_named_alone`). The id alone where the directory ties nothing to it, from at most
+    one registry read, and nothing for an empty id, with no read. A spelling left out is
     selected by an erasure requested under that spelling. Read at each call: nothing is
     kept between steps. A failed directory read raises: the step fails closed and the
     saga retries it."""
