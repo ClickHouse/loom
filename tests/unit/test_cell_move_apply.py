@@ -483,10 +483,11 @@ async def test_a_lift_drops_the_constraints_before_c1_serves_the_org_again(
 class _Router:
     """The router for a run whose org a suspension stops: active before the drain, the
     flip refused after the last pass. `configured` lists the org in C1's configuration from
-    that read of C1's row on (0 for never)."""
+    that read of C1's row on, and the router refuses the reads from `refused` on (0 for
+    never)."""
 
-    def __init__(self, configured: int = 0) -> None:
-        self.configured, self.reads = configured, 0
+    def __init__(self, configured: int = 0, refused: int = 0) -> None:
+        self.configured, self.refused, self.reads = configured, refused, 0
 
     async def check(self, org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
         move = {"move_id": MOVE.move_id, "from_cell": "eu-1", "to_cell": "eu-2", "state": "open"}
@@ -499,6 +500,8 @@ class _Router:
 
     async def cell(self, name: str) -> dict[str, Any]:
         self.reads += 1
+        if 0 < self.refused <= self.reads:
+            raise cell_move.Refused("the directory is unavailable (the read, 503): stop and rerun")
         listed = 0 < self.configured <= self.reads
         fp = {"v": 1, "fields": {"configured_orgs": ["x"] if listed else []}}
         return {"is_first": False, "current_fp": fp, "next_fp": None}
@@ -607,6 +610,7 @@ async def test_the_fences_last_try_lifts_without_another_drain(
     [
         ("configured", 1, cell_move.Refused),
         ("configured", 2, cell_move.Lifted),
+        ("unread", 2, cell_move.Lifted),
         ("issuer", 1, cell_move.Refused),
     ],
 )
@@ -615,12 +619,14 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
 ) -> None:
     """C1's configuration naming the org, or an end-user issuer C1 trusts for it that this
     cell does not, refuses before the drain. An update pending at C1 found only after the
-    drain lifts the run before the seal; the issuers, read from this command's
-    `--source-env` and settings, are checked once."""
+    drain, or the router refusing that read of C1's row, lifts the run before the seal; the
+    issuers, read from this command's `--source-env` and settings, are checked once."""
     done: list[str] = []
     run = _run()
     configured = from_check if cause == "configured" else 0
-    run.directory = router = _Router(configured=configured)  # type: ignore[assignment]
+    refused = from_check if cause == "unread" else 0
+    router = _Router(configured=configured, refused=refused)
+    run.directory = router  # type: ignore[assignment]
     run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
     _steps_to_the_flip(monkeypatch, run, done)
     checks: list[str] = []
@@ -632,7 +638,13 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
         return ""
 
     monkeypatch.setattr(cell_move, "issuer_refusal", issuer_refusal)
-    said = "end-user issuer" if cause == "issuer" else "`loom cell update --cell eu-1 --config`"
+    said = {
+        "configured": "run `loom cell update --cell eu-1 --config`",
+        "unread": "the directory is unavailable",
+        "issuer": "end-user issuer",
+    }[cause]
+    if from_check == 2:
+        said = f"before the seal: {said}"
     with pytest.raises(error, match=said):
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert ("drain" in done) is (from_check == 2)
