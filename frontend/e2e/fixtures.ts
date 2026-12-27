@@ -86,6 +86,45 @@ export interface TraverseFixture {
 }
 
 // A list row the read drew, not the loading placeholder (RowSkeleton is a `.list-row` too).
+/** `code.index_status`'s settings for a repository added from the page. */
+function repoSettings(row: { repo: string; branch: string }) {
+  const settings = {
+    remote: `https://github.com/${row.repo}.git`,
+    branch: row.branch,
+    forge: "",
+    depends_on: [],
+    org_readable: false,
+    trunk: false,
+    scip_producer: "clang",
+    scip_extra_producers: ["python"],
+    scip_ts_projects: [],
+    path_prefixes: [""],
+    exclude: ["contrib/**", "*.generated.cpp"],
+    exclude_generated: true,
+    embed_exclude: ["tests/**"],
+    include_contrib: false,
+    include_contrib_paths: [],
+    ignore_file: ".loomignore",
+    embed_reuse_from: "",
+    git_extra_branches: "",
+    git_fetch_pr_heads: true,
+    indexer: "local",
+    access_token_stored: false,
+  };
+  const changes: Record<string, string> = {
+    depends_on: "at_once",
+    org_readable: "at_once",
+    forge: "next_pass",
+    access_token_stored: "next_pass",
+  };
+  return {
+    ...settings,
+    source: "registry",
+    applies: Object.fromEntries(Object.keys(settings).map((k) => [k, changes[k] ?? "remove_add"])),
+    at_default: ["forge", "path_prefixes", "ignore_file", "git_fetch_pr_heads", "indexer"],
+  };
+}
+
 export const LOADED_ROW = "main .list-row:not(.list-row-skeleton)";
 
 /** A 44 px target's least measured size: layout can land a 44 px control at 43.99998 px. */
@@ -2482,6 +2521,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           path_prefixes: [],
           state: {},
           workers: {},
+          settings: repoSettings(row),
         });
       }
       case "/v1/code.repo_group.list":

@@ -74,6 +74,8 @@ from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.app.repo_settings import AT_ONCE as _AT_ONCE
+from server.code.app.repo_settings import UPDATABLE as _UPDATABLE
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
@@ -1400,16 +1402,8 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
-# What `code.repo.update` takes, with whether each applies at once (every process reads the
-# entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
-# fetch; and what it refuses as deciding what is indexed.
-_UPDATABLE = (
-    "forge",
-    "depends_on",
-    "org_readable",
-    "access_token",
-)
-_AT_ONCE = ("depends_on", "org_readable")
+# What `code.repo.update` refuses as deciding what is indexed; what it takes is
+# `repo_settings.UPDATABLE`.
 _DECIDES_WHAT_IS_INDEXED = (
     "repo",
     "branch",

@@ -1115,6 +1115,17 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("a repository's Settings tab", async ({ page }) => {
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },
+    );
+    await installApi(page, { codeRepos: repos });
+    await page.goto("/repositories?repo=code-clickhouse&tab=settings");
+    await expect(page.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("table", { name: "This branch settings" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("a repository's Agent use tab", async ({ page }) => {
     const repos = codeReposFixture().map((r) =>
       r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },

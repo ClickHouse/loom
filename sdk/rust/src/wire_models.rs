@@ -29245,6 +29245,82 @@ pub struct CodeWorkerStatus {
     pub last_error: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSettingsSource {
+    #[serde(rename = "config")]
+    Config,
+    #[serde(rename = "registry")]
+    Registry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSettingsAppliesValue {
+    #[serde(rename = "at_once")]
+    AtOnce,
+    #[serde(rename = "next_pass")]
+    NextPass,
+    #[serde(rename = "remove_add")]
+    RemoveAdd,
+    #[serde(rename = "configuration")]
+    Configuration,
+    #[serde(rename = "never")]
+    Never,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoSettings {
+    pub source: CodeRepoSettingsSource,
+    #[serde(default = "default_code_repo_settings_remote")]
+    pub remote: String,
+    #[serde(default = "default_code_repo_settings_branch")]
+    pub branch: String,
+    #[serde(default = "default_code_repo_settings_forge")]
+    pub forge: String,
+    #[serde(default = "default_code_repo_settings_depends_on")]
+    pub depends_on: Vec<String>,
+    #[serde(default = "default_code_repo_settings_org_readable")]
+    pub org_readable: bool,
+    #[serde(default = "default_code_repo_settings_trunk")]
+    pub trunk: bool,
+    #[serde(default = "default_code_repo_settings_scip_producer")]
+    pub scip_producer: String,
+    #[serde(default = "default_code_repo_settings_scip_extra_producers")]
+    pub scip_extra_producers: Vec<String>,
+    #[serde(default = "default_code_repo_settings_scip_ts_projects")]
+    pub scip_ts_projects: Vec<String>,
+    #[serde(default = "default_code_repo_settings_path_prefixes")]
+    pub path_prefixes: Vec<String>,
+    #[serde(default = "default_code_repo_settings_exclude")]
+    pub exclude: Vec<String>,
+    #[serde(default = "default_code_repo_settings_exclude_generated")]
+    pub exclude_generated: bool,
+    #[serde(default = "default_code_repo_settings_embed_exclude")]
+    pub embed_exclude: Vec<String>,
+    #[serde(default = "default_code_repo_settings_include_contrib")]
+    pub include_contrib: bool,
+    #[serde(default = "default_code_repo_settings_include_contrib_paths")]
+    pub include_contrib_paths: Vec<String>,
+    #[serde(default = "default_code_repo_settings_ignore_file")]
+    pub ignore_file: String,
+    #[serde(default = "default_code_repo_settings_embed_reuse_from")]
+    pub embed_reuse_from: String,
+    #[serde(default = "default_code_repo_settings_git_extra_branches")]
+    pub git_extra_branches: String,
+    #[serde(default = "default_code_repo_settings_git_fetch_pr_heads")]
+    pub git_fetch_pr_heads: bool,
+    #[serde(default = "default_code_repo_settings_indexer")]
+    pub indexer: String,
+    #[serde(default = "default_code_repo_settings_access_token_stored")]
+    pub access_token_stored: bool,
+    #[serde(default = "default_code_repo_settings_applies")]
+    pub applies: std::collections::HashMap<String, CodeRepoSettingsAppliesValue>,
+    #[serde(default = "default_code_repo_settings_at_default")]
+    pub at_default: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeIndexStatusOutput {
@@ -29337,6 +29413,8 @@ pub struct CodeIndexStatusOutput {
     pub event_coverage: Option<EventCoverage>,
     #[serde(default = "default_code_index_status_output_groups")]
     pub groups: Vec<String>,
+    #[serde(default = "default_code_index_status_output_settings")]
+    pub settings: Option<CodeRepoSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175410,6 +175488,79 @@ fn default_code_index_status_output_event_coverage() -> Option<EventCoverage> {
 }
 fn default_code_index_status_output_groups() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_remote() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_branch() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_forge() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_depends_on() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_org_readable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_settings_trunk() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_settings_scip_producer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_scip_extra_producers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_scip_ts_projects() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_path_prefixes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_exclude_generated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_settings_embed_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_include_contrib() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_settings_include_contrib_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_settings_ignore_file() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_embed_reuse_from() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_git_extra_branches() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_settings_git_fetch_pr_heads() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_code_repo_settings_indexer() -> String {
+    serde_json::from_str("\"local\"").expect("schema default")
+}
+fn default_code_repo_settings_access_token_stored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_settings_applies(
+) -> std::collections::HashMap<String, CodeRepoSettingsAppliesValue> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_repo_settings_at_default() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_index_status_output_settings() -> Option<CodeRepoSettings> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_map_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

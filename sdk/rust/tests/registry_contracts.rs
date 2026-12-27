@@ -22936,6 +22936,11 @@ fn code_index_status() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.index_status:groups"
     );
+    assert_eq!(
+        encoded["settings"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.index_status:settings"
+    );
 }
 #[test]
 fn code_changed_paths() {

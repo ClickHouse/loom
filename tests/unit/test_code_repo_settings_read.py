@@ -1,0 +1,128 @@
+"""code.index_status's `settings`: what a repository entry says about itself, for a
+configured and for a registry entry, with no secret and no path on the server."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.auth import authz
+from server.code.api.models_status import CodeIndexStatusInput
+from server.code.app import index_status, repo_admin, repo_settings
+from server.code.domain.index.repos import RepoConfig
+from tests.unit.test_code_status_ops import _enable, _fakes  # noqa: F401
+
+_SECRET = "s3cr3t-token-value"
+
+
+def _entry(**over: Any) -> RepoConfig:
+    fields: dict[str, Any] = {
+        "org": "clickhouse",
+        "namespace": "code-clickhouse",
+        "repo": "acme/app",
+        "git_dir": "/srv/loom/mirrors/app.git",
+        "git_remote": "https://git.example/acme/app.git",
+        "git_branch": "release",
+        "path_prefixes": ("",),
+        "github_token": "",
+        "scip_checkout_dir": "/srv/loom/checkouts/app",
+        "git_proxy_identity": "proxy-user",
+    }
+    return RepoConfig(**{**fields, **over})
+
+
+@pytest.fixture
+def status(monkeypatch: pytest.MonkeyPatch):
+    async def _read(
+        cfg: RepoConfig, *, readable: tuple[str, ...] = (), brief: bool | None = None
+    ) -> Any:
+        async def _reach(org: str, ns: str, role: Any = None) -> bool:
+            return ns in readable
+
+        monkeypatch.setattr(authz, "row_reach", _reach)
+        monkeypatch.setattr(
+            "server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg
+        )
+        index_status.reset_repo_status_cache()
+        return await index_status.handle_code_index_status(CodeIndexStatusInput(brief=brief))
+
+    return _read
+
+
+@pytest.mark.asyncio
+async def test_a_configured_entry_answers_its_settings(status: Any) -> None:
+    out = await status(_entry(exclude=("vendor/",), scip_producer="go", trunk=True))
+    got = out.settings
+    assert got.source == "config"
+    assert got.remote == "https://git.example/acme/app.git"
+    assert got.branch == "release"
+    assert got.exclude == ["vendor/"] and got.scip_producer == "go" and got.trunk
+    assert got.access_token_stored is False
+    assert set(got.applies.values()) == {"configuration"}
+    assert "exclude_generated" in got.at_default and "path_prefixes" in got.at_default
+    assert "exclude" not in got.at_default and "trunk" not in got.at_default
+
+
+@pytest.mark.asyncio
+async def test_a_registry_entry_says_when_each_change_applies(status: Any) -> None:
+    out = await status(_entry(source="registry", github_token=_SECRET))
+    got = out.settings
+    assert got.source == "registry" and got.access_token_stored is True
+    assert got.applies["depends_on"] == got.applies["org_readable"] == "at_once"
+    assert got.applies["forge"] == got.applies["access_token_stored"] == "next_pass"
+    for field in ("remote", "branch", "path_prefixes", "exclude", "trunk", "git_extra_branches"):
+        assert got.applies[field] == "remove_add", field
+    # one declaration: what code.repo.update writes is what is said to change in place
+    changed = {f for f, when in got.applies.items() if when in ("at_once", "next_pass")}
+    assert changed == {
+        f.replace("access_token", "access_token_stored") for f in repo_admin._UPDATABLE
+    }
+    assert repo_admin._UPDATABLE is repo_settings.UPDATABLE
+
+
+@pytest.mark.asyncio
+async def test_no_secret_and_no_server_path_is_answered(status: Any) -> None:
+    cfg = _entry(
+        github_token=_SECRET,
+        git_remote=f"https://ci:{_SECRET}@git.example/acme/app.git?token={_SECRET}",
+    )
+    out = await status(cfg)
+    assert out.settings.remote == "https://git.example/acme/app.git"
+    text = out.model_dump_json(include={"settings"})
+    for hidden in (_SECRET, "/srv/loom", "proxy-user"):
+        assert hidden not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", ["/srv/repos/app", "file:///srv/repos/app", "repos/app.git"])
+async def test_a_remote_that_is_a_path_on_the_server_is_not_answered(
+    status: Any, remote: str
+) -> None:
+    out = await status(_entry(source="registry", git_remote=remote))
+    assert out.settings.remote == ""
+    assert out.settings.applies["access_token_stored"] == "never"
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_the_caller_cannot_read_is_left_out_unnamed(status: Any) -> None:
+    cfg = _entry(depends_on=("code-open", "code-hidden"), embed_reuse_from="code-private")
+    out = await status(cfg, readable=("code-open",))
+    assert out.settings.depends_on == ["code-open"]
+    assert out.settings.embed_reuse_from == ""
+    text = out.model_dump_json(include={"settings"})
+    assert "code-hidden" not in text and "code-private" not in text
+
+
+@pytest.mark.asyncio
+async def test_the_brief_answer_leaves_the_settings_out(status: Any) -> None:
+    assert (await status(_entry(), brief=True)).settings is None
+
+
+def test_a_published_snapshot_from_before_the_field_still_reads() -> None:
+    from server.code.api.models_status import CodeIndexStatusOutput
+
+    old = CodeIndexStatusOutput(repo="a/b", branch="main", namespace="code-b")
+    data = old.model_dump(mode="json", exclude={"settings"})
+    assert CodeIndexStatusOutput.model_validate(data).settings is None
+    assert "settings" not in index_status.slim_status_snapshot_json(old)

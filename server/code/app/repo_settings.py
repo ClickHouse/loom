@@ -1,0 +1,101 @@
+"""A repository entry's settings as `code.index_status` shows them, and when a change to
+each applies, from what `code.repo.update` takes."""
+
+from __future__ import annotations
+
+from dataclasses import fields
+from typing import Any
+
+from server.auth import authz
+from server.code.api.models_status import CodeRepoSettings, SettingApplies
+from server.code.app.index import gitrepo
+from server.code.domain.index.remote import without_user_info
+from server.code.domain.index.repos import WHOLE_TREE, RepoConfig, externally_indexed
+
+# What `code.repo.update` takes, with whether each applies at once (every process reads the
+# entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
+# fetch.
+UPDATABLE = (
+    "forge",
+    "depends_on",
+    "org_readable",
+    "access_token",
+)
+AT_ONCE = ("depends_on", "org_readable")
+
+# Answered as the entry holds them.
+_HELD = (
+    "forge",
+    "org_readable",
+    "trunk",
+    "scip_producer",
+    "scip_extra_producers",
+    "scip_ts_projects",
+    "path_prefixes",
+    "exclude",
+    "exclude_generated",
+    "embed_exclude",
+    "include_contrib",
+    "include_contrib_paths",
+    "ignore_file",
+    "git_extra_branches",
+    "git_fetch_pr_heads",
+    "indexer",
+)
+# Each names namespaces: only those the caller may read are answered.
+_NAMING = ("depends_on", "embed_reuse_from")
+# Read off the entry under another name, or as whether it is there.
+_DERIVED = ("remote", "branch", "access_token_stored")
+
+
+def _plain(value: Any) -> Any:
+    return list(value) if isinstance(value, tuple) else value
+
+
+def _remote(cfg: RepoConfig) -> str:
+    """The remote without its user info, query and fragment; '' for a path on the server."""
+    if gitrepo.is_local_remote(cfg.git_remote):
+        return ""
+    return without_user_info(cfg.git_remote).split("?", 1)[0].split("#", 1)[0]
+
+
+def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
+    if cfg.source != "registry":
+        return "configuration"
+    name = "access_token" if field == "access_token_stored" else field
+    if name == "access_token" and (
+        externally_indexed(cfg) or gitrepo.is_local_remote(cfg.git_remote)
+    ):
+        return "never"
+    if name not in UPDATABLE:
+        return "remove_add"
+    return "at_once" if name in AT_ONCE else "next_pass"
+
+
+def _at_default(values: dict[str, Any]) -> list[str]:
+    """The held settings whose value is the one an entry that says nothing has."""
+    defaults = {f.name: _plain(f.default) for f in fields(RepoConfig)}
+    defaults["path_prefixes"] = list(WHOLE_TREE)
+    return [name for name in _HELD if values[name] == defaults[name]]
+
+
+async def shown_settings(cfg: RepoConfig) -> CodeRepoSettings:
+    """The settings of the entry `cfg` for the bound caller. No token, no path on the
+    server and no git proxy identity; a namespace it names that the caller may not read
+    is left out unnamed."""
+    named = {*cfg.depends_on, cfg.embed_reuse_from} - {""}
+    readable = set(await authz.readable_among(cfg.org, named, unverified="dependency_unverified"))
+    values = {name: _plain(getattr(cfg, name)) for name in _HELD}
+    values |= {
+        "remote": _remote(cfg),
+        "branch": cfg.git_branch,
+        "depends_on": [ns for ns in cfg.depends_on if ns in readable],
+        "embed_reuse_from": cfg.embed_reuse_from if cfg.embed_reuse_from in readable else "",
+        "access_token_stored": bool(cfg.github_token) or cfg.github_token_unopened,
+    }
+    return CodeRepoSettings(
+        source="registry" if cfg.source == "registry" else "config",
+        applies={name: _applies(cfg, name) for name in (*_HELD, *_NAMING, *_DERIVED)},
+        at_default=_at_default(values),
+        **values,
+    )

@@ -14505,6 +14505,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     embedding_coverage: NotRequired[float]
     event_coverage: NotRequired[Optional["EventCoverage"]]
     groups: NotRequired[list[str]]
+    settings: NotRequired[Optional["CodeRepoSettings"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -14572,6 +14573,37 @@ class EventCoverage(TypedDict, total=False):
     setting: NotRequired[str]
     action: NotRequired[str]
     line: NotRequired[str]
+
+
+class CodeRepoSettings(TypedDict, total=False):
+    "What a repository entry says about itself. It holds no token, no path on the server"
+
+    source: Required[Literal["config", "registry"]]
+    remote: NotRequired[str]
+    branch: NotRequired[str]
+    forge: NotRequired[str]
+    depends_on: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    scip_producer: NotRequired[str]
+    scip_extra_producers: NotRequired[list[str]]
+    scip_ts_projects: NotRequired[list[str]]
+    path_prefixes: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    exclude_generated: NotRequired[bool]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[str]
+    embed_reuse_from: NotRequired[str]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    indexer: NotRequired[str]
+    access_token_stored: NotRequired[bool]
+    applies: NotRequired[
+        dict[str, Literal["at_once", "next_pass", "remove_add", "configuration", "never"]]
+    ]
+    at_default: NotRequired[list[str]]
 
 
 class CodeMapInput(TypedDict, total=False):

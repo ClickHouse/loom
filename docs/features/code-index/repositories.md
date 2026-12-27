@@ -498,6 +498,20 @@ nothing fetches it here, and its indexer builds the index from its own entry. No
 entry read at a path on the server (`BAD_REPO`), where git uses none. A `forge` the entry's
 remote cannot be read by is refused as an add refuses it (`BAD_FORGE`).
 
+### Reading a repository's settings
+
+The full answer of `code.index_status` holds the entry's settings in `settings`, for a
+repository added here and for an operator's entry: the remote, the branch, where the
+entry is defined (`config` or `registry`), the settings an add takes, and whether an
+access token is stored. `applies` says for each when a change takes effect: `at_once`,
+`next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for the
+access token of an entry that takes none; `at_default` names the ones at the value an
+entry that says nothing has. It answers no token, no git proxy identity and no path on
+the server (a remote that is one reads ''), and the remote without user info, query or
+fragment. `depends_on` and `embed_reuse_from` name only namespaces the caller reads.
+The brief answer leaves `settings` out. The dashboard shows it on a repository's
+**Settings** tab, which changes nothing.
+
 ### An index another Loom instance builds
 
 `code.repo.add` with `indexer: external` registers an entry whose index another Loom
