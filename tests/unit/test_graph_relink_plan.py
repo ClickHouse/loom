@@ -517,8 +517,8 @@ class _Store:
         monkeypatch.setattr(store, "key_links", self.key_links)
         monkeypatch.setattr(store, "namespaces_from", self.namespaces_from)
         monkeypatch.setattr(store, "unlinked_page", self.unlinked_page)
-        monkeypatch.setattr(store, "link_page", self.none)
-        monkeypatch.setattr(store, "written_keys", self.none)
+        monkeypatch.setattr(store, "link_page", self.no_page)
+        monkeypatch.setattr(store, "written_keys", self.no_page)
         monkeypatch.setattr(store, "retired_page", self.no_retired)
         monkeypatch.setattr(store, "triple_links_of", self.none)
         monkeypatch.setattr(triple_follow, "kept_links", self.none)
@@ -560,6 +560,9 @@ class _Store:
 
     async def none(self, *a: Any, **k: Any) -> list:
         return []
+
+    async def no_page(self, *a: Any, **k: Any) -> tuple[list, bool]:
+        return [], False
 
     async def held(self, ch: Any, at: Cursor, candidates: list[Candidate]) -> dict:
         return {}
@@ -844,13 +847,13 @@ async def test_a_row_legs_place_of_the_other_kind_reads_the_leg_from_its_first_k
 
     asked: list[Any] = []
 
-    async def link_page(ch: Any, tables: Any, *, after: str, **_: Any) -> list[str]:
+    async def link_page(ch: Any, tables: Any, *, after: str, **_: Any) -> tuple[list, bool]:
         asked.append(after)
-        return []
+        return [], False
 
-    async def written_keys(ch: Any, *, after: tuple[str, ...], **_: Any) -> list:
+    async def written_keys(ch: Any, *, after: tuple[str, ...], **_: Any) -> tuple[list, bool]:
         asked.append(after)
-        return []
+        return [], False
 
     monkeypatch.setattr(store, "link_page", link_page)
     monkeypatch.setattr(store, "written_keys", written_keys)
@@ -974,13 +977,13 @@ _BY_SORT_KEY = re.compile(
 
 
 # A page of a full sweep's carried and declared legs, and of a later sweep's.
-_LINK_PAGE = "LIMIT 1 BY memory_id"
-_WRITTEN_PAGE = "LIMIT 1 BY agent, user_id, session_id, memory_key"
+_LINK_PAGE = "LIMIT {links:UInt32}"
+_WRITTEN_PAGE = "ORDER BY agent, user_id, session_id, memory_key\n        LIMIT {limit:UInt32}"
 # A slice of a leg that keys row links.
 _KEY_SLICE = "AS slice_end"
 # A page of key links of each kind, and the read of the rows of its keys that lack a link.
-_TRIPLE_KEY_PAGE = "LIMIT 1 BY subject, relation, object, memory_key"
-_PAIR_KEY_PAGE = "LIMIT 1 BY entity_a, entity_b, memory_key"
+_TRIPLE_KEY_PAGE = "ORDER BY subject, relation, object, memory_key"
+_PAIR_KEY_PAGE = "ORDER BY entity_a, entity_b, memory_key"
 _JUDGED_KEY_PAGE = "arrayJoin({keys0:Array(Tuple("
 
 
@@ -1199,8 +1202,8 @@ async def test_the_pair_leg_reads_a_row_s_value_of_any_depth(
     found = [_row(ROW_ID, ("alice", "bob"))]
     inserted: list[PairLink] = []
 
-    async def ids(*_a: Any, **_k: Any) -> list[str]:
-        return [ROW_ID]
+    async def ids(*_a: Any, **_k: Any) -> tuple[list[str], bool]:
+        return [ROW_ID], False
 
     async def candidates(*_a: Any, **_k: Any) -> list[Candidate]:
         return found
@@ -1221,3 +1224,94 @@ async def test_the_pair_leg_reads_a_row_s_value_of_any_depth(
     assert read == store.Page(False, (ROW_ID,), found)
     assert inserted == [PairLink(ROW_ID, SHA, KEY, ("alice", "bob"))]
     assert progress.found == 1
+
+
+class _Read:
+    """A client whose first read answers `rows`, in its table's order, and whose later
+    reads answer none."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.reads = 0
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self.reads += 1
+        return self.rows if self.reads == 1 else []
+
+
+def _copies(
+    *keys: tuple[str, ...], columns: tuple[str, ...], copies: int = 2
+) -> list[dict[str, Any]]:
+    """Each of `keys` as `copies` rows, as unmerged copies of one key are read."""
+    return [dict(zip(columns, key, strict=True)) for key in keys for _ in range(copies)]
+
+
+_PAIR = ("entity_a", "entity_b", "memory_key")
+_SORT = ("agent", "user_id", "session_id", "memory_key")
+
+
+@pytest.mark.parametrize(("limit", "more"), [(6, True), (7, False)])
+async def test_a_page_of_key_links_names_each_key_once_and_reads_on_after_a_full_read(
+    limit: int, more: bool
+) -> None:
+    # Fails when the copies of a key a merge has not collapsed land in the page twice, or
+    # when the leg ends at a page whose keys are fewer than its size although its read
+    # filled it: the keys after it would wait for the next sweep.
+    from server.memory.store import graph_relink as store
+
+    keys = [("a", "b", "k1"), ("a", "b", "k2"), ("a", "c", "k1")]
+    ch = _Read(_copies(*keys, columns=_PAIR))
+
+    page = await store.unlinked_page(
+        ch, store.PAIRS, org="acme", namespace="team", after=(), limit=limit, since=None
+    )
+
+    assert (page.more, page.after) == (more, (*keys[-1], ""))
+
+
+@pytest.mark.parametrize(
+    ("ids", "limit", "links", "page", "more"),
+    [
+        # A row's links are read together: each row once, and more follow a full read.
+        (["r1", "r1", "r1", "r2", "r3", "r3"], 5, 6, ["r1", "r2", "r3"], True),
+        (["r1", "r1", "r1", "r2", "r3", "r3"], 5, 7, ["r1", "r2", "r3"], False),
+        # More rows than the page holds: cut at its size, and the rest follow.
+        (["r1", "r1", "r2", "r3", "r3"], 2, 7, ["r1", "r2"], True),
+    ],
+)
+async def test_a_page_of_row_ids_names_each_row_once_and_holds_at_most_its_size(
+    ids: list[str], limit: int, links: int, page: list[str], more: bool
+) -> None:
+    # Fails when a row of many links fills a page with its id, when a page binds more ids
+    # than its size, or when the leg ends at a page that holds fewer than its size
+    # although its read filled it.
+    from server.memory.store import graph_relink as store
+
+    ch = _Read([{"id": i} for i in ids])
+
+    read = await store.link_page(
+        ch, store.PAIRS, org="acme", namespace="team", after="", limit=limit, links=links
+    )
+
+    assert read == (page, more)
+
+
+@pytest.mark.parametrize(("limit", "more"), [(4, True), (5, False)])
+async def test_a_page_of_sort_keys_names_each_key_once_and_reads_on_after_a_full_read(
+    limit: int, more: bool
+) -> None:
+    # Fails when two stored versions of one key land in a page of written keys, or of
+    # retired rows, twice, or when the leg ends at a page whose keys are fewer than its
+    # size although its read filled it.
+    from server.memory.store import graph_relink as store
+
+    keys = [("bot", "u", "-", "k1"), ("bot", "u", "-", "k2")]
+    scope: dict[str, Any] = {"org": "acme", "namespace": "team", "after": (), "limit": limit}
+
+    written = await store.written_keys(
+        _Read(_copies(*keys, columns=_SORT)), **scope, since=datetime(2031, 5, 1)
+    )
+    retired = await store.retired_page(_Read(_copies(*keys, columns=_SORT)), **scope, since=None)
+
+    assert written == (keys, more)
+    assert (retired.more, retired.after) == (more, keys[-1])

@@ -103,7 +103,8 @@ from server.workers import pass_context
 
 # Key links, rows of their keys, or rows, one page reads.
 PAGE = 1000  # not a setting: the page size of one read
-# Stored row links one slice of a key leg reads; a page of `PAGE` is this many.
+# Stored row links one slice of a key leg, or one page of the rows they name, reads; a
+# page of `PAGE` is this many.
 KEY_ROWS = 20000  # not a setting: the size of one read, and of the insert that keys it
 # Namespaces one listing reads.
 _NAMESPACES = 200  # not a setting: the page size of one read
@@ -420,27 +421,31 @@ async def _insert_pair_links(ch: Any, at: Cursor, links: list[plan.PairLink]) ->
 async def _rows_page(
     ch: Any, tables: store.LinkTables, at: Cursor, progress: Progress, page: int
 ) -> store.Page:
-    """A page of the carried or declared leg: the rows of the next `page` ids of the
-    link table, or in a namespace read from a time, of the next `page` sort keys with a
-    version written since; with the facts each links only at a value it does not hold
-    now. A place of the other kind starts the leg again."""
+    """A page of the carried or declared leg: the rows of at most `page` ids the next
+    links of the link table name, as many as a key leg's slice reads, or in a namespace
+    read from a time, the rows of the sort keys of the next `page` versions written
+    since; with the facts each links only at a value it does not hold now. A place of the
+    other kind starts the leg again."""
     scope = {"org": at.org, "namespace": at.namespace}
     since = _since(at, progress)
     if since is None:
         after_id = at.after[0] if len(at.after) == 1 else ""
-        ids = await store.link_page(ch, tables, **scope, after=after_id, limit=page)
+        links = page * KEY_ROWS // PAGE
+        ids, more = await store.link_page(
+            ch, tables, **scope, after=after_id, limit=page, links=links
+        )
         if not ids:
             return store.Page(False, (), [])
         found = await store.rows_linking_another_value(ch, tables, **scope, rows=ids)
-        return store.Page(len(ids) == page, (ids[-1],), found)
+        return store.Page(more, (ids[-1],), found)
     after = at.after if len(at.after) == 4 else ()
-    keys = await store.written_keys(ch, **scope, after=after, limit=page, since=since)
+    keys, more = await store.written_keys(ch, **scope, after=after, limit=page, since=since)
     if not keys:
         return store.Page(False, (), [])
     found = await store.written_rows_linking_another_value(
         ch, tables, **scope, keys=keys, since=since
     )
-    return store.Page(len(keys) == page, keys[-1], found)
+    return store.Page(more, keys[-1], found)
 
 
 async def _link_carried(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:

@@ -1,7 +1,8 @@
-"""A later relink sweep's page of key links (`store.unlinked_page`) on clickhouse-local
-against the production tables: the page reads its key-link table once, in the granules the
-index on `seen_at` keeps, and finds the rows of those key links that lack a link with the
-key links bound. A full page of long names binds its key links, or its rows' sort keys, in
+"""A relink sweep's pages on clickhouse-local against the production tables: a first
+sweep's page of key links (`store.unlinked_page`) or of row ids (`store.link_page`) reads
+about one page of its table, not the rest of the namespace. A later sweep's page of key
+links reads its key-link table once, in the granules the index on `seen_at` keeps, and
+finds the rows of those key links that lack a link with the key links bound. A full page of long names binds its key links, or its rows' sort keys, in
 parameters that each fit one form field (`FieldBoundCH`)."""
 
 from __future__ import annotations
@@ -92,6 +93,77 @@ async def test_a_later_page_reads_the_key_links_seen_since_once_and_finds_the_un
     assert links[0] < 4 * GRANULE, links
 
 
+# Parts each table of `parted` keeps, each holding every PARTS-th key, as inserts over
+# time leave them before a merge.
+PARTS = 8
+
+
+@pytest.fixture(scope="module")
+def parted(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The namespace's key links and row links in `PARTS` parts no merge folds: a
+    setting, not `SYSTEM STOP MERGES`, which ends with its local process."""
+    path = tmp_path_factory.mktemp("relink-parted")
+    setup = [
+        ddl(table).replace("index_granularity = 8192", f"index_granularity = {GRANULE}")
+        for table in _TABLES
+    ]
+    setup += [
+        f"ALTER TABLE loom.{table} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+        for table in _TABLES
+    ]
+    for part in range(PARTS):
+        of_part = f"FROM numbers({OLD}) WHERE number % {PARTS} = {part}"
+        setup += [
+            "INSERT INTO loom.entity_edge_memories (org, namespace, entity_a, entity_b,"
+            " memory_key) SELECT 'acme', 'team', concat('a', toString(number)), 'b',"
+            f" concat('k', toString(number)) {of_part}",
+            "INSERT INTO loom.entity_edge_rows (org, namespace, memory_id, user_id,"
+            " content_sha256, entity_a, entity_b) SELECT 'acme', 'team', "
+            f"{_ID}, 'u', '', concat('a', toString(number)), 'b' {of_part}",
+        ]
+    run(setup, "SELECT 1", path=path)
+    return path
+
+
+async def test_a_first_sweeps_page_of_key_links_reads_the_page_not_the_rest_of_the_namespace(
+    parted: Path,
+) -> None:
+    # Fails when the page is cut with `LIMIT BY` before its `LIMIT`: ClickHouse then reads
+    # on past the page in every part, and a sweep reads its namespace once a page.
+    ch = Measured(parted)
+
+    page = await store.unlinked_page(
+        ch, store.PAIRS, org="acme", namespace="team", after=(), limit=100, since=None
+    )
+
+    first = sorted((f"a{n}", "b", f"k{n}") for n in range(OLD))[99]
+    assert (page.more, page.after) == (True, (*first, ""))
+    links = [read for sql, read in ch.read if "loom.entity_edge_memories" in sql]
+    # Each part reads at most the page and the rest of a granule.
+    assert len(links) == 1 and links[0] <= PARTS * (100 + GRANULE), links
+
+
+async def test_a_first_sweeps_page_of_row_ids_reads_the_page_not_the_rest_of_the_namespace(
+    parted: Path,
+) -> None:
+    # Fails when the page is cut with `LIMIT BY` before its `LIMIT`: ClickHouse then reads
+    # on past the page in every part, and a sweep reads its namespace once a page.
+    ch = Measured(parted)
+
+    ids, more = await store.link_page(
+        ch, store.PAIRS, org="acme", namespace="team", after="", limit=100, links=200
+    )
+
+    first = run(
+        [],
+        "SELECT toString(memory_id) AS id FROM loom.entity_edge_rows ORDER BY memory_id LIMIT 100",
+        path=parted,
+    )
+    assert (ids, more) == ([str(r["id"]) for r in first], True)
+    ((_, read),) = ch.read
+    assert read <= PARTS * (200 + GRANULE), read
+
+
 # A full page of long names: its key links, or its rows' sort keys, render to more than the
 # 128 KiB ClickHouse takes in one form field.
 FIELD_LIMIT = 2 * ch_params.FIELD_BYTES
@@ -153,7 +225,7 @@ async def test_a_full_page_of_long_sort_keys_is_read_in_fields_clickhouse_takes(
         f"{_ID}, {_long('u', 40)}, repeat('b', 64), 'a', 'b' FROM numbers({PAGE - 1}, 1)"
     )
 
-    keys = await store.written_keys(
+    keys, more = await store.written_keys(
         ch, org="acme", namespace="team", after=(), limit=PAGE, since=SINCE
     )
     found = await store.written_rows_linking_another_value(
@@ -163,7 +235,7 @@ async def test_a_full_page_of_long_sort_keys_is_read_in_fields_clickhouse_takes(
         ch, org="acme", namespace="old", after=(), limit=PAGE, since=None
     )
 
-    assert len(keys) == PAGE and not ch_params.fits(keys, limit=FIELD_LIMIT)
+    assert more and len(keys) == PAGE and not ch_params.fits(keys, limit=FIELD_LIMIT)
     assert [(c.memory_id, c.fact) for c in found] == [(_id_of(PAGE - 1), ("a", "b"))]
     assert (retired.more, len(retired.pairs)) == (True, PAGE)
 
