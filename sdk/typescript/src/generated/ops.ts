@@ -28245,6 +28245,7 @@ export interface ProfileRenderOutput {
   section_count: number;
   total_chars: number;
   labels?: string[];
+  applied?: Applied[];
 }
 
 export interface ProfileReplaceInput {
