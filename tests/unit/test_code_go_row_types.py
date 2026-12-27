@@ -509,3 +509,100 @@ func Imported(c other.Clock) { c.Tick() }
         ("proto.proto::Read", "proto.proto::Wall::Tick"),
         ("proto.proto::Imported", "other.other::Timer::Tick"),
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("container", [False, True])
+@pytest.mark.parametrize("tag_foreign", [False, True])
+async def test_only_imported_receiver_uses_its_declaring_type(
+    monkeypatch, reverse, container, tag_foreign
+):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"],
+        "other/other.go": b"package other\ntype Clock struct{Timer}\ntype Wall struct{}\nfunc (Wall) Tick(){}\ntype Timer struct{}\nfunc (Timer) Tick(){}\n",
+        "proto/use_test.go": b"""package proto
+import "example.com/m/other"
+type Wall struct{}
+func (Wall) Tick() {}
+type Timer struct{}
+func (Timer) Tick() {}
+func Imported(c other.Clock) { c.Tick() }
+""",
+    }
+    if tag_foreign:
+        files["proto/clock.go"] = _CLOCKS["proto/clock.go"]
+        files["other/other.go"] = b"// +build linux\n\n" + files["other/other.go"]
+    if container:
+        files = {
+            p: t.replace(b"struct{Wall}", b"[]Wall")
+            .replace(b"struct{Timer}", b"[]Timer")
+            .replace(b"c.Tick()", b"c[0].Tick()")
+            for p, t in files.items()
+        }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [(e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"] == [
+        ("other.other::Timer::Tick", 0.9)
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("decl", "call"),
+    [
+        (b"= Middle", b"c"),
+        (b"struct{Middle}", b"c"),
+        (b"[]Middle", b"c[0]"),
+        (b"struct{item Middle}", b"c.item"),
+    ],
+)
+async def test_a_tagged_receiver_cannot_inherit_a_sibling_import(monkeypatch, reverse, decl, call):
+    files = {
+        "go.mod": _FILES["go.mod"],
+        "proto/clock.go": b"//go:build linux\n\npackage proto\ntype Clock " + decl + b"\n",
+        "proto/other.go": b'package proto\nimport lib "example.com/m/real"\ntype Middle = lib.Detail\n',
+        "proto/use_test.go": b"""package proto
+import lib "example.com/m/wrong"
+func read(c Clock,x Middle) { lib.Touch(); recv.Tick() }
+""".replace(b"recv", call),
+        "real/data.go": b"package real\ntype Detail struct{}\nfunc (Detail) Tick(){}",
+        "wrong/data.go": b"package wrong\ntype Detail struct{}\nfunc (Detail) Tick(){}\nfunc Touch(){}",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert [e.to_qualified_name for e in edges if e.edge_kind == "calls"] == ["wrong.wrong::Touch"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_foreign_struct_cannot_supply_embeds_for_a_local_interface(monkeypatch, reverse):
+    files = {
+        **_CLOCKS,
+        "proto/clock.go": b"// +build linux\n\npackage proto\ntype Event interface{Tick()}\ntype Clock interface{Event}\n",
+        "other/types.go": b"package other\ntype Clock struct{Timer}\ntype Timer struct{}\nfunc (Timer) Tick(){}\n",
+    }
+    pf, table, ctx = await _lane(monkeypatch, files, reverse=reverse)
+    assert {k for _, _, k in table["Clock"]} == {"interface", "struct"}
+    edges, _ = extract_edges_and_misses(pf, table, lane_context=ctx)
+    assert not [e for e in edges if e.edge_kind == "calls"]
+
+
+@pytest.mark.parametrize("scope", ["example.com/m/proto", "example.com.m.proto"])
+def test_joined_type_uses_the_parser_owner_without_changing_the_row(scope):
+    from server.code.app.index.ingest_edges import _go_receiver_rows
+
+    parsed, table, _ = _module(
+        {**_CLOCKS, "proto/clock.go": b"//go:build linux\n\n" + _CLOCKS["proto/clock.go"]}
+    )
+    item = next(s for s in parsed["proto/clock.go"].symbols if s.kind == "struct")
+    qn = scope + "::Clock"
+    scip = symbol_id(qn, "")
+    table["Clock"].append((scip, qn, item.kind))
+    parser = dict(asdict(item), symbol_id=item.id, tier="treesitter")
+    compiler = dict(parser, qualified_name=qn, tier="scip", signature="", symbol_id=scip)
+    joined = _prefer_scip([parser, compiler])
+    assert len(joined) == 1 and joined[0]["parser_name"] == item.qualified_name
+    sigs, rows = _go_receiver_rows(parsed["proto/use_test.go"], table, joined, "proto.proto", {})
+    assert sigs == {scip: "type Clock struct{+Wall}"}
+    assert [r["qualified_name"] for r in rows] == [item.qualified_name]
+    assert joined[0]["qualified_name"] == qn

@@ -458,6 +458,78 @@ def struct_embeds(signature: str) -> list[str]:
     return [part[1:] for part in body[:-1].split(",") if part.startswith("+")]
 
 
+def receiver_owners(
+    pf: ParsedFile,
+    table: dict[str, list[tuple[str, str, str]]],
+    packages: dict[str, str],
+    own: str,
+    scoped: set[str],
+) -> set[str]:
+    """The bare-name maps can describe one reachable package for each type."""
+    from server.code.domain.extract.go_receivers import GoReceiverTyper
+
+    selected: dict[str, set[tuple[bool, str]]] = {}
+    for written in GoReceiverTyper(pf).type_spellings():
+        alias, _, name = written.rpartition(".")
+        if name in scoped:
+            selected.setdefault(name, set()).add(
+                (bool(alias), packages.get(alias, "") if alias else own)
+            )
+    keep = set()
+    for name, scopes in selected.items():
+        if len(scopes) != 1:
+            continue
+        foreign, owner = next(iter(scopes))
+        if not owner:
+            continue
+        if not foreign:
+            keep.add(f"{own}::{name}")
+            continue
+        candidates = {
+            qn
+            for _, qn, kind in table.get(name, [])
+            if kind in ("type", "struct", "interface")
+            and qn.partition("::")[0].rpartition(".")[0] == owner
+        }
+        if len(candidates) == 1:
+            keep.update(candidates)
+    return keep
+
+
+def unverified_imports(rows: list[dict[str, Any]]) -> set[str]:
+    """A tagged declaration can reach an import through a sibling alias.
+    A row only gives the spelling of the alias in its own source file."""
+    blocked = set()
+    dependents: dict[str, set[str]] = {}
+    for row in rows:
+        kind, qn = row["kind"], row["qualified_name"]
+        if kind == "function":
+            continue
+        declaration = declaration_signature(str(row.get("signature") or ""))
+        if "." in declaration:
+            blocked.add(qn)
+            continue
+        if kind == "struct":
+            targets = struct_embeds(declaration)
+        elif kind == "type":
+            targets = [type_alias_target(declaration) or type_element(declaration)]
+        elif kind == "field":
+            targets = [declaration.lstrip("*")]
+        else:
+            targets = [value_type(declaration)]
+        scope = qn.partition("::")[0]
+        for target in targets:
+            if target:
+                dependents.setdefault(f"{scope}::{target}", set()).add(qn)
+    pending = list(blocked)
+    while pending:
+        for dependent in dependents.get(pending.pop(), ()):
+            if dependent not in blocked:
+                blocked.add(dependent)
+                pending.append(dependent)
+    return blocked
+
+
 def implementor_edges(
     pf: ParsedFile,
     name_table: dict[str, list[tuple[str, str, str]]],

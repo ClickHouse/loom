@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import posixpath
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -692,18 +692,21 @@ class GoReceiverTyper:
             return found
         return ""
 
+    def type_spellings(self) -> Iterator[str]:
+        """Keep qualifiers until the declaring packages have been checked."""
+        for scope in (*self._scopes, self._module):
+            for v in scope.bindings.values():
+                if not v.startswith(_REF_PREFIX):
+                    yield self._resolve(v)
+        for fields in self._fields.values():
+            yield from fields.values()
+
     def type_names(self) -> set[str]:
         """Every bare type name a binding in this file is written as (`Store` of `s
         *st.Store`, `box` of `&box{}`) — the struct rows the ingest reads so a method
         the type does not define can be looked up on the types it embeds in ANOTHER file
         (cross-file promotion)."""
-        out: set[str] = set()
-        for scope in (*self._scopes, self._module):
-            for v in scope.bindings.values():
-                if not v.startswith(_REF_PREFIX):
-                    out.add(self._resolve(v).rsplit(".", 1)[-1])
-        for fields in self._fields.values():
-            out.update(t.rsplit(".", 1)[-1] for t in fields.values())
+        out = {t.rsplit(".", 1)[-1] for t in self.type_spellings()}
         return {t for t in out if t.isidentifier()}
 
     def callees(self) -> set[str]:
