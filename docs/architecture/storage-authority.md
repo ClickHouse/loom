@@ -2566,18 +2566,21 @@ reads those values once. It then binds the user's spellings together with the `"
 each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
 adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). The count of what a user erasure
 leaves (`memories_written_left`), which each `erasure.status` poll reads, first reads only
-the writers longer in bytes than in characters whose `"C"` fold matches a LIKE pattern of a
-spelling or a token, each once, and lowercases them in Python. In a pattern a character
-stands for itself, or for any one character where another lowercases to it: a letter whose
-capital is beyond ASCII, and `k`, which the Kelvin sign lowercases to. The `i̇` that `İ`
-lowercases to stands for any run. The count then matches the writers that are the user's
-and reads at most one namespace past the list's bound, however many such writers the
-organization holds. A label set's person entry is matched as a writer is, by the persons
-beyond ASCII its org's sets hold. A `resolve:` marker naming the user is matched by a
-regular expression, as ClickHouse-only's RE2 matches it: in a spelling that holds a
-character beyond ASCII, the pattern writes each character whose case class under Unicode's
-simple case folding holds one beyond ASCII, the ASCII `k` and `s` among them, as the bracket
-of that class (`jo[Ssſ][Éé]\@x\.io`), and Postgres reads the trace under `"C"`, so both
+the writers longer in bytes than in characters whose `"C"` fold matches a LIKE pattern
+(`pg_spellings.like_pattern`) of a spelling behind each kind or of a token, each once, and
+lowercases them in Python. In a pattern a character stands for itself, or for any one
+character when it is beyond ASCII and has an upper case, which covers every character
+another one lowercases to, or is `k`, which the Kelvin sign lowercases to. The `i̇` that `İ`
+lowercases to stands for any run. A spelling or token with none of these has no pattern:
+each writer that lowercases to it folds to it, so when no name has one, that read is
+skipped. The count then matches the writers that are the user's and reads at most one
+namespace past the list's bound: a poll reads each candidate writer once, not once per
+namespace. A label set's person entry is matched as a writer is, by the persons beyond
+ASCII its org's sets hold. A `resolve:` marker naming the user is matched by a regular
+expression, as ClickHouse-only's RE2 matches it: in a spelling that holds a character
+beyond ASCII, the pattern writes each character whose case class under Unicode's simple
+case folding holds one beyond ASCII, the ASCII `k` and `s` among them, as the bracket of
+that class (`jo[Ssſ][Éé]\@x\.io`), and Postgres reads the trace under `"C"`, so both
 stores find the same markers in any locale. A spelling of ASCII alone keeps its pattern, so
 a ClickHouse-only step that reruns across an upgrade binds the string the earlier build
 bound and finds its own pending mutation; a marker that spells its `k` or `s` with the

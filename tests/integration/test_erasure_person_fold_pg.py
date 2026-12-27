@@ -302,7 +302,8 @@ async def test_the_count_reads_a_bounded_number_of_rows_among_many_writers_beyon
     the person wrote finds them under the Kelvin sign and the dotted capital I, as
     lowerUTF8 does, and leaves another person whose name differs from theirs only there.
     It returns the writers that may be the person's, each once, then at most one namespace
-    past the list's bound, however many writers a namespace holds."""
+    past the list's bound, however many writers a namespace holds. A spelling with no
+    pattern, whose writers fold to it, reads the count alone."""
     org = unique_org("pg-fold")
     namespaces = [f"ns-{i:03d}" for i in range(writes_left.NAMESPACES_MAX + 20)]
     others = [f"human:{chr(0x4E00 + 7 * i)}{chr(0x5000 + 3 * i)}@x.io" for i in range(40)]
@@ -335,3 +336,9 @@ async def test_the_count_reads_a_bounded_number_of_rows_among_many_writers_beyon
     assert left == (expected[: writes_left.NAMESPACES_MAX], True)
     # The person's four writers and the other Kelvin writer, then the namespaces.
     assert returned == [len(mine) + 1, writes_left.NAMESPACES_MAX + 1]
+
+    returned.clear()
+    cjk = others[0].removeprefix("human:")
+    left = await writes_left.memories_written_left(org, "u", [cjk], shown=Shown())
+    assert left == ([(ns, 1) for ns in namespaces[: writes_left.NAMESPACES_MAX]], True)
+    assert returned == [writes_left.NAMESPACES_MAX + 1]

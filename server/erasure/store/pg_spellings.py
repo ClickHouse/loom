@@ -9,7 +9,9 @@ its rows hold that `str.lower()` lowers to one of them: for `josé@x.io`, a writ
 `human:JOSÉ@x.io` adds `josÉ@x.io`. Only a value longer in bytes than in characters can keep
 a capital the fold leaves. A step reads those values once (`wide_values`) and widens each of
 its statements by them. A fold read from a column a statement does not match still lowers to
-one of the spellings, so it matches no other person.
+one of the spellings, so it matches no other person. A read that needs only the values that
+may be one person's matches each value's fold against a LIKE pattern of each name
+(`like_pattern`) and lowers those it reads in Python.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS, WRITER
 from server.memory.domain.trust import principal_subject
 
+# What `İ` lowers to: the one character `str.lower()` turns into two.
+_DOTTED_I = "i\u0307"
 _HEADS, _OWED = "loom.knowledge_heads", "loom.knowledge_deliveries"
 _DOCUMENT = ("user_id", *(f"row->>'{k}'" for k in PERSON_COLUMNS))
 # A memory head's writer.
@@ -58,6 +62,29 @@ def widened(spellings: Iterable[str], values: Iterable[str]) -> list[str]:
             if lowers_to(name, wanted):
                 out.add(ascii_lower(name))
     return sorted(out)
+
+
+def like_pattern(name: str) -> str | None:
+    """A LIKE pattern that the fold under "C" (`pg_registry.folded`) of each text
+    `str.lower()` lowers to `name` matches, or None when each such fold is `name` itself. A
+    character stands for itself, or for any one (`_`) when a character beyond ASCII may
+    lower to it: when it is beyond ASCII and has an upper case, or is `k`, which the Kelvin
+    sign lowers to. The `i̇` that `İ` lowers to stands for any run (`%`)."""
+    if _DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
+        return None
+    return "%".join("".join(map(_like_char, part)) for part in name.split(_DOTTED_I))
+
+
+def _lowered_from_wide(c: str) -> bool:
+    """Whether a character beyond ASCII, kept by the fold under "C", may lower to `c`."""
+    return c == "k" or (not c.isascii() and c.upper() != c)
+
+
+def _like_char(c: str) -> str:
+    """The character `c` of a name in its LIKE pattern (`like_pattern`)."""
+    if _lowered_from_wide(c):
+        return "_"
+    return f"\\{c}" if c in "\\%_" else c
 
 
 async def wide_values(

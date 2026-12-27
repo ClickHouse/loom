@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
-import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,7 +17,6 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import mode_steps, pg
-from server.core.ascii_case import ascii_lower
 from server.erasure.api.erasure import (
     ErasureRequestInput,
     ErasureRequestOutput,
@@ -29,6 +26,7 @@ from server.erasure.api.erasure import (
 from server.erasure.app import handlers
 from server.erasure.store import writes_left
 from server.erasure.store.exports import Shown
+from server.memory.domain.trust import PRINCIPAL_KINDS, principal_subject
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -190,12 +188,8 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
     assert wide_args == (
         ORG,
         USER,
-        [
-            *(f"{kind}ben@adm.test" for kind in kinds),
-            *(f"{kind}b_n@adm.test" for kind in kinds),
-            "process:sa:mine",
-            "process:sa:b_n-bot",
-        ],
+        # The names that have a pattern: an ASCII name without `k` has none.
+        [*(f"{kind}b_n@adm.test" for kind in kinds), "process:sa:b_n-bot"],
     )
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
     assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
@@ -222,50 +216,58 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
     assert len(seen) == 3
 
 
-def test_under_postgres_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> None:
-    """The count reads one namespace past the list's bound, after Python matched the wide
-    writers, so the list is cut as under ClickHouse alone."""
+def test_under_postgres_names_without_a_pattern_skip_the_wide_read(monkeypatch) -> None:
+    """When no spelling or token has a LIKE pattern (ASCII without `k`), each writer that
+    lowers to one folds to it under "C", so only the tokens and the count are read."""
+    seen: list[tuple[str, tuple[object, ...]]] = []
 
     async def _fetch(sql, *args):
-        if "FROM loom.service_accounts" in sql or "SELECT DISTINCT" in sql:
+        seen.append((sql, args))
+        if "FROM loom.service_accounts" in sql:
+            return [{"sa_subject": "sa:mine", "created_by_folded": USER, "lineage": [USER]}]
+        return [{"namespace": "team-x", "n": 2}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    left = asyncio.run(writes_left.memories_written_left(ORG, USER, [USER], shown=Shown()))
+    assert left == ([("team-x", 2)], False)
+    [(made, made_args), (sql, args)] = seen
+    assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, [USER])
+    assert "SELECT DISTINCT" not in sql
+    assert args[2:6] == ([USER], ["process:sa:mine"], [], writes_left.NAMESPACES_MAX + 1)
+
+
+def test_the_patterns_carry_every_kind_the_count_strips() -> None:
+    """The kinds a spelling's patterns begin with are the three `PRINCIPAL_KINDS` strips: a
+    kind added to the expression fails here until the patterns carry it too."""
+    assert PRINCIPAL_KINDS == "^(human:(user:)?|process:)"
+    kinds = writes_left._KIND_PREFIXES
+    assert kinds[0] == "" and [principal_subject(f"{k}x") for k in kinds[1:]] == ["x"] * 3
+
+
+def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monkeypatch) -> None:
+    """The count binds the wide writers Python matched and lists at most its bound: a
+    namespace that holds only such a writer's memory is listed in its place, and the answer
+    says more namespaces hold one."""
+    wide = "human:BÉN@adm.test"
+
+    async def _fetch(sql, *args):
+        if "FROM loom.service_accounts" in sql:
             return []
-        return [{"namespace": f"n{i:03d}", "n": 1} for i in range(args[5])]
+        if "SELECT DISTINCT" in sql:
+            return [{"writer": wide}]
+        # The heads `a-first` holds count only when the writer is bound.
+        first = [{"namespace": "a-first", "n": 1}] if wide in args[4] else []
+        rest = [{"namespace": f"n{i:03d}", "n": 1} for i in range(writes_left.NAMESPACES_MAX)]
+        return [*first, *rest][: args[5]]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)
     counts, truncated = asyncio.run(
         writes_left.memories_written_left(ORG, USER, ["bén@adm.test"], shown=Shown())
     )
-    assert len(counts) == writes_left.NAMESPACES_MAX and truncated
-
-
-def _like(text: str, pattern: str) -> bool:
-    """Whether `text` is LIKE `pattern`, as Postgres reads it: `_` is one character, `%`
-    any run, and a backslash makes the next character itself."""
-    parts, chars = [], iter(pattern)
-    for c in chars:
-        if c == "\\":
-            parts.append(re.escape(next(chars)))
-        else:
-            parts.append({"_": ".", "%": ".*"}.get(c, re.escape(c)))
-    return re.fullmatch("".join(parts), text, re.DOTALL) is not None
-
-
-def test_a_pattern_keeps_every_text_that_lowers_to_its_spelling() -> None:
-    """Each text that `str.lower()` lowers to a spelling, folded under "C" as Postgres folds
-    it (`ascii_lower`), matches the spelling's pattern: checked for every character with a
-    lower case of its own, the Kelvin sign (lower case `k`) and the dotted capital I (two
-    characters in lower case) among them. A character LIKE reads as a wildcard stands only
-    for itself."""
-    for c in map(chr, range(sys.maxunicode + 1)):
-        if c.lower() != c:
-            text = f"a{c}b"
-            assert _like(ascii_lower(text), writes_left._like_pattern(text.lower())), hex(ord(c))
-    kelvin = "\u212aemal.\u0130nce@x.io"
-    assert kelvin.lower() == "kemal.i\u0307nce@x.io" and len(kelvin) < len(kelvin.lower())
-    assert _like(ascii_lower(kelvin), writes_left._like_pattern(kelvin.lower()))
-    assert writes_left._like_pattern("王伟_1%\\@x.io") == "王伟\\_1\\%\\\\@x.io"
-    assert not _like("王伟x1y\\@x.io", writes_left._like_pattern("王伟_1%\\@x.io"))
+    assert counts[0] == ("a-first", 1) and len(counts) == writes_left.NAMESPACES_MAX
+    assert truncated
 
 
 # ============================================================
