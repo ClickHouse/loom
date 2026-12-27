@@ -79,6 +79,16 @@ describe("a branch's settings", () => {
     );
   });
 
+  it("says None for a list of namespaces and that only readable ones are listed", async () => {
+    answer({ ...SETTINGS, depends_on: [] });
+    show();
+    await screen.findByRole("table", { name: "This branch settings" });
+    expect(row("This branch settings", "Depends on")).toHaveTextContent(/Lists only those you can read\..*None/);
+    expect(row("This branch settings", "Copies embeddings from")).toHaveTextContent(
+      /Named only if you can read it\..*None/,
+    );
+  });
+
   it("has no control that changes a setting", async () => {
     const { container } = show();
     await screen.findByRole("table", { name: "Repository settings" });

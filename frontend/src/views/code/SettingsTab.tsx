@@ -129,8 +129,8 @@ const BRANCH: Row[] = [
   {
     field: "depends_on",
     name: "Depends on",
-    about: "Namespaces searched for a definition that is missing here.",
-    value: (s) => list(s.depends_on, "None you can read"),
+    about: "Namespaces searched for a definition that is missing here. Lists only those you can read.",
+    value: (s) => list(s.depends_on),
   },
   {
     field: "scip_producer",
@@ -153,8 +153,8 @@ const BRANCH: Row[] = [
   {
     field: "embed_reuse_from",
     name: "Copies embeddings from",
-    about: "Unchanged content takes that namespace's vectors instead of new ones.",
-    value: (s) => (s.embed_reuse_from ? code(s.embed_reuse_from) : "None you can read"),
+    about: "Unchanged content takes that namespace's vectors instead of new ones. Named only if you can read it.",
+    value: (s) => (s.embed_reuse_from ? code(s.embed_reuse_from) : "None"),
   },
 ];
 

@@ -508,7 +508,8 @@ access token is stored. `applies` says for each when a change takes effect: `at_
 access token of an entry that takes none; `at_default` names the ones at the value an
 entry that says nothing has. It answers no token, no git proxy identity and no path on
 the server (a remote that is one reads ''), and the remote without user info, query or
-fragment. `depends_on` and `embed_reuse_from` name only namespaces the caller reads.
+fragment. `depends_on` and `embed_reuse_from` name only namespaces the caller reads, so
+the dashboard's **None** for either can also mean none that the reader can read.
 The brief answer leaves `settings` out. The dashboard shows it on a repository's
 **Settings** tab, which changes nothing.
 
