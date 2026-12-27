@@ -1928,6 +1928,17 @@ ORDER BY chunks DESC
 The same test on `content_excerpt` of `loom.memory_embeddings FINAL`, with
 `tombstoned_at IS NULL`, lists the memory namespaces.
 
+## MCP protocol revisions
+
+`/mcp` serves the stateless `2026-07-28` revision beside the session revisions
+([revisions](../reference/mcp.md#revisions)). A replica of an earlier release answers a
+`2026-07-28` request 400 with error `-32022` naming its session revisions, and a client
+that then sends `initialize` is served by either release. That replica does not know
+`mcp_protocol_versions` and serves its own revisions whatever the override holds, and it
+reads `mcp_toolset` at startup alone, where this release adopts a change of either live.
+So change either setting (`loom settings set`) only once every replica runs this release
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 935).
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

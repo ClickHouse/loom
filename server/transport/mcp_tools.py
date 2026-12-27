@@ -1043,6 +1043,40 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     return names_plugin_profile(schema_profile)
 
 
+def private_listing(method: str, toolset: str | None, schema_profile: str | None) -> bool:
+    """Whether a list answer follows the request's headers: the repository header
+    (`lists_follow_code_scope`), or `X-Loom-Tool-Loading` for a plugin connection's
+    `tools/list` (`tools_follow_loading_header`). Its `cacheScope` is then `private`. A
+    public one is the same for every URL whose toolset and profile resolve alike."""
+    return lists_follow_code_scope(toolset, schema_profile) or (
+        method == "tools/list" and tools_follow_loading_header(schema_profile)
+    )
+
+
+ListingKey = tuple[str, str, str, tuple[str, bool] | None]
+
+
+def listing_key(method: str, toolset: str | None, schema_profile: str | None) -> ListingKey:
+    """What a list answer follows beside the settings and the build, read in the request's
+    context: its method and the toolset and profile its URL resolves to, and for a private
+    answer (`private_listing`) what it reads of the request's headers, the plane
+    (`listing_plane`) and the tool loading (`loads_on_demand`); None for a public one. Two
+    requests under one key get one answer while the settings hold."""
+    from server.settings import settings
+
+    headers = (
+        (listing_plane(toolset, schema_profile), loads_on_demand(schema_profile))
+        if private_listing(method, toolset, schema_profile)
+        else None
+    )
+    return (
+        method,
+        resolve_toolset(toolset, settings.mcp_toolset),
+        resolve_schema_profile(schema_profile, settings.mcp_schema_profile),
+        headers,
+    )
+
+
 def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes: bool) -> str:
     """``text`` without each clause pointing at an op (`OP_POINTERS`) the listing's client
     cannot call."""

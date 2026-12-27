@@ -3,12 +3,13 @@ labelled outputs waiting for review (docs/architecture/labels.md, "Labelled outp
 
 The lists serve a declassify-role holder what it decides on without serving it what it
 may not read: a row's title only when the caller's own label scope admits the row, a
-label namespace or a cited item by name only when the caller reads it, and the rest as
-counts. A row's id never names its content (`store.declassify`). The audit log is read by
-namespace and a time bound of at most 90 days, by its sort key's prefix, never by the org
-alone: one target in the target views, the page's targets for cited items, and in the
-`namespaces` view the review targets it lists, whose Declared complete runs its `pending`
-counts. The `namespaces` view runs a fixed number of statements whatever it lists.
+document's as a read of the document answers it (`Reader.titles`), a label namespace or a
+cited item by name only when the caller reads it, and the rest as counts. A row's id
+never names its content (`store.declassify`). The audit log is read by namespace and a
+time bound of at most 90 days, by its sort key's prefix, never by the org alone: one
+target in the target views, the page's targets for cited items, and in the `namespaces`
+view the review targets it lists, whose Declared complete runs its `pending` counts. The
+`namespaces` view runs a fixed number of statements whatever it lists.
 """
 
 from __future__ import annotations
@@ -288,13 +289,15 @@ async def _page(
     found = await store.page(input.org, rows, limit=limit, after=after)
     more = len(found) > limit
     found = found[:limit]
-    derived = await _derived(input.org, found, reader) if cited and found else {}
     await reader.served(found)
+    read = [i for i, row in enumerate(found) if await reader.admits(row)]
+    titles = dict(zip(read, await reader.titles([found[i] for i in read]), strict=True))
+    derived = await _derived(input.org, found, reader) if cited and found else {}
     out: list[LabelledRow] = []
-    for row in found:
+    for i, row in enumerate(found):
         names, person = label_scope.label_names(row.input_namespaces)
         named, other = await reader.split(names)
-        whole = await reader.admits(row)
+        whole = i in titles
         if whole:
             note_read(row)
         items, unread = derived.get((row.table, row.namespace, row.id), ([], 0))
@@ -303,7 +306,7 @@ async def _page(
                 kind=store.TABLES[row.table].kind,
                 id=row.id,
                 target=naming.target_of(row.namespace),
-                title=row.title if whole else None,
+                title=titles.get(i),
                 label_namespaces=named,
                 unreadable_namespaces=other + int(person and not whole),
                 lapsed=await lapses.of_row(row, reader),
@@ -370,9 +373,12 @@ async def _derived(
     """Each row's cited items, by (table, namespace, id): a document's id, its address,
     is the same in every target. Those a read of the item would serve the caller, with
     their titles, and how many others (unreadable, deleted or never stored), which are
-    never named. At most four statements for the page: two reads of the writes' audit
-    rows (`_cited`), then one title read per item kind. A cited document whose address a
-    read leaves out (`copy_freshness.kept_at`) is counted, never read."""
+    never named. At most six statements for the page: two reads of the writes' audit
+    rows (`_cited`), one title read per item kind, then the values reads of
+    `Reader.titles`, one for the cited documents' titles under the statements' bound and
+    one for those at it, each made only where a namespace hides a name from the request
+    and a title of its kind is on the page. A cited document whose address a read leaves
+    out (`copy_freshness.kept_at`) is counted, never read."""
     citing = [r for r in rows if r.table in _CITING]
     if not citing:
         return {}
@@ -393,18 +399,22 @@ async def _derived(
             params, org=org, targets=sorted({n for _, n, _ in wanted})
         )
         heads = await store.heads(org, sorted(wanted), condition, params)
+    # Each head under where its item is stored, a shadow included, not its reference's target.
+    titles = dict(zip(heads, await reader.titles(list(heads.values())), strict=True))
     out: dict[tuple[str, str, str], tuple[list[DerivedItem], int]] = {}
     for r in citing:
         items: list[DerivedItem] = []
         unread = 0
         for ref in parsed.get(_write_of(r), []):
-            head = heads.get((ref.kind, ref.namespace, ref.key))
+            cited_as = (ref.kind, ref.namespace, ref.key)
+            head = heads.get(cited_as)
             if head is None:
                 unread += 1
                 continue
             note_read(head)
+            title = titles[cited_as]
             items.append(
-                DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=head.title)
+                DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=title)
             )
         out[(r.table, r.namespace, r.id)] = (items, unread)
     return out
@@ -464,14 +474,15 @@ async def _declared(
         uris={w.source_uri for w in writes if not w.memory_id and w.source_uri},
     )
     await reader.served(heads.values())
+    read = [key for key, head in heads.items() if await reader.admits(head)]
+    titles = dict(zip(read, await reader.titles([heads[key] for key in read]), strict=True))
     out: list[DeclaredRow] = []
     for w in writes:
-        head = heads.get(w.memory_id or w.source_uri)
-        title: str | None = None
+        wrote = w.memory_id or w.source_uri
+        head = heads.get(wrote)
         droppable: list[str] = []
         if head is not None:
-            if await reader.admits(head):
-                title = head.title
+            if wrote in titles:
                 note_read(head)
             droppable = [
                 n
@@ -483,7 +494,7 @@ async def _declared(
             DeclaredRow(
                 kind="memory" if w.memory_id else "document",
                 id=w.memory_id or w.address,
-                title=title,
+                title=titles.get(wrote),
                 writer=w.actor,
                 written_at=w.ts,
                 run=w.run,

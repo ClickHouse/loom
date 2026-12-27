@@ -16033,14 +16033,15 @@ in ClickHouse as before.
      build required: `loom compliance verify-chain --journal` matches checkpoints and
      restore records, so a restore N-1 reconciled, which leaves no restore record, shows
      the windows sealed again after it as `journal_rewrite`; `loom reconcile` joins each
-     erasure it replays with its receipt, so an erasure N-1 completed is left to the
-     recovery worker, which runs its saga again whole. N's erasure request record and its
-     receipt carry the requester, and the request record the urgency; N-1's request
-     record carries neither, so an erasure N-1 requested that N's reconcile leaves to the
-     recovery worker resumes under the reconcile's actor and normal urgency. N's drainer
-     seals `requester` at any depth of a record, a source rule's governed-write record
-     included; the drainer seals by its own build's fields. N is
-     the first release after 1.4, whose upgrade is a full stop, and the journal store
+     erasure it replays with its receipt, so an erasure N-1 completed is read as one that
+     did not complete: left to the recovery worker, which runs its saga again whole, or
+     listed for re-issue once it was requested before the days the worker resumes. N's
+     erasure request record and its receipt carry the requester, and the request record
+     the urgency; N-1's request record carries neither, so an erasure N-1 requested that
+     N's reconcile leaves to the recovery worker resumes under the reconcile's actor and
+     normal urgency. N's drainer seals `requester` at any depth of a record, a source
+     rule's governed-write record included; the drainer seals by its own build's fields. N
+     is the first release after 1.4, whose upgrade is a full stop, and the journal store
      first ships in it, so no drainer of a build that leaves `requester` plain appends
      beside N, and a rollback is the full stop's restore, after which no build reads a
      sealed requester as text. With a journal store, N signs a note only with a key the
@@ -18206,16 +18207,17 @@ in ClickHouse as before.
      fleet cannot be read N derives no `github` item under either answer, and its record
      reads `pending`. Once the gate opens, the class digests of each `github` source
      move, so its stored items derive again, as after a profile change.
-     `knowledge.source.update` and `knowledge.source.add` store a profile with
-     `backports` only then too (503 `OVERLOADED`, `retry_after_s` 30; a dry run is
-     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
-     as a key it does not know but derives no backport link. The field `backports` of
-     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
-     dashboard names it a key the server does not serve. A profile without backport
-     rules digests alike on both builds, since the key is left out while empty. Rolled
-     back to N-1: its derive retracts the default rules' links and the backport links at
-     each item's next derive, keeps the stored metadata, and N writes them again once
-     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `knowledge.source.update` stores changed `backports`, and `knowledge.source.add` a
+     profile with them, only then too (503 `OVERLOADED`, `retry_after_s` 30; an update's
+     dry run that changes them is refused alike, since N would preview no backport link,
+     and any other dry run is answered while the fleet can be read): N-1 keeps the
+     profile row's `backports` key as a key it does not know but derives no backport
+     link. The field `backports` of the wire profile is additive: N-1 refuses it as an
+     unknown field (422), and the dashboard names it a key the server does not serve. A
+     profile without backport rules digests alike on both builds, since the key is left
+     out while empty. Rolled back to N-1: its derive retracts the default rules' links
+     and the backport links at each item's next derive, keeps the stored metadata, and N
+     writes them again once the fleet runs N. `tests/unit/test_backport_rules.py` and
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
 
@@ -22805,7 +22807,23 @@ in ClickHouse as before.
      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
      check this rule.
 
-935. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+935. **`/mcp` serves the stateless `2026-07-28` revision, and `mcp_toolset` and
+     `mcp_protocol_versions` are live** (no migration; no stored form changes). N serves
+     a `2026-07-28` request on the same tools as the session revisions; N-1 answers it
+     400 with error `-32022` naming its session revisions, and a client that then sends
+     `initialize` is served by either build. N files every MCP request's ledger rows with
+     `mcp_revision` in their `args` map, and a stateless request's with
+     `mcp_client_version` too, which N-1 never writes.
+     N-1 does not know `mcp_protocol_versions` and serves its own revisions whatever an
+     override holds, and it reads `mcp_toolset` at startup alone, so during the rollout
+     an override of either applies on N alone: change them once every replica runs N
+     ([upgrades](../operations/upgrades.md#mcp-protocol-revisions)). A rollback needs no
+     step: N-1 ignores both overrides, which can then be cleared.
+     `tests/unit/test_mcp_modern_revision.py` and `tests/unit/test_mcp_protocol_version.py`
+     check N's side, and the mixed-version gate checks that N-1 refuses a stateless
+     `tools/list` naming its revisions and serves the same client's session.
+
+936. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
@@ -22854,7 +22872,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.
-936. **A redaction finds a promoted copy by the value ClickHouse serves too**
+937. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
      its null members and empty objects, with a whole float as an integer and a dotted key
      nested, and `memory.promote` copies the served value. N

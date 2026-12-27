@@ -5951,7 +5951,7 @@
           "default": 1024,
           "minimum": 0,
           "type": "integer",
-          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit."
+          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download, task.pull / task.updates long-polls and MCP subscriptions/listen streams, which hold one until their last frame (up to 10 minutes). Past it a long-poll waits as a request and a listen stream gets 429. 0 = no limit."
         },
         "max_in_flight_requests": {
           "default": 512,
@@ -5989,7 +5989,7 @@
             "open"
           ],
           "type": "string",
-          "description": "MCP transport auth mode (the endpoint exposes one tool per wire op, so an anonymous prober could otherwise enumerate every tool): \"required\"        — every JSON-RPC method requires a bearer. \"discovery_only\"  — initialize/tools/list/ping open; tools/call needs auth. \"open\"            — no auth on any method; a non-loopback bind refuses it. Any other value fails at load: a mistyped mode must not boot as some mode."
+          "description": "MCP transport auth mode (the endpoint exposes one tool per wire op, so an anonymous prober could otherwise enumerate every tool): \"required\"        — every JSON-RPC method requires a bearer. \"discovery_only\"  — initialize/tools/list/ping open; tools/call and subscriptions/listen need auth. \"open\"            — no auth on any method; a non-loopback bind refuses it. Any other value fails at load: a mistyped mode must not boot as some mode."
         },
         "mcp_code_tools": {
           "default": false,
@@ -6059,6 +6059,11 @@
           "type": "number",
           "description": "Seconds loom_search's tracker leg (similar issues and PRs) may take before the answer goes without it."
         },
+        "mcp_protocol_versions": {
+          "default": "",
+          "type": "string",
+          "description": "MCP revisions served, comma-separated; empty serves all this build speaks. Leaving out 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper."
+        },
         "mcp_ratelimit_retry_max_wait_s": {
           "default": 2.0,
           "type": "number",
@@ -6101,7 +6106,7 @@
         "mcp_toolset": {
           "default": "core",
           "type": "string",
-          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). Rosters are the frozensets in server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on \"assistant\", nor where \"coding\" lists the code tools alone); on every toolset but \"assistant\" this is visibility only and every op stays callable by name over MCP and /v1/*, except that loom_op on \"readonly\" and \"context\" routes read ops only, and \"context\" refuses a direct call of any other op too. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"context\"   — the typed read tools loom_search, loom_fetch and loom_query, each with its fixed set of options, and loom_op, which routes read ops only. It joins any curated roster: \"core+context\" and \"coding+context\" keep their other part's tools and route writes by role. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\"."
+          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). Rosters are the frozensets in server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on \"assistant\", nor where \"coding\" lists the code tools alone); on every toolset but \"assistant\" this is visibility only and every op stays callable by name over MCP and /v1/*, except that loom_op on \"readonly\" and \"context\" routes read ops only, and \"context\" refuses a direct call of any other op too. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"context\"   — the typed read tools loom_search, loom_fetch and loom_query, each with its fixed set of options, and loom_op, which routes read ops only. It joins any curated roster: \"core+context\" and \"coding+context\" keep their other part's tools and route writes by role. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\". A 2026-07-28 connection's listen stream says when the change reaches its listing."
         },
         "memory_ask_aggregational_window": {
           "default": 40,
@@ -9810,7 +9815,7 @@
           "default": 256,
           "minimum": 0,
           "type": "integer",
-          "description": "Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap."
+          "description": "Held calls one org may have in flight at once, deployment-wide: task.watch, knowledge.download, assistant answers, moved task.pull / task.updates long-polls and MCP subscriptions/listen streams, which hold one until their last frame (up to 10 minutes). Each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap."
         },
         "tenant_max_concurrent_requests": {
           "default": 256,

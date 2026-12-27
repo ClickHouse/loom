@@ -558,7 +558,9 @@ async def validate_all(
     validate_blocks(p, index)
     validate_boilerplate(p)
     validate_worker_rules(p, specs, kind)
-    validate_backports(p, kind, own=sent is None or "backports" in sent)
+    # In a worker thread, as the facets: a pattern the compile cache does not hold costs
+    # milliseconds.
+    await asyncio.to_thread(validate_backports, p, kind, own=sent is None or "backports" in sent)
     await validate_facet_sources(org, namespace, p)
     p.unresolvable_schemes = list(link_checks.parse_schemes(p.unresolvable_schemes))
 
@@ -609,10 +611,11 @@ def validate_backports(p: SourceProfile, kind: str, *, own: bool = True) -> None
 
 async def require_backports_open(p: SourceProfile) -> None:
     """A profile that holds backport rules is stored only once every live replica runs
-    them (503 `rollout_incomplete`): an earlier build's derive asserts none of their links
-    and retracts those this build's derive writes."""
+    them, the github kind's gate (`KindSpec.links_gate`; 503 `rollout_incomplete`): an
+    earlier build's derive asserts none of their links and retracts those this build's
+    derive writes."""
     if p.backports:
-        await machines.require_fleet(get_client(), github.GITHUB_LINKS_MIGRATION)
+        await machines.require_fleet(get_client(), github.SPEC.links_gate)
 
 
 async def require_schemes_open(p: SourceProfile) -> None:
@@ -1637,8 +1640,9 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     counted, nor read by a range check, nor is a mirrored copy that search and listing
     do not show the caller (`_readable`), and a stored row this build cannot read refuses
     the preview (`_stored`), as do an extractor version given to another rule
-    (`check_versions`) and a fleet the kind's gate cannot read (`kind_gate`, 503
-    `rollout_incomplete`). Each listed item is noted at the revision read
+    (`check_versions`), a fleet the kind's gate cannot read (`kind_gate`, 503
+    `rollout_incomplete`), and a change of backport rules before that gate opens (503,
+    as its apply). Each listed item is noted at the revision read
     (`note_document`), for the receipts of the update op's dry run. A deployment's rules
     read at most `extraction.DEPLOYMENT_SCAN_CHARS` of each item, which bounds the
     preview's scans. The update op's gate admits a writer of the namespace: a writer
@@ -1663,6 +1667,10 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         # As a derive would apply it, the kind's default rules with its own, both under
         # one read of the kind's gate; none while it cannot be read, as no derive runs.
         if (links := await kind_gate(src.kind)) is None:
+            raise machines.rollout_refusal()
+        # Before the gate a derive leaves backport rules out, so a change of them would
+        # preview none of their links: refused, as its apply is (`require_backports_open`).
+        if not links and candidate.backports and candidate.backports != before.profile.backports:
             raise machines.rollout_refusal()
         # a write keys its chunks under the source's own profile (`key_outputs.key_profile`)
         own = StoredProfile(candidate, before.version + 1, unread_facets=before.unread_facets)
