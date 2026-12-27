@@ -380,6 +380,45 @@ def test_a_projected_list_entry_keeps_kind_state() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("model", "always"),
+    [
+        (MemoryGetOutput, read_projection.GET_ALWAYS),  # a memory.bulk_get entry is one too
+        (_MemoryListEntry, read_projection.LIST_ENTRY_ALWAYS),
+    ],
+)
+def test_a_projection_keeps_the_label_of_a_labelled_row(
+    model: type[MemoryGetOutput] | type[_MemoryListEntry], always: frozenset[str]
+) -> None:
+    """Fails when `fields` that names other fields drops a labelled row's `label` from a
+    memory.get answer or a memory.list entry, whose text then reads as hidden from no
+    reader, when MCP's lean view drops it, or when a row with no label answers one."""
+    from server.transport import lean_results
+
+    def served(label: LabelView | None) -> dict[str, Any]:
+        if model is MemoryGetOutput:
+            out: MemoryGetOutput | _MemoryListEntry = _get_out(label=label)
+        else:
+            out = _MemoryListEntry(
+                memory_key="lesson_1",
+                memory_type="semantic",
+                confidence=1.0,
+                version=1,
+                created_at=datetime(2026, 9, 1),
+                value="never flag X",
+                label=label,
+            )
+        out._projection = read_projection.resolve(model, ["value"], always=always)
+        return out.model_dump(mode="json")
+
+    labelled = served(LabelView(namespaces=["hr"]))
+    # Named by no reader, so no older replica answers it with a 422, as `stage` is.
+    assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert "value" in labelled and "tags" not in labelled
+    assert lean_results.lean(labelled)["label"] == {"namespaces": ["hr"], "person_only": False}
+    assert "label" not in served(None)
+
+
 def test_stage_always_on_list_entries() -> None:
     def entry(**kw: Any) -> _MemoryListEntry:
         return _MemoryListEntry(
@@ -711,6 +750,50 @@ async def test_list_tags_filter_is_the_any_case_predicate_on_both_paths(monkeypa
         set(out.model_dump(mode="json")["entries"][0])
         == set(_MemoryListEntry.model_fields) - _NOT_ON_TODAYS_LIST
     )
+
+
+@pytest.mark.asyncio
+async def test_a_projected_get_and_bulk_get_serve_the_label_of_a_row_read_labelled(
+    monkeypatch,
+) -> None:
+    """Fails when memory.get or memory.bulk_get, sent `fields` that names other fields,
+    drops the `label` of a row its read returns with label entries, or serves a row read
+    with none a `label`."""
+    from server.memory import store as memory_repo
+    from server.memory.app import handlers as H
+    from server.memory.app import query as Q
+
+    label = {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+
+    def stored(key: str) -> MemoryRow:
+        return _row(key, input_namespaces=["hr#1"] if key == "labelled" else [])
+
+    async def get_by_key(identity, key, **kw):
+        return stored(key)
+
+    async def get_many(identity, keys, **kw):
+        return [stored(k) for k in keys]
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many)
+    for key, kept in (("labelled", {"label": label}), ("plain", {})):
+        got = await H.handle_memory_get(
+            MemoryGetInput(org="o", namespace="n", agent="a", memory_key=key, fields=["value"])
+        )
+        assert got.model_dump(mode="json") == {
+            "found": True,
+            "unchanged": False,
+            "source_class": "asserted",
+            "value": {"v": key},
+            **kept,
+        }
+    bulk = await Q.handle_memory_bulk_get(
+        MemoryBulkGetInput(
+            org="o", namespace="n", agent="a", memory_keys=["labelled", "plain"], fields=["value"]
+        )
+    )
+    results = bulk.model_dump(mode="json")["results"]
+    assert results["labelled"]["label"] == label and "label" not in results["plain"]
 
 
 # ------------------------------------------------------------- search defaults

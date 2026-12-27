@@ -6,15 +6,17 @@ the fields the op serves once, before any read (`resolve_names`; an unknown name
 with reason `unknown_field`, never a silent drop), stores the set on the response model's
 private `_projection`, and the model's wrap serializer keeps only those keys plus the ones
 every reader relies on (`found` / `unchanged`, the memory's `source_class`, the
-`coverage`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private
-note when set, on a get row, and with a time field also `verdict`, `withheld` and `since`;
-`memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`,
-`protected`, `expired`, `restore_refused`, the scope fields, what marks a private note, the
-code state and a copied row's `source_class` on a list entry, and on a list at another time
-also `verdict`, `withheld`, `since` and `source_class`; the address, what says which answer
-it is, the span, the class and `audience` on a document read). The class is what the prompt
+`coverage`, and `resolved_from`, `next`, `searched`, `audience`, a labelled row's `label`
+and what marks a private note when set, on a get row, and with a time field also
+`verdict`, `withheld` and `since`; `memory_key`, `sensitivity`, `said_by`, `stage`,
+`kind_state`, `instruction_refs`, `protected`, `expired`, `restore_refused`, the scope
+fields, what marks a private note, a labelled row's `label`, the code state and a copied
+row's `source_class` on a list entry, and on a list at another time also `verdict`,
+`withheld`, `since` and `source_class`; the address, what says which answer it is, the
+span, the class and `audience` on a document read). The class is what the prompt
 fence reads to tell copied text (`prompt_fence.fence_untrusted`), and so is the basis a
 decision's maker or owner keeps beside it wherever a projection keeps them (`with_bases`).
+The `label` is what says a row is hidden from readers without the namespaces it names.
 Unset, `_projection` is None and the payload is byte-identical to what every existing client
 sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
@@ -43,6 +45,9 @@ from server.core.errors import ValidationError
 # outside Loom (`prompt_fence.fence_untrusted`), as `FETCH_ALWAYS` keeps a document's.
 # `coverage` too: what the read covered, which says how far an answer that found nothing
 # proves anything.
+# `label` too, which names the namespaces a labelled row is hidden from readers without
+# (`labels.view_of`): a reader that narrows `fields` still tells such a row's text from
+# text every reader of the namespace reads. It is absent on an unlabelled row.
 GET_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -56,6 +61,7 @@ GET_ALWAYS: frozenset[str] = frozenset(
         "private_to",
         "namespace",
         "source_class",
+        "label",
     }
 )
 # An answer for another time (`memory.get` and each `memory.bulk_get` entry) also keeps
@@ -63,17 +69,19 @@ GET_ALWAYS: frozenset[str] = frozenset(
 # `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "withheld", "since"}
 # `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`,
-# `restore_refused`, `instruction_refs`, the `fact_scope*` fields and the code state come
-# with every list entry rather than by name: a reader that asked for one by name would get
-# a 422 from a replica still on a build without the field.
+# `restore_refused`, `instruction_refs`, `label`, the `fact_scope*` fields and the code
+# state come with every list entry rather than by name: a reader that asked for one by name
+# would get a 422 from a replica still on a build without the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 # `source_class` comes with every entry too, so the prompt fence tells a copied memory's
 # text whatever the projection.
+# A labelled row's `label` comes with its entry for the reason `GET_ALWAYS` keeps it.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
     {
         "memory_key",
         "source_class",
+        "label",
         "sensitivity",
         "said_by",
         "stage",
