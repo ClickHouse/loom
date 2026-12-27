@@ -22,7 +22,9 @@ _METHOD = """func (t *Tree) descend(fn Visitor, parents []*Folder) error {
 }"""
 
 
-def _source(method=_METHOD, *, rival="", rival_type="Tree", folder=False, **override):
+def _source(
+    method=_METHOD, *, rival="", rival_type="Tree", rival_method="descend", folder=False, **override
+):
     items = []
     sources = {}
     for path, owner, body in [("chain.go", "Tree", method), ("other.go", rival_type, rival)]:
@@ -31,6 +33,9 @@ def _source(method=_METHOD, *, rival="", rival_type="Tree", folder=False, **over
             if body
             else "package model\n"
         )
+        same_receiver = path == "other.go" and rival_method != "descend"
+        if same_receiver:
+            text = text.replace("type Tree struct { entries []*Folder }", "")
         sources[path] = text
         rows = []
         if body:
@@ -52,6 +57,9 @@ def _source(method=_METHOD, *, rival="", rival_type="Tree", folder=False, **over
                 start_line=5,
                 end_line=5 + body.count("\n"),
             )
+            if same_receiver:
+                rows.clear()
+                info.update(name=rival_method, qualified_name=f"/.model::{owner}::{rival_method}")
             if path == "chain.go":
                 info.update(override)
             rows.append(info)
@@ -225,6 +233,24 @@ def test_a_checked_visitor_and_sibling_walk_restore_the_stack_before_the_child()
         assert not index.shortlist(_QUERY, expected_commit=_REV)
     index, _ = _source(method.replace("parents[:len(parents)-1]", "nil", 1))
     assert not index.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "rival",
+    [
+        _METHOD.replace("parents []*Folder", "parents  [] *Folder").replace("[:len(", "[:len ("),
+        _METHOD.replace(
+            "err := branch.descend(fn, parents)\n            if err",
+            "if err := branch.descend(fn, parents); err",
+        ),
+    ],
+)
+def test_the_named_receiver_has_another_traversal_in_a_different_file(rival):
+    index, _ = _source(rival=rival.replace("descend", "explore"), rival_method="explore")
+    assert not index.shortlist(_QUERY, expected_commit=_REV)
+    assert not index.shortlist(
+        "Find the recursive traversal that tracks parent folders.", expected_commit=_REV
+    )
 
 
 @pytest.mark.parametrize(

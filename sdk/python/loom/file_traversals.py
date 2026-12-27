@@ -90,7 +90,7 @@ def _descent(step: Node, sig: re.Match[str], entry: str, source: str) -> str | N
     return branch[4] or ""
 
 
-def _walk(method: Node, sig: re.Match[str]) -> Iterator[bytes]:
+def _walk(method: Node, sig: re.Match[str]) -> Iterator[tuple[bytes, bytes]]:
     owner, cls, _, _, stack, item = sig.groups()
     body = _statements(method, "body")
     if len(body) != 2 or body[0].type != "for_statement" or _text(body[1]) != "return nil":
@@ -117,8 +117,9 @@ def _walk(method: Node, sig: re.Match[str]) -> Iterator[bytes]:
     if steps and not _visitor(steps, sig, loop[1]):
         return
     if field := _descent(child, sig, loop[1], loop[1]):
-        yield _key(stack, item)
-        yield _key(stack, item, cls, field)
+        short = _key(stack, item)
+        yield short, short
+        yield _key(stack, item, cls, field), _key(stack, item, cls)
 
 
 def _stacks(method: Node) -> Iterator[bytes]:
@@ -126,6 +127,14 @@ def _stacks(method: Node) -> Iterator[bytes]:
     params = method.child_by_field_name("parameters")
     if not params:
         return
+    receiver = method.child_by_field_name("receiver")
+    owner = ""
+    if receiver and len(receiver.named_children) == 1:
+        node = receiver.named_children[0].child_by_field_name("type")
+        while node and node.type in ("pointer_type", "parenthesized_type") and node.named_children:
+            node = node.named_children[-1]
+        if node and node.type == "type_identifier" and node.end_byte - node.start_byte <= 256:
+            owner = _text(node)
     for param in params.named_children:
         typ = param.child_by_field_name("type")
         if not typ or typ.type != "slice_type":
@@ -139,6 +148,8 @@ def _stacks(method: Node) -> Iterator[bytes]:
             label = _text(item)
             for name in param.children_by_field_name("name"):
                 yield _key(_text(name), label)
+                if owner:
+                    yield _key(_text(name), label, owner)
 
 
 def walks(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[bytes, str]:
@@ -156,7 +167,7 @@ def walks(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[bytes, str]:
         parser = Parser(Language(tree_sitter_go.language()))
     except (ImportError, TypeError, ValueError):
         return {}
-    result: dict[bytes, str] = {}
+    result: dict[bytes, tuple[str, bytes]] = {}
     stacks: dict[bytes, str] = {}
     for path, source in files.items():
         root = parser.parse(source.encode()).root_node
@@ -187,6 +198,8 @@ def walks(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[bytes, str]:
                 != (method.start_point.row + 1, method.end_point.row + 1)
             ):
                 continue
-            for key in _walk(method, sig):
-                result[key] = path if key not in result else ""
-    return {key: "" if stacks.get(key) == "" else path for key, path in result.items()}
+            for key, scope in _walk(method, sig):
+                result[key] = (path if key not in result else "", scope)
+    # A named receiver can rule out a different type, but not a less familiar
+    # traversal on the same type that takes the same stack.
+    return {key: path if stacks.get(scope) == path else "" for key, (path, scope) in result.items()}
