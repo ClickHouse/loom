@@ -46,6 +46,19 @@ _BOUND = re.compile(
     r"(?: (?:as )?(exclusive|inclusive))?"
 )
 _TARGET = re.compile(rf"(?i:for|on) {_FIELD}$")
+_SETTER = re.compile(rf"(?i:with|using|after) ([A-Z]\w*\.set[A-Z]\w*)\(({_NUMBER})\)")
+_DECISION = (
+    r"(?:which|what) (?:boundary|bound|limit|endpoint) "
+    r"(?:is (?:inclusive|exclusive)|(?:includes|excludes) (?:the )?field)"
+)
+_RANGE = re.compile(
+    r"(?:where are (?:the |these |both )?(?:boundary |range )?(?:comparisons|checks|predicates)"
+    rf"(?: (?:made|performed)| that (?:decide|determine) {_DECISION})?"
+    r"|(?:which|what) (?:method|function|code|rule) "
+    rf"(?:(?:decides|determines) {_DECISION}|(?:checks|enforces|compares) "
+    r"(?:the|both|these) (?:bounds|limits|boundaries|endpoints)))",
+    re.I,
+)
 
 
 _QUALIFIER = r"(?:inclusive|exclusive) (?:upper|lower) (?:[a-z]+ )?(?:bound|limit)"
@@ -69,17 +82,29 @@ def _asks_for_declaration(query: str) -> bool:
     return bool(request and not request.report and _DECLARATION.fullmatch(request.action))
 
 
+def _range_report(text: str) -> str:
+    parts = sentences(text)
+    if len(parts) == 2:
+        for action, report in (parts, parts[::-1]):
+            if not report.asked and _RANGE.fullmatch(action.action.removeprefix("tell me ")):
+                return report.text
+    return ""
+
+
 def names_annotation(query: str, paths: tuple[str, ...]) -> bool:
     """An annotation declaration alone cannot establish its boundary predicate."""
     if not paths or "@" not in query or len(query) > 256:
         return False
-    if (
+    markers = {name + ".java" for name in re.findall(r"@([A-Z]\w*)", query)}
+    if query.count("@") == 2 and (report := _range_report(query)):
+        if api := _SETTER.match(report):
+            markers.add(api[1].partition(".")[0] + ".java")
+    elif (
         not re.search(r"\b(?:upper|lower) (?:[a-z]+ )?(?:bound|limit)\b", query, re.I)
         or not re.search(r"\b(?:inclusive|exclusive)\b", query, re.I)
         or _asks_for_declaration(query)
     ):
         return False
-    markers = {name + ".java" for name in re.findall(r"@([A-Z]\w*)", query)}
     return any(path.rsplit("/", 1)[-1] in markers for path in paths)
 
 
@@ -136,20 +161,64 @@ def _constraint(report: str, action: str, name: str, value: str) -> bytes | None
     return _key(name, prop, operator + ("=" if mode == "inclusive" else ""), "." in value)
 
 
-def bound_request(query: str, catalog: FileCatalog) -> bytes | None:
-    if len(query) > 256 or query.count("@") != 1 or not (marker := _MARK.search(query)):
+def _range_key(included: str, excluded: str, prop: str, decimal: bool) -> bytes:
+    return _key(included + "+" + excluded, prop, "range", decimal)
+
+
+def _declared(name: str, kind: str, catalog: FileCatalog) -> bool:
+    rows = catalog._matches(name)
+    return (
+        len(rows) == 1
+        and rows[0].kind == kind
+        and rows[0].path.endswith(".java")
+        and rows[0].tier == "treesitter"
+    )
+
+
+def _range_request(report: str, markers: list[re.Match[str]], catalog: FileCatalog) -> bytes | None:
+    """Match both observations at equality. Only the source can supply the two directions."""
+    setting, _, observations = report.partition(", ")
+    if api := _SETTER.fullmatch(setting):
+        if not _declared(api[1], "function", catalog):
+            return None
+        prop, measured = api.groups()
+    elif configured := _SETTING.fullmatch(setting):
+        prop, measured = configured.groups()
+    else:
         return None
-    name, value = marker.groups("")
-    rows = catalog._owners.get(name, ())
-    if (
-        len(rows) != 1
-        or rows[0].kind != "interface"
-        or not rows[0].path.endswith(".java")
-        or rows[0].tier != "treesitter"
+    clauses = re.split(r",? (?:but|while|whereas) ", observations)
+    if len(clauses) != 2:
+        return None
+    clauses[1] = re.sub(r"^one ", "a field ", clauses[1])
+    outcomes = {}
+    for marker, clause in zip(markers, clauses, strict=True):
+        name, value = marker.groups()
+        if (
+            not value
+            or Decimal(value) != Decimal(measured)
+            or not (effect := _EFFECT.fullmatch(clause))
+        ):
+            return None
+        outcomes[effect[1] in _PRESENT] = name
+    if len(set(outcomes.values())) != 2:
+        return None
+    decimal = "." in measured or any("." in m[2] for m in markers)
+    return _range_key(outcomes[True], outcomes[False], prop, decimal)
+
+
+def bound_request(query: str, catalog: FileCatalog) -> bytes | None:
+    if len(query) > 256 or query.count("@") not in (1, 2):
+        return None
+    markers = list(_MARK.finditer(query))
+    if len(markers) != query.count("@") or not all(
+        _declared(m[1], "interface", catalog) for m in markers
     ):
         return None
     # Keep the marker's position while checking its role in the question.
-    text = query[: marker.start()] + "@" + query[marker.end() :]
+    text = _MARK.sub("@", query)
+    if len(markers) == 2:
+        return _range_request(_range_report(text), markers, catalog)
+    name, value = markers[0].groups("")
     parts = sentences(text)
     if len(parts) == 2:
         left, right = parts
@@ -169,18 +238,37 @@ class _Unit(NamedTuple):
     depth: list[int]
     owner: _Declaration
 
+    def fields(self) -> list[str]:
+        return [s.strip() for d, s in zip(self.depth, self.lines, strict=False) if d == 1]
+
+    def contains(self, row: _Declaration) -> bool:
+        return (
+            row.kind == "function"
+            and row.tier == "treesitter"
+            and row.qualified == self.owner.qualified + "." + row.name
+            and self.owner.start < row.start < row.end < self.owner.end
+            and self.depth[row.start - 1] == self.depth[row.end] == 1
+            and row.end - row.start <= 64
+        )
+
 
 # Keep line coordinates. Outside comments, strings, character literals, and
 # Unicode escapes can change the apparent boundaries of a declaration.
-_SKIP = re.compile(r"""//[^\n]*|/\*.*?\*/|/\*|["']""", re.S)
+_SKIP = re.compile(r"""//[^\n]*|/\*.*?\*/|/\*|("[^"\\\n]*")|["']""", re.S)
 
 
-def _unit(text: str, owner: _Declaration) -> _Unit | None:
-    if len(text) > 32 * 1024 or "\\u" in text or "\r" in text.replace("\r\n", ""):
+def _unit(text: str, owner: _Declaration, *, setter: bool = False) -> _Unit | None:
+    if (
+        len(text) > (64 if setter else 32) * 1024
+        or "\\u" in text
+        or "\r" in text.replace("\r\n", "")
+        or (setter and '"""' in text)
+    ):
         return None
-    if any(m[0] in ('"', "'", "/*") for m in _SKIP.finditer(text)):
+    if any(m[0] in ('"', "'", "/*") or (m[1] and not setter) for m in _SKIP.finditer(text)):
         return None
-    lines = _SKIP.sub(lambda m: " " + "\n" * m[0].count("\n"), text).split("\n")
+    # A setter guard can throw with a string message. Preserve a non-identifier token.
+    lines = _SKIP.sub(lambda m: "#" if m[1] else " " + "\n" * m[0].count("\n"), text).split("\n")
     if (
         not re.fullmatch(r"[A-Z][a-zA-Z0-9]{0,127}", owner.name)
         or owner.tier != "treesitter"
@@ -234,16 +322,7 @@ def _methods(unit: _Unit, rows: list[_Declaration], annotation: str) -> dict[str
     references = len(re.findall(rf"\b{annotation}\s*\.\s*class\b", "\n".join(unit.lines)))
     methods = {}
     for row in rows:
-        if row.kind != "function" or not unit.owner.start < row.start < row.end < unit.owner.end:
-            continue
-        if (
-            row.tier != "treesitter"
-            or row.qualified != unit.owner.qualified + "." + row.name
-            or unit.depth[row.start - 1] != 1
-            or unit.depth[row.end] != 1
-            or row.end - row.start > 64
-            or min(unit.depth[row.start : row.end]) != 2
-        ):
+        if not unit.contains(row) or min(unit.depth[row.start : row.end]) != 2:
             continue
         # A class-level check can consult the same annotation independently.
         first = unit.lines[row.start - 1].strip()
@@ -330,7 +409,7 @@ def _follow(
 
 def _binding(
     unit: _Unit, rows: list[_Declaration], mark: _Unit, numeric: str
-) -> tuple[str, str] | None:
+) -> tuple[str, str, str] | None:
     name = mark.owner.name
     if (
         unit.owner.kind != "class"
@@ -349,7 +428,7 @@ def _binding(
         if m.params[0].startswith("Field ") and name + ".class" in m.body
     ]
     # A negative sentinel cannot match a reported nonnegative setting.
-    fields = [s.strip() for depth, s in zip(unit.depth, unit.lines, strict=False) if depth == 1]
+    fields = unit.fields()
     sentinels = {
         unit.owner.name + "." + m[1]
         for s in fields
@@ -360,7 +439,9 @@ def _binding(
     if len(uses) != 1 or not (result := _follow(methods, uses[0], name, numeric, sentinels)):
         return None
     field = re.compile(rf"private (?:final )?{numeric} {result[0]}(?: = [\w.]+)?;")
-    return result if sum(bool(field.fullmatch(line)) for line in fields) == 1 else None
+    if sum(bool(field.fullmatch(line)) for line in fields) != 1:
+        return None
+    return *result, uses[0].body
 
 
 def _possible_reader(text: str) -> str:
@@ -368,6 +449,65 @@ def _possible_reader(text: str) -> str:
     if "\\u" in text:
         text = re.sub(r"\\u+([a-fA-F0-9]{4})", lambda m: chr(int(m[1], 16)), text)
     return text if "getAnnotation" in text or "getDeclaredAnnotation" in text else ""
+
+
+def _update(unit: _Unit, row: _Declaration, numeric: str) -> tuple[str, str] | None:
+    if not unit.contains(row) or row.end - row.start > 12:
+        return None
+    text = " ".join(" ".join(unit.lines[row.start - 1 : row.end]).split())
+    signature = re.fullmatch(
+        rf"(?:@\w+ )*public (?:void|{unit.owner.name}) {row.name}\({numeric} (\w+)\) \{{ "
+        r"(?:if \(([^;{}]+)\) \{ throw new \w+\([^;{}]*\); \} )?(.+) \}",
+        text,
+    )
+    if not signature:
+        return None
+    arg, guard, body = signature.groups()
+    # The report only accepts finite, nonnegative settings.
+    invalid = rf"{arg} < 0(?:\.0+)?[dL]?|Double\.is(?:NaN|Infinite)\({arg}\)"
+    if guard and not all(re.fullmatch(invalid, term) for term in guard.split(" || ")):
+        return None
+    return arg, body
+
+
+def _setter(
+    catalog: FileCatalog, sources: Mapping[str, str], unit: _Unit, prop: str, numeric: str
+) -> str:
+    """Follow a numeric setter directly or through one update of a typed field."""
+    method = "set" + prop[0].upper() + prop[1:]
+    rows = catalog._owners.get(method, ())
+    if len(rows) != 1 or not rows[0].path.endswith(".java"):
+        return ""
+    row = rows[0]
+    name = row.path.rsplit("/", 1)[-1][:-5]
+    types = [d for d in catalog._owners.get(name, ()) if d.kind == "class"]
+    if (
+        len(types) != 1
+        or types[0].path != row.path
+        or not (api := _unit(sources[row.path], types[0], setter=True))
+        or not (update := _update(api, row, numeric))
+    ):
+        return ""
+    arg, body = update
+    if api.owner.path != unit.owner.path:
+        receiver = unit.owner.name
+        call = re.fullmatch(rf"(\w+) = \1\.(\w+)\({arg}\);(?: return this;)?", body)
+        if not call or api.imports.get(receiver) != unit.package:
+            return ""
+        field = re.compile(
+            rf"(?:private )?{receiver} {call[1]}(?: = (?:new {receiver}\(\)|{receiver}\.\w+))?;"
+        )
+        targets = catalog._matches(receiver + "." + call[2])
+        if (
+            sum(bool(field.fullmatch(s)) for s in api.fields()) != 1
+            or len(targets) != 1
+            or not (update := _update(unit, targets[0], numeric))
+        ):
+            return ""
+        arg, body = update
+    direct = rf"this\.{prop} = {arg};(?: return this;)?"
+    clone = rf"{unit.owner.name} (\w+) = clone\(\); \1\.{prop} = {arg}; return \1;"
+    return name + "." + method if re.fullmatch(direct + "|" + clone, body) else ""
 
 
 def field_bounds(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[bytes, str]:
@@ -389,6 +529,7 @@ def field_bounds(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[bytes
             if row.path in readers:
                 rows[row.path].append(row)
     result = {}
+    predicates: dict[tuple[str, str, str, str], tuple[str, str]] = {}
     sites = 0
     for name, group in catalog._owners.items():
         if len(group) != 1 or group[0].kind != "interface" or group[0].path not in markers:
@@ -406,8 +547,21 @@ def field_bounds(catalog: FileCatalog, sources: Mapping[str, str]) -> dict[bytes
         classes = [r for r in rows[path] if r.kind == "class"]
         if len(classes) != 1 or not (unit := _unit(sources[path], classes[0])):
             continue
-        if binding := _binding(unit, rows[path], mark, numeric):
-            result[_key(name, *binding, False)] = path
-            if numeric == "double":
-                result[_key(name, *binding, True)] = path
+        if not (binding := _binding(unit, rows[path], mark, numeric)):
+            continue
+        prop, operator, caller = binding
+        # Independent checks in the same class need not enforce the same interval.
+        key = path, numeric, prop, caller
+        peer, other = predicates.setdefault(key, (name, operator))
+        formats = (False, True) if numeric == "double" else (False,)
+        for decimal in formats:
+            result[_key(name, prop, operator, decimal)] = path
+        if {operator, other} not in ({"<", ">="}, {"<=", ">"}):
+            continue
+        first, second = (name, peer) if "=" in operator else (peer, name)
+        setter = _setter(catalog, sources, unit, prop, numeric)
+        for decimal in formats:
+            result[_range_key(first, second, prop, decimal)] = path
+            if setter:
+                result[_range_key(first, second, setter, decimal)] = path
     return result

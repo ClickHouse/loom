@@ -2126,8 +2126,8 @@ an item row under a key, for one context and reader (the session, by the namespa
 request named as its own, and the `subjects`), again once 300 seconds have passed under a
 run, as it writes the run's namespace rows again, and once an eighth of
 `labels_token_run_window_s`, as the setting stands at the read, has passed under a writer
-identity key, so the newest read that key holds is never older than that. A user or
-session erasure moves the org's watermark of runs' reads, so a process records such a read
+identity key, so the newest read that key holds is never older than that. A user,
+session or person erasure moves the org's watermark of runs' reads, so a process records such a read
 again once it hears of the erasure, as it does a namespace row. A namespace erasure or a
 document purge that deletes an item row moves no watermark: a read after it, in the same
 context and for the same reader, is left out of the record until that interval has passed
@@ -3444,9 +3444,13 @@ bot's form, in any case, under any spelling the directory ties to the user (an e
 declared under an address too), in both stores; a run's read of a person entry names that
 person among its `subjects`, so the same erasure reaches it. A run's item reads go with
 their mirror's namespace erasure, the user erasure of a person they were read as or for,
-and their session's erasure; a privacy removal's whole purge of a document deletes the
-item reads of its address, by `item_bloom` in ClickHouse and by `run_read_items`'
-namespace index in Postgres (`pg_run_read_items.delete` takes the other scopes there).
+their session's erasure, and the person erasure of their namespace or mirror when they
+name its person by an address or chat member id that is no Loom account and name no Loom
+user (`speaker.receipts` for the item rows of `loom.run_reads` in ClickHouse,
+`speaker.pg_reads` for `run_read_items` in Postgres); a privacy removal's whole purge of a
+document deletes the item reads of its address, by `item_bloom` in ClickHouse and by
+`run_read_items`' namespace index in Postgres (`pg_run_read_items.delete` takes the other
+scopes there).
 
 ## Rolling upgrades
 
