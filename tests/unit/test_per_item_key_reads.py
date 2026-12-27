@@ -27,7 +27,7 @@ from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemoryKeysInput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
-from server.memory.app import evidence_transfer, query
+from server.memory.app import evidence_transfer, per_item_marks, query
 from server.memory.app.link_ends import Ends
 from server.memory.store import reads
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -48,7 +48,7 @@ SCOPE = LabelScope(
 NONE_SCOPE = replace(SCOPE, shadows={SHADOW: (7,)}, per_item={}, own_actor="")
 # The address of set 9's document, which a scope taken under rows other than `admitted`
 # counts as left out (`namespace_labels._note_taken`).
-DOC = per_item_scope.copy_address("acl-" + "a" * 24, "https://docs.example.com/p")
+DOC = per_item_scope.left_out_key("acl-" + "a" * 24, "https://docs.example.com/p")
 # A bulk read's default, one that sends `false`, and one that sends `true`.
 OWN = PerItemScope(Items.NONE, Rows.OWN, own_actor=ME, counts=True)
 NONE = PerItemScope(Items.NONE, Rows.NONE, own_actor=ME, counts=True)
@@ -68,7 +68,7 @@ def scope(monkeypatch: pytest.MonkeyPatch) -> None:
         held = NONE_SCOPE if mode is Rows.NONE else SCOPE
         request_work.note_admitted(held.readable_sets, {})
         if mode is not Rows.ADMITTED:
-            per_item_scope.note_rows_left_out([DOC])
+            per_item_scope.note_rows_left_out(frozenset({DOC}))
         return held
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
@@ -202,6 +202,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     async def _same(rows: list[Any], **_: Any) -> list[Any]:
         return rows
 
+    async def _marked(_org: str, _namespace: str, rows: list[Any]) -> list[Any]:
+        return rows
+
     async def _none(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
@@ -210,6 +213,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
 
     monkeypatch.setattr(memory_repo, "get_many_by_keys", read)
     monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", _same)
+    # The answer's mark for another principal's per-item row is `per_item_marks`' own case.
+    monkeypatch.setattr(per_item_marks, "served", _marked)
     monkeypatch.setattr(query, "_canonical_keys_for_rows", _none)
     monkeypatch.setattr(query, "shown_successors", _none)
     monkeypatch.setattr(audit, "emit_many", _emit_many)

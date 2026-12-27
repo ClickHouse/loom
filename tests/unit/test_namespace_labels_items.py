@@ -514,7 +514,10 @@ async def test_a_scope_serving_no_item_checks_its_label_sets_items_apart(world: 
         scope = await _read()
         assert scope.per_item == {SHADOW: frozenset({21, 22})}
         # The other writers' rows of those sets are left out, and counted by their items.
-        assert scope.own_actor == "sa:x" and scope.withheld == {A, B, C}
+        assert scope.own_actor == "sa:x"
+        assert scope.left_out == {
+            per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+        }
         await namespace_labels.items_admitted(ORG, [A])
     # A scope that serves items checks a label set's items as any other check.
     with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):

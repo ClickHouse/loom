@@ -951,8 +951,8 @@ def _mode(per_item: Rows) -> Rows:
 def lets_in_per_item() -> bool:
     """Whether the block lets a read in it serve a row whose label carries items: not
     under a `none` ceiling, where the loader checks no item. The rows the request serves
-    bound each render apart (`request_mode`), and the loader checks no item where they or
-    the request's items are `none` either."""
+    bound each render apart (`request_mode`), and under the request's `none` items the
+    loader checks items only for a request that counts what it leaves out."""
     return _ceiling.get() != Rows.NONE
 
 
@@ -995,14 +995,15 @@ class LabelScope:
     `left_out` holds the documents, each admitted by the caller's check, of the rows the
     scope leaves out, by the key a left-out document is counted by
     (`per_item_scope.left_out_key`): the items of the `own_only` sets that a limit refuses,
-    and under `own` (`request_mode`) the items of the `per_item` sets, whose other writers'
-    rows it leaves out. `clamped` names the limits that refuse the first. Each read that
-    takes the scope counts both (`namespace_labels._note_taken`). The condition reads none
-    of `shadows_unread`, `uncounted`, `loaded`, `kept`, `left_out` and `clamped`, so
-    `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
-    entries its readable sets carry, those read on the reader's own rows alone included,
-    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
-    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
+    and under `own` and `none` (`request_mode`) the items of the sets that carry items the
+    check admits, whose other writers' rows, or every row, it leaves out. `clamped` names
+    the limits that refuse the first. Each read that takes the scope counts both
+    (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
+    `uncounted`, `loaded`, `kept`, `left_out` and `clamped`, so `cache_key` leaves them
+    out. `kept_person_entries` maps a shadow to the kept person entries its readable sets
+    carry, those read on the reader's own rows alone included, which those sets' ids fix:
+    a read takes the caller's own kept rows only from a shadow whose sets hold its entry,
+    or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)

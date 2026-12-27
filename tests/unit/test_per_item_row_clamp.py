@@ -7,9 +7,10 @@ counts the items the limit refuses and names it, the same whether or not a row m
 check that fails, and a set a bound leaves unchecked, name no count, which a read that
 counts rows answers even where nothing else counted. A request that serves only its own
 rows of items its check admits (an earlier client's keyed read) counts the items of the
-sets whose other writers' rows it leaves out; one whose items are `none` is admitted no
-item, so it serves no row that carries one, and one whose rows are `none` checks none. The
-count reaches the answer of a read that counts rows (`memory.list`, `context.pack`) or of
+sets whose other writers' rows it leaves out; one whose items are `none` and that counts
+reads the lists of a label set's items as a count does, so it serves the caller's own rows
+of them under `own` and none under `none`, and counts the documents of the rows it leaves
+out; one that serves no such row and counts nothing checks none. The count reaches the answer of a read that counts rows (`memory.list`, `context.pack`) or of
 another read of the request that counts, never of a read that counts nothing.
 `memory.list` by score with its total, the pinned and recent sections of
 the memory stack and `memory.for_file` name `loom.memory`, so they read those rows on the
@@ -103,14 +104,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The loader of `c`'s scope over `SETS`, whose item check admits the items of
     `admits` and answers apart those a limit of the request's clamp refuses (`LIMITS`), as
     `item_check.check` does, or raises with `fail`. Under a scope whose items are `none` it
-    admits none, as the read plan it checks through binds no source there."""
+    admits none, as the read plan it checks through binds no source there, unless it reads
+    the lists as a count (`as_count`), as the check of a label set's items does."""
     w = SimpleNamespace(admits={P, Q}, fail=False, unverified=0, principal=SimpleNamespace())
 
     async def check(org: str, items: Sequence[ItemRef], *, as_count: bool = False) -> ItemsChecked:
         if w.fail:
             raise RuntimeError("directory unreachable")
         scope = per_item_scope.current()
-        if scope.items is Items.NONE:
+        if scope.items is Items.NONE and not as_count:
             return ItemsChecked(frozenset())
         listed = {i for i in items if i in w.admits}
         refused = {i: per_item_scope.refusing(scope, LIMITS[i.mirror]) for i in listed}
@@ -309,33 +311,41 @@ async def test_an_earlier_clients_keyed_read_counts_the_documents_of_the_rows_it
 
 
 @pytest.mark.parametrize(
-    ("sent", "cls"),
+    ("sent", "cls", "kept"),
     [
-        pytest.param("own", CensusClass.READ, id="own"),
-        pytest.param(None, CensusClass.BULK, id="bulk unsent"),
+        pytest.param(False, CensusClass.RECALL, [], id="false"),
+        pytest.param(None, CensusClass.RECALL, [], id="recall unsent"),
+        pytest.param("own", CensusClass.READ, [_row(SHADOW, 21, ME)], id="own"),
+        pytest.param(None, CensusClass.BULK, [_row(SHADOW, 21, ME)], id="bulk unsent"),
     ],
 )
-async def test_a_request_whose_items_are_none_serves_no_row_that_carries_one(
-    world: Any, sent: Any, cls: CensusClass
+async def test_a_request_at_false_or_own_counts_the_documents_of_the_rows_it_leaves_out(
+    world: Any, sent: Any, cls: CensusClass, kept: list[dict[str, Any]]
 ) -> None:
-    """Fails when a request whose items are `none` is served a row that carries an item,
-    or answers a count of rows it did not count: its check admits no item, so no set that
-    carries one is read, the caller's own rows of it neither."""
+    """Fails when a request whose items are `none` serves another writer's row that carries
+    an item, serves none of the caller's own under `own`, or leaves the other rows of a set
+    the caller's check admits out uncounted and answers its count as exact: each of P and Q
+    counts once, the same whether or not a row of them matched, and a document another read
+    left out as a copy counts once too."""
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 22, OTHER), _row(SHADOW, 24, OTHER)]
     served, entry = await _read(world, rows, _scope(sent, cls))
-    assert served == [_row(SHADOW, 24, OTHER)] and entry is None
+    _, unmatched = await _read(world, [_row(SHADOW, 24, OTHER)], _scope(sent, cls))
+    assert served == [*kept, _row(SHADOW, 24, OTHER)] and entry == unmatched
+    assert entry is not None and (entry.reason, entry.left_out) == ("left_out", 2)
+    r = ItemRef(ANY, "https://docs.example.com/r")
+    _, both = await _read(world, rows, _scope(sent, cls), documents=[_left_out(P), _left_out(r)])
+    assert both is not None and both.left_out == 3
 
 
 @pytest.mark.parametrize(
     "cause", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX", "unread item sets", "failed"]
 )
-async def test_a_request_whose_items_are_none_checks_no_item_and_keeps_its_count(
+async def test_a_request_whose_items_are_none_names_no_count_once_rows_go_unchecked(
     world: Any, monkeypatch: pytest.MonkeyPatch, cause: str
 ) -> None:
-    """Fails when a request whose items are `none` checks the items of the sets it reads:
-    its check admits none, so a set a bound leaves unchecked, an item set it could not read
-    or a check that fails leaves out no row it would serve, yet each marked its count
-    incomplete and another read's count answered `left_out: null`."""
+    """Fails when a request whose items are `none` keeps its count exact once a set a bound
+    leaves unchecked, an item set it could not read or a check that fails left rows out
+    that no check judged, or serves another writer's row of such a set."""
     if cause == "failed":
         world.fail = True
     elif cause == "unread item sets":
@@ -348,26 +358,18 @@ async def test_a_request_whose_items_are_none_checks_no_item_and_keeps_its_count
         monkeypatch.setattr(label_scope, cause, 1)
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 22, OTHER), _row(SHADOW, 24, OTHER)]
     served, entry = await _read(world, rows, _scope("own", CensusClass.READ), documents=())
-    assert served == [_row(SHADOW, 24, OTHER)] and world.unverified == 0
-    assert entry is not None and (entry.reason, entry.left_out) == ("left_out", 0)
+    assert _row(SHADOW, 22, OTHER) not in served and _row(SHADOW, 24, OTHER) in served
+    assert entry is not None and (entry.reason, entry.left_out) == ("left_out", None)
 
 
-@pytest.mark.parametrize(
-    ("sent", "cls"),
-    [
-        pytest.param(None, CensusClass.RENDERED, id="rendered"),
-        pytest.param(False, CensusClass.RECALL, id="false"),
-        pytest.param(None, CensusClass.RECALL, id="recall unsent"),
-    ],
-)
-async def test_a_request_that_serves_no_per_item_row_checks_no_item(
-    world: Any, sent: Any, cls: CensusClass
+async def test_a_request_that_serves_no_per_item_row_and_counts_nothing_checks_no_item(
+    world: Any,
 ) -> None:
-    """Fails when a request whose rows are `none` checks every set's items: no read of it
-    serves a row that carries them, so the check is spent on rows no read serves."""
+    """Fails when a rendered read, which serves no row carrying items and counts nothing,
+    checks every such set's items: the check is spent on a count no answer carries."""
     world.fail = True
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 24, OTHER)]
-    kept, entry = await _read(world, rows, _scope(sent, cls))
+    kept, entry = await _read(world, rows, _scope(None, CensusClass.RENDERED))
     assert kept == [_row(SHADOW, 24, OTHER)] and world.unverified == 0 and entry is None
 
 

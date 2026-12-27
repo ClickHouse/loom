@@ -2101,11 +2101,11 @@ answer keyed by a scope that holds sets that carry items, the only rows the boun
 keys on that bound too (`LabelScope.cache_key`). It keys on the request's writer only
 where the own term binds it, under `own` or beside `own_only` sets, so readers who hold the
 same sets under `admitted` share a cached answer. A request that serves none of those rows
-checks no item, and neither does one whose items are `none`, whose check admits none. One
-that serves the caller's own rows of the items its check admits, an earlier release's
-client's keyed read, holds those items in its scope, since it leaves out the other
-writers' rows of their sets, and each read that takes the scope counts them
-(`LabelScope.left_out`).
+and counts nothing checks no item. One whose rows leave rows of those sets out, the other
+writers' under `own` and every one under `none`, holds their items in its scope, and each
+read that takes the scope counts them (`LabelScope.left_out`): an earlier release's
+client's keyed read, which serves the caller's own rows of the items its check admits, and
+a request whose items are `none` that counts, whose check reads each list as a count does.
 A write's own-writer clause is no read: under any ceiling it lets in every shadow row of
 its writer, so the writer may revise or delete it.
 Past `SHADOW_IDS_BOUND_MAX`, and on a capped shadow, the subquery reads only the sets that

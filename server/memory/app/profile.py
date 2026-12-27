@@ -485,11 +485,12 @@ async def _checked_scope(
     ch: Any, org: str, namespace: str, filters: str, params: Mapping[str, Any]
 ) -> LabelScope:
     """The label scope of a render of `namespace`. Under `own` and `none` the request's
-    scope checks no item, so it would let in no section that carries items, the caller's
-    own included, and count none: the scope is loaded under `per_item_scope.checking_rows`
-    for the label sets the shadow's profile rows carry (`_section_sets`), and `_left_out`
-    then applies the rows mode. Any other scope loads as bound, and so does a render whose
-    shadow holds no set that carries items (`_shadow_carries_items`)."""
+    scope would count the documents of every set of the shadow that carries items, not
+    those of the sections the render leaves out: the scope is loaded under
+    `per_item_scope.checking_rows` for the label sets the shadow's profile rows carry
+    (`_section_sets`), which reads every section the check admits and counts nothing, and
+    `_left_out` then applies the rows mode. Any other scope loads as bound, and so does a
+    render whose shadow holds no set that carries items (`_shadow_carries_items`)."""
     scope = per_item_scope.current()
     if (
         scope.items is Items.ADMITTED
