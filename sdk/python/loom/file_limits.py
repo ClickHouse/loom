@@ -64,27 +64,70 @@ _SAMPLE = re.compile(r"int (\w+) = (\w+)\((?:true|false)?\);")
 _CONST = re.compile(r"(?:private )?static final int (\w+) = \d+;")
 
 
-def _reads_input(method: Node) -> bool:
-    """A constant-returning helper cannot dispatch distinct character cases."""
-    body = method.child_by_field_name("body")
-    if not body:
-        return False
-    reads: set[str] = set()
-    returned: set[str] = set()
-    for n in _walk(body):
+def _survives(steps: list[Node], local: str, glyph: str) -> bool:
+    """Follow only branches decidable for this one character."""
+    pending = list(reversed(steps))
+    work = 0
+    while pending and work < 64:
+        work += 1
+        step = pending.pop()
+        if step.type == "block":
+            pending.extend(reversed(_statements(step)))
+        elif step.type == "if_statement":
+            condition = _text(step.child_by_field_name("condition"))
+            terms = condition[1:-1].split(" || ")
+            choices = [re.fullmatch(rf"{local} == '([^'\\]|\\[nrt])'", item) for item in terms]
+            if not all(choices):
+                return False
+            hit = any(test and test[1] == glyph for test in choices)
+            side = step.child_by_field_name("consequence" if hit else "alternative")
+            if side:
+                pending.append(side)
+        elif step.type == "return_statement":
+            return _text(step) == f"return {local};"
+        else:
+            # Advancing a scanner's cursor cannot overwrite the character.
+            save = re.fullmatch(r"(\w+) = (\w+);", _text(step))
+            if not save or local in save.groups():
+                return False
+    return False
+
+
+def _reads_input(method: Node) -> set[str]:
+    """Keep the character values that reach an unchanged return."""
+    body = _statements(method.child_by_field_name("body"))
+    for i, step in enumerate(body):
         if (
-            n.type == "variable_declarator"
-            and (value := n.child_by_field_name("value"))
-            and value.type == "array_access"
+            step.type == "while_statement"
+            and _text(step.child_by_field_name("condition")) == "(true)"
         ):
-            reads.add(_text(n.child_by_field_name("name")))
-        if n.type == "return_statement" and n.named_child_count == 1:
-            result = n.named_children[0]
-            if result.type == "array_access":
-                return True
-            if result.type == "identifier":
-                returned.add(_text(result))
-    return bool(reads & returned)
+            body = _statements(step.child_by_field_name("body"))
+            # A buffer refill may precede the read on cursor exhaustion.
+            if (
+                body
+                and body[0].type == "if_statement"
+                and not body[0].child_by_field_name("alternative")
+            ):
+                equal = re.fullmatch(
+                    r"\((\w+) == (\w+)\)", _text(body[0].child_by_field_name("condition"))
+                )
+                if equal and equal[1] != equal[2]:
+                    body = body[1:]
+            break
+        if step.type != "local_variable_declaration":
+            body = body[i:]
+            break
+        if any(n.type == "array_access" for n in _walk(step)):
+            body = body[i:]
+            break
+    if not body:
+        return set()
+    read = r"\w+\[\w+(?:\+\+)?\];"
+    if re.fullmatch(rf"return {read}", _text(body[0])):
+        return set(_DELIMITERS)
+    if m := re.fullmatch(rf"(?:int|char) (\w+) = {read}", _text(body[0])):
+        return {char for char in _DELIMITERS if _survives(body[1:], m[1], char)}
+    return set()
 
 
 def _refresh(opening: list[str], i: int, label: str) -> str:
@@ -103,7 +146,9 @@ def _refresh(opening: list[str], i: int, label: str) -> str:
     return read[2] if initial and check and check[1] != label else ""
 
 
-def _events(method: Node, constants: set[str], readers: set[str]) -> Iterator[tuple[str, str]]:
+def _events(
+    method: Node, constants: set[str], readers: dict[str, set[str]]
+) -> Iterator[tuple[str, str]]:
     """Only a live top-level switch on a freshly read character can issue a token."""
     if (
         _text(method.child_by_field_name("parameters")) != "()"
@@ -129,7 +174,12 @@ def _events(method: Node, constants: set[str], readers: set[str]) -> Iterator[tu
             if len(arm) != 3 or not (char := _CHAR.fullmatch(_text(arm[0]))):
                 continue
             token = _TOKEN.fullmatch(_text(arm[1]))
-            if token and token[2] in constants and _text(arm[2]) == f"return {token[1]};":
+            if (
+                token
+                and char[1] in readers[sample[2]]
+                and token[2] in constants
+                and _text(arm[2]) == f"return {token[1]};"
+            ):
                 yield token[2], _DELIMITERS[char[1]]
 
 
@@ -168,11 +218,12 @@ def _delimiters(source: str, path: str) -> dict[tuple[str, str], str]:
         if n.type == "field_declaration" and (c := _CONST.fullmatch(_text(n))) and names[c[1]] == 1
     }
     readers = {
-        _text(m.child_by_field_name("name"))
+        name: _reads_input(m)
         for m in members
-        if m.type == "method_declaration" and _reads_input(m)
+        if m.type == "method_declaration"
+        and names[name := _text(m.child_by_field_name("name"))] == 1
     }
-    readers = {r for r in readers if names[r] == 1}
+
     found: dict[tuple[str, str], str] = {}
     for method in members:
         if method.type != "method_declaration":

@@ -2041,3 +2041,54 @@ def test_a_local_constant_cannot_stand_in_for_a_character_read():
     )
     q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
     assert not local.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "int ch = chars[offset++]; if (ch == '(') return 0; return ch;",
+        "int ch = chars[offset++]; ch = 0; return ch;",
+        "if(false) return chars[offset++]; return 0;",
+        "return 0; // return chars[offset++];\n",
+        "IntSupplier a = () -> {return chars[offset++];}; return 9;",
+        "int ch = chars[offset++]; if (ch != ')') return 0; return ch;",
+        "int ch = chars[offset++]; return ch+1;",
+        "int ch = chars[offset++]; if (ch == '(' || ch == '#') throw new Error(); return ch;",
+        "while(true) {int ch = chars[offset++]; if(ch == '(') continue; return ch;}",
+    ],
+)
+def test_a_skipped_or_overwritten_delimiter_cannot_trigger_dispatch(body):
+    producer = _token("READ_ITEM").replace("return chars[offset++];", body)
+    local, texts = _writers(
+        call=_dispatch("READ_ITEM"),
+        extra=producer,
+        action='throw new LimitException("Opening parenthesis");',
+    )
+    from loom.file_endpoints import _parser
+
+    parser = _parser()
+    assert parser and not parser.parse(texts[_BATCH].encode()).root_node.has_error
+    deferred = local.catalog.defer_sources(lambda *_: texts, expected_commit=_COMMIT)
+    assert deferred
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert not selector.shortlist(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "int ch = chars[offset++]; return ch;",
+        "while (true) {int ch = chars[offset++]; if (ch == ')') continue; return ch;}",
+        "while (true) {int ch = chars[offset++]; if (ch == '#') {continue;} else if (ch == '*') {return 2;} else {return ch;} }",
+    ],
+)
+def test_an_unmodified_character_can_reach_the_dispatched_token(body):
+    producer = _token("READ_ITEM").replace("return chars[offset++];", body)
+    local, _ = _writers(
+        call=_dispatch("READ_ITEM"),
+        extra=producer,
+        action='throw new LimitException("Opening parenthesis");',
+    )
+    q = _EVENT.replace("receives an item", "encounters an opening parenthesis")
+    assert local.shortlist(q, expected_commit=_COMMIT) == (_BATCH,)
