@@ -221,7 +221,7 @@ def _chunk(namespace: str, uri: str, idx: int = 0, version: int = 1) -> dict[str
         "context": "",
         "tags": [],
         "chunk_metadata": "{}",
-        "ingested_at": None,
+        "ingested_at": datetime(2026, 1, 1),
         "agent": "writer",
         "session_id": "-",
         "source_class": "asserted",

@@ -7,13 +7,13 @@ Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exe
 its reason (`EXEMPT`), so a new op fails the census until it is classified. The five
 ops of a source worker's turn that refuse a caller that is no worker before any row
 (`_TURNS`), and the worker's poll, are sent as that caller and once more as a worker,
-where each answers 503 the same way. ClickHouse answers a live shared copy, a matching
-chunk, a matching document and its clock, an anchor of the configured repository, and
-the caller's open user-correction offers, a correction event and a decline, so a
-demotion, a document search, a grep, a covering read, a move and a user-correction
-decision reach the step that asks Postgres, and no other row. The only ClickHouse write
-allowed is a lease in `loom._migration_lock`, such as the per-key lease a write takes in
-ClickHouse, which the Postgres head replaces.
+where each answers 503 the same way. ClickHouse answers a matching chunk, a matching
+document and its clock, an anchor of the configured repository, and the caller's open
+user-correction offers, a correction event and a decline, so a document search, a grep,
+a covering read, a move and a user-correction decision reach the step that asks
+Postgres, and no other row. The only ClickHouse write allowed is a lease in
+`loom._migration_lock`, such as the per-key lease a write takes in ClickHouse, which the
+Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -477,21 +477,6 @@ EXEMPT: dict[str, str] = {
     "memory.for_file": _DOCUMENTS_DROPPED,
 }
 
-_SHARED = {
-    "memory_key": "k",
-    "value": '"a stored text"',
-    "memory_type": "semantic",
-    "confidence": 1.0,
-    "promoted_from": [],
-    "promotion_event": "manual",
-    "promoted_from_candidate_id": None,
-    "promoted_by": "a",
-    "rationale": "",
-    "promoted_at": datetime(2026, 1, 1),
-    "reversible_until": None,
-    "tombstoned_at": None,
-    "version": 1,
-}
 _DOCUMENT = {
     "namespace": "n",
     "source_uri": _URI,
@@ -572,7 +557,7 @@ _CHUNK = {
     "context": "",
     "tags": [],
     "chunk_metadata": "",
-    "ingested_at": None,
+    "ingested_at": datetime(2026, 1, 1),
     "agent": "-",
     "session_id": "-",
     "source_class": "",
@@ -583,9 +568,9 @@ _CHUNK = {
 @pytest.fixture
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
-    ClickHouse that answers a live shared copy, a chunk, a document, its clock, an anchor
-    of the configured repository, the caller's open user-correction offers, a correction
-    event and a decline, and no other row, and records each call."""
+    ClickHouse that answers a chunk, a document, its clock, an anchor of the configured
+    repository, the caller's open user-correction offers, a correction event and a
+    decline, and no other row, and records each call."""
     import asyncpg
 
     from server.transport import http as http_mod
@@ -604,7 +589,6 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
 
     recording = (
         RecordingCH(strict=False)
-        .on("FROM loom.shared FINAL", [_SHARED])
         # knowledge.search's ranking of the chunks' coded copies, then its read of the
         # hit's chunk row at its key.
         .on(re.compile(r"AS distance\s+FROM loom\.chunk_ivf\b"), [_CHUNK])
