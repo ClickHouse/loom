@@ -74,15 +74,14 @@
 // the instruction files the session start's rule offer plans against. With
 // `--flush on` (Claude Code only), a third turn runs `mypy src` and then
 // `mypy --pretty src`, a command convention the session counts, and the
-// session ends, so its flusher writes the repository's conventions row, which
-// a first prompt that reads as a bug report read. With `--lineage on` (Claude
-// Code only), the session's shell file is CLAUDE_ENV_FILE, and the sessions
-// that descend from it follow, each played as Claude Code starts it: a
-// subagent the agent starts for a task, the session resumed, a `claude -p`
-// started from its shell (a session of its own whose hooks run with what the
-// shell file exports) and a fork (a new id, started as a resume, whose
-// transcript begins with the rows it copied), each but the subagent with a
-// prompt and a reply. The report's
+// session ends, so its flusher writes the repository's conventions row, the
+// row a bug-report prompt reads. With `--lineage on` (Claude Code only), the
+// session's shell file is CLAUDE_ENV_FILE, and the sessions that descend from
+// it follow, each played as Claude Code starts it: a subagent the agent starts
+// for a task, the session resumed, a `claude -p` started from its shell (a
+// session of its own whose hooks run with what the shell file exports) and a
+// fork (a new id, started as a resume, whose transcript begins with the rows it
+// copied), each but the subagent with a prompt and a reply. The report's
 // `lineage` holds, for each of them, the indexes in `requests` of its first
 // request (`from`) and of the first after it (`to`), and what its hooks printed
 // (`printed`), and for the fork its own run (`run_id`); `run_id` is the
@@ -132,12 +131,12 @@ const ANSWERED = new Set([
 // The person's capture review prompt (`PHRASE.review` in lib/capture-review.mjs).
 const REVIEW_PROMPT = "review Loom memories";
 // The pull request the `--surfaces` session edits, and what the `gh` on its PATH answers
-// of it and of its repository: a PR of the checkout's branch that changes the file the
-// session edits, on a private repository.
+// of it and of its repository: a PR of the checkout's branch, pushed by the owner of the
+// checkout's origin, that changes the file the session edits, on a private repository.
 const PR = 7;
-const GH = (branch) => `#!/bin/sh
+const GH = (branch, owner) => `#!/bin/sh
 case "$1 $2" in
-  "pr view") echo '{"files":[{"path":"src/billing.py"}],"changedFiles":1,"headRefName":"${branch}","headRepositoryOwner":{"login":"loom-e2e"}}' ;;
+  "pr view") echo '{"files":[{"path":"src/billing.py"}],"changedFiles":1,"headRefName":"${branch}","headRepositoryOwner":{"login":"${owner}"}}' ;;
   "repo view") echo '{"visibility":"PRIVATE"}' ;;
   *) exit 1 ;;
 esac
@@ -252,7 +251,8 @@ function sandbox(branch, origin, surfaces) {
   fs.writeFileSync(path.join(box.cwd, "src", "notes.py"), "NOTE = 1\n");
   if (surfaces) {
     for (const name of ["CLAUDE.md", "AGENTS.md"]) fs.writeFileSync(path.join(box.cwd, name), "# Rules\n\nRun mypy.\n");
-    fs.writeFileSync(path.join(box.bin, "gh"), GH(branch), { mode: 0o755 });
+    const owner = new URL(origin).pathname.split("/")[1];
+    fs.writeFileSync(path.join(box.bin, "gh"), GH(branch, owner), { mode: 0o755 });
   }
   const git = (...a) => execFileSync("git", a, { cwd: box.cwd, stdio: "ignore" });
   git("init", "-q", "-b", "main");

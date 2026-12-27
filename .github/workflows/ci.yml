@@ -1160,9 +1160,10 @@ jobs:
     # tests/unit/test_test_shards.py holds a numbered part's files to the minutes of the
     # seconds in tests/shard_weights.json that end inside this limit (`_FIT`, with its
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
-    # isolation part runs its named files against its servers in turn, about 56 minutes
-    # with its setup, and then the analyzer corpus and the steps after it.
-    timeout-minutes: ${{ matrix.part == 'isolation' && 90 || 60 }}
+    # isolation part runs its named files against its servers in turn, about 75 minutes
+    # with its setup (its auth-on step about 60 of them), and then the analyzer corpus and
+    # the steps after it, about 10.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:

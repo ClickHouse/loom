@@ -14,7 +14,8 @@ from server.core import client_build
 from server.core.client_build import PER_ITEM_RELEASE, ClientBuild, at_least, parse
 
 ROOT = Path(__file__).resolve().parents[2]
-PREVIOUS = json.loads((ROOT / "tests/fixtures/previous_release.json").read_text())["clients"]
+FIXTURE = json.loads((ROOT / "tests/fixtures/previous_release.json").read_text())
+PREVIOUS = FIXTURE["clients"]
 
 
 def _script(name: str) -> ModuleType:
@@ -94,6 +95,16 @@ def test_this_tree_gives_every_other_client_its_entry() -> None:
         match = pattern.search((ROOT / path).read_text())
         assert match is not None, path
         assert _version(match["v"]) >= _version(PER_ITEM_RELEASE[client]), (client, match["v"])
+
+
+def test_the_last_release_is_the_highest_final_tag_that_published() -> None:
+    """The fixture's `tag`, whose plugins an integration case runs as earlier clients, as
+    `make previous-release` picks it: a candidate or a tag that published nothing is no
+    release, and versions compare by number."""
+    skipped = [*prepare.UNRELEASED, "v99.0.0-rc.1", "nightly"]
+    assert prepare.highest_final(["v0.0.9", "v0.0.10", *skipped]) == "v0.0.10"
+    assert prepare.highest_final(skipped) is None
+    assert prepare.released_final(FIXTURE["tag"]), FIXTURE["tag"]
 
 
 def test_the_release_check_holds_the_clients_that_carry_the_servers_version() -> None:

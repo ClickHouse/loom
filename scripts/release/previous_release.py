@@ -71,12 +71,6 @@ def _tags() -> list[str]:
     return _git("tag", "--list", "v*").split()
 
 
-def last_release() -> str | None:
-    """The highest final tag that published; None where there is none."""
-    finals = [t for t in _tags() if prepare.released_final(t)]
-    return max(finals, key=lambda t: _release(t.removeprefix("v")), default=None)
-
-
 def highest() -> dict[str, str]:
     """Each client's highest version over every release tag that names one."""
     tags = [t for t in _tags() if _TAG.fullmatch(t)]
@@ -91,7 +85,7 @@ def highest() -> dict[str, str]:
 
 
 def main() -> int:
-    clients, tag = highest(), last_release()
+    clients, tag = highest(), prepare.highest_final(_tags())
     if set(clients) != set(CLIENTS):
         print(f"no release tag names {sorted(set(CLIENTS) - set(clients))}", file=sys.stderr)
         return 1
