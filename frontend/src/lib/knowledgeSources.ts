@@ -22,7 +22,7 @@ import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
-import { type MiningChoice, miningChoiceBody, type MiningView } from "./decisionMining";
+import type { MiningChoice, MiningView } from "./decisionMining";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -4015,6 +4015,12 @@ export function addedNotMined(f: SourceForm): string {
   return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
 }
 
+/** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
+ *  the source's origin or for a source never mined. */
+function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
+  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
+}
+
 /** Whether the form sends an app's client credentials: a shared tracker source whose
  *  credential is the app's. */
 export function linearApp(f: SourceForm): boolean {
@@ -5335,7 +5341,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...(addedNotMined(f) ? {} : miningChoiceBody(f.mineDecisions)),
+      ...addMiningBody(f),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
@@ -5363,7 +5369,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       : // A source never mined sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...(addedNotMined(f) ? {} : miningChoiceBody(f.mineDecisions)),
+          ...addMiningBody(f),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
@@ -5883,6 +5889,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   add_links: "the links to add",
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
+  mining: "the decision mining options",
   backfill_days: "the days of earlier threads to read",
   include: "the file types to pull",
   kind_options: "the source's options",

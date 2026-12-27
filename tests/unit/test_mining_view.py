@@ -17,6 +17,7 @@ from server.knowledge.app import decision_mining, mining_view
 from server.knowledge.domain import mining
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.decision_mining import Counts
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_mining_view_lines import VECTORS
 from tests.unit.test_source_uri_prefix import _assigned
@@ -63,7 +64,9 @@ def _views(
     names: dict[str, dict[str, str]] | None = None,
     mail: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    return asyncio.run(mining_view.views(ORG, sources, names or {}, counts, mail))
+    return asyncio.run(
+        mining_view.views(ORG, sources, names or {}, counts, mail, op="knowledge.source.list")
+    )
 
 
 def test_a_view_holds_the_switch_its_reason_the_selection_by_name_and_the_counts(
@@ -94,6 +97,29 @@ def test_a_view_holds_the_switch_its_reason_the_selection_by_name_and_the_counts
     assert (view.spent_today_usd, view.queued, view.pending) == (3.1, 3, 9)
     assert view.discovering is True and view.not_mined == ""
     assert reads["spent"] == [[(NS, "id-chat")]] and reads["starting"] == [["id-chat"]]
+
+
+@pytest.mark.parametrize("failing", ["spent", "starting"])
+def test_a_failed_spend_or_discovery_read_leaves_its_figures_at_zero_and_is_noted(
+    reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Fails when a failed spend or discovery read fails the source list, or takes the
+    other read's figures with it, or is not noted."""
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise OSError("connection refused")
+
+    if failing == "spent":
+        monkeypatch.setattr(mining_view.mining_spend, "today", refused)
+    else:
+        monkeypatch.setattr(decision_mining, "backfilling", refused)
+    with degradations.scoped() as notes:
+        view = _views([(_chat(), "")], {"id-chat": Counts(pending=4)})["eng-chat"]
+    assert (view.spent_today_usd, view.discovering) == (
+        (0.0, True) if failing == "spent" else (3.1, False)
+    )
+    assert view.pending == 4
+    assert any(str(n).startswith("knowledge.source.list: mining_unread") for n in notes)
 
 
 def test_a_default_the_switch_no_longer_has_reads_as_set_by_an_admin(

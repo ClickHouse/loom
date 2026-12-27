@@ -122,7 +122,7 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
-import { miningAppliedLine } from "../lib/decisionMining";
+import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
@@ -325,7 +325,8 @@ type AddSourceProps = DialogProps & {
    *  answer says everyone who can see that place reads the copies. `complete`: false when
    *  the server stored the source without a field the form sent, which the dialog says,
    *  so the caller shows no success. `mining`: the line for the mining switch the server
-   *  chose by default (`miningAppliedLine`), "" when the form sent one or none was taken. */
+   *  chose by default (`miningAppliedLine`), a slack add's from its check, whose switch the
+   *  add sends; "" when the form sent one or none was taken. */
   onAdded: (
     name: string,
     to: { namespace: string; title: string } | undefined,
@@ -424,6 +425,10 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
+    /** The mining switch the check took by default, which the notice names, and its line;
+     *  null when the form sent one or none was taken. */
+    mining: boolean | null;
+    miningLine: string;
     /** A source with media: what transcribing it would take, or that it could not be read. */
     transcription: KnowledgeSourceTranscription | null;
     transcriptionUnread: boolean;
@@ -674,9 +679,14 @@ function SourceRegistration({
           return;
         }
       }
+      // A slack add sends the switch its notice names, the default the check took: a
+      // replica that defaults otherwise then stores the one the members were told of. One
+      // that follows channels alone posts no notice before each channel waits.
+      const carried = !dryRun && slack && !followOnly && checked?.mining != null ? checked : null;
+      const sent: SourceForm = carried ? { ...form, mineDecisions: carried.mining ? "on" : "off" } : form;
       // Sent from here: until it answers, whether this pick holds a source is not known.
       if (!dryRun && destination) destination.adding.current = namespace;
-      const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
+      const out = await addKnowledgeSource({ org, namespace }, sent, dryRun);
       if (!current()) return;
       if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
@@ -690,15 +700,17 @@ function SourceRegistration({
           rule: out.access_rule ?? null,
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
+          mining: miningDefault(out),
+          miningLine: miningAppliedLine(out),
           transcription: out.transcription ?? null,
           transcriptionUnread: out.transcription_unread ?? false,
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         // A server a release behind adds the source without the fields it does not read.
-        const missed = notApplied(out, sourceAddSent(form));
+        const missed = notApplied(out, sourceAddSent(sent));
         const to = destination ? { namespace, title: destination.title } : undefined;
-        onAdded(out.name, to, shared, missed.length === 0, miningAppliedLine(out));
+        onAdded(out.name, to, shared, missed.length === 0, carried?.miningLine ?? miningAppliedLine(out));
         // It also drops `retention.follow_store` without naming it (the key is nested): the
         // reloaded source says whether it follows Zoom's deletions.
         if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);

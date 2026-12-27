@@ -2962,7 +2962,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `name` | `str` | The source assigned. |
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
-| `changed` | `bool` | Whether this call wrote the source's registry row or its card, false when the assignment was already as sent; a contract change shows in `contract`. |
+| `changed` | `bool` | Whether this call wrote the source's registry row, its card or its mining switch, false when the assignment was already as sent; a contract change shows in `contract`. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. |
 | `switch` | `Literal['', 'narrow', 'widen']` | How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. |
 | `contract` | `ContractView \| None` | The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. |

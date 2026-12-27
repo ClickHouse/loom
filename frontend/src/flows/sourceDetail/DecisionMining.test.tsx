@@ -293,6 +293,15 @@ describe("DecisionMining", () => {
     );
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.queryByText(/^Starting/)).toBeNull();
+    cleanup();
+    answers = [{ name: "eng-chat", ignored_args: ["mining"] }];
+    shown(source({ mine_decisions: true }));
+    const user = userEvent.setup();
+    await user.clear(screen.getByLabelText(BUDGET_LABEL));
+    await user.type(screen.getByLabelText(BUDGET_LABEL), "10");
+    await user.click(screen.getByRole("button", { name: SAVE_BUDGET }));
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Not applied by this server: the decision mining options/);
   });
 
   it("shows the server's refusal and stays as it was", async () => {

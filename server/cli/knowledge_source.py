@@ -1337,20 +1337,31 @@ def _mining_body(args: argparse.Namespace) -> dict[str, Any] | None:
     return {**body, "reset": reset} if reset else body
 
 
+def _switch_flags(mining: bool | None) -> list[str]:
+    """`--mining` or `--no-mining` for a switch, none for None."""
+    return [] if mining is None else ["--mining" if mining else "--no-mining"]
+
+
 def _mining_flags(args: argparse.Namespace) -> list[str]:
-    """The run's mining flags, for a command that runs it again."""
-    flags = [] if args.mining is None else ["--mining" if args.mining else "--no-mining"]
+    """The run's mining flags, for a command that runs it again, each value as parsed."""
+    flags = _switch_flags(args.mining)
     for dest in ("mining_budget", "quiet_period"):
         if (value := getattr(args, dest)) is not None:
-            flags += option(
-                f"--{dest.replace('_', '-')}",
-                f"{value:g}" if isinstance(value, float) else str(value),
-            )
+            flags += option(f"--{dest.replace('_', '-')}", str(value))
     for dest in ("mining_select", "mining_exclude"):
         flags += [
             w for value in getattr(args, dest) for w in option(f"--{dest.replace('_', '-')}", value)
         ]
     return flags
+
+
+def _mining_default(out: Mapping[str, Any]) -> bool | None:
+    """The switch an add's or an assignment's answer reports it took by default (its
+    `applied` entry for `mine_decisions`); None when it took none."""
+    for taken in out.get("applied") or ():
+        if isinstance(taken, dict) and taken.get("field") == "mine_decisions":
+            return taken.get("served") is True
+    return None
 
 
 def _mining_default_line(
@@ -1362,21 +1373,11 @@ def _mining_default_line(
     are never mined, or an older server's answer)."""
     if sent is not None:
         return f"Decision mining: {'on' if sent else 'off'} (set by you)"
-    taken = next(
-        (
-            a
-            for a in out.get("applied") or ()
-            if isinstance(a, dict) and a.get("field") == "mine_decisions"
-        ),
-        None,
-    )
-    if taken is None:
+    on = _mining_default(out)
+    if on is None:
         return ""
-    on = taken.get("served") is True
-    origin = _one_line(str(out.get("mining_origin") or "")) or "these"
-    command = _again(
-        args, "update", ["--name", args.name, "--no-mining" if on else "--mining"], notified=False
-    )
+    origin = _one_line(str(out.get("mining_origin", "")))
+    command = _again(args, "update", ["--name", args.name, *_switch_flags(not on)], notified=False)
     state, then = ("on", "off") if on else ("off", "on")
     return f"Decision mining: {state} (default for {origin} sources; {command} turns it {then})"
 
@@ -3075,7 +3076,12 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     code = check.exit_code(
         _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
     )
-    if code == 0 and (line := _mining_default_line(args, args.mining, check.answer)):
+    # A dry run stores no switch, and its answer's `applied` shows the default it would take.
+    if (
+        code == 0
+        and check.stored
+        and (line := _mining_default_line(args, args.mining, check.answer))
+    ):
         print(line, file=sys.stderr)
     if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
         # A server that runs profiles answers one with every add it stored with one.
@@ -3253,7 +3259,12 @@ def _notice_dry_run(args: argparse.Namespace, body: dict[str, Any], *, confirm: 
             print(json.dumps(out, indent=2, sort_keys=True))
         notice = str(out.get("notice") or "")
         first = _GIVE[confirm] if asked else _TELL[confirm]
-        command = _again(args, "add", *_replayed_flags(args, out), confirm=confirm)
+        flags, answered = _replayed_flags(args, out)
+        if confirm == _MEMBERS and args.mining is None:
+            # The notice names decision mining by the default this answer took: the add
+            # sends that switch, so a replica that defaults otherwise stores the one named.
+            answered += _switch_flags(_mining_default(out))
+        command = _again(args, "add", flags, answered, confirm=confirm)
         lines = _notice_lines(notice, first, command)
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
@@ -3656,6 +3667,7 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
     if args.acknowledge_wide_credential is not None:
         ack = args.acknowledge_wide_credential
         words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
+    words += _switch_flags(args.mining)
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -4428,9 +4440,7 @@ def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any])
     flags += _confirm_flags(args, args.confirm_channel, sha256_text(notice) if notice else "")
     if args.backfill_days is not None:
         flags += option("--backfill-days", str(args.backfill_days))
-    if args.mining is not None:
-        flags.append("--mining" if args.mining else "--no-mining")
-    flags += _option_flags(args)
+    flags += _switch_flags(args.mining) + _option_flags(args)
     return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
 
 
@@ -4440,9 +4450,7 @@ def _config_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> list
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     for kind in args.include or []:
         flags += option("--include", kind)
-    if args.mining is not None:
-        flags.append("--mining" if args.mining else "--no-mining")
-    flags += _option_flags(args)
+    flags += _switch_flags(args.mining) + _option_flags(args)
     flags += option("--config", _replayed_path(args.config))
     command = _again(args, "update", flags, confirm=_PARTICIPANTS)
     return _notice_lines(str(detail.get("notice") or ""), _TELL_PARTICIPANTS, command)

@@ -503,6 +503,10 @@ def test_add_prints_the_default_it_took_with_the_update_that_changes_it(
     # An older server's answer names no default: no line.
     assert run_source(add) == 0
     assert "Decision mining" not in capsys.readouterr().err
+    # A dry run stores no switch: its answer's `applied` is the default it would take.
+    answer["applied"] = [applied]
+    assert run_source([*add, "--dry-run"]) == 0
+    assert "Decision mining" not in capsys.readouterr().err
 
 
 def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_channels(
@@ -1469,6 +1473,57 @@ def test_a_slack_add_without_the_attestation_sends_a_dry_run_and_prints_the_noti
         [SLACK_LINK],
         args.credential_file,
     )
+
+
+# The `applied` entry of an answer that took the mining default.
+def _mining_applied(served: bool) -> dict[str, Any]:
+    return {
+        "field": "mine_decisions",
+        "requested": None,
+        "served": served,
+        "setting": "knowledge_mine_decisions_default_origins",
+        "reason": "default",
+    }
+
+
+@pytest.mark.parametrize(("served", "flag"), [(False, "--no-mining"), (True, "--mining")])
+def test_the_slack_add_command_after_the_notice_sends_the_switch_the_notice_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    served: bool,
+    flag: str,
+) -> None:
+    """Fails when the add printed after a notice sends no switch: the notice names decision
+    mining by the default the dry run took, and a replica that defaults otherwise would
+    store a switch the posted notice never named."""
+    answer = {"notice": NOTICE, "backfill_days": 30, "applied": [_mining_applied(served)]}
+    answer["mining_origin"] = "chat"
+    _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_slack_args(tmp_path)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == [flag]
+    again = _command(command[1:])
+    assert (again.mining, again.members_notified) == (served, True)
+    # A switch the run gave is replayed as given, and nothing is added beside it.
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--mining"])) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == ["--mining"]
+
+
+def test_the_command_printed_again_replays_each_mining_option_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a budget is replayed rounded: the add the notice confirms would store
+    another budget than the one typed."""
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--mining-budget", "12345.67", "--quiet-period", "3600"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert command[command.index("--mining-budget") + 1] == "12345.67"
+    assert command[command.index("--quiet-period") + 1] == "3600"
+    again = _command(command[1:])
+    assert (again.mining_budget, again.quiet_period) == (12345.67, 3600)
 
 
 def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(

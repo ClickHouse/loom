@@ -2,6 +2,7 @@
 // the source card: the CLI's `inspect` prints the same lines, which both test against
 // sdk/testdata/mining_view_lines.json.
 import type { AppliedOption } from "../api/knowledge";
+import { hoursMinutes } from "./knowledgeSources";
 
 export interface MiningValue {
   /** The container as the selection stores it: a channel's id, a project's or a label's name. */
@@ -66,16 +67,6 @@ export function usdWords(value: unknown): string {
   return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 }
 
-/** `2 h 30 min`, `2 h`, `45 min` or `30 s`: whole hours and minutes, seconds under one. */
-export function spanWords(seconds: number): string {
-  if (seconds < 60) return `${Math.max(seconds, 0)} s`;
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (!hours) return `${rest} min`;
-  return rest ? `${hours} h ${rest} min` : `${hours} h`;
-}
-
 /** The sentence why the switch holds; "" for none. */
 export function miningReason(view: Pick<MiningView, "default_reason" | "origin">): string {
   const words = REASONS[view.default_reason];
@@ -134,7 +125,7 @@ export function miningQueued(view: Pick<MiningView, "queued">): string {
 
 export function miningQuiet(view: Pick<MiningView, "quiet_period_s" | "quiet_period_default">): string {
   const quiet = view.quiet_period_s;
-  const words = typeof quiet === "number" && Number.isInteger(quiet) && quiet > 0 ? spanWords(quiet) : "none";
+  const words = typeof quiet === "number" && Number.isInteger(quiet) && quiet > 0 ? hoursMinutes(quiet) : "none";
   return `Quiet period: ${words}${view.quiet_period_default === false ? "" : DEFAULT}`;
 }
 
@@ -164,18 +155,26 @@ export const MINING_CHOICES: readonly { value: MiningChoice; label: string }[] =
 export const MINING_CHOICE_HELP =
   "The default is on only for the kinds of source whose decision quality check passed; the confirmation says which it took. Off: the documents are still copied and searched, and no decision is saved from them.";
 
-/** The `mine_decisions` a choice sends: none for the default. */
-export function miningChoiceBody(choice: MiningChoice): { mine_decisions?: boolean } {
-  return choice === "default" ? {} : { mine_decisions: choice === "on" };
+/** What an add's answer says of the switch it took by default. */
+export interface MiningAnswer {
+  applied?: AppliedOption[] | null;
+  /** The origin the default followed; sent with every default `applied` reports. */
+  mining_origin?: string;
 }
 
-/** The confirmation's line for the switch an add took by default, from its answer's
- *  `applied`; "" when the add sent one or took none. */
-export function miningAppliedLine(answer: { applied?: AppliedOption[] | null; mining_origin?: string }): string {
+/** The switch an add took by default, from its answer's `applied`; null when the add sent
+ *  one or took none. */
+export function miningDefault(answer: MiningAnswer): boolean | null {
   const taken = (answer.applied ?? []).find((a) => a.field === "mine_decisions");
-  if (!taken) return "";
-  const origin = answer.mining_origin || "these";
-  return taken.served === true
-    ? `Decision mining: on by default for ${origin} sources, whose decision quality check passed`
-    : `Decision mining: off by default for ${origin} sources until their decision quality check passes`;
+  return taken ? taken.served === true : null;
+}
+
+/** The confirmation's line for the switch an add took by default; "" when the add sent one
+ *  or took none. */
+export function miningAppliedLine(answer: MiningAnswer): string {
+  const on = miningDefault(answer);
+  if (on === null) return "";
+  return on
+    ? `Decision mining: on by default for ${answer.mining_origin} sources, whose decision quality check passed`
+    : `Decision mining: off by default for ${answer.mining_origin} sources until their decision quality check passes`;
 }

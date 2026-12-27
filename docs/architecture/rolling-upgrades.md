@@ -24552,11 +24552,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      preselects mining on and sends no switch for it, so an add it posts to N takes the
      origin default, off unless listed, while the tab showed on and reads no `applied`:
      reload the dashboard after the rollout, and check the switch of a source added from
-     an older tab.
+     an older tab. A Slack add's notice names decision mining by the switch its dry run
+     answered, the default of the replica that served it, and the add that confirms the
+     notice may reach a replica that defaults otherwise: N-1, or N with another
+     `knowledge_mine_decisions_default_origins`, which is not live. N's CLI therefore
+     prints the confirming command with `--mining` or `--no-mining` from the dry run's
+     `applied`, and N's dashboard sends that switch with the Add after its Check, so
+     either build stores the switch the posted notice named. An add confirmed from an
+     N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining with
+     each channel's notice recorded as naming it: turn such a source's mining off after
+     the rollout.
      **Rollback**: N-1 reads the switch N stored, so a source N added with its default
      off stays off, and keeps `default_reason` in a controls write as it keeps the other
-     options. `tests/unit/test_mining_defaults.py` checks N's side; the mixed-version
-     gate does not check this rule.
+     options. `tests/unit/test_mining_defaults.py` and, for the Slack notice,
+     `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

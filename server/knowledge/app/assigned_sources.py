@@ -747,7 +747,7 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         # Before the registry row: a controls row of a source id the registry never held
         # is read as no row.
-        await _write_mining(plan, mined.keys)
+        switched = await _write_mining(plan, mined.keys)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
         detail = plan.detail
@@ -795,7 +795,7 @@ async def handle_knowledge_source_worker_assign(
         name=plan.name,
         source_id=plan.row.source_id,
         created=plan.created,
-        changed=plan.changed or owned,
+        changed=plan.changed or owned or switched,
         mailboxes=mail.mailboxes,
         switch=plan.switch.way if plan.switch is not None else "",
         contract=contract,
@@ -822,6 +822,15 @@ def _require_minable(input: WorkerAssignFields, plan: _Plan) -> None:
         raise BadConfigError(why, reason="mine_decisions")
 
 
+def _later_switch(input: WorkerAssignFields, plan: _Plan) -> dict[str, Any] | None:
+    """The mining options a later call's sent switch sets on a source that may mine, set by
+    an admin; None for the call that makes the source, a call that sends none, and a
+    source whose documents are never mined."""
+    if plan.created or input.mine_decisions is None or mining.refusal(plan.row):
+        return None
+    return mining_defaults.admin_switch(input.mine_decisions)
+
+
 async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _Mining:
     """The switch the assignment stores in its source's controls, checked before any
     write. The call that makes the source stores the switch sent, else the default for the
@@ -833,13 +842,14 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     none."""
     _require_minable(input, plan)
     sent = input.mine_decisions
-    if mining.refusal(plan.row) or (sent is None and not plan.created):
-        return _Mining()
+    if not plan.created or mining.refusal(plan.row):
+        later = _later_switch(input, plan)
+        if later is not None:
+            await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+        return _Mining(later)
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
     if sent is not None:
         await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
-        if not plan.created:
-            return _Mining(mining_defaults.admin_switch(sent))
     elif not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return _Mining(origin=origin)
     choice = mining_defaults.choose(
@@ -852,13 +862,13 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     return _Mining(keys, source_ops._mining_applied(choice), origin)
 
 
-async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> None:
-    """Set `keys` in the mining options of `plan`'s source under the sources lease: a new
-    controls row of the defaults for a source the assignment makes, else the stored row
-    with every other control and mining key kept; a row that already holds them writes
-    nothing."""
+async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> bool:
+    """Set `keys` in the mining options of `plan`'s source under the sources lease, and
+    whether that wrote: a new controls row of the defaults for a source the assignment
+    makes, else the stored row with every other control and mining key kept; a row that
+    already holds them writes nothing."""
     if keys is None:
-        return
+        return False
     row = plan.row
     if plan.created:
         defaults = controls_domain.defaults(row.kind, row.source_id)
@@ -866,18 +876,29 @@ async def _write_mining(plan: _Plan, keys: Mapping[str, Any] | None) -> None:
         await source_ops._insert_add_controls(
             row, (dataclasses.replace(defaults, mining_json=mining_json), "")
         )
-        return
-    stored = await source_controls.stored_controls(row)
-    before = controls_domain.mining_options(stored.controls.mining_json)
-    after = {**before, **keys}
-    if after == before:
-        return
+        return True
+    merged = await _merged_mining(row, keys)
+    if merged is None:
+        return False
+    stored, after = merged
     await source_controls.write_controls(
         row,
         dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
         actor=writer_actor(),
         raw_scope=stored.raw_scope,
     )
+    return True
+
+
+async def _merged_mining(
+    row: KnowledgeSource, keys: Mapping[str, Any]
+) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+    """The stored controls of the existing source `row` and its mining options with `keys`
+    set; None when they already hold them."""
+    stored = await source_controls.stored_controls(row)
+    before = controls_domain.mining_options(stored.controls.mining_json)
+    after = {**before, **keys}
+    return None if after == before else (stored, after)
 
 
 async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
@@ -934,6 +955,8 @@ async def handle_knowledge_source_worker_assign_preview(
     stored = await _owner_card(plan, {**owner, **sent})
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
+    later = _later_switch(input, plan)
+    switched = later is not None and await _merged_mining(plan.row, later) is not None
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
@@ -954,7 +977,7 @@ async def handle_knowledge_source_worker_assign_preview(
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        changed=plan.changed or card,
+        changed=plan.changed or card or switched,
         access_rule=rule,
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",

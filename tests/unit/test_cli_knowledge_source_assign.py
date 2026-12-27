@@ -58,19 +58,20 @@ def server(monkeypatch: pytest.MonkeyPatch) -> _Server:
     return fake
 
 
+@pytest.mark.parametrize("switch", [[], ["--mining"], ["--no-mining"]])
 def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_command(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], switch: list[str]
 ) -> None:
     """Fails when a widening refused `preview_required` exits other than 2, prints the
     refusal before what it widens, does not print the preview as JSON, or prints a
-    confirming command that does not send the same flags and the preview's hash. The one
-    assignment sent was refused, so nothing is written."""
+    confirming command that does not send the same flags, the mining switch included, and
+    the preview's hash. The one assignment sent was refused, so nothing is written."""
     server.refusal = {
         "code": "PRECONDITION_FAILED",
         "message": "widening needs a preview",
         "reason": "preview_required",
     }
-    assert run_source([*ASSIGN, "--access", "namespace"]) == 2
+    assert run_source([*ASSIGN, "--access", "namespace", *switch]) == 2
     out, err = capsys.readouterr()
     assert [op for op, _ in server.requests] == [
         "knowledge.source.worker_assign",
@@ -92,6 +93,7 @@ def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_comma
     assert words[words.index("--preview-sha256") + 1] == HASH
     assert words[words.index("--access") + 1] == "namespace"
     assert words[words.index("--item") + 1] == "page-1"
+    assert [w for w in words if w in ("--mining", "--no-mining")] == switch
 
 
 def test_a_changed_preview_says_to_preview_again_and_exits_2(

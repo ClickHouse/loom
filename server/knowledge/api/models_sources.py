@@ -3649,8 +3649,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "documents; false writes the documents and mines none. null takes the default for the "
         "source's origin, on only for an origin knowledge_mine_decisions_default_origins "
         "lists, reported in `applied`. A mirrored source and a rolling gdrive source take no "
-        "default and are not mined: true is refused (BAD_CONFIG) for a rolling one. A "
-        "connected or crawl source is mirrored and never mined.",
+        "default and are not mined: true is refused (BAD_CONFIG) for either. A connected or "
+        "crawl source is mirrored and never mined.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -5538,8 +5538,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote the source's registry row or its card, false when the
-    # assignment was already as sent; a contract change shows in `contract`.
+    # Whether this call wrote the source's registry row, its card or its mining switch,
+    # false when the assignment was already as sent; a contract change shows in `contract`.
     changed: bool = False
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,

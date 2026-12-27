@@ -137,7 +137,9 @@ as `{"bot_token": "xoxb-…"}`.
 **On the dashboard**, open the namespace's **Sources**, choose **Add a source**, then the
 kind **Slack channels**. Paste the channel links or ids, one per line, and the bot
 token, and choose **Check**. Once the check passes, post the notice it shows in each
-channel, tick the box, and choose **Add**.
+channel, tick the box, and choose **Add**. With **Default for this kind of source**, Add
+sends the mining switch the checked notice was written for, so the source mines only if
+the notice said so.
 
 **With the server CLI**, a dry run checks every channel and prints the notice and the
 command that adds the source. `--mining` mines its decisions, as the notice above says;
@@ -149,7 +151,9 @@ loom knowledge source add --namespace eng --name eng-slack --kind slack \
   --dry-run
 ```
 
-Post the notice, then run the printed command, which ends in `--members-notified`.
+Post the notice, then run the printed command, which ends in `--members-notified`. Run
+without `--mining` or `--no-mining`, the printed command carries the one the dry run's
+default took, which the notice names.
 
 **Over HTTP**, send `knowledge.source.add` with `dry_run: true` first, then with
 `members_notified: true`:

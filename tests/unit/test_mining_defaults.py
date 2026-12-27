@@ -36,7 +36,7 @@ from server.knowledge.domain.mining_defaults import (
 from server.knowledge.domain.source_controls import Controls, StoredControls, defaults
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import Settings, settings
-from tests.unit.test_assigned_source import _assign, _refusal
+from tests.unit.test_assigned_source import _assign, _preview, _refusal
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -302,6 +302,22 @@ def test_a_first_assignment_takes_its_shape_s_default_and_a_later_one_keeps_it(
         {"default_reason": SET_BY_ADMIN, "mine_decisions": True},
         {"default_reason": SET_BY_ADMIN, "mine_decisions": False},
     ]
+
+
+def test_a_later_assignment_that_sends_only_the_switch_answers_and_previews_a_change(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later call that changes only the switch answers `changed: false` or its
+    preview says the assignment would write nothing, or when a switch the source already
+    holds reads as a change."""
+    kept = _assigned_controls(monkeypatch, registry)
+    _assign()
+    assert _assign().changed is False
+    assert _preview(mine_decisions=True).changed is True and kept["written"] == []
+    assert _assign(mine_decisions=True).changed is True and len(kept["written"]) == 1
+    # Sent again, the switch is already as sent: nothing would be written, and nothing is.
+    assert _preview(mine_decisions=True).changed is False
+    assert _assign(mine_decisions=True).changed is False and len(kept["written"]) == 1
 
 
 def test_a_first_assignment_of_a_listed_origin_mines(

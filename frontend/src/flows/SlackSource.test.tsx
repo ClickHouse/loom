@@ -118,8 +118,8 @@ afterEach(() => {
   useStore.setState({ whoami: null });
 });
 
-async function fillSlack() {
-  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Eng" noun="namespace" onAdded={vi.fn()} />);
+async function fillSlack(onAdded = vi.fn()) {
+  render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Eng" noun="namespace" onAdded={onAdded} />);
   fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "eng-slack" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Channels" }), {
@@ -191,6 +191,40 @@ describe("adding a slack source", () => {
       members_notified: true,
       dry_run: false,
     });
+  });
+
+  // Fails when the add after a check sends no switch: the notice the members were told names
+  // decision mining by the default the check took, and a server that defaults otherwise
+  // would store a switch the notice never named.
+  it.each([false, true])("adds with the mining switch the checked notice names (%s)", async (served) => {
+    const applied = [
+      {
+        field: "mine_decisions",
+        requested: null,
+        served,
+        setting: "knowledge_mine_decisions_default_origins",
+        reason: "default",
+      },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addAnswer(dryRun),
+      ...(dryRun ? { applied, mining_origin: "chat" } : {}),
+    }));
+    const onAdded = vi.fn();
+    await fillSlack(onAdded);
+    fireEvent.change(screen.getByLabelText(/^Contact for removal requests/), { target: { value: "privacy@acme.io" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    expect(sentBody(1)).toMatchObject({ mine_decisions: served, members_notified: true, dry_run: false });
+    // The add sent the switch, so its answer names no default: the check's line is the one.
+    expect(onAdded.mock.calls[0]?.[4]).toBe(
+      served
+        ? "Decision mining: on by default for chat sources, whose decision quality check passed"
+        : "Decision mining: off by default for chat sources until their decision quality check passes",
+    );
   });
 
   // Fails when an add an older server stored without the statement or the window reads as a

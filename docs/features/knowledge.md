@@ -1021,13 +1021,13 @@ The store's API hosts are fixed in the server, so a registered source cannot poi
 server at another host. The credential is sealed at rest under its own purpose
 (`loom secrets reseal` covers it), held in memory only for a probe, never returned by
 any op and never written to an audit row. `add` records the namespace, name, kind,
-items, `include`, config, `mine_decisions` (as sent, else the switch its default
-stored) and `dry_run`; `update` the namespace, name, the items added and removed, the
-new `include` and `mine_decisions`; `rotate` the namespace and name; `sync_now` its input (namespace, name and `full`); `remove` the
-namespace, name and `delete_documents`, and with it the reason, the requester (a principal
-lower-cased, an email address only as its person hash, salted by the org as an erasure's
-row holds a person), the documents left and on hold, and the change that records the
-removal.
+items, `include`, config, `mine_decisions` (as sent, else the switch its default stored)
+and `dry_run`; `update` the namespace, name, the items added and removed, the new
+`include` and `mine_decisions`; `rotate` the namespace and name; `sync_now` its input
+(namespace, name and `full`); `remove` the namespace, name and `delete_documents`, and
+with it the reason, the requester (a principal lower-cased, an email address only as its
+person hash, salted by the org as an erasure's row holds a person), the documents left
+and on hold, and the change that records the removal.
 `check` is admin-only because its probe spends the source's rate limit.
 
 A probe checks a sample of the items: every item while there are at most 20, otherwise
@@ -4960,10 +4960,10 @@ later from `mine_decisions` sent alone on `knowledge.source.update` or sent agai
 `knowledge.source.worker_assign`: its switch is stored with the source's controls, since
 every assignment rewrites its registration, and is written once every live process runs
 the build that mines such a source (`OVERLOADED`, `rollout_incomplete` before; a default
-stores nothing before then, so the source reads off). A Slack source is the exception: each channel it reads
-records whether the notice its members were told named mining, and once mining is on, a
-channel told a notice without it is read and not mined (status `mining_pending_notice`)
-until an admin confirms the new notice in it
+stores nothing before then, so the source reads off). A Slack source is the exception:
+each channel it reads records whether the notice its members were told named mining, and
+once mining is on, a channel told a notice without it is read and not mined (status
+`mining_pending_notice`) until an admin confirms the new notice in it
 ([turning mining on](../guides/slack-channels.md#turning-mining-on)). Turning mining on
 for one waits for every process to run a build that holds such channels back
 (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
@@ -5019,8 +5019,8 @@ origin. A source's origin is `meeting` for `recording`, `chat` for `slack`, `iss
 worker subject takes it from the shape its first assignment declares (`email` for
 `email_thread`, else `document`). A switch sent with the add or with the assignment that
 makes the source is stored as sent, and a source whose documents are never mined (a
-mirrored one, a rolling Drive source) takes no default and stores off. Changing the
-setting changes no stored source.
+mirrored one, a rolling Drive source) takes no default, stores off and refuses `true`
+(`BAD_CONFIG`). Changing the setting changes no stored source.
 
 An add or a first assignment that took the default names it in `applied`
 (`{"field": "mine_decisions", "requested": null, "served": false, "setting":
@@ -5157,7 +5157,9 @@ whether that is the deployment's, its quiet period and, while its switch is on, 
 spent in the current UTC day, the documents queued for the next day's budget and pending,
 and whether its stored documents are still being found (`discovering`); a source whose
 switch is off answers 0 and false for them, and costs no read. A source whose documents
-are never mined answers `not_mined`, the sentence that says why, and nothing else of it.
+are never mined answers `not_mined`, the sentence that says why: a client reads it first,
+since the view's other fields are left at their zero values. A failed read of the spend or
+of the discovery state leaves its figures at 0 and names `mining_unread` in `degraded`.
 A switch sent to a source assigned to a worker subject, by `knowledge.source.update` or a
 later `knowledge.source.worker_assign`, stores `set_by_admin` with it. A native source's
 switch lives apart from its mining options, so an update of it stores no reason: a

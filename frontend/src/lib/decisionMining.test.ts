@@ -2,14 +2,7 @@
 // the vectors the CLI's test reads, sdk/testdata/mining_view_lines.json.
 import { describe, expect, it } from "vitest";
 import { repositoryText } from "../test/opNames";
-import {
-  type MiningView,
-  miningAppliedLine,
-  miningChoiceBody,
-  miningLines,
-  spanWords,
-  usdWords,
-} from "./decisionMining";
+import { type MiningView, miningAppliedLine, miningDefault, miningLines, usdWords } from "./decisionMining";
 
 type Vector = { case: string; view: MiningView; lines: string[] };
 // null in a frontend-only checkout, which has no sdk tree.
@@ -50,31 +43,18 @@ describe("miningLines", () => {
   });
 });
 
-describe("the words of an amount and a span", () => {
+describe("the words of an amount", () => {
   it("prints whole dollars bare and cents with two places", () => {
     expect(usdWords(25)).toBe("$25");
     expect(usdWords(3.1)).toBe("$3.10");
     expect(usdWords(undefined)).toBe("$0");
   });
-
-  it("prints hours and minutes, and seconds under one", () => {
-    expect(spanWords(21_600)).toBe("6 h");
-    expect(spanWords(5_400)).toBe("1 h 30 min");
-    expect(spanWords(120)).toBe("2 min");
-    expect(spanWords(30)).toBe("30 s");
-  });
 });
 
-describe("the add form's mining choice", () => {
-  // Fails when the default sends a value the server would store as chosen.
-  it("sends nothing for the default and the switch for On and Off", () => {
-    expect(miningChoiceBody("default")).toEqual({});
-    expect(miningChoiceBody("on")).toEqual({ mine_decisions: true });
-    expect(miningChoiceBody("off")).toEqual({ mine_decisions: false });
-  });
+describe("the default an add took", () => {
+  const applied = (served: boolean) => [{ field: "mine_decisions", requested: null, served }];
 
   it("words the default the server took, and nothing for one the add sent", () => {
-    const applied = (served: boolean) => [{ field: "mine_decisions", requested: null, served }];
     expect(miningAppliedLine({ applied: applied(true), mining_origin: "meeting" })).toBe(
       "Decision mining: on by default for meeting sources, whose decision quality check passed",
     );
@@ -83,5 +63,11 @@ describe("the add form's mining choice", () => {
     );
     expect(miningAppliedLine({ applied: [] })).toBe("");
     expect(miningAppliedLine({})).toBe("");
+  });
+
+  it("reads the switch the server took, and none for an add that sent one", () => {
+    expect(miningDefault({ applied: applied(true) })).toBe(true);
+    expect(miningDefault({ applied: applied(false) })).toBe(false);
+    expect(miningDefault({ applied: [] })).toBeNull();
   });
 });

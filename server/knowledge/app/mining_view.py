@@ -2,17 +2,19 @@
 and `knowledge.source.inspect` serve as `mining`, the one object the source card and `loom
 knowledge source inspect` print (docs/features/knowledge.md#a-sources-mining-state).
 
-Given a page's mining counts, it reads the UTC day's spend and the scan's discovery state,
-one statement each for the sources of the page that mine; a source whose switch is off
-waits for nothing and spends nothing. The counts are read once every live process runs the
-decision mining worker (DECISION_MINING_MIGRATION), before which an older process mines in
-its sync pass and none of them is kept. A source whose documents are never mined is served
-why, and nothing else.
+Given a page's mining counts, it reads the UTC day's spend and the scan's discovery state
+together, one statement each for the sources of the page that mine; a source whose switch
+is off waits for nothing and spends nothing, and a read that fails leaves its figures at 0,
+noted, rather than failing the list or inspect. The counts are read once every live
+process runs the decision mining worker (DECISION_MINING_MIGRATION), before which an older
+process mines in its sync pass and none of them is kept. A source whose documents are
+never mined is served why, its other fields left at their zero values.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+import asyncio
+from collections.abc import Awaitable, Collection, Mapping, Sequence
 
 from server.core.datetimes import utc_now
 from server.knowledge.api.models_sources import (
@@ -28,6 +30,7 @@ from server.knowledge.domain.source_controls import MiningOptions
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import mining_spend
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -37,13 +40,15 @@ async def views(
     names: Mapping[str, Mapping[str, str]],
     counts: Mapping[str, mining_store.Counts] | None,
     mail: Collection[str],
+    *,
+    op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
     """source name -> its view, for each of `sources` (a source with its stored mining
     options, `Controls.mining_json`); `names` holds, by source name, the name the caller is
     shown for each container id of its items, `counts`, by source id, the documents
     waiting of the sources that mine (None for no such source, and before the fleet mark,
     when no spend or discovery state is read), and `mail` the ids of the mail sources,
-    whose cards hold mail fields."""
+    whose cards hold mail fields. A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 
@@ -59,10 +64,16 @@ async def views(
     spent: Mapping[str, float] = {}
     starting: set[str] = set()
     if counts is not None and (on := [s for s, raw in minable if mining.mines(s, raw)]):
-        spent = await mining_spend.today(
-            org, [(s.namespace, s.source_id) for s in on], utc_day(utc_now())
+        spent, starting = await asyncio.gather(
+            _or_empty(
+                mining_spend.today(
+                    org, [(s.namespace, s.source_id) for s in on], utc_day(utc_now())
+                ),
+                {},
+                op,
+            ),
+            _or_empty(backfilling(org, [s.source_id for s in on]), set(), op),
         )
-        starting = await backfilling(org, [s.source_id for s in on])
     for src, raw in minable:
         sid = src.source_id
         options = MiningOptions.parse(raw)
@@ -97,6 +108,15 @@ async def views(
             quiet_period_default=options.quiet_period_s is None,
         )
     return out
+
+
+async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
+    """`read`'s answer, or `empty` when it fails, noted for `op`."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — the mining figures must not fail the sources' answer
+        degradations.partial(op, "mining_unread", e)
+        return empty
 
 
 __all__ = ["views"]
