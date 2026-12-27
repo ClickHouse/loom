@@ -83,7 +83,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import kinds, mining_defaults, slack_follow
+from server.knowledge.domain import kinds, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.mining import served_mines
@@ -209,40 +209,27 @@ async def require_attested(
     backfill_days: int,
     items: list[dict[str, Any]],
     *,
+    mining: bool,
     retention_days: int = 0,
 ) -> None:
     """A slack add that writes a channel item needs `members_notified`: BAD_CONFIG
-    `members_not_notified` with the notice to post, before any Slack request. A dry run
-    passes: it answers the notice itself. A follow item reads nothing before each
-    channel's notice is confirmed, so it asks none. Another kind takes no attestation."""
+    `members_not_notified` with the notice to post, naming decision mining when the new
+    source mines (`mining`), before any Slack request. A dry run passes: it answers the
+    notice itself. A follow item reads nothing before each channel's notice is confirmed,
+    so it asks none. Another kind takes no attestation."""
     if kind != "slack" or input.dry_run or input.members_notified or not channel_items(items):
         return
     notice = await notice_for(
         input.org,
         input.namespace,
         backfill_days=backfill_days,
-        mining=add_mining(input),
+        mining=mining,
         retention_days=retention_days,
         audience=audience_of(source_ops.sent_options(input.kind_options)),
     )
     raise source_notices.notice_required(
         notice, message=MEMBERS_NOT_NOTIFIED, reason="members_not_notified"
     )
-
-
-def add_mining(input: KnowledgeSourceAddInput) -> bool:
-    """Whether a slack add's notice names decision mining: the switch the add stores, as
-    sent or by default for the chat origin (`mining_defaults.choose`), and never for member
-    access, which keeps the copies in the mirror, where nothing is mined."""
-    audience = audience_of(source_ops.sent_options(input.kind_options))
-    if audience == "members":
-        return False
-    return mining_defaults.choose(
-        mining_defaults.source_origin(domain.CHAT_KIND),
-        input.mine_decisions,
-        refused=False,
-        listed=settings.knowledge_mine_decisions_default_origin_set(),
-    ).on
 
 
 def audience_of(options: Mapping[str, Any]) -> str:
@@ -1905,7 +1892,6 @@ __all__ = [
     "WAITS_FOR_A_PLACE",
     "MiningWait",
     "add_answer",
-    "add_mining",
     "audience_of",
     "channels_answer",
     "check_summary",

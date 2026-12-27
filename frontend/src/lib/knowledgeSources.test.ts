@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  addedNotMined,
+  MIRRORED_NOT_MINED,
+  ROLLING_NOT_MINED,
   takesUnfurl,
   unfurlCountsLine,
   unfurlLine,
@@ -1239,6 +1242,31 @@ describe("the comments choice", () => {
     expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
     expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
     expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
+  });
+});
+
+// Fails when an add offers a mining choice for a source the server never mines, or sends
+// the choice made before the form's audience made it one.
+describe("a new source never mined", () => {
+  const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
+
+  it("is rolling, or kept for its channels' or teams' members or its meetings' attendees", () => {
+    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe(ROLLING_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
+    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
+    expect(addedNotMined({ ...teams, privateTeams: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...teams, privateTeams: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "recording", audience: "namespace" })).toBe("");
+  });
+
+  it("sends no mining switch, whatever was chosen", () => {
+    const sent = (f: SourceForm) => sourceAddBody("acme", "eng", f, true);
+    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
+    expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
   });
 });
 

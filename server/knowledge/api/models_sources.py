@@ -3004,7 +3004,8 @@ class KnowledgeSourceMiningView(BaseModel):
     daily_budget_usd: float = 0.0
     # Whether the budget is the deployment's (knowledge_source_mining_daily_budget_usd).
     daily_budget_default: bool = True
-    # What its mining spent in the current UTC day, in USD.
+    # What its mining spent in the current UTC day, in USD; this and the two counts read 0
+    # while its switch is off.
     spent_today_usd: float = 0.0
     # Documents waiting for the next UTC day's budget.
     queued: int = 0

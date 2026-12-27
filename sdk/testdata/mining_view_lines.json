@@ -282,5 +282,27 @@
     "lines": [
       "Decision mining: not mined. Decisions are mined only from a source shown to every reader of its namespace."
     ]
+  },
+  {
+    "case": "never mined, a rolling source",
+    "view": {
+      "mine_decisions": false,
+      "origin": "",
+      "default_reason": "",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 0.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 0,
+      "quiet_period_default": true,
+      "not_mined": "A rolling Drive source's copies are derived again within its rolling_days window and a decision would outlive them, so its documents are not mined."
+    },
+    "lines": [
+      "Decision mining: not mined. A rolling Drive source's copies are derived again within its rolling_days window and a decision would outlive them, so its documents are not mined."
+    ]
   }
 ]

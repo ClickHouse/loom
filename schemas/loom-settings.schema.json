@@ -4923,7 +4923,7 @@
         "knowledge_mine_decisions_default_origins": {
           "default": "",
           "type": "string",
-          "description": "The origins (meeting, chat, email, issue, document; comma-separated) whose new sources mine decisions when the add, or a worker source's first assignment, sends no switch: the origins whose decision quality check passed. \"\" mines no new source by default. A stored source keeps its switch."
+          "description": "Origins (meeting, chat, email, issue, document; comma-separated) whose new sources mine decisions when their add or first assignment sends no switch; \"\" mines none by default."
         },
         "knowledge_mining_queue_alert_days": {
           "default": 3,

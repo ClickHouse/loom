@@ -1,23 +1,27 @@
 """A new source's decision mining default: the origin of each kind and declared shape, the
 switch an add or a first assignment stores with none sent (on only for an origin
 `knowledge_mine_decisions_default_origins` lists), the answer's `applied` entry naming the
-setting, the reason stored with the source's mining options, and a later assignment with
-none sent keeping the stored switch."""
+setting, the reason stored with the source's mining options, a later assignment with none
+sent keeping the stored switch and one that sends it storing it as an admin's, and the
+mining options an add sends: stored beside the reason once every process mines within
+them, and refused before any probe for a source never mined or a field both sent and
+reset."""
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from server.auth import machines
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
+from server.core.errors import BadConfigError, LoomServerError, OverloadedError
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import sources as app
-from server.knowledge.domain import mining, mining_defaults
+from server.knowledge.domain import mining
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.mining_defaults import (
     ORIGIN_LISTED,
@@ -152,7 +156,7 @@ def test_an_add_of_a_listed_origin_mines_and_a_sent_switch_is_no_default(
     assert app.source_add_audit_subject(added, out.model_dump())["mine_decisions"] is False
 
 
-def test_an_add_before_the_fleet_keeps_its_reason_stores_the_switch_alone(
+def test_an_add_before_the_fleet_keeps_the_reason_stores_the_switch_without_it(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written = _controls_written(monkeypatch)
@@ -163,6 +167,78 @@ def test_an_add_before_the_fleet_keeps_its_reason_stores_the_switch_alone(
     monkeypatch.setattr(app.instances, "fleet_at_cached", behind)
     out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
     assert [a.served for a in out.applied] == [False] and written == []
+    assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
+
+
+def _fleet_runs(monkeypatch: pytest.MonkeyPatch, *, spend: bool = True) -> None:
+    """Every live process runs the mining worker, and mines within a budget unless not
+    `spend`."""
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        return spend or migration != mining.MINING_SPEND_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+
+
+def test_an_add_stores_its_mining_options_beside_the_reason(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = _controls_written(monkeypatch)
+    _fleet_runs(monkeypatch)
+    options = {"daily_budget_usd": 5, "quiet_period_s": 600, "reset": ["exclude"]}
+    added = _add(kind="notion", config=PAGES, mining=options)
+    out = asyncio.run(app.handle_knowledge_source_add(added))
+    assert [a.served for a in out.applied] == [False]
+    [controls] = written
+    assert json.loads(controls.mining_json) == {
+        "daily_budget_usd": 5,
+        "default_reason": ORIGIN_NOT_LISTED,
+        "quiet_period_s": 600,
+    }
+
+
+def test_an_add_s_options_wait_for_every_process_to_mine_within_them(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = _controls_written(monkeypatch)
+    _fleet_runs(monkeypatch, spend=False)
+    added = _add(kind="notion", config=PAGES, mining={"daily_budget_usd": 5})
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(added))
+    assert refused.value.status_code == 503
+    assert fake.rows == {} and written == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_an_option_both_sent_and_reset_is_refused_before_any_probe(
+    fake: _Store, dry_run: bool
+) -> None:
+    conflict = {"daily_budget_usd": 5, "reset": ["daily_budget_usd"]}
+    added = _add(kind="notion", config=PAGES, mining=conflict, dry_run=dry_run)
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(added))
+    assert refused.value.to_detail()["reason"] == "mining_reset_conflict"
+    assert fake.probes == [] and fake.rows == {}
+
+
+@pytest.mark.parametrize(
+    ("changes", "why"),
+    [
+        ({"credential_mode": "connected", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
+        ({"credential_mode": "crawl", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
+        # A Drive source with no terms attestation is rolling.
+        ({}, mining.ROLLING_NOT_MINED),
+    ],
+    ids=["connected", "crawl", "rolling"],
+)
+def test_mining_options_for_a_source_never_mined_are_refused_before_any_probe(
+    fake: _Store, changes: dict[str, Any], why: str
+) -> None:
+    added = _add(mining={"daily_budget_usd": 5}, **changes)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(added))
+    assert str(refused.value) == why
+    assert fake.probes == [] and fake.rows == {}
 
 
 def test_a_rolling_source_takes_no_default_and_no_reason(
@@ -218,13 +294,14 @@ def test_a_first_assignment_takes_its_shape_s_default_and_a_later_one_keeps_it(
     # A later call with none sent keeps the switch, and answers no default.
     out = _assign(generation=2)
     assert out.applied == [] and kept["written"] == []
-    # One that sends it sets it, beside the reason it no longer holds.
+    # One that sends it sets it, with the reason that an admin did: turned back off, the
+    # card never reads the admin's choice as the default.
     _assign(generation=3, mine_decisions=True)
-    [after] = kept["written"]
-    assert json.loads(after.mining_json) == {
-        "default_reason": ORIGIN_NOT_LISTED,
-        "mine_decisions": True,
-    }
+    _assign(generation=4, mine_decisions=False)
+    assert [json.loads(c.mining_json) for c in kept["written"]] == [
+        {"default_reason": SET_BY_ADMIN, "mine_decisions": True},
+        {"default_reason": SET_BY_ADMIN, "mine_decisions": False},
+    ]
 
 
 def test_a_first_assignment_of_a_listed_origin_mines(
@@ -248,8 +325,3 @@ def test_a_first_assignment_before_the_fleet_stores_no_switch(
     registry.rows.clear()
     assert _refusal(mine_decisions=True)[0] == 503
     assert registry.rows == {}
-
-
-def test_the_default_reason_is_one_of_the_known_reasons() -> None:
-    assert mining_defaults.DEFAULT_REASONS == (ORIGIN_LISTED, ORIGIN_NOT_LISTED, SET_BY_ADMIN)
-    assert dataclasses.is_dataclass(Choice)

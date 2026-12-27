@@ -281,7 +281,7 @@ def _register_assign(ssub: Any) -> None:
         "own",
     )
     _mailing(p_assign, shape=True)
-    _mining(p_assign, default=True)
+    _mining(p_assign, left_out=_MINING_LEFT_OUT_ASSIGN)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -465,7 +465,7 @@ def _register_add(ssub: Any) -> None:
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
-    _mining(p_add, default=True)
+    _mining(p_add, left_out=_MINING_LEFT_OUT_ADD)
     _mining_options(p_add)
     p_add.add_argument(
         "--backfill-days",
@@ -1182,17 +1182,25 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
     )
 
 
-def _mining(p: argparse.ArgumentParser, *, default: bool = False) -> None:
+# What `--mining` left out stores on `add`, and on `assign`, whose first call makes the source.
+_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin."
+_MINING_LEFT_OUT_ASSIGN = (
+    "Left out: on the call that makes the source, the default for its origin; on a later "
+    "call, the stored switch."
+)
+
+
+def _mining(p: argparse.ArgumentParser, *, left_out: str = "") -> None:
     """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
-    stored value, or with `default` (a new source) takes the default for its origin."""
-    then = " Left out: the default for the source's origin." if default else ""
+    stored value, or for a new source takes the default for its origin (`left_out`, the
+    help's sentence saying so)."""
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--mining",
         dest="mining",
         action="store_true",
         default=None,
-        help=f"Mine decisions from this source's documents.{then}",
+        help=f"Mine decisions from this source's documents. {left_out}".rstrip(),
     )
     group.add_argument(
         "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
@@ -1205,8 +1213,9 @@ _DEFAULT = "default"
 _SELECT_ALL = "all"
 _EXCLUDE_NONE = "none"
 # The bounds of the options `knowledge.source.update` takes (`KnowledgeSourceMiningOptions`).
-_MINING_BUDGET_MAX = 100_000
-_QUIET_PERIOD_MAX = 604_800
+# A test holds them equal: importing the model here would load it at every start of `loom`.
+MINING_BUDGET_MAX = 100_000
+QUIET_PERIOD_MAX = 604_800
 # The dests of the mining option flags, each None or [] when not given.
 _MINING_OPTIONS = ("mining_budget", "quiet_period", "mining_select", "mining_exclude")
 
@@ -1219,7 +1228,7 @@ def _mining_options(p: argparse.ArgumentParser) -> None:
         default=None,
         metavar="USD|default",
         help="USD the source's decision mining may spend in a UTC day, 0 to "
-        f"{_MINING_BUDGET_MAX:,} (0 pauses it); default takes the deployment's",
+        f"{MINING_BUDGET_MAX:,} (0 pauses it); default takes the deployment's",
     )
     p.add_argument(
         "--quiet-period",
@@ -1227,7 +1236,7 @@ def _mining_options(p: argparse.ArgumentParser) -> None:
         default=None,
         metavar="SECONDS|default",
         help="Seconds a chat, issue or email thread waits after its last message before it is "
-        f"mined, 0 to {_QUIET_PERIOD_MAX:,}; default takes the deployment's",
+        f"mined, 0 to {QUIET_PERIOD_MAX:,}; default takes the deployment's",
     )
     p.add_argument(
         "--mining-select",
@@ -1250,24 +1259,24 @@ def _mining_options(p: argparse.ArgumentParser) -> None:
 
 
 def _mining_budget(value: str) -> float | str:
-    """`--mining-budget`: USD from 0 to `_MINING_BUDGET_MAX`, or `default`."""
+    """`--mining-budget`: USD from 0 to `MINING_BUDGET_MAX`, or `default`."""
     if value == _DEFAULT:
         return value
     usd = _finite(value, 0)
-    if usd is None or usd > _MINING_BUDGET_MAX:
+    if usd is None or usd > MINING_BUDGET_MAX:
         raise argparse.ArgumentTypeError(
-            f"expected USD from 0 to {_MINING_BUDGET_MAX:,}, for example 50, or default"
+            f"expected USD from 0 to {MINING_BUDGET_MAX:,}, for example 50, or default"
         )
     return usd
 
 
 def _quiet_period(value: str) -> int | str:
-    """`--quiet-period`: whole seconds from 0 to `_QUIET_PERIOD_MAX`, or `default`."""
+    """`--quiet-period`: whole seconds from 0 to `QUIET_PERIOD_MAX`, or `default`."""
     if value == _DEFAULT:
         return value
-    if not value.isdigit() or int(value) > _QUIET_PERIOD_MAX:
+    if not value.isdigit() or int(value) > QUIET_PERIOD_MAX:
         raise argparse.ArgumentTypeError(
-            f"expected seconds from 0 to {_QUIET_PERIOD_MAX:,}, for example 3600, or default"
+            f"expected seconds from 0 to {QUIET_PERIOD_MAX:,}, for example 3600, or default"
         )
     return int(value)
 

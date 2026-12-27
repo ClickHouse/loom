@@ -212,6 +212,18 @@ def test_member_access_needs_sign_in_and_is_never_mined(
     assert "A language model reads them" not in out.notice
 
 
+def test_member_access_refuses_mining_options_before_any_slack_request(
+    world: _World, private: dict[str, Any]
+) -> None:
+    """Fails when a source kept in the mirror, whose documents are never mined, stores
+    mining options, or is refused only after Slack was asked."""
+    refused = _refusal(
+        app.handle_knowledge_source_add(_private_add(MEMBERS, mining={"daily_budget_usd": 5}))
+    )
+    assert (refused["code"], refused["message"]) == ("BAD_CONFIG", mining.NOT_SHOWN_TO_ALL)
+    assert world.slack.requests == [] and world.store.rows == {}
+
+
 def test_member_access_needs_mirrored_sources_and_namespace_access_does_not(
     world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

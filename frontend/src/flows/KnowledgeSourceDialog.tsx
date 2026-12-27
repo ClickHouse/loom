@@ -94,7 +94,7 @@ import {
   noticeFormChange,
   recordingAbout,
   recordingRefusal,
-  SOURCE_ADD_LABELS,
+  SOURCE_FIELD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
@@ -709,7 +709,7 @@ function SourceRegistration({
             new NotAppliedError("knowledge.source.add", missed, {
               governance: missed.includes("retention") || missed.includes("recording_links"),
               stored: "Added",
-              labels: SOURCE_ADD_LABELS,
+              labels: SOURCE_FIELD_LABELS,
               then: SOURCE_FIELD_THEN,
             }),
           );

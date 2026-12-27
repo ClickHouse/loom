@@ -826,10 +826,11 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     """The switch the assignment stores in its source's controls, checked before any
     write. The call that makes the source stores the switch sent, else the default for the
     origin of the shape it declares (`mining_defaults.choose`), with the reason; a later
-    call stores only a switch it sends. A sent switch waits for every live process to mine
-    assigned sources (503 `rollout_incomplete`); a default is stored once this process last
-    saw every live one do so (`fleet_at_cached`) and before then stores nothing, so the
-    source reads off. A source whose documents are never mined stores none."""
+    call stores only a switch it sends, set by an admin. A sent switch waits for every live
+    process to mine assigned sources (503 `rollout_incomplete`); a default is stored once
+    this process last saw every live one do so (`fleet_at_cached`) and before then stores
+    nothing, so the source reads off. A source whose documents are never mined stores
+    none."""
     _require_minable(input, plan)
     sent = input.mine_decisions
     if mining.refusal(plan.row) or (sent is None and not plan.created):
@@ -837,10 +838,10 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
     if sent is not None:
         await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+        if not plan.created:
+            return _Mining(mining_defaults.admin_switch(sent))
     elif not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return _Mining(origin=origin)
-    if not plan.created:
-        return _Mining({"mine_decisions": sent})
     choice = mining_defaults.choose(
         origin,
         sent,

@@ -1154,6 +1154,8 @@ export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a rolling source has no mining switch. */
 export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** Why a source kept in the namespace's mirror has no mining switch. */
+export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -4003,6 +4005,16 @@ export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
 }
 
+/** Why the new shared source the form adds is never mined, shown in place of its mining
+ *  control, whose choice the add then leaves out: a rolling source, or one kept in the
+ *  namespace's mirror (private channels or teams for their members, meetings for their
+ *  attendees); "" when it may be mined. */
+export function addedNotMined(f: SourceForm): string {
+  if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
+  const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
+  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+}
+
 /** Whether the form sends an app's client credentials: a shared tracker source whose
  *  credential is the app's. */
 export function linearApp(f: SourceForm): boolean {
@@ -5323,7 +5335,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...miningChoiceBody(f.mineDecisions),
+      ...(addedNotMined(f) ? {} : miningChoiceBody(f.mineDecisions)),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
@@ -5348,10 +5360,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // A rolling source is never mined, so it sends no switch; no repository is the default.
+      : // A source never mined sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...(isRolling({ kind: f.kind }) ? {} : miningChoiceBody(f.mineDecisions)),
+          ...(addedNotMined(f) ? {} : miningChoiceBody(f.mineDecisions)),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
@@ -5921,9 +5933,6 @@ export function nonBlankLines(text: string): string[] {
     .map((line) => line.trim())
     .filter(Boolean);
 }
-
-/** An add's words for the fields it sends. */
-export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = SOURCE_FIELD_LABELS;
 
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the

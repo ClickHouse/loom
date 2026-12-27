@@ -12,13 +12,17 @@ from typing import Any
 
 import pytest
 
+from server.cli.knowledge_source_inspect import mining_lines
 from server.knowledge.app import decision_mining, mining_view
 from server.knowledge.domain import mining
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.decision_mining import Counts
 from server.settings import settings
+from tests.unit.test_mining_view_lines import VECTORS
+from tests.unit.test_source_uri_prefix import _assigned
 
 ORG, NS = "acme", "eng"
+INBOX, PAGES = "6f1c1e9a-3b8e-4c1a-9d6e-0a1b2c3d4e5f", "7a2d2f0b-4c9f-4d2b-8e7f-1b2c3d4e5f60"
 
 
 def _chat(**changed: Any) -> KnowledgeSource:
@@ -36,7 +40,7 @@ def _chat(**changed: Any) -> KnowledgeSource:
 @pytest.fixture
 def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """Every spend and discovery read, each answering what the case put in `answers`."""
-    seen: dict[str, list[Any]] = {"spent": [], "starting": [], "mail": []}
+    seen: dict[str, list[Any]] = {"spent": [], "starting": []}
 
     async def spent(org: str, sources: Any, day: Any, **_: Any) -> dict[str, float]:
         seen["spent"].append(list(sources))
@@ -46,13 +50,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["starting"].append(list(ids))
         return {"id-chat"}
 
-    async def read_mail(org: str, namespace: str, keys: Any, **_: Any) -> list[Any]:
-        seen["mail"].append(list(keys))
-        return []
-
     monkeypatch.setattr(mining_view.mining_spend, "today", spent)
     monkeypatch.setattr(decision_mining, "backfilling", backfilling)
-    monkeypatch.setattr(mining_view.catalog_store, "read_mail", read_mail)
     monkeypatch.setattr(settings, "knowledge_source_mining_daily_budget_usd", 25.0)
     monkeypatch.setattr(settings, "knowledge_mining_quiet_period_seconds", 21_600)
     return seen
@@ -62,8 +61,9 @@ def _views(
     sources: list[tuple[KnowledgeSource, str]],
     counts: dict[str, Counts] | None,
     names: dict[str, dict[str, str]] | None = None,
+    mail: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    return asyncio.run(mining_view.views(ORG, sources, names or {}, counts))
+    return asyncio.run(mining_view.views(ORG, sources, names or {}, counts, mail))
 
 
 def test_a_view_holds_the_switch_its_reason_the_selection_by_name_and_the_counts(
@@ -102,8 +102,9 @@ def test_a_default_the_switch_no_longer_has_reads_as_set_by_an_admin(
     raw = json.dumps({"default_reason": "origin_listed"})
     view = _views([(_chat(mine_decisions=False), raw)], {})["eng-chat"]
     assert (view.mine_decisions, view.default_reason) == (False, "set_by_admin")
-    # Off, no discovery state is read.
-    assert view.discovering is False and reads["starting"] == []
+    # Off, it spends nothing and waits for nothing: no spend or discovery state is read.
+    assert (view.spent_today_usd, view.discovering) == (0.0, False)
+    assert reads == {"spent": [], "starting": []}
 
 
 def test_before_the_fleet_mark_no_count_spend_or_discovery_is_read(
@@ -122,6 +123,27 @@ def test_a_source_that_cannot_mine_is_served_why_and_nothing_is_read_for_it(
     view = _views([(mirrored, "")], {})["eng-chat"]
     assert view.not_mined == mining.refusal(mirrored)
     assert view.model_dump(mode="json")["not_mined"] == view.not_mined
-    assert reads == {"spent": [], "starting": [], "mail": []}
+    assert reads == {"spent": [], "starting": []}
     # A source that can mine leaves `not_mined` out of its answer.
     assert "not_mined" not in _views([(_chat(), "")], {})["eng-chat"].model_dump(mode="json")
+
+
+def test_a_rolling_source_is_served_its_vector_s_view(reads: dict[str, list[Any]]) -> None:
+    """Fails when the sentence a rolling source is not mined for reads otherwise on the card
+    and in `inspect` than the shared case says, its field name included."""
+    rolling = _chat(name="decks", kind="gdrive", source_id="id-decks")
+    [vector] = [r for r in VECTORS if r["case"] == "never mined, a rolling source"]
+    view = _views([(rolling, "")], {})["decks"]
+    assert view.model_dump(mode="json") == vector["view"]
+    assert mining_lines(view.model_dump(mode="json")) == vector["lines"]
+
+
+def test_a_mail_source_is_mined_as_email(reads: dict[str, list[Any]]) -> None:
+    """Fails when a worker source whose card holds mail fields is shown another origin than
+    the one its default followed."""
+    shown = _views(
+        [(_assigned("inbox", INBOX), ""), (_assigned("pages", PAGES), "")],
+        {},
+        mail=frozenset({INBOX}),
+    )
+    assert (shown["inbox"].origin, shown["pages"].origin) == ("email", "document")

@@ -16,6 +16,7 @@ import {
   BUDGET_LABEL,
   DecisionMining,
   QUIET_LABEL,
+  QUIET_SECONDS_LABEL,
   RAISE_BUDGET,
   SAVE_BUDGET,
   SAVE_QUIET,
@@ -200,6 +201,29 @@ describe("DecisionMining", () => {
     await user.click(screen.getByRole("button", { name: SAVE_QUIET }));
     await settle();
     expect(sent()).toEqual([{ name: "eng-chat", mining: { quiet_period_s: 5400 } }]);
+  });
+
+  // Fails when a value the CLI or the API stored opens its field in the error state, or a
+  // save with nothing typed rewrites it (90 s as 2 min).
+  it("shows a stored budget past cents and a quiet period of whole seconds as unchanged", async () => {
+    shown(source({ daily_budget_usd: 3.333, daily_budget_default: false, quiet_period_s: 90 }));
+    const budget = screen.getByLabelText(BUDGET_LABEL);
+    expect(budget).toHaveValue("3.333");
+    expect(screen.queryByText(/^Type an amount/)).toBeNull();
+    const quiet = screen.getByLabelText(QUIET_SECONDS_LABEL);
+    expect(quiet).toHaveValue("90");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: SAVE_BUDGET }));
+    await user.click(screen.getByRole("button", { name: SAVE_QUIET }));
+    await settle();
+    expect(sent()).toEqual([]);
+    await user.type(budget, "3");
+    expect(screen.getByText(/^Type an amount/)).toBeInTheDocument();
+    await user.clear(quiet);
+    await user.type(quiet, "120");
+    await user.click(screen.getByRole("button", { name: SAVE_QUIET }));
+    await settle();
+    expect(sent()).toEqual([{ name: "eng-chat", mining: { quiet_period_s: 120 } }]);
   });
 
   it("turns mining on alone, and shows the starting line until the next read", async () => {

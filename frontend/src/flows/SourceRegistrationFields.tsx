@@ -18,6 +18,7 @@ import { docsText } from "../lib/docsText";
 import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
   accessRuleWords,
+  addedNotMined,
   addFileType,
   ATTENDEES_NO_RETENTION,
   ATTENDEES_ONLY_TEXT,
@@ -36,7 +37,6 @@ import {
   fileTypesProblem,
   GITHUB_INSTALLATION_HELP,
   historyKind,
-  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   LINEAR_CREDENTIAL_OPTIONS,
@@ -60,7 +60,6 @@ import {
   RECORDING_LINKS_LABEL,
   RECORDING_SCOPE_OPTIONS,
   retentionNotReady,
-  ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
@@ -893,8 +892,8 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // A new shared source is no worker's: rolling whenever its kind is.
-  const rolling = isRolling({ kind: form.kind });
+  // Why the new shared source is never mined: rolling, or kept in the namespace's mirror.
+  const notMined = addedNotMined(form);
   // The tracker kind whose issue history the source reads; null for any other source.
   const history = historyKind(form);
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
@@ -1087,13 +1086,14 @@ export function SourceRegistrationFields({
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no control.
-                A rolling source is never mined either: the reason alone. The default sends
-                nothing, as the form cannot know the origin's default before the answer. */}
+                A shared source never mined, rolling or mirrored by its audience, shows the
+                reason alone. The default sends nothing, as the form cannot know the origin's
+                default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
-                {rolling ? (
+                {notMined ? (
                   <p className="text-sm">
-                    {MINE_DECISIONS_LABEL}: {ROLLING_NOT_MINED}
+                    {MINE_DECISIONS_LABEL}: {notMined}
                   </p>
                 ) : (
                   <>

@@ -24548,7 +24548,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      and stores nothing before it, and a sent switch answers 503 `OVERLOADED`, reason
      `rollout_incomplete`, as rule 973's update does. `knowledge.source.list` and
      `knowledge.source.inspect` answer `mining` on N and not on N-1, and N's dashboard
-     shows no mining card for an answer without it.
+     shows no mining card for an answer without it. A dashboard tab loaded from N-1
+     preselects mining on and sends no switch for it, so an add it posts to N takes the
+     origin default, off unless listed, while the tab showed on and reads no `applied`:
+     reload the dashboard after the rollout, and check the switch of a source added from
+     an older tab.
      **Rollback**: N-1 reads the switch N stored, so a source N added with its default
      off stays off, and keeps `default_reason` in a controls write as it keeps the other
      options. `tests/unit/test_mining_defaults.py` checks N's side; the mixed-version

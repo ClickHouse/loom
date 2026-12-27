@@ -81,8 +81,8 @@ NOT_SHOWN_TO_ALL: Final = (
     "Decisions are mined only from a source shown to every reader of its namespace."
 )
 ROLLING_NOT_MINED: Final = (
-    "mine_decisions: a rolling Drive source's copies are derived again within its "
-    "rolling_days window and a decision would outlive them, so its documents are not mined"
+    "A rolling Drive source's copies are derived again within its rolling_days window and "
+    "a decision would outlive them, so its documents are not mined."
 )
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after

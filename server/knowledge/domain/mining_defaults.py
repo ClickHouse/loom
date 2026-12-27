@@ -74,6 +74,12 @@ def choose(origin: str, sent: bool | None, *, refused: bool, listed: Collection[
     return Choice(on, ORIGIN_LISTED if on else ORIGIN_NOT_LISTED, defaulted=True)
 
 
+def admin_switch(on: bool) -> dict[str, bool | str]:
+    """The mining options an admin's sent switch sets on a source whose switch lives there
+    (one assigned to a worker subject): the switch, and the reason that it is theirs."""
+    return {"mine_decisions": on, REASON_KEY: SET_BY_ADMIN}
+
+
 def stored_reason(mining_json: str) -> str:
     """The reason a source's stored mining options record; '' for none, or one this build
     does not know."""
@@ -83,7 +89,8 @@ def stored_reason(mining_json: str) -> str:
 
 def shown_reason(reason: str, on: bool) -> str:
     """Why a source's switch holds, from its stored `reason`: a default whose value the
-    switch no longer has was changed by an admin since, which writes no reason."""
+    switch no longer has was changed by an admin since, on a native source, whose switch
+    lives apart from the reason."""
     if (reason == ORIGIN_LISTED and not on) or (reason == ORIGIN_NOT_LISTED and on):
         return SET_BY_ADMIN
     return reason

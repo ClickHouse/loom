@@ -33,13 +33,15 @@ import { NoticeChanged } from "../SlackNotice";
 export const MINING_HEADING = "Decision mining";
 export const BUDGET_LABEL = "Daily budget (USD)";
 export const QUIET_LABEL = "Quiet period (minutes)";
+export const QUIET_SECONDS_LABEL = "Quiet period (seconds)";
 export const USE_DEFAULT = "Use the deployment default";
 export const RAISE_BUDGET = "Raise the budget";
 export const SAVE_BUDGET = "Save budget";
 export const SAVE_QUIET = "Save quiet period";
-/** The most a budget and a quiet period may be, as the server bounds them. */
-const BUDGET_MAX = 100_000;
-const QUIET_MAX_MINUTES = 10_080;
+/** The most a budget and a quiet period may be, as the server bounds them (a server unit
+ *  test holds them equal). */
+export const BUDGET_MAX = 100_000;
+export const QUIET_MAX_SECONDS = 604_800;
 
 const UPDATE_OP = "knowledge.source.update";
 
@@ -51,18 +53,22 @@ function typedBudget(text: string): number | null {
   return n <= BUDGET_MAX ? n : null;
 }
 
-/** Whole minutes as typed, or null for anything else. */
-function typedMinutes(text: string): number | null {
+/** A quiet period as typed in steps of `unit` seconds, in seconds, or null for anything
+ *  else. */
+function typedQuiet(text: string, unit: number): number | null {
   const value = text.trim();
-  if (!/^\d{1,5}$/.test(value)) return null;
-  const n = Number(value);
-  return n <= QUIET_MAX_MINUTES ? n : null;
+  if (!/^\d{1,6}$/.test(value)) return null;
+  const seconds = Number(value) * unit;
+  return seconds <= QUIET_MAX_SECONDS ? seconds : null;
 }
 
 /** The budget field's text: the dollars as stored. */
 const shownBudget = (usd: number) => String(usd);
-/** The quiet period field's text: whole minutes, rounded up. */
-const shownMinutes = (seconds: number) => String(Math.ceil(seconds / 60));
+/** The quiet period field's step: minutes, or seconds for a stored period of another
+ *  length, so the field shows it as stored. */
+const quietUnit = (seconds: number) => (seconds % 60 === 0 ? 60 : 1);
+/** The quiet period field's text: the stored period in its field's step. */
+const shownQuiet = (seconds: number) => String(seconds / quietUnit(seconds));
 
 type Field = "switch" | "budget" | "quiet";
 
@@ -135,7 +141,7 @@ function MiningBlock({
   const admin = useNamespaceRole(namespace) === "admin";
   const budgetInput = useRef<HTMLInputElement>(null);
   const [budgetText, setBudgetText] = useState(() => shownBudget(view.daily_budget_usd));
-  const [quietText, setQuietText] = useState(() => shownMinutes(view.quiet_period_s));
+  const [quietText, setQuietText] = useState(() => shownQuiet(view.quiet_period_s));
   const [busy, setBusy] = useState<Field | null>(null);
   const [error, setError] = useState<unknown>(null);
   // The switch as a save here stored it, until the next read: turned on, the starting
@@ -146,13 +152,17 @@ function MiningBlock({
   // A reloaded view replaces what the fields show and what this block said of a save.
   useEffect(() => {
     setBudgetText(shownBudget(view.daily_budget_usd));
-    setQuietText(shownMinutes(view.quiet_period_s));
+    setQuietText(shownQuiet(view.quiet_period_s));
     setHeld(null);
   }, [view]);
   const budget = typedBudget(budgetText);
-  const minutes = typedMinutes(quietText);
+  // The budget field showing the stored value is unchanged, however many decimals the CLI
+  // or the API stored: it is neither refused nor sent.
+  const budgetStored = budgetText.trim() === shownBudget(view.daily_budget_usd);
   const budgetChanged = budget !== null && budget !== view.daily_budget_usd;
-  const quietChanged = minutes !== null && minutes * 60 !== view.quiet_period_s;
+  const unit = quietUnit(view.quiet_period_s);
+  const quiet = typedQuiet(quietText, unit);
+  const quietChanged = quiet !== null && quiet !== view.quiet_period_s;
 
   const send = async (field: Field, changes: KnowledgeSourceUpdateChanges, sent: string[]) => {
     setBusy(field);
@@ -251,7 +261,11 @@ function MiningBlock({
                 label={BUDGET_LABEL}
                 value={budgetText}
                 inputMode="decimal"
-                error={budget === null ? `Type an amount from 0 to ${BUDGET_MAX}, cents at most.` : undefined}
+                error={
+                  budget === null && !budgetStored
+                    ? `Type an amount from 0 to ${BUDGET_MAX}, cents at most.`
+                    : undefined
+                }
                 onChange={setBudgetText}
               />
             </div>
@@ -283,10 +297,14 @@ function MiningBlock({
             <div className="w-40">
               <TextField
                 id={`${id}quiet`}
-                label={QUIET_LABEL}
+                label={unit === 60 ? QUIET_LABEL : QUIET_SECONDS_LABEL}
                 value={quietText}
                 inputMode="numeric"
-                error={minutes === null ? `Type whole minutes from 0 to ${QUIET_MAX_MINUTES}.` : undefined}
+                error={
+                  quiet === null
+                    ? `Type whole ${unit === 60 ? "minutes" : "seconds"} from 0 to ${QUIET_MAX_SECONDS / unit}.`
+                    : undefined
+                }
                 onChange={setQuietText}
               />
             </div>
@@ -295,9 +313,7 @@ function MiningBlock({
               htmlType="button"
               busy={busy === "quiet"}
               aria-disabled={!quietChanged || (busy !== null && busy !== "quiet") || undefined}
-              onClick={() =>
-                quietChanged && minutes !== null && void setOptions("quiet", { quiet_period_s: minutes * 60 })
-              }
+              onClick={() => quietChanged && quiet !== null && void setOptions("quiet", { quiet_period_s: quiet })}
             >
               {SAVE_QUIET}
             </BusyButton>

@@ -398,6 +398,26 @@ def test_add_takes_mining_on_and_refuses_both_switches(
     assert "not allowed with argument --mining" in capsys.readouterr().err
 
 
+def test_add_sends_its_mining_option_flags_with_the_source(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """An add's option flags reach the request as `mining`, only the options named and
+    beside the switch when one is given; an add without them sends neither."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining-budget", "5", "--mining-select", "channels=C024BE91L"]) == 0
+    sent = calls[-1][1]
+    assert sent["mining"] == {"daily_budget_usd": 5.0, "select": {"channels": ["C024BE91L"]}}
+    assert "mine_decisions" not in sent
+    assert run_source([*add, "--no-mining", "--quiet-period", "default"]) == 0
+    assert calls[-1][1]["mining"] == {"reset": ["quiet_period_s"]}
+    assert calls[-1][1]["mine_decisions"] is False
+    assert run_source(add) == 0
+    assert "mining" not in calls[-1][1] and "mine_decisions" not in calls[-1][1]
+
+
 def test_the_mining_option_flags_send_only_the_options_named(calls: list[Any]) -> None:
     """A run that sent an option it did not name would change the stored selection with the
     budget; `default`, `all` and `none` name their field in `reset` and send no value."""

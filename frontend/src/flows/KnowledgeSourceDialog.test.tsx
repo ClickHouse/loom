@@ -25,6 +25,7 @@ import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
+  MIRRORED_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
   REMOVAL_WORDS,
@@ -1051,6 +1052,26 @@ describe("AddSourceDialog's kinds", () => {
     expect(links()).not.toBeChecked();
     expect(retention()).toBeEnabled();
     expect(retention()).not.toBeChecked();
+  });
+
+  // Fails when a source kept for each meeting's attendees, which is never mined, offers
+  // the mining control or sends the choice made before its audience was.
+  it("shows why a source kept for its attendees is not mined, in place of the mining control", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    await choose("Who reads the copies", "Everyone in the namespace");
+    await choose(MINING, "On");
+    await choose("Who reads the copies", "Only attendees");
+    expect(screen.queryByLabelText(MINING)).toBeNull();
+    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(sentBody(0)).toMatchObject({ config: { audience: "participants" } });
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {

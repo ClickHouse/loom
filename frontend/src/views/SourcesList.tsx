@@ -787,8 +787,7 @@ function ScopedSourcesList({
     if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
   }, [connection]);
   // Details is a read: any reader may open it. Where its focus goes: `channels`, opened
-  // from "Read a channel again…", on the Channels heading; `waiting`, opened from the
-  // mining switch's answer, on the channels waiting for the mining notice.
+  // from "Read a channel again…", on the Channels heading.
   const [details, setDetails] = useState<string | null>(null);
   const [detailsFocus, setDetailsFocus] = useState<"" | "channels">("");
   // The person's own worker accounts, in the Library's section: the entry shows once the

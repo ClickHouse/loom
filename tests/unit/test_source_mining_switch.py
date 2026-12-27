@@ -147,8 +147,9 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
 ) -> None:
     """Fails when an assigned source reads on with no mining option, when its switch is
     written anywhere but its controls row's mining options (every assignment rewrites its
-    registration row's options), when it is written before every process runs the table's
-    migration, or when a mirrored source may turn mining on."""
+    registration row's options) or without the reason that an admin set it, when it is
+    written before every process runs the table's migration, or when a mirrored source may
+    turn mining on."""
     src = _assigned()
     fake.rows[(src.org, src.namespace, src.name)] = src
     assert not mining.mines(src, "")
@@ -162,17 +163,21 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
 
     turn(True)
     assert fake.rows[(src.org, src.namespace, src.name)] is src
-    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": True}
+    assert json.loads(governed.controls[src.name]["mining_json"]) == {
+        "default_reason": "set_by_admin",
+        "mine_decisions": True,
+    }
     assert _listed(src.org, src.namespace)[src.name].mine_decisions is True
     written = governed.count_of("insert controls")
     turn(True)  # a value the source holds writes nothing
     assert governed.count_of("insert controls") == written
     turn(False)
-    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": False}
+    off = {"default_reason": "set_by_admin", "mine_decisions": False}
+    assert json.loads(governed.controls[src.name]["mining_json"]) == off
     governed.fleet = False
     with pytest.raises(OverloadedError):
         turn(True)
-    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": False}
+    assert json.loads(governed.controls[src.name]["mining_json"]) == off
     # A mirrored source is not mined, and says why.
     mirrored = dataclasses.replace(
         _stored_native(), access=domain.MIRRORED_ACCESS, mine_decisions=True

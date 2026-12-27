@@ -518,9 +518,9 @@ reaction asks "Set :no_entry_sign: as the opt-out reaction?" with the number of 
 the source holds, and **Set reaction** stays off until the source's name is typed;
 emptying the field and saving clears it at once and says that removed threads come back.
 A token without `reactions:read` gets a line under the field. When a saved change (the
-reaction, the retention, or decision mining in **Edit items**) rewrites the source's
-notice, the dialog shows the new text once under "The notice changed. Post the new text
-in …", with **Copy notice** and **Done**.
+reaction, the retention, or the switch in the **Decision mining** block of the source's
+details, under **Content**) rewrites the source's notice, the new text shows once under
+"The notice changed. Post the new text in …", with **Copy notice** and **Done**.
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's

@@ -459,8 +459,9 @@ async def test_a_connected_add_naming_a_new_drive_kind_waits_for_the_fleet(
     assert saved.config["include"] == ["pdf", "sheets"]
 
 
-async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
-    """An administrator's connected add of a free name, with `fields` on its input."""
+async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> Any:
+    """An administrator's connected add of a free name, with `fields` on its input; its
+    answer."""
     state, bag = world
 
     async def free(*_a: Any, **_kw: Any) -> None:
@@ -483,7 +484,20 @@ async def _admin_add(world: Any, monkeypatch: pytest.MonkeyPatch, **fields: Any)
         **fields,
     )
     with request_work.bind(bag), acting_as(_auth(roles=(Role.ADMIN,))):
-        await sources.handle_knowledge_source_add(add)
+        return await sources.handle_knowledge_source_add(add)
+
+
+async def test_a_connected_add_stores_mining_off_and_takes_no_default(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected source, mirrored and so never mined, stores its switch on, or
+    its answer names a mining default it took or the origin one follows."""
+    state, _ = world
+    added = await _admin_add(world, monkeypatch)
+    [saved] = state.source_writes
+    stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
+    assert stored.mine_decisions is False
+    assert (added.applied, added.mining_origin) == ([], "")
 
 
 @pytest.mark.parametrize("on", [True, False])

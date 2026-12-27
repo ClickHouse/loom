@@ -61994,7 +61994,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Mine decisions from this source's documents. Left out: the default for the source's origin.",
+               "help": "Mine decisions from this source's documents. Left out: on the call that makes the source, the default for its origin; on a later call, the stored switch.",
                "metavar": null
               },
               {

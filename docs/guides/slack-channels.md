@@ -80,7 +80,8 @@ template. The person adding a channel posts it in every channel, then confirms t
 did (`members_notified`). Loom records who confirmed and when, with the SHA-256 of the
 notice, not its text.
 
-For a source of the namespace titled Engineering, read back 30 days, the notice reads:
+For a source of the namespace titled Engineering, read back 30 days and mining decisions,
+the notice reads:
 
 ```text
 Loom now reads the public messages of this channel, including threads started in the
@@ -95,8 +96,11 @@ The notice follows the source's options:
 
 - With `backfill_days` 0, the first sentence reads "Loom now reads the public messages
   of this channel posted from now on, so that …".
-- With decision mining off (`mine_decisions: false`), the sentence about the language
-  model is left out.
+- Decision mining follows the switch the add stores: as sent (`mine_decisions`, or the
+  CLI's `--mining` and `--no-mining`), else the deployment's default for the `chat`
+  origin, off unless `knowledge_mine_decisions_default_origins` lists it
+  ([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+  With mining off, the sentence about the language model is left out.
 - Without a retention period, Loom keeps the messages, as above. With one, the sentence
   reads "Loom keeps a thread for 90 days after its last message, and removes any message
   deleted here unless it is older than every message Slack still shows." That exception
@@ -136,11 +140,13 @@ token, and choose **Check**. Once the check passes, post the notice it shows in 
 channel, tick the box, and choose **Add**.
 
 **With the server CLI**, a dry run checks every channel and prints the notice and the
-command that adds the source:
+command that adds the source. `--mining` mines its decisions, as the notice above says;
+without it the source takes the deployment's default:
 
 ```bash
 loom knowledge source add --namespace eng --name eng-slack --kind slack \
-  --link https://acme.slack.com/archives/C0123ABCD --credential-file app-token.txt --dry-run
+  --link https://acme.slack.com/archives/C0123ABCD --credential-file app-token.txt --mining \
+  --dry-run
 ```
 
 Post the notice, then run the printed command, which ends in `--members-notified`.
@@ -153,7 +159,8 @@ curl -s -X POST "$LOOM_BASE_URL/v1/knowledge.source.add" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "eng", "name": "eng-slack", "kind": "slack",
        "links": ["https://acme.slack.com/archives/C0123ABCD"],
-       "credential": "xoxb-…", "backfill_days": 30, "members_notified": true}'
+       "credential": "xoxb-…", "backfill_days": 30, "mine_decisions": true,
+       "members_notified": true}'
 ```
 
 **With the Python SDK**:
@@ -167,6 +174,7 @@ added = await agent.client.knowledge.source_add(
         "links": ["https://acme.slack.com/archives/C0123ABCD"],
         "credential": token,
         "backfill_days": 30,
+        "mine_decisions": True,
         "members_notified": True,
     }
 )

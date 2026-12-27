@@ -67,9 +67,8 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
  *  (its decision mining, and the files a required regression suite holds, with the cases
- *  of their text) and Jobs
- *  (the backfill a profile change started, which it cancels and resumes, and a chat
- *  source's history imports, which it stops and undoes).
+ *  of their text) and Jobs (the backfill a profile change started, which it cancels and
+ *  resumes, and a chat source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
  *  subject that assigned it, a platform administrator). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
@@ -167,11 +166,11 @@ export function SourceDetailsDialog({
   const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
-  // The mining switch's answer named the channels waiting for the mining notice: the
-  // waiting list starts on their page, and their group takes the focus.
-  const [waitingAtMining, setWaitingAtMining] = useState(false);
+  // The mining switch's answer named the channels waiting for the mining notice: each ask
+  // starts the waiting list on their page again, and their group takes the focus.
+  const [waitingAtMining, setWaitingAtMining] = useState(0);
   const showWaiting = () => {
-    setWaitingAtMining(true);
+    setWaitingAtMining((n) => n + 1);
     setChannelFocus({ row: MINING_GROUP_ID });
   };
   const channelsId = useId();
